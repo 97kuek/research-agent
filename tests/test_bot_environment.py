@@ -9,7 +9,7 @@ from unittest import mock
 
 class BotEnvironmentTest(unittest.TestCase):
     def test_bot_tokens_are_not_passed_to_claude(self):
-        config = Path(__file__).resolve().parents[1] / "src/research_agent/settings/config.py"
+        config = Path(__file__).resolve().parents[1] / "src/settings/config.py"
         env = dict.fromkeys(("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS", "GITHUB_TOKEN", "FILE_ONLY_TOKEN"), "fixture")
         with (mock.patch.dict(os.environ, env, clear=True), mock.patch("dotenv.load_dotenv"),
               mock.patch("dotenv.dotenv_values", return_value={"FILE_ONLY_TOKEN": ""})):

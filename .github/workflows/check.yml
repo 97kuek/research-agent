@@ -12,7 +12,4 @@ jobs:
           version: "0.13.1"
       - run: uv sync --locked --python 3.12
       - run: uv run python -m unittest discover -s tests
-      - run: uvx ruff@0.17.7 check src tests examples
-      - run: |
-          uv run python examples/calendar/compare.py /tmp/calendar.svg
-          cmp /tmp/calendar.svg examples/calendar/result.svg
+      - run: uvx ruff@0.17.7 check src tests

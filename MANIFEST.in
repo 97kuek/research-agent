@@ -1,0 +1,5 @@
+include AGENTS.md CLAUDE.md CONTRIBUTING.md SPEC.md run.sh
+include bin/agent-approval bin/agent-experiment
+include config/.env.example config/channels.example.toml config/claude-settings.json config/models.toml config/slack-manifest.yaml
+include profiles/reader/permissions.json profiles/research/guard.toml profiles/research/instructions.md profiles/research/permissions.json
+include tests/support.py uv.lock

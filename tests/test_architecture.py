@@ -33,7 +33,8 @@ def imports(file, package):
 
 class DependencyTest(unittest.TestCase):
     def test_imports_follow_package_boundaries(self):
-        root = Path(__file__).resolve().parents[1] / "src/research_agent"
+        root = Path(__file__).resolve().parents[1] / "src"
+        self.assertTrue((root / "__init__.py").is_file())
         for file in root.rglob("*.py"):
             path = file.relative_to(root)
             layer = path.parts[0] if len(path.parts) > 1 else None

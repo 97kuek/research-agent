@@ -2,9 +2,11 @@
 
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parents[3]
+PACKAGE_DIR = Path(__file__).resolve().parents[1]
+# editable では src/、通常の wheel では従来の research_agent/ から運用ファイルを探す。
+ROOT_DIR = PACKAGE_DIR.parent if PACKAGE_DIR.name == "src" else PACKAGE_DIR.parents[1]
 # wheel では編集用の prompts/ がパッケージ内に収録される。
-PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
+PROMPTS_DIR = PACKAGE_DIR / "prompts"
 if not PROMPTS_DIR.is_dir():
     PROMPTS_DIR = ROOT_DIR / "prompts"
 # 実験の監視フォルダを CLI に渡す環境変数、実験を包むラッパー、新しいスレッドの依頼と台帳のファイル名（experiments.py）

@@ -6,7 +6,7 @@ Slack のメンションを Claude Code または Codex Exec に渡し、結果�
 
 ```
 research-agent-for-slack/
-├── src/research_agent/
+├── src/
 │   ├── entrypoints/     # Slack の受付と起動時の組み立て
 │   ├── application/     # ターンと実験通知の進め方、入出力の契約
 │   ├── domain/          # モデル選択、承認、セッションなどの規則
