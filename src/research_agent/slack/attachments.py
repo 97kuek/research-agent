@@ -19,6 +19,7 @@ from pathlib import Path
 from slack_sdk import WebClient
 
 from ..domain.profile import Attachment
+from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, ATTACHMENTS_DIR, MAX_ATTACHMENT_BYTES, SLACK_BOT_TOKEN
 from .messages import read_thread_messages, strip_user_mentions
 
@@ -30,9 +31,9 @@ CONVERT_TIMEOUT = 180
 EARLIER_TEXT_LEN = 2000
 EARLIER_TOTAL_LEN = 8000
 UNREAD_TOTAL_LEN = 100_000
-UNREAD_HEADING = "このスレッドで、assistant が反応を止めていたあいだに利用者が投稿した本文と添付（古い順。今回の依頼の参考にする記録）:"
+UNREAD_HEADING = prompts.workflow["unread_heading"]
 UNREAD_OMITTED = "（長いので、これより前の投稿や本文の一部は省略した）"
-EARLIER_HEADING = "このスレッドで利用者が前に投稿した本文と添付（古い順。添付は記載のパスから開ける）:"
+EARLIER_HEADING = prompts.workflow["earlier_heading"]
 
 
 def to_pdf(path: Path) -> Path | None:

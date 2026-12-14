@@ -20,6 +20,12 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/research_agent"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"prompts/approvals.toml" = "research_agent/prompts/approvals.toml"
+"prompts/assistant.md" = "research_agent/prompts/assistant.md"
+"prompts/experiments.toml" = "research_agent/prompts/experiments.toml"
+"prompts/workflow.toml" = "research_agent/prompts/workflow.toml"
+
 [tool.ruff]
 line-length = 200
 

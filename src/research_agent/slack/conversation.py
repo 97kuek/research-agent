@@ -44,7 +44,7 @@ class SlackConversation:
         """依頼とスレッドの前の投稿の添付を集め、依頼にその説明を足す。saved_attachments は再起動の続きで記録から戻した添付。"""
         saved = attachments.download(self.event)
         if saved:
-            request.prompt = "\n\n".join([request.prompt or "（本文なし。添付ファイルを確認して）", attachments.describe(saved)])
+            request.prompt = "\n\n".join([request.prompt or prompts.workflow["attachments_only"], attachments.describe(saved)])
         # セッションがまだなければ、bot を呼ぶ前に書いた文も全部渡す。再起動の続きでは、元の依頼の記録に入っている
         if self.event.get("thread_ts"):
             new_session = not request.resumed and not sessions.get(request.key, request.target)

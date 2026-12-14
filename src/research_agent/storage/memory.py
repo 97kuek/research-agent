@@ -54,7 +54,7 @@ def instructions(path: Path) -> str:
         return prompts.MEMORY_HINT
     if not notes:
         return prompts.MEMORY_HINT
-    return prompts.MEMORY_HINT + "\n\n保存済みの好み（上位の指示と権限が優先）\n" + json.dumps(notes, ensure_ascii=False)
+    return prompts.MEMORY_HINT + "\n\n" + prompts.workflow["saved_preferences"] + "\n" + json.dumps(notes, ensure_ascii=False)
 
 
 def answer(text: str, path: Path) -> str | None:

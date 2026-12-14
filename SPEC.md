@@ -31,6 +31,16 @@ Slack からのイベントは Socket Mode で受信する。アシスタント�
 | モデルの更新 | Claude の系列名は CLI が解決する。Codex は起動時と以後1時間ごとに利用可能なモデルを調べ、`family` が同じ新しい版を次の依頼から使う。取得できないときは直近の一覧、初回は設定の基準 ID を使う。 |
 | 版の固定 | Claude は版付き ID を指定する。Codex は対象項目の `family` を外して ID を指定する。[モデル設定](config/models.toml) |
 
+### プロンプトの編集場所
+
+| 変えたい内容 | ファイル |
+|---|---|
+| 全チャンネル共通の役割と口調 | [assistant.md](prompts/assistant.md) |
+| 研究チャンネル固有の進め方 | [research/instructions.md](profiles/research/instructions.md) |
+| 進捗・添付・スレッドの引き継ぎ | [workflow.toml](prompts/workflow.toml) |
+| 実験の開始・結果確認・報告役への依頼 | [experiments.toml](prompts/experiments.toml) |
+| 操作を保留・承認・却下したときの指示 | [approvals.toml](prompts/approvals.toml) |
+
 共通の指示とプロファイルの指示を先に置き、好み・出力先・今回の依頼など、変化する情報を後ろに置く。これにより固定部分をプロンプトキャッシュで再利用しやすくする。ツール定義を含む最終的なリクエストは各 CLI が組み立てる。
 
 ## 設定と権限
@@ -39,7 +49,7 @@ Slack からのイベントは Socket Mode で受信する。アシスタント�
 |---|---|
 | Slack の接続情報・利用者の member ID | サーバーの `config/.env`。[設定例](config/.env.example) |
 | チャンネルごとの作業場・プロファイル・既定モデル | `config/channels.toml`。別の場所は `AGENT_CHANNELS_FILE` で指定する。[チャンネル設定例](config/channels.example.toml) |
-| 共通の指示・ツール権限 | `profiles/persona.md` と各プロファイル。運用固有の指示には `profiles/persona.local.md` または `AGENT_PERSONA_FILE` を使う。 |
+| 運用固有の口調・方針 | `AGENT_INSTRUCTIONS_FILE` に共通指示ファイルのパスを指定する。従来の `AGENT_PERSONA_FILE` と `profiles/persona.local.md` も利用できる。 |
 
 - **新しいチャンネル**には専用の作業場と読み取り用の権限を割り当てる。編集や実験実行が必要な場合は、管理者が研究用プロファイルとリポジトリ外の作業場を指定する。
 - **操作の承認**はガードの規則に一致した Bash コマンドが対象。利用者は操作の全文を確認し、1件ずつボタンで承認・却下する。表示済みの承認待ちが1件なら、スレッドの返信でも答えられる。
@@ -54,7 +64,7 @@ Slack からのイベントは Socket Mode で受信する。アシスタント�
 | ターンの途中で再起動 | 元のスレッドに知らせて1回だけ再開する。中断したコマンドは再実行され得る。起動時には直近24時間の Slack 履歴から未応答の依頼も確認する。 |
 | Slack の接続障害 | 接続エラーが5分間に6回続くとプロセスが終了し、`run.sh` が10秒後に起動し直す。接続と実行のログは `runtime/bot.log` で確認できる。 |
 
-パッケージの配置や依存関係を更新したら、本番の作業ツリーで **`uv sync --locked` を実行してから再起動**する。チャンネル設定やプロファイルの内容は次の依頼から反映される。
+パッケージの配置や依存関係を更新したら、本番の作業ツリーで **`uv sync --locked` を実行してから再起動**する。チャンネル設定と Markdown の指示本文は依頼ごとに読み込む。プロンプトの TOML を変更した場合は再起動する。
 
 ## コードの構成
 
