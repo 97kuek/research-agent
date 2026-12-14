@@ -55,6 +55,31 @@ Slack からのイベントは Socket Mode で受信する。アシスタント�
 - **操作の承認**はガードの規則に一致した Bash コマンドが対象。利用者は操作の全文を確認し、1件ずつボタンで承認・却下する。表示済みの承認待ちが1件なら、スレッドの返信でも答えられる。
 - **承認の効力**は同じスレッド・同じコマンドの1回分で、未使用でも1時間で失効する。ガードは信頼できる利用者の操作ミスを防ぐためのもの。Slack の認証情報はモデル CLI の環境から除く。
 
+## Linux での常駐
+
+1台の Linux で、assistant と実験を同じ一般ユーザーで動かす。Claude Code、Codex、bubblewrap はホストで使い、研究ごとの依存関係は各作業場で管理する。実験の停止には同じホストの `/proc` を使う。
+
+[ユーザーユニット](deploy/research-agent.service) は `~/research-agent` に配置した場合の例。別の場所で使う場合は、コピー先の `WorkingDirectory` と `ExecStart` を実際の絶対パスに合わせる。既存の作業場は移動しない。既に tmux で運用している場合は、実験終了後に古いセッションを止めてから切り替える。
+
+```sh
+uv sync --locked --python 3.12
+install -Dm644 deploy/research-agent.service ~/.config/systemd/user/research-agent.service
+systemctl --user daemon-reload
+systemctl --user enable --now research-agent.service
+systemctl --user status research-agent.service
+tail -n 50 runtime/assistant.log
+```
+
+ログアウト中とサーバー起動時にも動かすには、研究室の運用に従い `loginctl show-user "$USER" -p Linger` を確認する。必要なら管理者に `loginctl enable-linger "$USER"` を依頼する。ユーザーサービスが使えない場合は `tmux new-session -d -s research-agent ./run.sh` でも起動できる。
+
+| 操作 | 影響 |
+|---|---|
+| `systemctl --user reload research-agent` | `run.sh` が Python だけを終了し、10秒後に起動する。処理中のターンは中断される。実験ラッパーでバックグラウンド起動した実験は継続できる。 |
+| `systemctl --user restart research-agent` | サービス配下の実験も停止する。`run.sh` の更新時は実験の終了を待って実行する。ユニット変更時は先にコピーと `daemon-reload` をやり直す。 |
+| `journalctl --user -u research-agent -n 50` | 起動に失敗してファイルログが作られない場合に確認する。 |
+
+`run.sh` は `flock` で同じ作業ツリーの二重起動を防ぎ、同期済みの `.venv/bin/research-agent` を実行する。CLI は実行ユーザーの `~/.local/bin`、`~/.volta/bin` とサービスの PATH から探す。ログは起動時に10 MiB以上なら圧縮し、3世代まで保存する。移行前の `runtime/bot.log` はそのまま残る。
+
 ## データの保存と復旧
 
 | 場所・状況 | 保存するもの・復旧時の動作 |
@@ -63,6 +88,12 @@ Slack からのイベントは Socket Mode で受信する。アシスタント�
 | チャンネルの作業場 | 研究資料、成果物、実験台帳 `EXPERIMENTS.md`。作業場のパスを変えると既存 CLI セッションの再開に影響する。 |
 | ターンの途中で再起動 | 元のスレッドに知らせて1回だけ再開する。中断したコマンドは再実行され得る。起動時には直近24時間の Slack 履歴から未応答の依頼も確認する。 |
 | Slack の接続障害 | 接続エラーが5分間に6回続くとプロセスが終了し、`run.sh` が10秒後に起動し直す。接続と実行のログは `runtime/assistant.log` で確認できる。 |
+
+履歴の復旧対象は直近7日間に作られた親投稿と、そのスレッドの直近24時間の依頼。チャンネル・履歴・返信はページをまたいで取得する。返信を新しい順に調べ、assistant 自身の直近の返信で探索を終える。重複受信はチャンネルと投稿時刻で24時間抑止する。
+
+Slack Web API の 429 には `Retry-After` が10秒以内なら1回だけ再試行する。待ち時間が欠けている場合や数値でない場合は1秒とする。認証付きの添付取得は `https://files.slack.com/` に限定し、転送先には認証ヘッダーを渡さない。
+
+実験の報告は、本文とフッターを `runtime/experiments.json` に保存してから投稿する。本文の投稿成功後に通知済みとし、保存した本文を消す。失敗時は次の監視で保存済みの本文から再送する。作成途中で再起動した場合は監視側だけで報告を再開する。台帳は実験ごとの識別子で二重追記を防ぐ。Slack への投稿とローカル保存は別の操作なので、送信途中の切断や投稿直後の強制終了では投稿が重複し得る。
 
 パッケージの配置や依存関係を更新したら、本番の作業ツリーで **`uv sync --locked` を実行してから再起動**する。チャンネル設定と Markdown の指示本文は依頼ごとに読み込む。プロンプトの TOML を変更した場合は再起動する。
 
@@ -77,5 +108,7 @@ Slack からのイベントは Socket Mode で受信する。アシスタント�
 | `slack/`・`cli/` | Slack の投稿・添付と、Claude Code・Codex の起動・進捗・フックをそれぞれ扱う。 |
 | `storage/`・`settings/` | 状態をファイルに保存し、プロファイルと設定を読み込む。 |
 | `entrypoints/` | Slack イベントを受け取り、各層の実装を組み合わせる。 |
+
+Claude と Codex の実行結果は `ModelResult` で受け取り、セッションが消失したときだけ `SessionNotFound` を受けて新規セッションで1回試す。両 CLI の Bash フックは同じガードを使い、承認の消費または承認待ちへの登録を1回のファイルロックで行う。
 
 たとえば承認期限の変更は `domain/`、承認ボタンの表示変更は `slack/` が担当する。依存の向きは[アーキテクチャテスト](tests/test_architecture.py)で検査する。

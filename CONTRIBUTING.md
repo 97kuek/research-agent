@@ -27,6 +27,9 @@ Linux のリポジトリルートで実行します。Slack やモデルの認�
 
 ```sh
 uv sync --locked --python 3.12
-uv run python -m unittest discover -s tests
+bash -n run.sh
 uvx ruff@0.17.7 check src tests
+uvx ty@1.4.0 check src --error-on-warning
+uv run --locked python -m unittest discover -s tests
+uv audit --locked --python-platform linux
 ```

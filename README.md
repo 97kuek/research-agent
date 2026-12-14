@@ -18,11 +18,11 @@ Slack のスレッドから、自分の Linux サーバー上の Claude Code や
 
 ## 初回セットアップ
 
-1. **準備** — Linux に uv、tmux、使うモデルの CLI を用意します。リポジトリを clone し、ルートで `uv sync --locked` を実行します。確認環境は Python 3.12、Claude Code 2.1.346、Codex CLI 0.174.0 です。
+1. **準備** — Linux に uv、flock、使うモデルの CLI を用意します。リポジトリを clone し、ルートで `uv sync --locked` を実行します。確認環境は Python 3.12、Claude Code 2.1.346、Codex CLI 0.174.0 です。
 2. **CLI にログイン** — Claude Code は実行ユーザーでログインします。Codex を使う場合は bubblewrap を用意し、`CODEX_HOME="$PWD/runtime/codex" codex login` を実行します。Office 添付の PDF 変換には LibreOffice を使います。
 3. **Slack を接続** — [アプリ管理画面](https://api.slack.com/apps) で [manifest](config/slack-manifest.yaml) からアプリを作成し、インストールします。Socket Mode 用に `connections:write` 付きの App-Level Token を発行します。
 4. **利用者を登録** — `(umask 077; cp -n config/.env.example config/.env)` を実行し、Bot Token、App-Level Token、依頼を許可する member ID を記入します。
-5. **起動して呼ぶ** — `tmux new-session -d -s research-agent ./run.sh` で起動し、Slack で `/invite @research-agent`、続けて `@research-agent 一言で挨拶して` と送ります。Codex だけを使う場合は利用可能な ID を[モデル設定](config/models.toml)に指定し、依頼の先頭に `gpt` を付けます。
+5. **起動して呼ぶ** — [systemd の常駐設定](SPEC.md#linux-での常駐)か `./run.sh` で起動し、Slack で `/invite @research-agent`、続けて `@research-agent 一言で挨拶して` と送ります。Codex だけを使う場合は利用可能な ID を[モデル設定](config/models.toml)に指定し、依頼の先頭に `gpt` を付けます。
 
 応答がないときは `runtime/assistant.log` で接続状況を確認してください。👀 のあとで実行が失敗するときは、CLI のログインとモデル設定を確認します。
 

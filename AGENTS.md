@@ -18,6 +18,7 @@ research-agent-for-slack/
 ├── profiles/            # 指示と権限（<プロファイル>/instructions.md とツール権限）
 ├── config/              # channels.toml（チャンネル ↔ プロファイル・作業場・モデル）、claude-settings.json（共通の権限）
 ├── bin/                 # エージェントが実験の実行と承認の取り下げに使うコマンド
+├── deploy/              # Linux 用の systemd ユーザーユニット
 ├── tests/               # unittest
 ├── run.sh               # assistant を常駐させる
 └── runtime/             # 状態・ログ・作業場（git 管理外）
@@ -36,8 +37,10 @@ research-agent-for-slack/
 ## Commands
 
 - `uv run python -m unittest discover -s tests`: テストを実行する
-- `uvx ruff check src tests`: lint（設定は `pyproject.toml`）。`--fix` は再エクスポートの import を消すことがあるので、直したあとにテストを通す
-- `tmux kill-session -t research-agent; tmux new-session -d -s research-agent ./run.sh`: assistant を再起動する（`src/` だけを変えたなら、assistant の Python プロセスを止めれば `run.sh` が起動し直す）
+- `uvx ruff@0.17.7 check src tests`: lint（設定は `pyproject.toml`）。`--fix` は再エクスポートの import を消すことがあるので、直したあとにテストを通す
+- `uvx ty@1.4.0 check src --error-on-warning` で型を検査し、`uv audit --locked --python-platform linux` で依存関係を監査する
+- `systemctl --user reload research-agent` で実験を継続しながら Python を入れ替える。サービス全体の停止・再起動は実験も停止させるので、実験終了後に行う
+- tmux 運用では `tmux kill-session -t research-agent; tmux new-session -d -s research-agent ./run.sh`: assistant を再起動する（`src/` だけを変えたなら、assistant の Python プロセスを止めれば `run.sh` が起動し直す）
 - `tail -n 50 runtime/assistant.log`: ログを見る（ガードは `runtime/guard.log`）。10 MB を超えると、起動のたびに `assistant.log.1.gz` … `assistant.log.3.gz` に回す
 
 ## Critical Rules
@@ -46,8 +49,8 @@ research-agent-for-slack/
 - **README は短く保つ**: 概要 / 呼び出し方 / 権限 / 初回セットアップの 4 節だけ。機能を足しても README には書かず、全体の仕組みと運用はルートの `SPEC.md` に、個々のモジュールの仕組みはその docstring に書く
 - Slack assistant が使う共通プロンプトは `prompts/assistant.md` と各プロファイルの `instructions.md` に書く。この開発指示は通常の Slack 依頼には読み込ませない
 - assistant がコードからモデルに渡す文（機能の案内・依頼・ガードの返事）は `prompts/` の用途別 TOML に集める。利用者に見せる Slack の文は、それを出すモジュールに置く
-- `prompts/*.toml`・`src/`・`run.sh`・`pyproject.toml`・`uv.lock`・`config/.env` を変えたら再起動する。パッケージの配置や依存関係を変えたときは、本番の作業ツリーで先に `uv sync` を実行する。`profiles/` とほかの `config/` は依頼ごとに読み直すので不要
-- `run.sh` は動いている bash が少しずつ読むので、その場で書き換えない。別のファイルに書いて `mv` で置き換え、tmux のセッションごと起動し直す
+- `prompts/*.toml`・`src/`・`run.sh`・`pyproject.toml`・`uv.lock`・`config/.env` を変えたら再起動する。パッケージの配置や依存関係を変えたときは、本番の作業ツリーで先に `uv sync --locked` を実行する。`profiles/` とほかの `config/` は依頼ごとに読み直すので不要
+- `run.sh` は動いている bash が少しずつ読むので、その場で書き換えない。別のファイルに書いて `mv` で置き換え、実験が終わってから systemd のサービスまたは tmux のセッションごと起動し直す
 - Slack との接続のエラーが 5 分で 6 回続いたら、assistant は自分で終わって `run.sh` に起動し直させる（`watchdog.py`）。プロセスが生きたまま依頼を受け取れなくなるのを防ぐ
 - 再起動すると実行中のターンは止まる。次の起動でスレッドに知らせて 1 回だけ続けさせる（`assistant.resume_thread`）が、途中のコマンドはやり直しになる
 - 作業場（`work_dir`）を動かすと `--resume` が切れる。動かすなら `~/.claude/projects/` の古いパスのディレクトリを新しいパス名でコピーする
@@ -57,6 +60,9 @@ research-agent-for-slack/
 - Slack で教わった好みはチャンネルと作業場の組み合わせごとに保存する。全チャンネルに適用する口調は `prompts/assistant.md` に書く
 
 ## 実装規約
+
+- 自分たちのアプリは `assistant`、会話は `thread`、1 回の依頼は `turn` と呼ぶ。Slack 固有のフィールド・環境変数・既存ログ名は維持する
+- CLI の結果は `ModelResult` に揃える。保存済みセッションがない場合は各 CLI が `SessionNotFound` に変換し、再試行は `application/turn.py` が決める
 
 - パッケージは責務、関数は作用が分かる短い名前にする。入口の `dispatch` は依頼を組み立て、`application.turn` はターンを進める。CLI の出力形式や Slack のイベント形式に固有の名前は各アダプターに置く。
 
