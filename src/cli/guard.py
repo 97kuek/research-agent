@@ -53,9 +53,9 @@ def decide(command: str, rules: list[dict], thread: str) -> tuple[str, dict | No
         return "deny", rule, prompts.DENY_MESSAGE.format(reason=rule["reason"])
     if not thread:
         return "deny", rule, prompts.NO_THREAD_MESSAGE.format(reason=rule["reason"])
-    if approvals.consume(thread, command):
+    request_id = approvals.consume_or_request(thread, command, rule["reason"])
+    if request_id is None:
         return "approved", rule, None
-    request_id = approvals.request(thread, command, rule["reason"])
     return "pending", rule, prompts.APPROVE_MESSAGE.format(reason=rule["reason"], id=request_id)
 
 

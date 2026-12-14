@@ -12,7 +12,7 @@ from ..settings.config import CLAUDE_BIN, CLAUDE_ENV, TIMEOUT_SEC
 from ..settings.models import catalog
 from ..storage.profiles import claude_settings
 from .activity import ClaudeProgress
-from .process import stream_json
+from .process import error_excerpt, stream_json
 
 log = logging.getLogger(__name__)
 
@@ -27,7 +27,7 @@ def _send_usage(event, on_event):
 
 def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile, on_event: Callable[[dict], None],
                env: dict[str, str] | None = None, *, timeout: int = TIMEOUT_SEC) -> ModelResult:
-    """claude -p を stream-json で実行し、イベントを on_event に流しながら 実行結果 を返す。
+    """claude -p を stream-json で実行し、イベントを on_event に流しながら実行結果を返す。
 
     profile.work_dir で、profile.effort のエフォートで動かす。env は claude（とそのフック）に足す環境変数。
     """
@@ -69,12 +69,13 @@ def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile
         cached = usage.get("cache_read_input_tokens") or 0
         total = (usage.get("input_tokens") or 0) + cached + (usage.get("cache_creation_input_tokens") or 0)
         log.info("turn usage model=%s input=%d cached=%d output=%d", model, total, cached, usage.get("output_tokens") or 0)
-    if resume and (result is None or result.get("is_error")) and "No conversation found" in ((result or {}).get("result") or stderr or ""):
-        raise SessionNotFound(resume)
-    if result is None:
-        detail = (stderr or "no output")[-1500:]
-        return ModelResult(f"claude が結果を返さずに終了しました (exit {code}):\n```\n{detail}\n```", session_id, failed=True)
-    return ModelResult(result.get("result") or "(返答なし)", session_id, failed=bool(result.get("is_error")))
+    if result is None or result.get("is_error"):
+        detail = str((result or {}).get("result") or "")
+        if resume and "No conversation found" in f"{detail} {stderr}":
+            raise SessionNotFound(resume)
+        log.warning("claude failed (model=%s, exit=%s): %s", model, code, error_excerpt(detail, stderr))
+        return ModelResult(f"Claude が回答を返せませんでした（終了コード {code}）。理由はサーバーのログに残しました。", session_id, failed=True)
+    return ModelResult(result.get("result") or "(返答なし)", session_id)
 
 
 # 報告役は材料を読んで書くだけなので、ここまでで終わらなければ、作業役の材料をそのまま出す
@@ -113,6 +114,6 @@ def write_without_tools(prompt: str, system_prompt: str, model: str, *, on_event
         code, stderr = stream_json(cmd, prompt, Path(cwd), CLAUDE_ENV, collect, REPORTER_TIMEOUT_SEC,
                                    finished=lambda event: event.get("type") == "result")
     if result is None or result.get("is_error") or not (text := (result.get("result") or "").strip()):
-        log.warning("claude without tools returned no result (exit %s): %s", code, (stderr or "")[-300:])
+        log.warning("claude without tools returned no result (exit %s): %s", code, error_excerpt(None, stderr))
         return None
     return text

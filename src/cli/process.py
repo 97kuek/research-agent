@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -22,6 +23,21 @@ INSTANCE_ID = hashlib.sha256(os.fsencode(ROOT_DIR)).hexdigest()
 
 # 結果を返したあとも CLI が終わらないとき、止めるまで待つ秒数
 FINISH_GRACE_SEC = 60
+
+
+# ログに残す失敗の理由の長さと、伏せる文字列（鍵やトークンらしいもの）
+ERROR_EXCERPT_LEN = 600
+_SECRET = re.compile(r"(sk-[\w-]{8,}|Bearer\s+\S+|eyJ[\w-]{10,}\.[\w-]+\.[\w-]+|[A-Za-z0-9_-]{40,})")
+
+
+def error_excerpt(stream_error: str | None, stderr: str | None) -> str:
+    """失敗の理由を、ログに残せる形にする。Slack には出さない（依頼の本文が混じりうる）。鍵らしい文字列は伏せる。
+
+    CLI の診断文は最後に理由が来るので、末尾を残す。
+    """
+    text = " | ".join(part.strip() for part in (stream_error or "", stderr or "") if part and part.strip())
+    text = _SECRET.sub("***", " ".join(text.split()))
+    return (text[-ERROR_EXCERPT_LEN:] if text else "（理由の出力なし）")
 
 
 def stream_json(command: list[str], prompt: str, cwd: Path, env: dict[str, str], on_event: Callable[[dict], None], timeout: int,

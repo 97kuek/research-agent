@@ -3,7 +3,6 @@
 import json
 import logging
 import os
-import re
 import shlex
 import shutil
 import sys
@@ -21,7 +20,7 @@ from ..settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER
 from ..settings.models import catalog
 from ..storage import memory, workspace
 from .activity import codex_item_status
-from .process import stream_json
+from .process import error_excerpt, stream_json
 
 log = logging.getLogger(__name__)
 # ChatGPT の Slack アプリの ID と、Claude の Slack コネクタのツール名の接頭辞（その後ろのツール名は両方で同じ）
@@ -189,21 +188,6 @@ def _hook_settings(profile, thread, journal):
     )
 
 
-# ログに残す失敗の理由の長さと、伏せる文字列（鍵やトークンらしいもの）
-ERROR_EXCERPT_LEN = 600
-_SECRET = re.compile(r"(sk-[\w-]{8,}|Bearer\s+\S+|eyJ[\w-]{10,}\.[\w-]+\.[\w-]+|[A-Za-z0-9_-]{40,})")
-
-
-def error_excerpt(stream_error: str | None, stderr: str | None) -> str:
-    """失敗の理由を、ログに残せる形にする。Slack には出さない（依頼の本文が混じりうる）。鍵らしい文字列は伏せる。
-
-    CLI の診断文は最後に理由が来るので、末尾を残す。
-    """
-    text = " | ".join(part.strip() for part in (stream_error or "", stderr or "") if part and part.strip())
-    text = _SECRET.sub("***", " ".join(text.split()))
-    return (text[-ERROR_EXCERPT_LEN:] if text else "（理由の出力なし）")
-
-
 # 失敗の理由に含まれる語と、Slack に返す文。CLI の診断文には依頼本文や認証情報が含まれうるので、そのままは返さない
 FAILURES = (
     (("context_length_exceeded", "context window", "context length"), "会話が長くなりました。要点を新しいスレッドに移して続けてください。"),
@@ -304,7 +288,7 @@ def _command(profile, model, env, session_id, journal, output):
 
 def run_codex(prompt: str, session_id: str | None, model: str, profile: Profile, on_event: Callable[[dict], None],
               env: dict[str, str] | None = None, *, timeout: int = TIMEOUT_SEC) -> ModelResult:
-    """codex exec を動かし、実行結果 を返す。"""
+    """codex exec を動かし、実行結果を返す。"""
     if profile.guard_file:
         guard.load_rules(profile.guard_file)
     CODEX_STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)

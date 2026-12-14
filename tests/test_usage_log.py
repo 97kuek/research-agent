@@ -29,6 +29,13 @@ class ClaudeUsageTest(unittest.TestCase):
                 claude.run_claude("依頼", "old", "opus", profile, lambda event: None)
             self.assertTrue(claude.run_claude("依頼", None, "opus", profile, lambda event: None).failed)
 
+    def test_diagnostic_details_are_not_sent_to_slack(self):
+        profile = profiles.Profile("default", "指示", "{}", Path.cwd())
+        with mock.patch.object(claude, "stream_json", return_value=(1, "private detail")), self.assertLogs(claude.log, "WARNING"):
+            result = claude.run_claude("依頼", None, "opus", profile, lambda event: None)
+        self.assertTrue(result.failed)
+        self.assertNotIn("private detail", result.text)
+
     def test_reporter_reads_the_final_result(self):
         def stream(command, prompt, cwd, env, collect, timeout, **kwargs):
             collect({"type": "result", "result": "報告"})

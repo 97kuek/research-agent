@@ -6,8 +6,10 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -454,6 +456,28 @@ class WithdrawTest(unittest.TestCase):
         """assistant が動かす Claude の Bash と同じく、別のプロセスで動かす。"""
         env = {**os.environ, "AGENT_THREAD": thread, "AGENT_RUNTIME": str(self.folder)}
         return subprocess.run([ROOT / "bin/agent-approval", *args], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_concurrent_hooks_consume_a_grant_only_once(self):
+        command = "systemctl --user restart research-agent"
+        request_id, _ = self.block(command)
+        approvals.approve(self.THREAD, [request_id])
+        rules = str(ROOT / "profiles/research/guard.toml")
+        event = {"tool_name": "Bash", "tool_input": {"command": command}}
+        env = {"AGENT_THREAD": self.THREAD, "AGENT_RUNTIME": str(self.folder)}
+
+        def invoke(args):
+            result = subprocess.run([sys.executable, "-I", "-m", *args], input=json.dumps(event), env=env,
+                                    capture_output=True, text=True, timeout=15, check=True)
+            return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] if result.stdout else "approved"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            decisions = list(pool.map(invoke, [
+                ["research_agent.cli.guard", rules, ""],
+                ["research_agent.cli.codex_hooks", self.THREAD, rules, str(self.folder / "journal"), ""],
+            ]))
+        self.assertCountEqual(decisions, ["approved", "deny"])
+        [pending] = approvals.pending(self.THREAD)
+        self.assertEqual(pending["command"], command)
 
     def test_the_guard_tells_how_to_withdraw(self):
         request_id, reason = self.block("rm -rf ../work")

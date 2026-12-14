@@ -62,7 +62,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger(__name__)
 
 app = App(token=SLACK_BOT_TOKEN, listener_executor=ThreadPoolExecutor(max_workers=LISTENER_WORKERS))
-app.client.retry_handlers.append(RateLimitRetry(max_retry_count=1))
+# 接続が途切れた投稿は届いている可能性がある。再送は明示的に拒否されたときに限る。
+app.client.retry_handlers = [RateLimitRetry(max_retry_count=1)]
 seen_events = RecentEvents(ttl=catchup.CATCHUP_HOURS * 3600)
 
 

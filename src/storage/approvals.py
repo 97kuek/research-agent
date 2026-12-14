@@ -45,6 +45,16 @@ def _entry(state, thread):
     return policy.entry_for(state, thread, time.time())
 
 
+def consume_or_request(thread: str, command: str, reason: str) -> str | None:
+    """承認の消費と未承認時の登録を同じロックで扱う。消費できたら None。"""
+    with _state() as state:
+        now = time.time()
+        entry = policy.entry_for(state, thread, now)
+        if policy.consume(entry, command):
+            return None
+        return policy.request(entry, command, reason, now, lambda: secrets.token_hex(3))
+
+
 def request(thread: str, command: str, reason: str) -> str:
     with _state() as state:
         return policy.request(_entry(state, thread), command, reason, time.time(), lambda: secrets.token_hex(3))
@@ -56,8 +66,12 @@ def consume(thread: str, command: str) -> bool:
 
 
 def pending(thread: str) -> list[dict]:
-    with _state() as state:
-        return list(_entry(state, thread)["pending"])
+    # ファイルは原子的に置き換える。表示用の読み取りでロックや再保存は要らない。
+    try:
+        state = json.loads(STATE_FILE.read_text())
+    except FileNotFoundError:
+        return []
+    return state.get(thread, {}).get("pending", [])
 
 
 def approve(thread: str, ids: Collection[str] | None = None) -> list[dict]:

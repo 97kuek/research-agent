@@ -133,9 +133,9 @@ def _run_model(request: Request, services: TurnServices, job_dir: Path, listener
             log.warning("session %s not found in %s; starting a new one", resume, request.profile.work_dir)
             result = execute(None)
         remember(result.session_id)
-    except Exception as e:
+    except Exception:
         log.exception("agent run failed (model=%s)", model)
-        return ModelResult(f"実行エラー: {e}", failed=True)
+        return ModelResult("実行エラーが発生しました。サーバーのログを確認してください。", failed=True)
     return result
 
 
