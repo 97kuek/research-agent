@@ -77,6 +77,7 @@ class AssistantTestCase(unittest.TestCase):
             (threadstate, "THREADS_FILE", self.folder / "threads.json"),
             (sessions, "SESSIONS_FILE", self.folder / "sessions.json"),
             (experiments, "STATE_FILE", self.folder / "experiments.json"),
+            (notifications, "notifications", notifications.Notifications()),
             (notifications, "start", lambda client, on_finish=None: None),
             (self.assistant.discovery, "start", lambda: None),
             (channels, "for_channel", lambda client, channel: self.profile),

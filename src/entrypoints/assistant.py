@@ -51,7 +51,9 @@ from ..settings.config import (
 )
 from ..settings.models import catalog
 from ..slack import approval_messages, catchup, channels, replies, watchdog
+from ..slack.events import RecentEvents
 from ..slack.messages import strip_user_mentions
+from ..slack.retry import RateLimitRetry
 from ..storage import approvals, experiments, sessions, threadstate, watching
 from . import dispatch, notifications
 
@@ -60,7 +62,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger(__name__)
 
 app = App(token=SLACK_BOT_TOKEN, listener_executor=ThreadPoolExecutor(max_workers=LISTENER_WORKERS))
-seen_events = set()  # 再接続したときなどに、同じイベントが二重に届く
+app.client.retry_handlers.append(RateLimitRetry(max_retry_count=1))
+seen_events = RecentEvents(ttl=catchup.CATCHUP_HOURS * 3600)
 
 
 def parse_mention(text: str, models=None) -> tuple[str | None, str | None, str]:
@@ -84,13 +87,10 @@ def parse_mention(text: str, models=None) -> tuple[str | None, str | None, str]:
 def accept(event: dict) -> bool:
     """二重に届いたイベントと、許可していないユーザーの投稿を除く。"""
     event_key = f"{event['channel']}:{event['ts']}"
-    if event_key in seen_events:
-        return False
-    seen_events.add(event_key)
     if event.get("user") not in ALLOWED_USER_IDS:
         log.info("ignored message from %s", event.get("user"))
         return False
-    return True
+    return seen_events.accept(event_key)
 
 
 def register_channel(client: WebClient, channel: str, thread_ts: str | None = None) -> None:
@@ -311,8 +311,13 @@ def main() -> None:
     unfinished = threadstate.take_unfinished_turns(experiments.recover)
     notifications.start(app.client, dispatch.report_experiment)
     for key, turns in unfinished.items():
+        # 実験報告は監視記録から再配送する。通常のターンと両方で再開しない。
+        turns = {ts: record for ts, record in turns.items() if not record.get("report_key")}
+        if not turns:
+            continue
         channel = key.split(":", 1)[0]
-        seen_events.update(f"{channel}:{ts}" for ts in turns)
+        for ts in turns:
+            seen_events.accept(f"{channel}:{ts}")
         threading.Thread(target=resume_thread, args=(key, turns), daemon=True, name=f"resume-{key}").start()
     threading.Thread(target=catch_up, args=(app.client,), daemon=True, name="catch-up").start()
     # 標準の Socket Mode クライアントは BrokenPipeError でつなぎ直しを繰り返したまま戻らなかったので、websocket-client 版を使う

@@ -25,7 +25,7 @@ class ChannelTestCase(AssistantTestCase):
             (channels, "_channel_names", {}),
             (runner_module, "run_codex", self.fake_codex),
             (self.assistant, "ALLOWED_USER_IDS", {"U1"}),
-            (self.assistant, "seen_events", set()),
+            (self.assistant, "seen_events", self.assistant.RecentEvents(ttl=86400)),
         ):
             patcher = mock.patch.object(obj, name, value, create=True)
             patcher.start()

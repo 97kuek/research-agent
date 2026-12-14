@@ -45,7 +45,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         key, request.ts, user=request.user, prompt=request.prompt, model=request.model, effort=request.profile.effort,
         resumed=request.resumed, attachments=[(str(path), mime) for path, mime in files], reaction_ts=request.reaction_ts,
         job_dir=str(job_dir), target=asdict(request.target), reporter=asdict(request.reporter), cancel_plan_completion=request.cancel_plan_completion,
-        thread_reply=request.thread_reply, report=request.report,
+        thread_reply=request.thread_reply, report=request.report, report_key=request.report_key,
     )
     with record, ExitStack() as stack:
         if not started:
@@ -171,7 +171,10 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         if unwatch and not result:
             status.clear()
         else:
-            chat.reply(request, result, int(time.monotonic() - received))
+            seconds = int(time.monotonic() - received)
+            chat.reply(request, result, seconds)
+        if request.report_key:
+            services.confirm_report(request.report_key)
         log.info("turn latency model=%s reply_posted_ms=%d", request.model, (time.monotonic() - received) * 1000)
         chat.deliver_files_and_approvals(request)
         if not is_error and (new_thread := services.experiments.new_thread_request(job_dir)):

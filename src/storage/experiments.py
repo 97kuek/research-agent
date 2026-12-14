@@ -142,10 +142,19 @@ def recover(unfinished: dict[str, dict[str, dict]]) -> None:
                 watch(channel=channel, thread_ts=thread_ts, ts=ts, user=turn.get("user"), folder=Path(folder))
 
 
-def mark_notified(key, record) -> bool:
+def stage_report(key: str, text: str, footer: str) -> None:
+    """配送に失敗しても、モデルに再度報告を書かせずに済むようにする。"""
+    with _lock:
+        records = load()
+        records[key]["report"] = {"text": text, "footer": footer}
+        _save(records)
+
+
+def mark_notified(key: str) -> bool:
     try:
         with _lock:
             records = load()
+            record = records[key]
             # 名前は残す（スレッドにどの実験があったかを thread_experiments が見る）
             records[key] = {"notified": True, **({"name": record["name"]} if record.get("name") else {})}
             _save(records)
@@ -169,11 +178,16 @@ def append_ledger(record, name, code, stopped, link):
     outcome = "止めた" if stopped else f"終了コード {code}"
     path = work_dir / LEDGER_FILE
     try:
-        with path.open("a", encoding="utf-8") as ledger:
+        # 結果を台帳に書いた直後に再起動しても同じ節を増やさない。
+        marker = f"<!-- research-agent:{folder.parent.name}:{folder.parents[2].name}:{folder.name} -->"
+        with path.open("a+", encoding="utf-8") as ledger:
+            ledger.seek(0)
+            if any(line.rstrip() == marker for line in ledger):
+                return
             if ledger.tell() == 0:
                 ledger.write("# 実験台帳\n\nassistant が実験の終わりに足す。「結果：」は報告のターンで書く。\n")
-            ledger.write(f"\n## {ended} {name}\n- スレッド：{link}\n- 期間：{started}〜{ended}、{outcome}\n- 結果：\n")
-    except OSError:
+            ledger.write(f"\n{marker}\n## {ended} {name}\n- スレッド：{link}\n- 期間：{started}〜{ended}、{outcome}\n- 結果：\n")
+    except (OSError, UnicodeError):
         log.exception("could not append %s to the experiment ledger", name)
 
 

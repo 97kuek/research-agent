@@ -20,6 +20,16 @@ PARENT_DAYS = 7
 PAGE = 200
 
 
+def _pages(fetch, field, **params):
+    while True:
+        page = fetch(**params)
+        yield from page[field]
+        cursor = (page.get("response_metadata") or {}).get("next_cursor")
+        if not isinstance(cursor, str) or not cursor or cursor == params.get("cursor"):
+            return
+        params["cursor"] = cursor
+
+
 def missed(client: WebClient, assistant_id: str, now: float | None = None) -> list[tuple[str, dict]]:
     """拾い直す投稿を (種類, イベント) の一覧で、古い順に返す。種類はメンションなら "mention"、スレッドの返信なら "reply"。"""
     now = now or time.time()
@@ -27,11 +37,11 @@ def missed(client: WebClient, assistant_id: str, now: float | None = None) -> li
     found = []
     for channel in _channels(client):
         try:
-            parents = client.conversations_history(channel=channel, oldest=str(now - PARENT_DAYS * 86400), limit=PAGE)["messages"]
+            parents = _pages(client.conversations_history, "messages", channel=channel, oldest=str(now - PARENT_DAYS * 86400), limit=PAGE)
             for parent in parents:
                 messages = [parent]
                 if float(parent.get("latest_reply") or 0) >= since:
-                    messages = client.conversations_replies(channel=channel, ts=parent["ts"], oldest=str(since), limit=PAGE)["messages"]
+                    messages = list(_pages(client.conversations_replies, "messages", channel=channel, ts=parent["ts"], oldest=str(since), limit=PAGE))
                 found += _unanswered(channel, messages, since, assistant_id)
         except Exception as error:
             log.warning("could not read the history of %s (%s)", channel, type(error).__name__)
@@ -40,7 +50,7 @@ def missed(client: WebClient, assistant_id: str, now: float | None = None) -> li
 
 def _channels(client):
     try:
-        return [c["id"] for c in client.users_conversations(types="public_channel,private_channel", exclude_archived=True, limit=PAGE)["channels"]]
+        return [c["id"] for c in _pages(client.users_conversations, "channels", types="public_channel,private_channel", exclude_archived=True, limit=PAGE)]
     except Exception as error:
         log.warning("could not list the assistant's channels (%s)", type(error).__name__)
         return []
@@ -48,9 +58,12 @@ def _channels(client):
 
 def _unanswered(channel, messages, since, assistant_id):
     found = []
-    for i, message in enumerate(messages):
+    # 返信は時系列順。最新の自分の返信より前はすべて応答済み。
+    for message in reversed(messages):
+        if message.get("user") == assistant_id:
+            break
         if (float(message["ts"]) < since or message.get("bot_id") or message.get("subtype") not in THREAD_MESSAGE_SUBTYPES
-                or message.get("user") not in ALLOWED_USER_IDS or _answered(message, messages[i + 1:], assistant_id)):
+                or message.get("user") not in ALLOWED_USER_IDS or _acknowledged(message, assistant_id)):
             continue
         thread_ts = message.get("thread_ts")
         in_thread = thread_ts and thread_ts != message["ts"]
@@ -69,7 +82,6 @@ def _unanswered(channel, messages, since, assistant_id):
     return found
 
 
-def _answered(message, later, assistant_id):
+def _acknowledged(message, assistant_id):
     return (any(assistant_id in reaction.get("users", []) for reaction in message.get("reactions", []))
-            or assistant_id in message.get("reply_users", [])
-            or any(m.get("bot_id") or m.get("user") == assistant_id for m in later))
+            or assistant_id in message.get("reply_users", []))

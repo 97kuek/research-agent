@@ -80,6 +80,7 @@ class TurnServices:
     threads: Threads
     watching: Watching
     experiments: Experiments
+    confirm_report: Callable[[str], None]
     pending: Callable[[str], list]
     run_model: Callable[[Request, str | None, Callable[[dict], None], Path], ModelResult]
     write_report: Callable[[Path, str, str, Callable[[dict], None]], str]

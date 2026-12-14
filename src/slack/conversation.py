@@ -31,7 +31,10 @@ class SlackConversation:
                             requester={"user": request.user, "ts": request.ts})
 
     def reply(self, request, text, seconds):
-        replies.reply(self.client, request.channel, request.thread_ts, text, footer=replies.usage_footer(seconds, request.runs))
+        footer = replies.usage_footer(seconds, request.runs)
+        if request.report_key:
+            experiments.stage_report(request.report_key, text, footer)
+        replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer)
 
     def deliver_files_and_approvals(self, request):
         approval_messages.post_new(self.client, request.channel, request.thread_ts, request.key)

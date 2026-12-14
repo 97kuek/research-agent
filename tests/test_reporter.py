@@ -43,8 +43,8 @@ class RewriteReportTest(unittest.TestCase):
 
     def test_only_experiment_reports_go_through_the_reporter(self):
         with mock.patch.object(dispatch, "start_in_background") as start:
-            dispatch.report_experiment(mock.Mock(), {"channel": "C1", "thread_ts": "1.1", "user": "U1"}, "【実験の終了】")
-        self.assertTrue(start.call_args.kwargs["report"])
+            dispatch.report_experiment(mock.Mock(), {"key": "C1:1.1:2.1", "channel": "C1", "thread_ts": "1.1", "user": "U1"}, "【実験の終了】")
+        self.assertEqual(start.call_args.kwargs["report_key"], "C1:1.1:2.1")
 
 
 if __name__ == "__main__":

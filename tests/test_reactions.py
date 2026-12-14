@@ -15,7 +15,7 @@ from research_agent.slack import conversation
 class RequestReactionTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
-        for attr, value in (("ALLOWED_USER_IDS", {"U1"}), ("seen_events", set())):
+        for attr, value in (("ALLOWED_USER_IDS", {"U1"}), ("seen_events", self.assistant.RecentEvents(ttl=86400))):
             patch = mock.patch.object(self.assistant, attr, value)
             patch.start()
             self.addCleanup(patch.stop)

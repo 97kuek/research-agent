@@ -2,6 +2,7 @@
 
 import logging
 import re
+from threading import Thread
 from typing import Protocol
 
 log = logging.getLogger(__name__)
@@ -11,30 +12,35 @@ class ExperimentStore(Protocol):
     def load(self) -> dict: ...
     def outcome(self, folder: str) -> tuple[object, bool]: ...
     def append_ledger(self, record, name, code, stopped, link) -> None: ...
-    def mark_notified(self, key, record) -> bool: ...
+    def mark_notified(self, key: str) -> bool: ...
 
 
 class Notifications:
     def __init__(self):
         # 通知後に状態の保存が失敗しても、次のポーリングで二重に投稿しない。
         self._posted = set()
-        self._ledgered = set()
+        self._running: dict[str, Thread] = {}
 
-    def notify_ready(self, store: ExperimentStore, permalink, report, complete_plan) -> None:
+    def confirm(self, store: ExperimentStore, key: str) -> None:
+        self._posted.add(key)
+        if store.mark_notified(key):
+            self._posted.discard(key)
+
+    def notify_ready(self, store: ExperimentStore, permalink, report, complete_plan, redeliver) -> None:
+        self._running = {key: worker for key, worker in self._running.items() if worker.is_alive()}
         for key, record in store.load().items():
-            if record.get("notified"):
+            if record.get("notified") or key in self._running:
                 continue
             if key not in self._posted:
                 try:
-                    if not self._notify(key, record, store, permalink, report, complete_plan):
+                    if "report" in record:
+                        redeliver(record)
+                    elif not self._notify(key, record, store, permalink, report, complete_plan):
                         continue
                 except Exception:
                     log.exception("failed to notify experiment %s", key)
                     continue
-                self._posted.add(key)
-            if store.mark_notified(key, record):
-                self._posted.discard(key)
-                self._ledgered.discard(key)
+            self.confirm(store, key)
 
     def _notify(self, key, record, store, permalink, report, complete_plan):
         if not record.get("folder"):
@@ -44,9 +50,9 @@ class Notifications:
         if type(code) is not int or not 0 <= code <= 255:
             return False
         name = re.sub(r"<[@!#][^>]*>", "", record["name"]).strip() or "名前なし"
-        if key not in self._ledgered:
-            store.append_ledger(record, name, code, stopped, permalink(record["channel"], record["thread_ts"]))
-            self._ledgered.add(key)
-        if not stopped:
-            report(record, name, code)
+        store.append_ledger(record, name, code, stopped, permalink(record["channel"], record["thread_ts"]))
+        # 非同期の報告は、ターンが実際に投稿を終えるまで通知済みにしない。
+        if not stopped and (worker := report({**record, "key": key}, name, code)) is not None:
+            self._running[key] = worker
+            return False
         return True

@@ -21,6 +21,7 @@ from ..slack import channels, replies
 from ..slack.conversation import SlackConversation
 from ..slack.plan import PlanReporter
 from ..storage import approvals, experiments, sessions, threadstate, watching
+from . import notifications
 
 log = logging.getLogger(__name__)
 
@@ -47,12 +48,12 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
                 channel=channel, ts=event["ts"], thread_ts=event.get("thread_ts") or event["ts"], user=event.get("user"),
                 prompt=prompt, model=model, target=target, reporter=reporter, profile=replace(profile, target=target),
                 resumed=resumed, received_at=event.get("received_at", time.monotonic()), reaction_ts=reaction_ts,
-                thread_reply=event.get("thread_reply", False), report=event.get("report", False),
+                thread_reply=event.get("thread_reply", False), report=event.get("report", False), report_key=event.get("report_key"),
                 search_history=event.get("search_history", False), cancel_plan_completion=event.get("cancel_plan_completion", False),
             )
             services = TurnServices(
                 sessions=sessions, threads=threadstate, watching=watching, experiments=experiments,
-                pending=approvals.pending, run_model=runner.run, write_report=runner.write_report,
+                confirm_report=notifications.confirm_report, pending=approvals.pending, run_model=runner.run, write_report=runner.write_report,
             )
             completed = turn.run(request, SlackConversation(client, event, open_experiment_thread), services, saved_attachments, cleanup)
     finally:
@@ -62,18 +63,20 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
 
 
 def start_in_background(client: WebClient, channel: str, thread_ts: str, user: str | None, prompt: str, name: str, model: str | None = None,
-                        report: bool = False) -> None:
-    """利用者の投稿なしで、スレッドのモデルにターンを動かす。いまの時刻を依頼の ts にする。report は実験の報告のターン。"""
+                        report_key: str | None = None) -> threading.Thread:
+    """利用者の投稿なしで、スレッドのモデルにターンを動かす。いまの時刻を依頼の ts にする。report_key は報告する実験の識別子。"""
     key = sessions.thread_key(channel, thread_ts)
-    event = {"channel": channel, "ts": f"{time.time():.6f}", "thread_ts": thread_ts, "user": user, "report": report}
+    event = {"channel": channel, "ts": f"{time.time():.6f}", "thread_ts": thread_ts, "user": user, "report": report_key is not None, "report_key": report_key}
     models = catalog.current()
     model = sessions.select_model(key, model, channels.for_channel(client, channel).model, models=models)
-    threading.Thread(target=run_turn, args=(client, event, prompt, model), kwargs={"models": models}, daemon=True, name=f"{name}-{key}").start()
+    worker = threading.Thread(target=run_turn, args=(client, event, prompt, model), kwargs={"models": models}, daemon=True, name=f"{name}-{key}")
+    worker.start()
+    return worker
 
 
-def report_experiment(client: WebClient, record: dict, prompt: str) -> None:
+def report_experiment(client: WebClient, record: dict, prompt: str) -> threading.Thread:
     """終わった実験の結果を、スレッドのモデルにまとめさせる（experiments.notify_ready から呼ぶ）。"""
-    start_in_background(client, record["channel"], record["thread_ts"], record["user"], prompt, "experiment", report=True)
+    return start_in_background(client, record["channel"], record["thread_ts"], record["user"], prompt, "experiment", report_key=record["key"])
 
 
 def open_experiment_thread(client: WebClient, channel: str, thread_ts: str, user: str | None, model: str, title: str, brief: str) -> None:

@@ -24,7 +24,7 @@ class CodexTest(AssistantTestCase):
         self.profile.work_dir.mkdir()
         self.during_codex = lambda on_event: None
         patches = ((runner_module, "run_codex", self.fake_codex), (self.assistant, "ALLOWED_USER_IDS", {"U1"}), (conversation, "ALLOWED_USER_IDS", {"U1"}),
-                   (self.assistant, "seen_events", set()))
+                   (self.assistant, "seen_events", self.assistant.RecentEvents(ttl=86400)))
         for target, attr, value in patches:
             patch = mock.patch.object(target, attr, value)
             patch.start()

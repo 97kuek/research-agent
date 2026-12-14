@@ -158,6 +158,55 @@ class ExperimentTest(AssistantTestCase):
         self.assertIn("次のアクション", prompt)
         self.assertEqual(self.posts()[-1], "結果・考察・次のアクション")
 
+    def test_posted_report_is_not_repeated_if_saving_the_receipt_fails(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name": "実験 A"}')
+        (self.job_dir / "result.json").write_text('{"exit_code": 0}')
+        experiments.watch(**self.event, folder=self.job_dir)
+        key = "C1:100.1:200.1"
+        with mock.patch.object(experiments, "mark_notified", return_value=False):
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            notifications.notifications._running[key].join(5)
+        self.notify()
+        self.assertEqual(self.posts(), ["返答"])
+        self.assertTrue(experiments.load()[key]["notified"])
+
+    def test_failed_delivery_reuses_the_saved_report_after_restart(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name": "実験 A"}')
+        (self.job_dir / "result.json").write_text('{"exit_code": 0}')
+        experiments.watch(**self.event, folder=self.job_dir)
+        key = "C1:100.1:200.1"
+        with mock.patch("research_agent.slack.replies.reply", side_effect=RuntimeError("Slack")):
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            notifications.notifications._running[key].join(5)
+        self.assertIn("report", experiments.load()[key])
+        self.assertEqual(len(self.runs()), 1)
+        with mock.patch.object(notifications, "notifications", notifications.Notifications()):
+            self.notify()
+            self.notify()
+        self.assertEqual(self.posts(), ["返答"])
+        self.assertEqual(self.reports, [])
+        self.assertTrue(experiments.load()[key]["notified"])
+        self.assertNotIn("report", experiments.load()[key])
+
+    def test_restart_during_report_keeps_one_ledger_entry_and_a_pending_notification(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name": "実験 A"}')
+        (self.job_dir / "result.json").write_text('{"exit_code": 0}')
+        experiments.watch(**self.event, folder=self.job_dir)
+        worker = mock.Mock()
+        dispatch = mock.Mock(return_value=worker)
+        with mock.patch.object(notifications, "notifications", notifications.Notifications()):
+            notifications.notify_ready(self.client, dispatch)
+            notifications.notify_ready(self.client, dispatch)
+            dispatch.assert_called_once()
+        with mock.patch.object(notifications, "notifications", notifications.Notifications()):
+            self.notify()
+            self.notify()
+        self.assertEqual(len(self.reports), 1)
+        self.assertEqual(self.ledger().count("\n## "), 1)
+
     def test_stopped_experiment_is_not_reported(self):
         self.job_dir.mkdir(parents=True)
         (self.job_dir / "watch.json").write_text('{"name": "実験 A"}')

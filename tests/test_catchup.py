@@ -56,6 +56,17 @@ class MissedTest(unittest.TestCase):
             ("reply", f"{NOW - 40:.6f}", chat["ts"]),
         ])
 
+    def test_replies_across_pages_ignore_another_apps_messages(self):
+        parent = message(100, text="親", latest_reply=str(NOW - 1))
+        thread = parent["ts"]
+        self.client.conversations_replies.side_effect = [
+            {"messages": [message(50, thread_ts=thread)], "response_metadata": {"next_cursor": "next"}},
+            {"messages": [message(40, user="BOT", bot_id="B1"), message(30, thread_ts=thread),
+                          message(20, user="OTHER", bot_id="B2"), message(10, thread_ts=thread)]},
+        ]
+        self.assertEqual(self.missed(parent), [("mention", message(ago)["ts"], thread) for ago in (30, 10)])
+        self.assertEqual(self.client.conversations_replies.call_args.kwargs["cursor"], "next")
+
     def test_a_channel_that_cannot_be_read_is_skipped(self):
         self.client.users_conversations.return_value = {"channels": [{"id": "C1"}, {"id": "C2"}]}
         self.client.conversations_history.side_effect = [RuntimeError("not_in_channel"), {"messages": [message(100)]}]
@@ -67,7 +78,7 @@ class MissedTest(unittest.TestCase):
 class CatchUpTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
-        for attr, value in (("ALLOWED_USER_IDS", {"U1"}), ("seen_events", set())):
+        for attr, value in (("ALLOWED_USER_IDS", {"U1"}), ("seen_events", self.assistant.RecentEvents(ttl=86400))):
             patcher = mock.patch.object(self.assistant, attr, value)
             patcher.start()
             self.addCleanup(patcher.stop)

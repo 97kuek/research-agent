@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 from functools import partial
+from pathlib import Path
 
 from ..application.experiments import Notifications
 from ..settings import prompts
@@ -15,11 +16,27 @@ POLL_SEC = 10
 notifications = Notifications()
 
 
+def confirm_report(key: str) -> None:
+    notifications.confirm(experiments, key)
+
+
 def notify_ready(client, on_finish):
     def report(record, name, code):
-        on_finish(client, record, prompts.REPORT_PROMPT.format(name=name, code=code))
+        return on_finish(client, record, prompts.REPORT_PROMPT.format(name=name, code=code))
 
-    notifications.notify_ready(experiments, partial(replies.permalink, client), report, partial(_post_plan_complete, client))
+    notifications.notify_ready(experiments, partial(replies.permalink, client), report, partial(_post_plan_complete, client), partial(_redeliver, client))
+
+
+def _redeliver(client, record):
+    report = record["report"]
+    channel, thread_ts = record["channel"], record["thread_ts"]
+    replies.reply(client, channel, thread_ts, report["text"], footer=report["footer"])
+    folder = Path(record["folder"])
+    if len(folder.parents) >= 4 and folder.parents[1].name == experiments.DIRECTORY and folder.parents[2].name == thread_ts and folder.parents[3].name == "outbox":
+        try:
+            replies.upload_outbox(client, channel, thread_ts, folder.parents[2])
+        except Exception:
+            log.exception("could not attach files to the delivered report")
 
 
 def _post_plan_complete(client, record):
