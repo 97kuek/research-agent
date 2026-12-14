@@ -202,11 +202,13 @@ def recover(unfinished: dict[str, dict[str, dict]]) -> None:
                             _save(records)
 
 
-def stage_report(key: str, text: str, footer: str) -> None:
+def stage_report(key: str, text: str, footer: str, *, blocks: tuple[dict, ...] = ()) -> None:
     """配送に失敗しても、モデルに再度報告を書かせずに済むようにする。"""
     with _lock:
         records = load()
         records[key]["report"] = {"text": text, "footer": footer}
+        if blocks:
+            records[key]["report"]["blocks"] = blocks
         _save(records)
 
 

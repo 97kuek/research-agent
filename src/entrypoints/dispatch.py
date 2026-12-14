@@ -9,7 +9,7 @@ from dataclasses import replace
 
 from slack_sdk import WebClient
 
-from ..application import turn
+from ..application import review, turn
 from ..application.ports import TurnServices
 from ..application.request import Request
 from ..application.trace import Trace, fingerprint
@@ -21,7 +21,7 @@ from ..settings.models import catalog
 from ..slack import channels, replies, retry
 from ..slack.conversation import SlackConversation
 from ..slack.plan import PlanReporter
-from ..storage import approvals, experiments, sessions, threadstate, traces, watching
+from ..storage import approvals, experiments, research, sessions, threadstate, traces, watching
 from . import notifications
 
 log = logging.getLogger(__name__)
@@ -61,7 +61,7 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
             )
             services = TurnServices(
                 sessions=sessions, threads=threadstate, watching=watching, experiments=experiments,
-                confirm_report=notifications.confirm_report, pending=approvals.pending, run_model=runner.run, write_report=runner.write_report,
+                confirm_report=notifications.confirm_report, pending=approvals.pending, run_model=runner.run, write_report=runner.write_report, review=_review,
             )
             completed = turn.run(request, SlackConversation(client, event, open_experiment_thread), services, saved_attachments, cleanup)
     finally:
@@ -75,6 +75,13 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
         replies.react(client.reactions_remove, channel, reaction_ts, "eyes", "no_reaction")
     if completed:
         replies.react(client.reactions_add, channel, reaction_ts, "white_check_mark", "already_reacted")
+
+
+def _review(request: Request, question: str, on_event) -> None:
+    notes = research.Notes(request.profile, request.channel, request.user or "")
+    request.review, request.proposals = review.reflect(
+        notes, request.thread_ts, lambda data: runner.review(data, request.target, on_event), request.report_key, question,
+    )
 
 
 def start_in_background(client: WebClient, channel: str, thread_ts: str, user: str | None, prompt: str, name: str, model: str | None = None,

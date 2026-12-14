@@ -55,6 +55,7 @@ class AssistantTestCase(unittest.TestCase):
         # assistant.py は読み込むときにログの出力先を設定するので、ほかのテストの出力に混ざらないよう止める
         with mock.patch("slack_bolt.App") as app, mock.patch("logging.basicConfig"):
             app.return_value.event.side_effect = lambda name: lambda handler: handler
+            app.return_value.action.side_effect = lambda name: lambda handler: handler
             cls.assistant = importlib.import_module("research_agent.entrypoints.assistant")
             cls.dispatch = importlib.import_module("research_agent.entrypoints.dispatch")
 
@@ -106,7 +107,8 @@ class AssistantTestCase(unittest.TestCase):
         self.during_claude(on_event)
         return ModelResult(REPLY, SESSION)
 
-    def fake_post(self, client, channel, thread_ts, text, *, footer=""):
+    def fake_post(self, client, channel, thread_ts, text, *, footer="", blocks=()):
+        self.blocks = blocks
         self._append("posts.jsonl", text)
         return "300.1"
 

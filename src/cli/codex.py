@@ -283,7 +283,7 @@ def cli_environment(env):
     return cli_env
 
 
-def _command(profile, model, env, session_id, journal, output):
+def _command(profile, model, env, session_id, journal, output, *, ephemeral=False):
     command = [
         str(Path(executable).resolve()) if (executable := shutil.which(CODEX_BIN)) else CODEX_BIN,
         "-a", "never", "exec", "--json", "--strict-config",
@@ -293,7 +293,10 @@ def _command(profile, model, env, session_id, journal, output):
     ]
     overrides = _config_overrides(profile, env, ssh_socket=os.environ.get("SSH_AUTH_SOCK"))
     overrides.extend(_hook_settings(profile, (env or {}).get("AGENT_THREAD", ""), journal))
-    if profile.work_dir.resolve().is_relative_to(ROOT_DIR.resolve()):
+    if ephemeral:
+        command.append("--ephemeral")
+        overrides.append("project_doc_max_bytes=0")
+    elif profile.work_dir.resolve().is_relative_to(ROOT_DIR.resolve()):
         overrides.append("project_doc_max_bytes=0")
     else:
         overrides.append('project_doc_fallback_filenames=["CLAUDE.md"]')
@@ -308,7 +311,7 @@ def _command(profile, model, env, session_id, journal, output):
 
 
 def run_codex(prompt: str, session_id: str | None, model: str, profile: Profile, on_event: Callable[[dict], None],
-              env: dict[str, str] | None = None, *, timeout: int = TIMEOUT_SEC) -> ModelResult:
+              env: dict[str, str] | None = None, *, timeout: int = TIMEOUT_SEC, ephemeral: bool = False) -> ModelResult:
     """codex exec を動かし、実行結果を返す。"""
     if profile.guard_file:
         guard.load_rules(profile.guard_file)
@@ -318,7 +321,7 @@ def run_codex(prompt: str, session_id: str | None, model: str, profile: Profile,
     events = _Events(model, session_id, on_event)
     with tempfile.TemporaryDirectory() as temp:
         journal, output = Path(temp) / "plan.jsonl", Path(temp) / "reply.txt"
-        command = _command(profile, model, env, session_id, journal, output)
+        command = _command(profile, model, env, session_id, journal, output, ephemeral=ephemeral)
         journal.touch(mode=0o600)
         with journal.open(encoding="utf-8") as plan_journal:
             events.plan_journal = plan_journal

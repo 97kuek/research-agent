@@ -26,7 +26,7 @@ from pathlib import Path
 from ..domain.models import DEFAULT_EFFORT
 from ..domain.profile import Profile, select_entry
 from ..settings import prompts
-from ..settings.config import ASSISTANT_INSTRUCTIONS, CHANNELS_FILE, CLAUDE_MD_EXCLUDES, EFFORTS, PROFILES_DIR, ROOT_DIR, RUNTIME_DIR, SETTINGS_FILE, WORK_DIR
+from ..settings.config import ALLOWED_USER_IDS, ASSISTANT_INSTRUCTIONS, CHANNELS_FILE, CLAUDE_MD_EXCLUDES, EFFORTS, PROFILES_DIR, ROOT_DIR, RUNTIME_DIR, SETTINGS_FILE, WORK_DIR
 from ..settings.models import catalog
 from . import memory
 
@@ -119,7 +119,7 @@ def base_settings() -> dict:
 
 
 def load(name: str, channel: dict | None = None) -> Profile:
-    """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・model・effort・toolset・research_history）。"""
+    """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・model・effort・toolset・research_history・research_owner・auto_review）。"""
     channel = channel or {}
     settings = base_settings()
     prompt = [prompts.STATUS_HINT]
@@ -152,6 +152,11 @@ def load(name: str, channel: dict | None = None) -> Profile:
     toolset = channel.get("toolset", "auto")
     if toolset not in ("auto", "current", "local"):
         raise ValueError("toolset は auto, current, local のいずれかを指定してください")
+    owner = channel.get("research_owner")
+    if owner is None and len(ALLOWED_USER_IDS) == 1:
+        owner = next(iter(ALLOWED_USER_IDS))
+    if not isinstance(owner, str) or owner not in ALLOWED_USER_IDS or not re.fullmatch(r"[UW][A-Z0-9]+", owner):
+        owner = None
     return Profile(
         name,
         "\n\n".join(prompt),
@@ -162,6 +167,8 @@ def load(name: str, channel: dict | None = None) -> Profile:
         effort,
         guard_file=guard_file if guard else None,
         toolset=toolset,
+        research_owner=owner if name == "research" else None,
+        auto_review=channel.get("auto_review", True) is True,
         builtin_tools=tuple(extra["builtin_tools"]) if "builtin_tools" in extra else None,
         research_history=channel.get("research_history") is True,
     )

@@ -1,0 +1,207 @@
+"""実験後の見直し、テーマ内の原則、本人の研究間で共有する教訓を確かめる。"""
+
+import json
+import tomllib
+from dataclasses import replace
+from unittest import mock
+
+from support import AssistantTestCase
+
+from research_agent.application.review import reflect
+from research_agent.cli import codex, runner
+from research_agent.domain.review import REVIEW_DIRECTIVE, Review, evidence
+from research_agent.entrypoints import notifications
+from research_agent.settings.models import catalog
+from research_agent.storage import experiments, profiles, research, sessions
+
+FIRST = "C1:100.1:101.1"
+LAST = "C1:100.1:200.1"
+LESSON = "乱数で結果が変わる評価では、条件を変えて再現性を確認する。"
+RULE = "このテーマでは分布の偏りも記録する。"
+
+
+def result(**changes):
+    return json.dumps({"finding": "手法Aの改善は再現できない", "caveat": "試行不足", "next": "評価条件を見直す",
+                       "sources": [FIRST, LAST], "rule": RULE, "lesson": LESSON, **changes}, ensure_ascii=False)
+
+
+class ReviewTest(AssistantTestCase):
+    def setUp(self):
+        super().setUp()
+        for module, attr, value in ((research, "RUNTIME_DIR", self.folder), (self.assistant, "ALLOWED_USER_IDS", {"U1", "U2"}),
+                                    (profiles, "ALLOWED_USER_IDS", {"U1"})):
+            patcher = mock.patch.object(module, attr, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.profile = profiles.load("research", {"work_dir": str(self.folder / "work")})
+        self.notes = research.Notes(self.profile, "C1", "U1")
+        self.notes.work.mkdir()
+        self.notes.rules.write_text("# 試行のルール\n")
+        self.notes.research.write_text("# 現在の方針\n速度を優先\n")
+        self.ledger = self.notes.work / "EXPERIMENTS.md"
+        self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n初回のみ改善\n<!-- research-agent:C2:102.1:201.1 -->\n別テーマ\n<!-- research-agent:{LAST} -->\n再現せず\n")
+        self.event = {"user": "U1", "channel": "C1", "thread_ts": "100.1", "ts": "204.1"}
+
+        self.client.conversations_replies.return_value = {"messages": []}
+
+    def choose(self, value, thread="100.1", user="U1"):
+        body = {"user": {"id": user}, "channel": {"id": "C1"}, "message": {"thread_ts": thread}, "actions": [{"value": value}]}
+        self.assistant.on_research_choice(mock.Mock(), body, self.client)
+
+    def test_fresh_review_shares_only_the_approved_sentence(self):
+        ledger = self.ledger.read_text()
+        question = "今期を振り返って、どこが課題になってる？"
+        reply = runner.ModelResult(REVIEW_DIRECTIVE, "original")
+        with mock.patch.object(runner, "review", return_value=result()) as ask, mock.patch.object(runner, "run_claude", return_value=reply) as primary:
+            self.assistant.route(self.client, self.event, question, None)
+        self.assertIn(question, primary.call_args.args[0])
+        self.assertIn(REVIEW_DIRECTIVE, primary.call_args.args[3].prompt)
+        self.assertNotIn(REVIEW_DIRECTIVE, self.posts()[0])
+        self.assertIn("改善は再現できない", self.posts()[0])
+        data = json.loads(ask.call_args.args[0])
+        self.assertEqual(data["question"], question)
+        self.assertEqual(set(data["experiments"]), {FIRST, LAST})
+        self.assertNotIn("別テーマ", str(data))
+        self.assertEqual(self.ledger.read_text(), ledger)
+        self.assertIn("速度を優先", self.notes.research.read_text())
+        self.assertIn(LAST, self.notes.research.read_text())
+        self.assertNotIn(RULE, self.notes.rules.read_text())
+        self.assertFalse(self.notes.shared.exists())
+        self.assertEqual(sessions.get("C1:100.1", "opus"), "original")
+        self.assertNotIn(LESSON, str(self._read("traces.jsonl")))
+        rule, share = (block["accessory"]["value"] for block in self.blocks)
+        self.assertEqual(self.blocks[1]["accessory"]["confirm"]["text"]["text"], LESSON)
+        token = share.split(":")[1]
+        self.assertNotIn(token, self.posts()[0])
+        self.choose(f"rule:{token}")
+        self.choose(share, thread="100.2")
+        self.choose(share, user="U2")
+        self.assertFalse(self.notes.shared.exists())
+        self.choose(share)
+        undo = self.blocks[0]["elements"][0]["value"]
+        self.choose(share)
+        self.assertEqual(self.notes.shared.read_text().count(LESSON), 1)
+        self.choose(rule)
+        self.assertIn(RULE, self.notes.rules.read_text())
+        other = replace(self.profile, work_dir=self.folder / "other")
+        self.client.conversations_replies.return_value = {"messages": []}
+        self.request(profile=other)
+        prompt = self.runs()[-1]["prompt"]
+        self.assertIn(LESSON, prompt)
+        for phrase in (RULE, "速度を優先", "手法A", FIRST, token):
+            self.assertNotIn(phrase, prompt)
+        self.assertFalse(research.Notes(other, "C2", "U2").context()["lessons"])
+        self.choose(undo)
+        self.assertNotIn(LESSON, self.notes.context()["lessons"])
+        self.assertFalse(self.notes.approve(token, "lesson", "100.1"))
+
+    def test_each_report_triggers_one_review_even_when_slack_retries(self):
+        self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n観測あり\n")
+        folder = self.notes.work / "outbox/100.1/.experiments/C1/200.1"
+        folder.mkdir(parents=True)
+        (folder / "watch.json").write_text('{"name":"再実験"}')
+        (folder / "result.json").write_text('{"exit_code":0}')
+        experiments.watch(channel="C1", thread_ts="100.1", ts="200.1", user="U1", folder=folder)
+        self.client.conversations_replies.return_value = {"messages": []}
+        self.client.chat_getPermalink.return_value = {"permalink": "https://example.org"}
+        with mock.patch.object(runner, "review", return_value=result()) as ask:
+            with mock.patch("research_agent.slack.replies.reply", side_effect=RuntimeError("Slack")):
+                notifications.notify_ready(self.client, self.dispatch.report_experiment)
+                notifications.notifications._running[LAST].join(5)
+            self.assertIn("blocks", experiments.load()[LAST]["report"])
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            ask.assert_called_once()
+            self.assertEqual(json.loads(ask.call_args.args[0])["focus"], LAST)
+        self.assertNotIn("report", experiments.load()[LAST])
+        self.assertEqual(len(self.runs()), 1)
+        self.assertIn("研究の振り返り", self.posts()[0])
+        self.assertEqual(len(self.blocks), 2)
+
+    def test_review_cannot_replace_decisions_or_overwrite_a_concurrent_edit(self):
+        self.notes.research.write_text("F1を主指標とする")
+        for i in range(2):
+            reflect(self.notes, "100.1", lambda data, i=i: result(finding=f"観測{i}"))
+        text = self.notes.research.read_text()
+        self.assertEqual(text.count("F1を主指標とする"), 1)
+        self.assertNotIn("観測0", text)
+        self.assertIn("観測1", text)
+
+        def change(data):
+            self.notes.research.write_text("新しい方針")
+            return result()
+
+        with self.assertRaises(ValueError):
+            reflect(self.notes, "100.1", change)
+        self.assertEqual(self.notes.research.read_text(), "新しい方針")
+
+    def test_bad_evidence_unchanged_and_expired_proposals(self):
+        original = self.notes.snapshot()
+        for raw in (result(sources=["C2:102.1:201.1"]), result(sources=[FIRST]), "garbage", result(lesson="line\nline")):
+            with self.assertRaises(ValueError):
+                reflect(self.notes, "100.1", lambda data, raw=raw: raw, LAST)
+        self.assertEqual(reflect(self.notes, "100.1", lambda data: '{"unchanged":true}'), (None, {}))
+        self.assertEqual(original, self.notes.snapshot())
+        _, tokens = reflect(self.notes, "100.1", lambda data: result())
+        with mock.patch.object(research.time, "time", return_value=9999999999):
+            self.assertFalse(self.notes.approve(tokens["lesson"], "lesson", "100.1"))
+        for changes in ({"sources": [LAST]}, {"lesson": "https://example.org"}, {"lesson": "実験値は0.8"}):
+            self.assertFalse(Review.parse(result(**changes), self.notes.experiments(LAST), LAST).lesson)
+
+    def test_no_implicit_sharing_between_researchers_or_through_symlinks(self):
+        with mock.patch.object(profiles, "ALLOWED_USER_IDS", {"U1", "U2"}):
+            self.assertIsNone(profiles.load("research").research_owner)
+            self.assertEqual(profiles.load("research", {"research_owner": "U2"}).research_owner, "U2")
+        self.notes.research.unlink()
+        self.notes.research.symlink_to(self.ledger)
+        with self.assertRaises(OSError):
+            self.notes.context()
+        with self.assertRaises(ValueError):
+            research.Notes(profiles.load("reader"), "C1", "U1")
+
+    def test_disabled_review_skips_automatic_runs(self):
+        self.profile = replace(self.profile, auto_review=False)
+        event = {**self.event, "report": True, "report_key": LAST}
+        experiments.STATE_FILE.write_text(json.dumps({LAST: {"name": "実験"}}))
+        with mock.patch.object(runner, "review") as ask:
+            self.dispatch.run_turn(self.client, event, "報告", "opus", profile=self.profile)
+            ask.assert_not_called()
+
+    def test_manual_intent_comes_from_the_assistant_not_a_keyword(self):
+        with mock.patch.object(runner, "review") as ask:
+            self.assistant.route(self.client, self.event, "研究を振り返って", None)
+            self.assertIn("研究を振り返って", self.runs()[0]["prompt"])
+            ask.assert_not_called()
+
+    def test_normal_conversation_never_confirms_a_lesson(self):
+        self.client.conversations_replies.return_value = {"messages": []}
+        _, tokens = reflect(self.notes, "100.1", lambda data: result())
+        self.assistant.route(self.client, self.event, "OK", None)
+        self.assertFalse(self.notes.shared.exists())
+        self.assertTrue(self.notes.approve(tokens["lesson"], "lesson", "100.1"))
+
+    def test_history_limit_keeps_the_experiment_being_reviewed(self):
+        ledger = "".join(f"<!-- research-agent:C1:1.1:{i}.1 -->\n実験\n" for i in range(30))
+        entries = evidence(ledger, "C1", "C1:1.1:0.1")
+        self.assertIn("C1:1.1:0.1", entries)
+        self.assertEqual(len(entries), 21)
+
+    def test_codex_review_has_no_resume_or_workspace_writes(self):
+        def execute(prompt, session, model, profile, on_event, **kwargs):
+            self.assertIsNone(session)
+            self.assertNotEqual(profile.work_dir, self.notes.work)
+            config = tomllib.loads("\n".join(codex._config_overrides(profile)))
+            self.assertFalse(config["permissions"]["slack"]["network"]["enabled"])
+            self.assertNotIn("write", config["permissions"]["slack"]["filesystem"].values())
+            self.assertEqual(config["web_search"], "disabled")
+            self.assertFalse(config["features"]["apps"])
+            cmd = codex._command(profile, model, {}, None, self.folder / "journal", self.folder / "output", ephemeral=kwargs["ephemeral"])
+            self.assertIn("--ephemeral", cmd)
+            self.assertNotIn("resume", cmd)
+            return runner.ModelResult("ok")
+
+        with mock.patch.object(runner, "run_codex", execute):
+            self.assertEqual(runner.review("資料", catalog.current()["sol"], mock.Mock()), "ok")
+        with mock.patch.object(runner, "write_without_tools", return_value="ok") as ask:
+            self.assertEqual(runner.review("資料", catalog.current()["opus"], mock.Mock()), "ok")
+            ask.assert_called_once()

@@ -62,8 +62,8 @@ def usage_footer(seconds: int, runs: Sequence[RunUsage]) -> str:
     return f"{minutes}m {seconds:02d}s / " + "\n".join(lines)
 
 
-def reply(client: WebClient, channel: str, thread_ts: str | None, text: str, *, footer: str = "") -> None:
-    post(client, channel, thread_ts, text, footer=footer)
+def reply(client: WebClient, channel: str, thread_ts: str | None, text: str, *, footer: str = "", blocks: Sequence[dict] = ()) -> None:
+    post(client, channel, thread_ts, text, blocks, footer=footer)
 
 
 def react(method: Callable[..., object], channel: str, timestamp: str | None, name: str, ignored_error: str) -> None:

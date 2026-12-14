@@ -29,7 +29,7 @@ def instructions(backend):
     return "\n\n".join((
         prompts.STATUS_HINT, (ROOT_DIR / "prompts/assistant.md").read_text(),
         (ROOT_DIR / "profiles/research/instructions.md").read_text(),
-        prompts.EXPERIMENT_INSTRUCTIONS, prompts.PLAN_HINT + prompts.PLAN_TOOL[backend],
+        prompts.EXPERIMENT_INSTRUCTIONS, prompts.PLAN_HINT + prompts.PLAN_TOOL[backend], prompts.REVIEW_HINT,
     ))
 
 

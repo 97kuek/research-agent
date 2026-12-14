@@ -32,7 +32,7 @@ def notify_ready(client, on_finish):
 def _redeliver(client, record):
     report = record["report"]
     channel, thread_ts = record["channel"], record["thread_ts"]
-    replies.reply(client, channel, thread_ts, report["text"], footer=report["footer"])
+    replies.reply(client, channel, thread_ts, report["text"], footer=report["footer"], blocks=report.get("blocks", ()))
     folder = Path(record["folder"])
     if len(folder.parents) >= 4 and folder.parents[1].name == experiments.DIRECTORY and folder.parents[2].name == thread_ts and folder.parents[3].name == "outbox":
         try:

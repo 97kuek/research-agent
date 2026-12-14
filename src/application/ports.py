@@ -83,4 +83,5 @@ class TurnServices:
     confirm_report: Callable[[str], None]
     pending: Callable[[str], list]
     run_model: Callable[[Request, str | None, Callable[[dict], None], Path], ModelResult]
+    review: Callable[[Request, str, Callable[[dict], None]], None]
     write_report: Callable[[Path, str, str, Callable[[dict], None]], str]

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 
 from ..domain.models import Model
 from ..domain.profile import Profile
+from ..domain.review import Review
 from .trace import Trace
 from .usage import RunUsage
 
@@ -30,6 +31,8 @@ class Request:
     experiment_ts: str | None = None
     report_key: str | None = None
     runs: list[RunUsage] = field(default_factory=list)
+    review: Review | None = None
+    proposals: dict[str, str] = field(default_factory=dict)
 
     @property
     def key(self) -> str:

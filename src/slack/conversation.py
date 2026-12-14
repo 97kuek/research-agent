@@ -1,5 +1,6 @@
 """1 ターンに必要な表示、作業場とスレッドの文脈を準備する。"""
 
+import json
 import logging
 from dataclasses import replace
 from pathlib import Path
@@ -9,8 +10,8 @@ from slack_sdk import WebClient
 from ..application.trace import fingerprint
 from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, EFFORT_PATTERN, RUNTIME_DIR
-from ..storage import experiments, memory, profiles, sessions, threadstate, watching, workspace
-from . import approval_messages, attachments, handoff, replies, research_history
+from ..storage import experiments, memory, profiles, research, sessions, threadstate, watching, workspace
+from . import approval_messages, attachments, handoff, replies, research_history, review
 from .messages import strip_user_mentions
 from .plan import PlanReporter
 from .status import StatusReporter
@@ -33,9 +34,13 @@ class SlackConversation:
 
     def reply(self, request, text, seconds):
         footer = replies.usage_footer(seconds, request.runs)
+        blocks = ()
+        if request.review:
+            summary, blocks = review.describe(request.review, request.proposals)
+            text = (text + "\n\n" + summary).strip()
         if request.report_key:
-            experiments.stage_report(request.report_key, text, footer)
-        replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer)
+            experiments.stage_report(request.report_key, text, footer, blocks=blocks)
+        replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer, blocks=blocks)
 
     def deliver_files_and_approvals(self, request):
         approval_messages.post_new(self.client, request.channel, request.thread_ts, request.key)
@@ -67,6 +72,8 @@ class SlackConversation:
         fixed = [profile.prompt]
         if profile.builtin_tools is None:
             fixed.extend((prompts.EXPERIMENT_INSTRUCTIONS, prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend]))
+        if profile.is_research and not request.report:
+            fixed.append(prompts.REVIEW_HINT)
         if profile.research_history:
             fixed.append(prompts.HISTORY_HINT)
         instructions = "\n\n".join(fixed)
@@ -90,6 +97,13 @@ class SlackConversation:
         if paths != known:
             threadstate.update(key, attachment_paths=paths)
         request.profile = replace(request.profile, attachment_access=tuple(Path(path) for path in paths))
+        if request.profile.is_research and request.user:
+            try:
+                context = research.Notes(request.profile, request.channel, request.user).context()
+                if any(context.values()):
+                    request.add_prompt(prompts.review["context"] + json.dumps(context, ensure_ascii=False))
+            except (OSError, ValueError):
+                log.warning("could not read research notes")
         if history_query and request.profile.research_history:
             found = research_history.retrieve(self.client, request.channel, request.thread_ts, request.ts, history_query, ALLOWED_USER_IDS,
                                               self.event.get("action_token"), trace=request.trace)

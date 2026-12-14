@@ -28,6 +28,8 @@ class Profile:
     target: Model | None = None
     builtin_tools: tuple[str, ...] | None = None
     toolset: str = "auto"
+    research_owner: str | None = None
+    auto_review: bool = True
 
     @property
     def is_research(self) -> bool:

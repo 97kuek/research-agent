@@ -22,7 +22,7 @@ package-dir = { research_agent = "src", "research_agent.prompts" = "prompts" }
 include-package-data = false
 
 [tool.setuptools.package-data]
-"research_agent.prompts" = ["assistant.md", "approvals.toml", "experiments.toml", "workflow.toml"]
+"research_agent.prompts" = ["assistant.md", "approvals.toml", "experiments.toml", "review.toml", "workflow.toml"]
 
 [tool.ruff]
 line-length = 200

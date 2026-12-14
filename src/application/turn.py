@@ -11,6 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from ..domain.profile import Attachment
+from ..domain.review import REVIEW_DIRECTIVE
 from ..domain.watching import split_directive
 from .ports import Conversation, ModelResult, SessionNotFound, Status, TurnServices
 from .request import Request
@@ -67,6 +68,13 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         result = _run_model(request, services, job_dir, [status.on_event, plan.on_event], received)
         if result.failed:
             request.trace.failure_stage = "model"
+        elif request.profile.is_research and request.user:
+            if request.report_key and request.profile.auto_review:
+                _review(request, services, "")
+            elif not request.report and result.text.strip() == REVIEW_DIRECTIVE:
+                result = _review(request, services, question)
+                if result.failed:
+                    request.trace.failure_stage = "review"
         completed = _deliver(request, chat, services, result, status, plan, job_dir, unread_included, received)
         if completed:
             request.trace.outcome = "success"
@@ -155,6 +163,24 @@ def _run_model(request: Request, services: TurnServices, job_dir: Path, listener
         log.exception("agent run failed (model=%s)", model)
         return ModelResult("実行エラーが発生しました。サーバーのログを確認してください。", failed=True)
     return result
+
+
+def _review(request: Request, services: TurnServices, question: str) -> ModelResult:
+    """手動と実験終了時に同じ振り返りを使う。失敗しても元の実験報告は届ける。"""
+    request.trace.advance("review")
+    usage = RunUsage(request.target.label, None, role="reviewer")
+    started = time.monotonic()
+    try:
+        services.review(request, question, usage.observe)
+        return ModelResult("" if request.review else "台帳から新たに記録できる知見はありませんでした。")
+    except Exception as error:
+        usage.failed = True
+        log.warning("research review failed (%s)", type(error).__name__)
+        return ModelResult("研究の振り返りを完了できませんでした。", failed=True)
+    finally:
+        usage.duration_ms = round((time.monotonic() - started) * 1000)
+        if usage.started or usage.failed:
+            request.runs.append(usage)
 
 
 def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir, unread_included, received):

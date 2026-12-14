@@ -6,6 +6,7 @@ import shlex
 import tomllib
 from string import Template
 
+from ..domain.review import REVIEW_DIRECTIVE
 from ..domain.watching import UNWATCH_DIRECTIVE
 from .contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LEDGER_FILE, NEW_THREAD_FILE, PLAN_MIN_STEPS, PROMPTS_DIR, REPORT_MATERIALS_FILE
 
@@ -15,6 +16,8 @@ def _read(filename):
         return tomllib.load(source)
 
 
+review = _read("review.toml")
+REVIEW_HINT = Template(review["hint"]).substitute(directive=REVIEW_DIRECTIVE)
 workflow = _read("workflow.toml")
 STATUS_HINT = workflow["status_hint"]
 OUTBOX_HINT = workflow["outbox_hint"]
@@ -46,4 +49,4 @@ APPROVED = approvals["approved"]
 REJECTED = approvals["rejected"]
 UNANSWERED_APPROVAL = approvals["continue_without_approval"]
 
-TEMPLATE_VERSION = hashlib.sha256(json.dumps([workflow, experiments, approvals], sort_keys=True).encode()).hexdigest()
+TEMPLATE_VERSION = hashlib.sha256(json.dumps([workflow, experiments, approvals, review], sort_keys=True).encode()).hexdigest()

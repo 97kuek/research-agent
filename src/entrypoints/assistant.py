@@ -50,7 +50,7 @@ from ..settings.config import (
     WORK_DIR,
 )
 from ..settings.models import catalog
-from ..slack import approval_messages, catchup, channels, replies, watchdog
+from ..slack import approval_messages, catchup, channels, replies, review, watchdog
 from ..slack.events import RecentEvents
 from ..slack.messages import strip_user_mentions
 from ..slack.retry import RateLimitRetry
@@ -187,6 +187,13 @@ def on_approval_button(client: WebClient, body: dict, approve: bool) -> None:
         return
     args = (client, event, None, None, approve, ids)
     threading.Thread(target=answer_approval, args=args, daemon=True).start()
+
+
+@app.action(review.ACTION)
+def on_research_choice(ack: Callable[[], None], body: dict, client: WebClient) -> None:
+    ack()
+    if body["user"]["id"] in ALLOWED_USER_IDS:
+        review.apply_choice(client, body)
 
 
 @app.action(APPROVE_ACTION)
