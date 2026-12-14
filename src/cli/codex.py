@@ -16,8 +16,9 @@ from ..application.usage import Tokens
 from ..cli import guard
 from ..domain.profile import Profile
 from ..settings.config import ATTACHMENTS_DIR, CODEX_BIN, CODEX_STATE_DIR, ENV_FILE, ROOT_DIR, RUNTIME_DIR, TIMEOUT_SEC
-from ..settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER
+from ..settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LAB_SEMINAR_TEMPLATE
 from ..settings.models import catalog
+from ..settings.prompts import skill_files
 from ..storage import memory, workspace
 from .activity import codex_item_status
 from .process import error_excerpt, stream_json
@@ -125,6 +126,10 @@ def _file_access(profile, allow, deny, shell, ssh_socket):
     files[str(ATTACHMENTS_DIR.resolve())] = "deny"
     paths = {*profile.attachment_access, *(path for path, _ in profile.attachments)}
     files.update((str(path.resolve()), "read") for path in sorted(paths) if path.is_file() and not path.is_symlink())
+    if profile.is_research:
+        files.update((str(path), "read") for path in skill_files())
+        if LAB_SEMINAR_TEMPLATE.is_file() and not LAB_SEMINAR_TEMPLATE.is_symlink():
+            files[str(LAB_SEMINAR_TEMPLATE)] = "read"
     if profile.outbox:
         files[str(profile.outbox.parent)] = "deny"
         files[str(profile.outbox)] = "write" if allow_writes else "read"

@@ -130,7 +130,7 @@ def load(name: str, channel: dict | None = None) -> Profile:
     if not instructions.is_file():
         instructions = profile_dir / "prompt.md"  # 既存のカスタムプロファイル
     if instructions.is_file():
-        prompt.append(instructions.read_text(encoding="utf-8"))
+        prompt.append(prompts.profile_instructions(instructions))
     extra = {}
     if (profile_dir / "permissions.json").exists():
         extra = json.loads((profile_dir / "permissions.json").read_text())

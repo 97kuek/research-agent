@@ -4,11 +4,30 @@ import hashlib
 import json
 import shlex
 import tomllib
+from pathlib import Path
 from string import Template
 
 from ..domain.review import REVIEW_DIRECTIVE
 from ..domain.watching import UNWATCH_DIRECTIVE
-from .contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LEDGER_FILE, NEW_THREAD_FILE, PLAN_MIN_STEPS, PROMPTS_DIR, REPORT_MATERIALS_FILE
+from .contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LAB_SEMINAR_TEMPLATE, LEDGER_FILE, NEW_THREAD_FILE, PLAN_MIN_STEPS, PROMPTS_DIR, REPORT_MATERIALS_FILE, ROOT_DIR
+
+
+def skill_files() -> dict[Path, str]:
+    """指示と読み取り許可は同じ一覧から作る。スキルの本文は依頼ごとに必要なものだけ読む。"""
+    root = ROOT_DIR / "skills"
+    files = {}
+    for name, description in review["skills"].items():
+        path = root / name / "SKILL.md"
+        if path.is_file() and path.resolve() == path and path.parent.parent == root:
+            files[path] = description
+    return files
+
+
+def profile_instructions(path: Path) -> str:
+    content = path.read_text(encoding="utf-8")
+    if "$research_skills" in content:
+        content = content.replace("$research_skills", "\n".join(f"- {label}　`{file}`" for file, label in skill_files().items()))
+    return content.replace("$lab_seminar_template", str(LAB_SEMINAR_TEMPLATE))
 
 
 def _read(filename):

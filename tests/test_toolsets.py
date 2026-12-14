@@ -56,6 +56,35 @@ class ToolsetTest(AssistantTestCase):
             self.assertEqual(selected.toolset, "current")
             self.assertEqual(toolsets.builtins(selected), original.builtin_tools)
 
+    def test_skill_index_grants_only_the_listed_files_and_omits_their_contents(self):
+        self.assertEqual(len(prompts.skill_files()), 3)
+        for name in ("reader", "research"):
+            profile = self.profile_for(name)
+            files = tomllib.loads("\n".join(codex._config_overrides(profile)))["permissions"]["slack"]["filesystem"]
+            for path, description in prompts.skill_files().items():
+                self.assertEqual(description in profile.prompt, name == "research")
+                self.assertEqual(str(path) in profile.prompt, name == "research")
+                self.assertEqual(files.get(str(path)) == "read", name == "research")
+                self.assertNotIn(path.read_text().strip(), profile.prompt)
+
+    def test_research_can_read_the_standalone_slide_template(self):
+        template = (profiles.PROFILES_DIR / "research/lab-seminar.html").resolve()
+        html = template.read_text()
+        self.assertIn('class="slide cover"', html)
+        self.assertIn('class="slide"', html)
+        self.assertNotRegex(html, r"(?i)@import|url\(|<link\b|<script\b|\bsrc=")
+        for name in ("research", "reader"):
+            profile = self.profile_for(name)
+            config = tomllib.loads("\n".join(codex._config_overrides(profile)))
+            files = config["permissions"]["slack"]["filesystem"]
+            if name == "research":
+                self.assertIn(str(template), profile.prompt)
+                self.assertNotIn(html, profile.prompt)
+                self.assertEqual(files[str(template)], "read")
+            else:
+                self.assertNotIn(str(template), profile.prompt)
+                self.assertNotIn(str(template), files)
+
     def test_report_worker_uses_local_tools_with_both_clis(self):
         self.client.conversations_replies.return_value = {"messages": []}
         observed = {}
