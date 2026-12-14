@@ -1,0 +1,326 @@
+"""Slack の入口から Codex のセッションが続くことと、CLI の入出力を確かめる。"""
+
+import json
+import logging
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from support import HINT_SUFFIX, KEY, BotTestCase, die
+
+from research_agent.application.usage import Tokens
+from research_agent.cli import guard, runner as runner_module
+from research_agent.slack import approval_messages, conversation, handoff
+from research_agent.storage import approvals, profiles, sessions
+
+
+class CodexTest(BotTestCase):
+    def setUp(self):
+        super().setUp()
+        self.profile.work_dir.mkdir()
+        self.during_codex = lambda on_event: None
+        patches = ((runner_module, "run_codex", self.fake_codex), (self.bot, "ALLOWED_USER_IDS", {"U1"}), (conversation, "ALLOWED_USER_IDS", {"U1"}),
+                   (self.bot, "seen_events", set()))
+        for target, attr, value in patches:
+            patch = mock.patch.object(target, attr, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def fake_codex(self, prompt, session, model, profile, on_event, env=None):
+        self._append("codex.jsonl", {
+            "prompt": prompt.removesuffix(HINT_SUFFIX), "session": session, "model": model, "effort": profile.effort,
+            "attachment_access": [str(path) for path in getattr(profile, "attachment_access", ())],
+        })
+        on_event({"session_id": "codex-session"})
+        self.during_codex(on_event)
+        return "Codexの返答", "codex-session", False
+
+    def mention(self, body, ts="100.1", **fields):
+        self.bot.on_mention({"channel": "C1", "ts": ts, "user": "U1", "text": f"<@BOT> {body}", **fields}, self.client)
+
+    def test_codex_aliases_and_unmentioned_reply_use_the_same_session(self):
+        self.mention("sol --high 論文の要約")
+        self.mention("astra 手法も説明して", "101.1", thread_ts="100.1")
+        self.mention("luna もっと短く", "102.1", thread_ts="100.1")
+        event = {"channel": "C1", "ts": "103.1", "thread_ts": "100.1", "user": "U1", "text": "続けて"}
+        self.bot.on_thread_message(event, self.client, mock.Mock(bot_user_id="BOT"))
+        runs = self._read("codex.jsonl")
+        self.assertEqual([r["model"] for r in runs], ["sol", "astra", "luna", "sol"])
+        self.assertEqual([r["session"] for r in runs], [None, "codex-session", "codex-session", "codex-session"])
+        self.assertEqual((runs[0]["prompt"], runs[0]["effort"]), ("論文の要約", "high"))
+        self.assertEqual(self.runs(), [])
+
+    def test_astra_shows_status_before_preparing_attachments(self):
+        statuses = []
+        self.client.assistant_threads_setStatus.side_effect = lambda **kwargs: statuses.append(kwargs["status"])
+
+        def download(_event):
+            self.assertTrue(statuses, "添付の準備より前にステータスを出す")
+            return []
+
+        with mock.patch.object(conversation.attachments, "download", side_effect=download):
+            self.mention("astra 実験条件を確認して")
+
+    def test_equivalent_cli_events_display_the_same_activity(self):
+        from research_agent.cli.activity import ClaudeProgress, codex_item_status
+
+        for item, tool, inputs in (
+            ({"type": "mcp_tool_call", "server": "notion"}, "mcp__notion__fetch", {}),
+            ({"type": "web_search", "query": "seed"}, "WebSearch", {"query": "seed"}),
+            ({"type": "file_change", "changes": [{"path": "src/run.py"}]}, "Edit", {"file_path": "src/run.py"}),
+        ):
+            event = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": tool, "input": inputs}]}}
+            self.assertEqual(codex_item_status(item), ClaudeProgress().translate(event)["status"])
+
+    def test_switching_backends_in_a_thread_hands_over_what_the_other_has_not_seen(self):
+        # Claude のスレッドに、Codex で入り、また Claude に戻る
+        sessions.SESSIONS_FILE.write_text(json.dumps({KEY: {"backend": "claude", "claude": "old-claude", "seen": {}}}))
+        thread = [
+            {"ts": "100.1", "user": "U1", "text": "最初の依頼"},
+            {"ts": "100.5", "bot_id": "B1", "text": "Claude の返答"},
+            {"ts": "100.7", "user": "U2", "text": "許可していない人の投稿"},
+        ]
+        self.client.conversations_replies.side_effect = lambda **kwargs: [{"messages": list(thread)}]
+        self.mention("sol 関連研究を集めて", "101.1", thread_ts="100.1")
+        codex = self._read("codex.jsonl")[0]
+        self.assertIsNone(codex["session"])
+        self.assertIn(handoff.HEADING, codex["prompt"])
+        self.assertIn("assistant: Claude の返答", codex["prompt"])
+        self.assertNotIn("許可していない人", codex["prompt"])
+        self.assertTrue(codex["prompt"].endswith("関連研究を集めて"))
+        self.assertTrue(sessions.uses_codex(KEY))
+
+        thread += [{"ts": "101.1", "user": "U1", "text": "sol 関連研究を集めて"},
+                   {"ts": "101.5", "bot_id": "B1", "text": "論文を 5 本見つけました"}]
+        event = {"channel": "C1", "ts": "102.1", "thread_ts": "100.1", "user": "U1", "text": "続けて"}
+        self.bot.on_thread_message(event, self.client, mock.Mock(bot_user_id="BOT"))
+        self.assertNotIn(handoff.HEADING, self._read("codex.jsonl")[1]["prompt"])
+
+        thread += [{"ts": "102.1", "user": "U1", "text": "続けて"}, {"ts": "102.5", "bot_id": "B1", "text": "整理しました"}]
+        self.mention("opus でスライドにして", "103.1", thread_ts="100.1")
+        claude = self.runs()[0]
+        self.assertEqual((claude["model"], claude["session"]), ("opus", "old-claude"))
+        self.assertIn("assistant: 論文を 5 本見つけました", claude["prompt"])
+        self.assertIn("assistant: 整理しました", claude["prompt"])
+        self.assertEqual(sessions.get(KEY, "sol"), "codex-session")
+        self.assertFalse(sessions.uses_codex(KEY))
+
+    def test_codex_execution_waits_for_slack_approval_and_reuses_its_session(self):
+        rules = guard.load_rules(profiles.PROFILES_DIR / "research" / "guard.toml")
+        command = "CUDA_VISIBLE_DEVICES=0 python train.py"
+        decisions = []
+        self.during_codex = lambda _: decisions.append(guard.decide(command, rules, KEY)[0])
+        self.mention("astra 実験を回して")
+        self.assertEqual(decisions, ["pending"])
+        self.mention("astra 承認", "101.1", thread_ts="100.1")
+        self.assertEqual(decisions, ["pending", "approved"])
+        self.assertEqual([(r["model"], r["session"]) for r in self._read("codex.jsonl")],
+                         [("astra", None), ("astra", "codex-session")])
+        self.assertFalse(approvals.consume(KEY, command))
+
+    def test_approval_button_reuses_codex_session(self):
+        self.mention("luna 実験を回して")
+        request_id = approvals.request(KEY, "nohup python train.py", "バックグラウンド実行")
+        approval_messages.post_new(self.client, "C1", "100.1", KEY)
+        body = {"user": {"id": "U1"}, "channel": {"id": "C1"}, "message": {"thread_ts": "100.1", "ts": "300.1"},
+                "actions": [{"action_ts": "101.1", "value": request_id}]}
+        thread = self.bot.threading.Thread
+        with mock.patch.object(self.bot.threading, "Thread",
+                               side_effect=lambda target, args=(), **kw: mock.Mock(start=lambda: target(*args))
+                               if target == self.bot.answer_approval else thread(target=target, args=args, **kw)):
+            self.bot.on_approval_button(self.client, body, True)
+        self.assertEqual(self.runs(), [])
+        self.assertEqual(self._read("codex.jsonl")[-1]["session"], "codex-session")
+        self.assertIn("【承認】", self._read("codex.jsonl")[-1]["prompt"])
+
+    def test_restart_reuses_codex_session_model_and_effort(self):
+        self.during_codex = die
+        self.killed_in(lambda: self.mention("astra --high 元の依頼"))
+        self.during_codex = lambda on_event: None
+        self.start_bot()
+        first, second = self._read("codex.jsonl")
+        self.assertIsNone(first["session"])
+        self.assertEqual((second["session"], second["model"], second["effort"]), ("codex-session", "astra", "high"))
+
+    def test_a_follow_up_can_reopen_the_first_turns_attachment(self):
+        attachment = self.folder / "paper.pdf"
+        attachment.touch()
+        with mock.patch.object(conversation.attachments, "download", side_effect=[[(attachment, "application/pdf")], []]):
+            self.mention("sol 論文を読んで")
+            self.mention("続けて2ページ目を見て", "101.1", thread_ts="100.1")
+        first, second = self._read("codex.jsonl")
+        self.assertIn(str(attachment), first["prompt"])
+        self.assertNotIn(str(attachment), second["prompt"])
+        self.assertEqual(second["attachment_access"], [str(attachment)])
+
+    def test_cli_streams_session_plan_and_final_reply(self):
+        from research_agent.cli import codex
+
+        executable = self.folder / "codex-fixture"
+        executable.write_text(f"#!{sys.executable}\n" + """\
+import json
+import os
+import sys
+from pathlib import Path
+
+assert 'SLACK_BOT_TOKEN' not in os.environ
+assert 'GITHUB_TOKEN' not in os.environ
+assert sys.argv[sys.argv.index('-m') + 1] == 'gpt-6.2-astra'
+assert sys.argv[-3:] == ['resume', 'existing-session', '-']
+assert any(arg.startswith('--image=') and Path(arg.removeprefix('--image=')).name == 'figure.png' for arg in sys.argv)
+assert sys.stdin.read() == '-本文'
+Path(sys.argv[sys.argv.index('-o') + 1]).write_text('最終回答')
+print(json.dumps({'type': 'thread.started', 'thread_id': 'existing-session'}))
+print(json.dumps({'type': 'turn.started'}))
+print(json.dumps({'type': 'item.updated', 'item': {'type': 'todo_list', 'items': [{'text': '要約', 'completed': False}]}}))
+print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 100, 'cached_input_tokens': 40, 'output_tokens': 5}}))
+""")
+        executable.chmod(0o700)
+        image = self.folder / "figure.png"
+        image.touch()
+        self.profile.attachments = ((image, "image/png"),)
+        events = []
+        logging.disable(logging.NOTSET)  # 使用量のログを見る
+        with (
+            mock.patch.object(codex, "CODEX_BIN", str(executable)),
+            mock.patch.object(codex, "CODEX_STATE_DIR", self.folder / "codex-state"),
+            mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test"}),
+            self.assertLogs("research_agent.cli.codex", "INFO") as logs,
+        ):
+            result = codex.run_codex("-本文", "existing-session", "astra", self.profile, events.append)
+        self.assertEqual(result, ("最終回答", "existing-session", False))
+        self.assertIn("turn usage model=astra input=100 cached=40 output=5", "\n".join(logs.output))
+        self.assertEqual(events[-1], {"type": "usage", "tokens": Tokens(60, 5, 40)})
+        self.assertEqual(events[0]["session_id"], "existing-session")
+        self.assertEqual(events[1].get("status"), "考え中...")
+        self.assertEqual(events[2]["tasks"]["1"]["subject"], "要約")
+
+    def test_hook_uses_the_shared_rules_and_exports_the_native_plan_status(self):
+        from research_agent.cli import codex_hooks
+
+        rules = profiles.PROFILES_DIR / "research" / "guard.toml"
+        journal = self.folder / "plan.jsonl"
+        bash = {"tool_name": "Bash", "tool_input": {"command": "CUDA_VISIBLE_DEVICES=0 python train.py"}}
+        denied = codex_hooks.dispatch(bash, KEY, rules, journal)
+        self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("【承認が必要】", denied["hookSpecificOutput"]["permissionDecisionReason"])
+        approvals.approve(KEY)
+        self.assertIsNone(codex_hooks.dispatch(bash, KEY, rules, journal))
+        denied = codex_hooks.dispatch(bash, KEY, rules, journal)
+        request_id = approvals.pending(KEY)[0]["id"]
+        withdraw = {"tool_name": "Bash", "tool_input": {"command": f"agent-approval --withdraw {request_id}"}}
+        codex_hooks.dispatch(withdraw, KEY, rules, journal)
+        self.assertEqual(approvals.pending(KEY), [])
+        plan = {"tool_name": "update_plan", "tool_input": {"plan": [{"step": "実験", "status": "in_progress"}]}}
+        codex_hooks.dispatch(plan, KEY, rules, journal)
+        self.assertEqual(json.loads(journal.read_text())["tasks"]["1"], {"subject": "実験", "status": "in_progress"})
+
+    def test_guarded_research_can_write_its_own_workspace_with_network_access(self):
+        import tomllib
+
+        from research_agent.cli import codex
+
+        profile = profiles.load("research", {"work_dir": str(self.profile.work_dir)})
+        overrides = codex._config_overrides(profile)
+        settings = tomllib.loads("\n".join(overrides))
+        permissions = settings["permissions"]["slack"]
+        self.assertEqual(permissions["filesystem"][str(self.profile.work_dir.resolve())], "write")
+        self.assertTrue(permissions["network"]["enabled"])
+        # bot のリポジトリは :root の deny で隠れる（bwrap 向けに、重ねた deny は省く）
+        self.assertEqual(permissions["filesystem"][":root"], "deny")
+        self.assertEqual(permissions["filesystem"].get(str(profiles.ROOT_DIR.resolve()), "deny"), "deny")
+
+    def test_guarded_ssh_uses_the_service_agent_without_reading_private_keys(self):
+        import tomllib
+        from pathlib import Path
+
+        from research_agent.cli import codex
+
+        ssh = self.folder / ".ssh"
+        ssh.mkdir()
+        for name in ("config", "known_hosts", "id_test"):
+            (ssh / name).touch()
+        profile = profiles.load("research", {"work_dir": str(self.profile.work_dir)})
+        sock = self.folder / "agent.sock"
+        with mock.patch.object(Path, "home", return_value=self.folder), mock.patch.object(Path, "is_socket", lambda path: path == sock):
+            config = tomllib.loads("\n".join(codex._config_overrides(profile, ssh_socket=str(sock))))
+        files = config["permissions"]["slack"]["filesystem"]
+        self.assertEqual(config["shell_environment_policy"]["set"]["SSH_AUTH_SOCK"], str(sock.resolve()))
+        self.assertEqual(files[str((ssh / "known_hosts").resolve())], "read")
+        self.assertNotIn(str((ssh / "id_test").resolve()), files)
+
+    def test_plan_command_works_even_when_the_model_has_no_native_plan_tool(self):
+        from research_agent.cli import codex_hooks
+
+        journal = self.folder / "plan.jsonl"
+        event = {"tool_name": "Bash", "tool_input": {
+            "command": """agent-plan '[{"step":"実験","status":"in_progress"}]'""",
+        }}
+        result = codex_hooks.dispatch(event, KEY, None, journal)
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "allow")
+        self.assertEqual(json.loads(journal.read_text())["tasks"]["1"]["status"], "in_progress")
+
+
+class BwrapRulesTest(unittest.TestCase):
+    """Linux の bwrap が扱える形に、サンドボックスの規則を直すこと（codex._for_bwrap）を確かめる。"""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+
+    def make(self, *names):
+        for name in names:
+            path = self.root / name
+            if name.endswith("/"):
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
+    def test_deny_inside_deny_is_dropped_and_reads_under_root_deny_stay(self):
+        from research_agent.cli import codex
+
+        self.make("bot/config/.env", "ssh/known_hosts", "ssh/id_test")
+        rules = codex._for_bwrap({
+            ":root": "deny", ":minimal": "read",
+            str(self.root / "bot"): "deny", str(self.root / "bot/config/.env"): "deny",
+            str(self.root / "ssh"): "deny", str(self.root / "ssh/known_hosts"): "read",
+        })
+        self.assertEqual(rules, {":root": "deny", ":minimal": "read", str(self.root / "ssh/known_hosts"): "read"})
+
+    def test_deny_with_allowed_descendants_lists_only_and_hides_the_rest(self):
+        from research_agent.cli import codex
+
+        self.make("work/notes.md", "work/outbox/other/secret.txt", "work/outbox/mine/", "work/outbox/deep/keep/", "work/outbox/deep/drop.txt")
+        work, outbox = self.root / "work", self.root / "work/outbox"
+        rules = codex._for_bwrap({
+            ":root": "deny", str(work): "write", str(outbox): "deny",
+            str(outbox / "mine"): "write", str(outbox / "deep/keep"): "write",
+        })
+        self.assertEqual(rules[str(outbox)], "read")
+        self.assertEqual(rules[str(outbox / "other")], "deny")
+        self.assertEqual(rules[str(outbox / "mine")], "write")
+        self.assertEqual(rules[str(outbox / "deep")], "read")
+        self.assertEqual(rules[str(outbox / "deep/drop.txt")], "deny")
+        self.assertEqual(rules[str(outbox / "deep/keep")], "write")
+        self.assertNotIn(str(work / "notes.md"), rules)
+
+    def test_missing_denies_are_dropped_but_globs_stay(self):
+        import tomllib
+
+        from research_agent.cli import codex
+
+        self.make("work/.agents/", "work/.env")
+        work = self.root / "work"
+        config = tomllib.loads("\n".join(codex._permissions(
+            {":root": "deny", str(work): "write", str(work / "runtime"): "deny"},
+            protected=(".agents", ".codex", "**/.git"), workspace=work,
+        )))
+        files = config["permissions"]["slack"]["filesystem"]
+        self.assertNotIn(str(work / "runtime"), files)
+        self.assertEqual(files[":workspace_roots"], {"**/.env": "deny", "**/.env.*": "deny", ".agents": "deny", "**/.git": "deny"})
+

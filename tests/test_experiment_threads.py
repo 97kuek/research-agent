@@ -1,0 +1,100 @@
+"""1 スレッド 1 実験: 実験のあるスレッドで別の実験を頼まれたら、新しいスレッドに分けて続ける。"""
+
+import json
+import threading
+import unittest
+from unittest import mock
+
+from support import BotTestCase
+
+from research_agent.cli import runner as runner_module
+from research_agent.settings.contracts import NEW_THREAD_FILE
+from research_agent.storage import experiments, sessions
+
+OLD_LINK = "https://example.slack.com/archives/C1/p1001"
+NEW_LINK = "https://example.slack.com/archives/C1/p3001"
+
+
+class ExperimentThreadTest(BotTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.conversations_replies.return_value = {"messages": []}
+        self.client.chat_getPermalink.side_effect = lambda channel, message_ts: {
+            "permalink": {"100.1": OLD_LINK, "300.1": NEW_LINK}[message_ts]
+        }
+        self.calls = []
+
+    def job_dir(self, thread_ts, ts):
+        return self.profile.work_dir.resolve() / "outbox" / thread_ts / ".experiments" / "C1" / ts
+
+    def write(self, thread_ts, ts, name, data):
+        folder = self.job_dir(thread_ts, ts)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(json.dumps(data, ensure_ascii=False))
+
+    def runner(self, prompt, session, model, profile, on_event, env=None, **options):
+        self.calls.append({"prompt": prompt, "session": session, "model": model, **options})
+        turn = len(self.calls)
+        if turn == 1:
+            self.write("100.1", "200.1", "watch.json", {"name": "実験 A"})
+            return "実験 A を始めました", f"{model}-1", False
+        if turn == 2:
+            self.write("100.1", "250.1", "new_thread.json", {"title": "実験 B <@U9>", "brief": "条件を 8B に変える"})
+            return "新しいスレッドで始めます", f"{model}-1", False
+        on_event({"type": "system", "session_id": f"{model}-2"})
+        return "実験 B を始めました", f"{model}-2", False
+
+    def run_flow(self, model):
+        target = "run_claude" if sessions.backend(model) == "claude" else "run_codex"
+        with self.patch_runner(target):
+            event = {"channel": "C1", "thread_ts": "100.1", "user": "U1"}
+            self.dispatch.run_turn(self.client, {**event, "ts": "200.1"}, "実験 A を回して", model)
+            self.dispatch.run_turn(self.client, {**event, "ts": "250.1"}, "いいよ、次は 8B で", model)
+            for thread in threading.enumerate():
+                if thread.name.startswith("new-thread-"):
+                    thread.join(5)
+
+    def patch_runner(self, target):
+        return mock.patch.object(runner_module, target, self.runner)
+
+    def test_claude_continues_the_next_experiment_in_a_new_session(self):
+        self.run_flow("opus")
+
+        first, second, third = self.calls
+        self.assertNotIn("【1 スレッド 1 実験】", first["prompt"])
+        self.assertIn("【1 スレッド 1 実験】このスレッドには実験（「実験 A」）", second["prompt"])
+        # 新しいスレッドは、引き継ぎを渡して、同じモデルの新しいセッションで始める
+        self.assertTrue(third["prompt"].startswith("【新しいスレッド】"))
+        self.assertIn("条件を 8B に変える", third["prompt"])
+        self.assertIn(OLD_LINK, third["prompt"])
+        self.assertEqual((third["session"], third["model"]), (None, "opus"))
+        self.assertNotIn("【1 スレッド 1 実験】", third["prompt"])
+
+        parent = self.client.chat_postMessage.call_args_list[0].kwargs
+        self.assertNotIn("thread_ts", parent)
+        self.assertEqual(parent["text"], "▶︎ 実験 B")
+        self.assertFalse(parent["unfurl_links"])
+        self.assertIn(f"「実験 B」は新しいスレッドで続けます: {NEW_LINK}", self.posts())
+
+        self.assertEqual(sessions.get("C1:300.1", "opus"), "opus-2")
+        self.assertEqual(sessions.get("C1:100.1", "opus"), "opus-1")
+
+    def test_codex_also_starts_a_new_session_with_the_brief(self):
+        self.run_flow("sol")
+
+        third = self.calls[2]
+        self.assertEqual((third["session"], third["model"]), (None, "sol"))
+        self.assertIn("条件を 8B に変える", third["prompt"])
+        self.assertEqual(sessions.get("C1:300.1", "sol"), "sol-2")
+
+    def test_ignores_a_request_without_a_title(self):
+        folder = self.job_dir("100.1", "250.1")
+        folder.mkdir(parents=True)
+        (folder / NEW_THREAD_FILE).write_text('{"brief": "x"}')
+        self.assertIsNone(experiments.new_thread_request(folder))
+        (folder / NEW_THREAD_FILE).write_text('{"title": "  題  ", "brief": 3}')
+        self.assertEqual(experiments.new_thread_request(folder), ("題", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

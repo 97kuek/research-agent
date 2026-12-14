@@ -1,0 +1,93 @@
+"""ターンごとのトークンと費用を、ログに 1 行で残す。"""
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from slack_sdk.errors import SlackApiError
+from support import BotTestCase
+
+from research_agent.application.usage import RunUsage, Tokens
+from research_agent.cli import claude
+from research_agent.slack import replies
+from research_agent.storage import profiles
+
+
+def event(kind, **fields):
+    return json.dumps({"type": kind, **fields})
+
+
+class ClaudeUsageTest(unittest.TestCase):
+    def test_token_counts_are_logged_like_codex(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        lines = [
+            event("system", session_id="s1", subtype="init", model="claude-opus-5-5"),
+            event("assistant", message={"usage": {"input_tokens": 1, "cache_creation_input_tokens": 30000, "cache_read_input_tokens": 0}}),
+            event("assistant", message={"usage": {"input_tokens": 2, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 30000}}),
+            event("result", result="答え", session_id="s1", num_turns=2, total_cost_usd=0.4219,
+                  usage={"input_tokens": 3, "cache_creation_input_tokens": 31000, "cache_read_input_tokens": 30000, "output_tokens": 120}),
+        ]
+        executable = root / "claude"
+        executable.write_text(f"#!{sys.executable}\nimport sys\nsys.stdin.read()\nprint({chr(10).join(lines)!r})\n")
+        executable.chmod(0o700)
+        profile = profiles.Profile("default", "指示", "{}", root)
+        run = RunUsage("Opus", "high")
+        events = []
+        with mock.patch.object(claude, "CLAUDE_BIN", str(executable)), self.assertLogs("research_agent.cli.claude", "INFO") as logs:
+            result = claude.run_claude("依頼", None, "opus", profile, events.append)
+        self.assertEqual(events[0], {"type": "progress", "session_id": "s1", "model_name": "claude-opus-5-5"})
+        for item in events:
+            self.assertNotIn("message", item)
+            run.observe(item)
+        self.assertEqual(result, ("答え", "s1", False))
+        self.assertEqual((run.model, run.tokens), ("claude-opus-5-5", Tokens(31003, 120, 30000)))
+        # 入力は Codex と同じく、キャッシュから読んだ分も含めた全体
+        self.assertIn("turn usage model=opus input=61003 cached=30000 output=120", "\n".join(logs.output))
+
+
+class ReplyFooterTest(BotTestCase):
+    def test_normal_turn_delivers_elapsed_time_model_effort_and_usage(self):
+        self.during_claude = lambda callback: callback({"type": "usage", "tokens": Tokens(44600, 906, 276200)})
+        with mock.patch.object(replies, "reply") as post:
+            self.request(model="opus")
+        footer = post.call_args.kwargs["footer"]
+        self.assertRegex(footer, r"^\d+m \d{2}s / Opus \(high\) / 321\.7K tokens \(input 44\.6K \+ output 906 \+ cache 276\.2K\)$")
+
+    def test_only_last_chunk_has_context_and_accessible_fallback(self):
+        footer = replies.usage_footer(35, [RunUsage("GPT-6.1-Terra", "medium", Tokens(44600, 906, 276200))])
+        self.assertEqual(footer, "0m 35s / GPT-6.1-Terra (medium) / 321.7K tokens (input 44.6K + output 906 + cache 276.2K)")
+        with mock.patch.object(replies, "SLACK_CHUNK", 4):
+            replies.post(self.client, "C1", "1.1", "abcdef", footer=footer)
+        first, last = [call.kwargs for call in self.client.chat_postMessage.call_args_list]
+        self.assertEqual(first["blocks"], [{"type": "markdown", "text": "abcd"}])
+        self.assertEqual(last["blocks"], [{"type": "markdown", "text": "ef"}, {"type": "context", "elements": [{"type": "plain_text", "text": footer}]}])
+        self.assertEqual(last["text"], "ef\n\n" + footer)
+
+    def test_unknown_and_zero_usage_and_additional_reporter_are_distinct(self):
+        self.assertEqual(replies.usage_footer(65, [RunUsage("Sol", "high"), RunUsage("Opus", None, Tokens(0, 0, 0))]),
+                         "1m 05s / Sol (high)\nOpus / 0 tokens (input 0 + output 0 + cache 0)")
+
+    def test_only_rejected_blocks_trigger_a_plain_text_reply(self):
+        for code in ("invalid_blocks", "invalid_blocks_format"):
+            with self.subTest(code=code):
+                self.client.chat_postMessage.side_effect = [SlackApiError("rejected", {"error": code}), {"ts": "2.1"}]
+                self.assertEqual(replies.post(self.client, "C1", "1.1", "答え", footer="35s"), ["2.1"])
+                self.client.chat_postMessage.assert_called_with(channel="C1", thread_ts="1.1", text="答え\n\n35s")
+
+    def test_network_and_other_slack_errors_do_not_resend(self):
+        for error in (TimeoutError(), SlackApiError("limited", {"error": "ratelimited"})):
+            with self.subTest(error=error):
+                self.client.chat_postMessage.reset_mock()
+                self.client.chat_postMessage.side_effect = error
+                with self.assertRaises(type(error)):
+                    replies.post(self.client, "C1", "1.1", "答え")
+                self.client.chat_postMessage.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

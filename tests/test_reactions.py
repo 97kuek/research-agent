@@ -1,0 +1,96 @@
+"""依頼の投稿に受け付けと完了のリアクションが付くことを確かめる。"""
+
+import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from unittest import mock
+
+from slack_sdk.errors import SlackApiError
+from support import BotTestCase, die
+
+from research_agent.slack import conversation
+
+
+class RequestReactionTest(BotTestCase):
+    def setUp(self):
+        super().setUp()
+        for attr, value in (("ALLOWED_USER_IDS", {"U1"}), ("seen_events", set())):
+            patch = mock.patch.object(self.bot, attr, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.client.reactions_add.side_effect = lambda **kwargs: self._append("reactions.jsonl", ["add", kwargs])
+        self.client.reactions_remove.side_effect = lambda **kwargs: self._append("reactions.jsonl", ["remove", kwargs])
+
+    def mention(self):
+        self.bot.on_mention({"channel": "C1", "ts": "100.1", "user": "U1", "text": "<@BOT> 元の依頼"}, self.client)
+
+    def test_reactions_move_from_eyes_to_green_check_on_the_request_message(self):
+        self.mention()
+        self.during_claude = lambda _: self.assertEqual(
+            self._read("reactions.jsonl")[-1], ["add", {"channel": "C1", "timestamp": "200.1", "name": "eyes"}],
+        )
+        reply = {"channel": "C1", "ts": "200.1", "thread_ts": "100.1", "user": "U1", "text": "続きの依頼"}
+        self.bot.on_thread_message(reply, self.client, mock.Mock(bot_user_id="BOT"))
+        self.assertEqual(self._read("reactions.jsonl"), [
+            [action, {"channel": "C1", "timestamp": ts, "name": name}]
+            for ts in ("100.1", "200.1")
+            for action, name in (("add", "eyes"), ("remove", "eyes"), ("add", "white_check_mark"))
+        ])
+
+    def test_failed_request_clears_eyes_without_adding_a_check(self):
+        def fail(on_event):
+            raise subprocess.TimeoutExpired("claude", 1800)
+
+        self.during_claude = fail
+        self.mention()
+        self.assertEqual([item[0] for item in self._read("reactions.jsonl")], ["add", "remove"])
+
+    def test_queued_request_waits_to_show_status_but_is_recorded_for_restart(self):
+        recorded = threading.Event()
+        turn = self.bot.threadstate.record_turn
+
+        @contextmanager
+        def record(*args, **kwargs):
+            with turn(*args, **kwargs):
+                recorded.set()
+                yield
+
+        with mock.patch.object(self.bot.threadstate, "record_turn", record), ThreadPoolExecutor(max_workers=1) as pool:
+            with self.dispatch.turn.thread_locks["C1:100.1"]:
+                request = pool.submit(self.mention)
+                self.assertTrue(recorded.wait(3))
+                self.client.assistant_threads_setStatus.assert_not_called()
+                self.assertEqual(self.runs(), [])
+            request.result(timeout=3)
+        calls = self.client.assistant_threads_setStatus.call_args_list
+        self.assertEqual(sum(bool(call.kwargs["loading_messages"]) for call in calls), 1)
+        self.assertEqual(self.posts(), ["返答"])
+
+    def test_attachment_preparation_error_releases_the_thread_and_clears_eyes(self):
+        with (
+            mock.patch.object(conversation, "StatusReporter") as status,
+            mock.patch.object(conversation.attachments, "download", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.mention()
+        status.return_value.stop.assert_called_once()
+        self.assertFalse(self.dispatch.turn.thread_locks["C1:100.1"].locked())
+        self.assertEqual([item[0] for item in self._read("reactions.jsonl")], ["add", "remove"])
+
+    def test_restart_finishes_reactions_on_the_original_message(self):
+        self.during_claude = die
+        self.killed_in(self.mention)
+        self.during_claude = lambda _: None
+        self.start_bot()
+        last = self._read("reactions.jsonl")[-2:]
+        self.assertEqual(last, [
+            ["remove", {"channel": "C1", "timestamp": "100.1", "name": "eyes"}],
+            ["add", {"channel": "C1", "timestamp": "100.1", "name": "white_check_mark"}],
+        ])
+
+    def test_missing_reaction_scope_does_not_block_the_reply(self):
+        self.client.reactions_add.side_effect = SlackApiError("scope missing", {"error": "missing_scope"})
+        self.mention()
+        self.assertEqual(len(self.runs()), 1)
+        self.assertEqual(self.posts(), ["返答"])

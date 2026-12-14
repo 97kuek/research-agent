@@ -1,0 +1,108 @@
+"""Slack の入口でターンに必要なモデル実行、保存先、通知先を組み合わせる。"""
+
+import logging
+import threading
+import time
+from collections.abc import Sequence
+from contextlib import ExitStack
+from dataclasses import replace
+
+from slack_sdk import WebClient
+
+from ..application import turn
+from ..application.ports import TurnServices
+from ..application.request import Request
+from ..cli import runner
+from ..domain.models import REPORTER_MODEL, Model
+from ..domain.profile import Attachment, Profile
+from ..settings import prompts
+from ..settings.models import catalog
+from ..slack import channels, replies
+from ..slack.conversation import SlackConversation
+from ..slack.plan import PlanReporter
+from ..storage import approvals, experiments, sessions, threadstate, watching
+
+log = logging.getLogger(__name__)
+
+
+def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: str | None = None, resumed: bool = False,
+        saved_attachments: Sequence[Attachment] = (), profile: Profile | None = None, *, models=None, restored: dict | None = None) -> None:
+    """依頼の投稿に受付（eyes）を付けてターンを動かし、成功したら完了（white_check_mark）に替える。
+
+    effort は、メッセージで指定したときだけチャンネルの既定を上書きする。
+    resumed は再起動で止まったターンの続きで、また止まっても、もう続けない。
+    """
+    channel, reaction_ts = event["channel"], event.get("reaction_ts")
+    replies.react(client.reactions_add, channel, reaction_ts, "eyes", "already_reacted")
+    try:
+        with ExitStack() as cleanup:
+            profile = profile or channels.for_channel(client, channel)
+            if effort:
+                profile = replace(profile, effort=effort)
+            models = models or catalog.current()
+            restored = restored or {}
+            target = Model(**restored["target"]) if restored.get("target") else models[model]
+            reporter = Model(**restored["reporter"]) if restored.get("reporter") else models[REPORTER_MODEL]
+            request = Request(
+                channel=channel, ts=event["ts"], thread_ts=event.get("thread_ts") or event["ts"], user=event.get("user"),
+                prompt=prompt, model=model, target=target, reporter=reporter, profile=replace(profile, target=target),
+                resumed=resumed, received_at=event.get("received_at", time.monotonic()), reaction_ts=reaction_ts,
+                thread_reply=event.get("thread_reply", False), report=event.get("report", False),
+                search_history=event.get("search_history", False), cancel_plan_completion=event.get("cancel_plan_completion", False),
+            )
+            services = TurnServices(sessions, threadstate, watching, experiments, approvals.pending, runner.run, runner.write_report)
+            completed = turn.run(request, SlackConversation(client, event, open_experiment_thread), services, saved_attachments, cleanup)
+    finally:
+        replies.react(client.reactions_remove, channel, reaction_ts, "eyes", "no_reaction")
+    if completed:
+        replies.react(client.reactions_add, channel, reaction_ts, "white_check_mark", "already_reacted")
+
+
+def start_in_background(client: WebClient, channel: str, thread_ts: str, user: str | None, prompt: str, name: str, model: str | None = None,
+                        report: bool = False) -> None:
+    """利用者の投稿なしで、スレッドのモデルにターンを動かす。いまの時刻を依頼の ts にする。report は実験の報告のターン。"""
+    key = sessions.thread_key(channel, thread_ts)
+    event = {"channel": channel, "ts": f"{time.time():.6f}", "thread_ts": thread_ts, "user": user, "report": report}
+    models = catalog.current()
+    model = sessions.select_model(key, model, channels.for_channel(client, channel).model, models=models)
+    threading.Thread(target=run_turn, args=(client, event, prompt, model), kwargs={"models": models}, daemon=True, name=f"{name}-{key}").start()
+
+
+def report_experiment(client: WebClient, record: dict, prompt: str) -> None:
+    """終わった実験の結果を、スレッドのモデルにまとめさせる（experiments.notify_ready から呼ぶ）。"""
+    start_in_background(client, record["channel"], record["thread_ts"], record["user"], prompt, "experiment", report=True)
+
+
+def open_experiment_thread(client: WebClient, channel: str, thread_ts: str, user: str | None, model: str, title: str, brief: str) -> None:
+    """別の実験を新しいスレッドで始め、同じモデルの新しいセッションに、モデルが書いた引き継ぎを渡して続きを頼む。
+
+    セッションは引き継がない。分岐させると、スレッドを分けるたびに前の実験のやりとりが積み重なっていくため。
+    研究の文脈は作業場（AGENTS.md や計画のファイル）にあり、新しいセッションでも読める。
+    """
+    old_link = replies.permalink(client, channel, thread_ts)
+    try:
+        # 親はチャンネルに並ぶ見出しなので題だけにする。前のスレッドへのリンクを入れると引用として展開され、返信のように見える
+        posted = client.chat_postMessage(channel=channel, text=f"▶︎ {title}", unfurl_links=False, unfurl_media=False)
+    except Exception:
+        log.exception("could not open a thread for %s in %s", title, channel)
+        replies.reply(client, channel, thread_ts, "新しいスレッドを作れませんでした。続けるには、チャンネルで新しく依頼してください。")
+        return
+    new_ts = posted["ts"]
+    new_link = replies.permalink(client, channel, new_ts)
+    replies.reply(client, channel, thread_ts, f"「{title}」は新しいスレッドで続けます: {new_link}" if new_link else f"「{title}」は新しいスレッドで続けます。")
+    prompt = prompts.NEW_THREAD_PROMPT.format(title=title, link=old_link or "（リンクなし）", brief=brief or "（なし）")
+    start_in_background(client, channel, new_ts, user, prompt, "new-thread", model)
+
+
+def refresh_plan(client: WebClient, key: str) -> None:
+    """ターンの外で、段取りに添えた「待っていること」を書き換える。ターンの途中なら、終わるときに書き直すので何もしない。"""
+    lock = turn.thread_locks[key]
+    if not lock.acquire(blocking=False):
+        return
+    try:
+        channel, thread_ts = key.split(":", 1)
+        PlanReporter(client, channel, thread_ts, key).refresh(bool(approvals.pending(key)))
+    except Exception:
+        log.exception("failed to refresh the plan of %s", key)
+    finally:
+        lock.release()

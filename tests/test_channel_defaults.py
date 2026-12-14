@@ -1,0 +1,165 @@
+"""TOML の既定モデルと、既存の Slack スレッドの継続を確かめる。"""
+
+from unittest import mock
+
+from support import BotTestCase
+
+from research_agent.cli import runner as runner_module
+from research_agent.slack import channels
+from research_agent.storage import profiles, sessions
+
+FOR_CHANNEL = channels.for_channel
+
+
+class ChannelTestCase(BotTestCase):
+    def setUp(self):
+        super().setUp()
+        self.channel_file = self.folder / "channels.toml"
+        self.channel_file.write_text('[research]\nprofile = "default"\nmodel = "sol"\neffort = "high"\n')
+        self.client.conversations_info.side_effect = lambda channel: {"channel": {"name": {"C1": "research", "C2": "other"}[channel]}}
+        for obj, name, value in (
+            (channels, "for_channel", FOR_CHANNEL),
+            (profiles, "CHANNELS_FILE", self.channel_file),
+            (profiles, "WORK_DIR", self.profile.work_dir),
+            (channels, "_channel_names", {}),
+            (runner_module, "run_codex", self.fake_codex),
+            (self.bot, "ALLOWED_USER_IDS", {"U1"}),
+            (self.bot, "seen_events", set()),
+        ):
+            patcher = mock.patch.object(obj, name, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_codex(self, prompt, session, model, profile, on_event, env=None):
+        self._append("codex.jsonl", {"session": session, "model": model, "effort": profile.effort})
+        return "Codex の返答", "codex-session", False
+
+    def mention(self, text, ts="100.1", channel="C1"):
+        event = {"channel": channel, "ts": ts, "user": "U1", "text": f"<@BOT> {text}"}
+        self.bot.on_mention(event, self.client)
+
+    def follow_up(self, ts="101.1"):
+        event = {"channel": "C1", "ts": ts, "user": "U1", "thread_ts": "100.1", "text": "続けて"}
+        self.bot.on_thread_message(event, self.client, mock.Mock(bot_user_id="BOT"))
+
+
+
+class ChannelDefaultsTest(ChannelTestCase):
+    def test_global_defaults_and_one_turn_overrides(self):
+        self.channel_file.write_text('[research]\nprofile = "default"\n')
+        self.mention("最初の依頼")
+        self.assertEqual((self.runs()[0]["model"], self.runs()[0]["effort"]), ("opus", "high"))
+        self.mention("GPT 続けて", "102.1")
+        self.mention("astra --low 比較して", "103.1")
+        self.bot.on_thread_message({"channel": "C1", "thread_ts": "103.1", "ts": "104.1", "user": "U1", "text": "続きを"},
+                                   self.client, mock.Mock(bot_user_id="BOT"))
+        self.assertEqual([(r["model"], r["effort"]) for r in self._read("codex.jsonl")],
+                         [("sol", "high"), ("astra", "low"), ("sol", "high")])
+
+    def test_new_threads_use_the_toml_default_unless_a_model_is_explicit(self):
+        self.mention("依頼")
+        self.mention("astra --low 別の依頼", "102.1")
+        self.mention("sonnet もう一つの依頼", "103.1")
+        self.assertEqual(self._read("codex.jsonl"), [
+            {"session": None, "model": "sol", "effort": "high"},
+            {"session": None, "model": "astra", "effort": "low"},
+        ])
+        self.assertEqual([(run["model"], run["prompt"]) for run in self.runs()], [("sonnet", "もう一つの依頼")])
+
+    def test_leading_effort_keeps_the_explicit_model_and_cleans_the_prompt(self):
+        self.mention("--high astra 元の依頼", channel="C2")
+        self.mention("—low sonnet 別の依頼", ts="102.1")
+        self.assertEqual(self._read("codex.jsonl"), [{"session": None, "model": "astra", "effort": "high"}])
+        self.assertEqual([(run["model"], run["effort"], run["prompt"]) for run in self.runs()],
+                         [("sonnet", "low", "別の依頼")])
+
+    def test_toml_changes_apply_to_new_threads_and_keep_existing_codex_threads(self):
+        self.mention("元の依頼")
+        self.channel_file.write_text('[research]\nprofile = "default"\nmodel = "luna"\neffort = "low"\n')
+        self.follow_up()
+        self.mention("別の依頼", "102.1")
+        self.mention("別チャンネル", "103.1", channel="C2")
+        self.assertEqual(self._read("codex.jsonl")[1:], [
+            {"session": "codex-session", "model": "luna", "effort": "low"},
+            {"session": None, "model": "luna", "effort": "low"},
+        ])
+        self.assertEqual(self.runs()[0]["model"], "opus")
+
+    def test_an_existing_claude_thread_keeps_its_session_under_a_codex_default(self):
+        self.mention("sonnet 元の依頼")
+        self.follow_up()
+        self.assertEqual([(run["session"], run["model"]) for run in self.runs()], [(None, "sonnet"), ("session-1", "opus")])
+        self.assertEqual(self._read("codex.jsonl"), [])
+
+    def test_codex_replaces_a_missing_session_and_reuses_the_new_id(self):
+        self.mention("元の依頼")
+        with mock.patch.object(runner_module, "run_codex", side_effect=[
+            ("No conversation found", "codex-session", True),
+            ("返答", "new-session", False),
+            ("続き", "new-session", False),
+        ]) as runner:
+            self.follow_up()
+            self.follow_up(ts="102.1")
+        self.assertEqual([call.args[1] for call in runner.call_args_list], ["codex-session", None, "new-session"])
+        self.assertEqual(runner.call_args_list[0].args[0], runner.call_args_list[1].args[0])
+        self.assertEqual(sessions.get("C1:100.1"), "new-session")
+
+
+class ChannelRegistrationTest(ChannelTestCase):
+    """招待されたチャンネルと、未登録のままメンションされたチャンネルを channels.toml に足す。"""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.folder / "home"
+        self.home.mkdir()
+        for name, value in (("REGISTER_ROOT", self.home),):
+            patcher = mock.patch.object(profiles, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.channel_file.write_text(
+            '"research" = { profile = "default" }\n'
+        )
+        names = {"C1": "research", "C2": "new-study", "C4": "日本語"}
+        self.client.conversations_info.side_effect = lambda channel: {"channel": {"name": names[channel]}}
+
+    def joined(self, channel, inviter="U1", user="BOT"):
+        with mock.patch.object(self.bot.threading, "Thread", side_effect=lambda target, args, **_: mock.Mock(start=lambda: target(*args))):
+            self.bot.on_member_joined({"channel": channel, "user": user, "inviter": inviter}, self.client, mock.Mock(bot_user_id="BOT"))
+
+    def registered(self):
+        import tomllib
+        return {name: entry for name, entry in tomllib.loads(self.channel_file.read_text()).items()}
+
+    def test_invite_registers_the_channel_with_a_workspace(self):
+        self.joined("C2")
+        entry = self.registered()["new-study"]
+        self.assertEqual(entry, {"profile": "reader", "work_dir": str(self.home / "C2")})
+        self.assertTrue((self.home / "C2").is_dir())
+        # Claude も Codex と同じく AGENTS.md を読む
+        self.assertEqual((self.home / "C2" / "CLAUDE.md").read_text(), "@AGENTS.md\n")
+        [text] = self.posts()
+        self.assertIn(str(self.home / "C2"), text)
+        self.assertIn("フォルダがなかったので作りました", text)
+        self.assertIn("AGENTS.md", text)
+        # 2 回目は何もしない
+        self.joined("C2")
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_unicode_channel_uses_its_id_for_the_workspace(self):
+        self.joined("C4")
+        self.assertEqual(self.registered()["日本語"]["work_dir"], str(self.home / "C4"))
+
+    def test_ignored_invites_and_channels(self):
+        self.joined("C2", inviter="U9")  # 許可していない人の招待
+        self.joined("C2", user="U1")  # bot 以外の参加
+        self.joined("C1")  # 登録済み
+        self.assertEqual(set(self.registered()), {"research"})
+        self.assertEqual(list(self.home.iterdir()), [])
+        self.assertEqual(self.posts(), [])
+
+    def test_first_mention_registers_an_unregistered_channel(self):
+        with mock.patch.object(self.dispatch, "run_turn"):
+            self.mention("こんにちは", channel="C2")
+        self.assertIn("new-study", self.registered())
+        [text] = self.posts()
+        self.assertIn("読み取り中心の設定で登録しました", text)
