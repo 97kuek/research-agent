@@ -33,7 +33,7 @@ def visible_models(data: bytes) -> dict[str, str]:
 
 
 def refresh() -> None:
-    result = subprocess.run([CODEX_BIN, "debug", "models"], env=cli_environment(None), cwd=Path.home(),
+    result = subprocess.run([CODEX_BIN, "debug", "models"], env=cli_environment(None), cwd=Path.home(),  # noqa: S603
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, check=True)
     catalog.update_available(visible_models(result.stdout))
 

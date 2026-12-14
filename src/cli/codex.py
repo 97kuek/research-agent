@@ -12,6 +12,7 @@ from collections.abc import Callable
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from ..application.ports import ModelResult, SessionNotFound
 from ..application.usage import Tokens
 from ..cli import guard
 from ..domain.profile import Profile
@@ -302,8 +303,8 @@ def _command(profile, model, env, session_id, journal, output):
 
 
 def run_codex(prompt: str, session_id: str | None, model: str, profile: Profile, on_event: Callable[[dict], None],
-              env: dict[str, str] | None = None, *, timeout: int = TIMEOUT_SEC) -> tuple[str, str | None, bool]:
-    """codex exec を動かし、(返答, セッション ID, エラーか) を返す。"""
+              env: dict[str, str] | None = None, *, timeout: int = TIMEOUT_SEC) -> ModelResult:
+    """codex exec を動かし、実行結果 を返す。"""
     if profile.guard_file:
         guard.load_rules(profile.guard_file)
     CODEX_STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -320,12 +321,12 @@ def run_codex(prompt: str, session_id: str | None, model: str, profile: Profile,
             events.drain_plan()
         if code == 0 and events.completed and not events.failed:
             reply = output.read_text(encoding="utf-8").strip() if output.exists() else ""
-            return reply or events.last_message or "(返答なし)", events.session_id, False
+            return ModelResult(reply or events.last_message or "(返答なし)", events.session_id)
     detail = f"{events.error} {stderr}".lower()
     if session_id and any(message in detail for message in SESSION_MISSING):
-        return "No conversation found", events.session_id, True
+        raise SessionNotFound(session_id)
     log.warning("codex exec failed (model=%s, exit=%s): %s", model, code, error_excerpt(events.error, stderr))
     for markers, message in FAILURES:
         if any(marker in detail for marker in markers):
-            return message, events.session_id, True
-    return f"Codex が回答を返さずに終了しました（終了コード {code}）。理由はサーバーのログに残しました。", events.session_id, True
+            return ModelResult(message, events.session_id, failed=True)
+    return ModelResult(f"Codex が回答を返さずに終了しました（終了コード {code}）。理由はサーバーのログに残しました。", events.session_id, failed=True)

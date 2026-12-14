@@ -4,6 +4,7 @@ from unittest import mock
 
 from support import AssistantTestCase
 
+from research_agent.application.ports import ModelResult
 from research_agent.cli import runner as runner_module
 from research_agent.storage import memory
 
@@ -16,7 +17,7 @@ class MemoryTest(AssistantTestCase):
         def run_codex(prompt, session, model, profile, on_event, env=None):
             memory.answer('agent-memory --remember "図に凡例を付ける"', profile.memory_file)
             codex_prompts.append(profile.prompt)
-            return "了解", "codex-session", False
+            return ModelResult("了解", "codex-session")
 
         with mock.patch.object(runner_module, "run_codex", run_codex):
             self.request("図の好みを覚えて", model="sol")

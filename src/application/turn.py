@@ -3,29 +3,39 @@
 import logging
 import threading
 import time
+import weakref
 from collections import defaultdict
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict
+from pathlib import Path
 
+from ..domain.profile import Attachment
 from ..domain.watching import split_directive
-from .ports import Conversation, SessionNotFound, TurnServices
+from .ports import Conversation, ModelResult, SessionNotFound, Status, TurnServices
 from .request import Request
 from .usage import RunUsage
 
 log = logging.getLogger(__name__)
 
-thread_locks = defaultdict(threading.Lock)
-_waiting = defaultdict(int)  # スレッドごとの、順番を待っている依頼の数
-_running_status = {}  # スレッドごとの、いま動いているターンのステータス
+_locks: weakref.WeakValueDictionary[str, threading.Lock] = weakref.WeakValueDictionary()
+_waiting: defaultdict[str, int] = defaultdict(int)  # スレッドごとの、順番を待っている依頼の数
+_running_status: dict[str, Status] = {}  # スレッドごとの、いま動いているターンのステータス
 _waiting_lock = threading.Lock()
 
 
-def run(request: Request, chat: Conversation, services: TurnServices, saved_attachments, cleanup: ExitStack):
+def thread_lock(key: str) -> threading.Lock:
+    """最後の利用者が離れたスレッドは、ロックを保持し続けない。"""
+    with _waiting_lock:
+        return _locks.setdefault(key, threading.Lock())
+
+
+def run(request: Request, chat: Conversation, services: TurnServices, saved_attachments: Sequence[Attachment], cleanup: ExitStack) -> bool:
     key = request.key
     received = request.received_at
     # 過去の投稿の検索には、添付の説明などを足す前の依頼の文を使う
     history_query = request.prompt if request.search_history and not request.resumed else None
-    status = chat.status(request, lambda: _waiting[key])
+    status = chat.status(request, lambda: _waiting.get(key, 0))
 
     # 空いていれば添付の準備より先にステータスを出す。順番待ちなら、復旧用の記録を作ってから待つ
     started = _take_turn(key, status, received, cleanup, wait=False)
@@ -49,13 +59,13 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         if request.cancel_plan_completion:
             plan.clear_completion()
         plan.start()
-        result, is_error = _run_model(request, services, job_dir, [status.on_event, plan.on_event], received)
-        return _deliver(request, chat, services, result, is_error, status, plan, job_dir, unread_included, received)
+        result = _run_model(request, services, job_dir, [status.on_event, plan.on_event], received)
+        return _deliver(request, chat, services, result, status, plan, job_dir, unread_included, received)
 
 
 def _take_turn(key, status, received, stack, *, wait):
     """スレッドの順番を取り、ステータスを出し始める。wait=False で空いていなければ False。返すときの後始末は stack に積む。"""
-    lock = thread_locks[key]
+    lock = thread_lock(key)
     if wait:
         _count_waiting(key, 1)
         try:
@@ -81,10 +91,16 @@ def _count_waiting(key, delta):
         current.refresh()
 
 
-def _run_model(request, services, job_dir, listeners, received):
-    """スレッドのセッションで CLI を動かし、(返答, エラーか) を返す。セッション ID は分かったらすぐに残す。"""
+def _run_model(request: Request, services: TurnServices, job_dir: Path, listeners: Sequence[Callable[[dict], None]], received: float) -> ModelResult:
+    """スレッドのセッションで CLI を動かし、実行結果を返す。セッション ID は分かったらすぐに残す。"""
     key, model = request.key, request.model
     first_event = True
+
+    def remember(session: str | None) -> None:
+        nonlocal saved_session
+        if session and session != saved_session:
+            services.sessions.save(key, session, request.target)
+            saved_session = session
 
     def on_event(event):
         nonlocal first_event
@@ -92,12 +108,11 @@ def _run_model(request, services, job_dir, listeners, received):
             log.info("turn latency model=%s first_cli_event_ms=%d", model, (time.monotonic() - received) * 1000)
             first_event = False
         # assistant が途中で止まっても同じセッションで続けられるよう、すぐに残す
-        if (session := event.get("session_id")) and session != services.sessions.get(key, request.target):
-            services.sessions.save(key, session, request.target)
+        remember(event.get("session_id"))
         for listener in listeners:
             listener(event)
 
-    def execute(session_id):
+    def execute(session_id: str | None) -> ModelResult:
         usage = RunUsage(request.target.label, request.profile.effort)
         request.runs.append(usage)
 
@@ -109,25 +124,25 @@ def _run_model(request, services, job_dir, listeners, received):
         return services.run_model(request, session_id, collect, job_dir)
 
     try:
-        resume = services.sessions.get(key, request.target)
+        saved_session = resume = services.sessions.get(key, request.target)
         log.info("turn latency model=%s cli_start_ms=%d", model, (time.monotonic() - received) * 1000)
         try:
-            result, session_id, is_error = execute(resume)
+            result = execute(resume)
         except SessionNotFound:
             # 作業場を動かすと、前のセッションは見つからなくなる
             log.warning("session %s not found in %s; starting a new one", resume, request.profile.work_dir)
-            result, session_id, is_error = execute(None)
+            result = execute(None)
+        remember(result.session_id)
     except Exception as e:
         log.exception("agent run failed (model=%s)", model)
-        return f"実行エラー: {e}", True
-    if session_id:
-        services.sessions.save(key, session_id, request.target)
-    return result, is_error
+        return ModelResult(f"実行エラー: {e}", failed=True)
+    return result
 
 
-def _deliver(request, chat, services, result, is_error, status, plan, job_dir, unread_included, received):
+def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir, unread_included, received):
     """返信と、そのあとに出すもの（承認の依頼・添付・新しいスレッド）を届ける。届けられたら True。"""
     channel, thread_ts, key = request.channel, request.thread_ts, request.key
+    result, is_error = output.text, output.failed
     unwatch = False
     if not is_error:
         if unread_included:

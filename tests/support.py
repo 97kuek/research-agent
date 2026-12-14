@@ -20,6 +20,7 @@ from unittest import mock
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
+from research_agent.application.ports import ModelResult
 from research_agent.cli import runner as runner_module
 from research_agent.entrypoints import notifications
 from research_agent.settings import prompts
@@ -101,7 +102,7 @@ class AssistantTestCase(unittest.TestCase):
         run = {"prompt": prompt.removesuffix(HINT_SUFFIX), "session": session, "model": model, "effort": profile.effort, "system": profile.prompt}
         self._append("claude.jsonl", run)
         self.during_claude(on_event)
-        return REPLY, SESSION, False
+        return ModelResult(REPLY, SESSION)
 
     def fake_post(self, client, channel, thread_ts, text, *, footer=""):
         self._append("posts.jsonl", text)

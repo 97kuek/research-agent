@@ -28,12 +28,16 @@ include-package-data = false
 line-length = 200
 
 [tool.ruff.lint]
+extend-select = ["S", "I"]
 ignore = [
     "BLE001",  # assistant は 1 件の失敗で止まらないよう、広く例外を受けてログに残す
     "PLW1510", # subprocess の終了コードは呼び出し側で調べる
     "ISC004",  # 長い文字列を行に分けて書く
     "SIM102",  # 条件ごとにコメントを付けるため、if を分けて書くことがある
 ]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["research_agent"]

@@ -5,6 +5,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from ..application.ports import ModelResult, SessionNotFound
 from ..application.usage import Tokens
 from ..domain.profile import Profile
 from ..settings.config import CLAUDE_BIN, CLAUDE_ENV, TIMEOUT_SEC
@@ -25,11 +26,12 @@ def _send_usage(event, on_event):
 
 
 def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile, on_event: Callable[[dict], None],
-               env: dict[str, str] | None = None, *, timeout: int = TIMEOUT_SEC) -> tuple[str, str | None, bool]:
-    """claude -p を stream-json で実行し、イベントを on_event に流しながら (返答, セッションID, エラーか) を返す。
+               env: dict[str, str] | None = None, *, timeout: int = TIMEOUT_SEC) -> ModelResult:
+    """claude -p を stream-json で実行し、イベントを on_event に流しながら 実行結果 を返す。
 
     profile.work_dir で、profile.effort のエフォートで動かす。env は claude（とそのフック）に足す環境変数。
     """
+    resume = session_id
     cmd = [
         CLAUDE_BIN, "-p",
         "--model", (profile.target or catalog.current()[model]).id,
@@ -67,10 +69,12 @@ def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile
         cached = usage.get("cache_read_input_tokens") or 0
         total = (usage.get("input_tokens") or 0) + cached + (usage.get("cache_creation_input_tokens") or 0)
         log.info("turn usage model=%s input=%d cached=%d output=%d", model, total, cached, usage.get("output_tokens") or 0)
+    if resume and (result is None or result.get("is_error")) and "No conversation found" in ((result or {}).get("result") or stderr or ""):
+        raise SessionNotFound(resume)
     if result is None:
         detail = (stderr or "no output")[-1500:]
-        return f"claude が結果を返さずに終了しました (exit {code}):\n```\n{detail}\n```", session_id, True
-    return result.get("result") or "(返答なし)", session_id, bool(result.get("is_error"))
+        return ModelResult(f"claude が結果を返さずに終了しました (exit {code}):\n```\n{detail}\n```", session_id, failed=True)
+    return ModelResult(result.get("result") or "(返答なし)", session_id, failed=bool(result.get("is_error")))
 
 
 # 報告役は材料を読んで書くだけなので、ここまでで終わらなければ、作業役の材料をそのまま出す

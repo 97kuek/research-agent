@@ -7,7 +7,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values, load_dotenv
 
-from research_agent.settings.contracts import PROMPTS_DIR, ROOT_DIR
+from .contracts import PROMPTS_DIR, ROOT_DIR
 
 CONFIG_DIR = ROOT_DIR / "config"
 PROFILES_DIR = ROOT_DIR / "profiles"

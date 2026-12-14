@@ -2,8 +2,11 @@
 
 import logging
 import subprocess
+from collections.abc import Callable
+from pathlib import Path
 
-from ..application.ports import SessionNotFound
+from ..application.ports import ModelResult
+from ..application.request import Request
 from ..domain.models import REPORTER_MODEL
 from ..settings import prompts
 from ..settings.config import ASSISTANT_INSTRUCTIONS, PLAN_ENV, TIMEOUT_MESSAGE, TIMEOUT_SEC
@@ -15,17 +18,14 @@ from .codex import run_codex
 log = logging.getLogger(__name__)
 
 
-def run(request, resume, on_event, job_dir):
+def run(request: Request, resume: str | None, on_event: Callable[[dict], None], job_dir: Path) -> ModelResult:
     runner = {"claude": run_claude, "codex": run_codex}[request.target.backend]
     env = {"AGENT_THREAD": request.key, EXPERIMENT_DIR_ENV: str(job_dir), **PLAN_ENV}
     try:
-        result, session, failed = runner(request.prompt, resume, request.model, request.profile, on_event, env)
-        if resume and failed and "No conversation found" in result:
-            raise SessionNotFound(resume)
-        return result, session, failed
+        return runner(request.prompt, resume, request.model, request.profile, on_event, env)
     except subprocess.TimeoutExpired:
         log.warning("%s timed out after %d s", request.model, TIMEOUT_SEC)
-        return TIMEOUT_MESSAGE.format(hours=TIMEOUT_SEC // 3600), None, True
+        return ModelResult(TIMEOUT_MESSAGE.format(hours=TIMEOUT_SEC // 3600), failed=True)
 
 
 def write_report(job_dir, result, model_id=None, on_event=None):

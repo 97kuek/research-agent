@@ -21,7 +21,7 @@ REPORTER_MODEL = "opus"
 def select_alias(models: Mapping[str, Model], backend: str | None, requested: str | None, channel_default: str | None) -> str:
     if requested:
         return requested
-    if channel_default in models and (backend is None or models[channel_default].backend == backend):
+    if channel_default is not None and channel_default in models and (backend is None or models[channel_default].backend == backend):
         return channel_default
     return DEFAULT_CODEX_MODEL if backend == "codex" else DEFAULT_MODEL
 

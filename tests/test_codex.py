@@ -11,6 +11,7 @@ from unittest import mock
 
 from support import HINT_SUFFIX, KEY, AssistantTestCase, die
 
+from research_agent.application.ports import ModelResult
 from research_agent.application.usage import Tokens
 from research_agent.cli import guard, runner as runner_module
 from research_agent.slack import approval_messages, conversation, handoff
@@ -36,7 +37,7 @@ class CodexTest(AssistantTestCase):
         })
         on_event({"session_id": "codex-session"})
         self.during_codex(on_event)
-        return "Codexの返答", "codex-session", False
+        return ModelResult("Codexの返答", "codex-session")
 
     def mention(self, body, ts="100.1", **fields):
         self.assistant.on_mention({"channel": "C1", "ts": ts, "user": "U1", "text": f"<@BOT> {body}", **fields}, self.client)
@@ -191,7 +192,7 @@ print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 100, 'cach
             self.assertLogs("research_agent.cli.codex", "INFO") as logs,
         ):
             result = codex.run_codex("-本文", "existing-session", "astra", self.profile, events.append)
-        self.assertEqual(result, ("最終回答", "existing-session", False))
+        self.assertEqual(result, ModelResult("最終回答", "existing-session"))
         self.assertIn("turn usage model=astra input=100 cached=40 output=5", "\n".join(logs.output))
         self.assertEqual(events[-1], {"type": "usage", "tokens": Tokens(60, 5, 40)})
         self.assertEqual(events[0]["session_id"], "existing-session")

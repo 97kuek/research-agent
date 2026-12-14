@@ -195,7 +195,6 @@ def on_reject(ack: Callable[[], None], body: dict, client: WebClient) -> None:
     on_approval_button(client, body, False)
 
 
-@app.event("app_mention")
 def on_mention(event: dict, client: WebClient) -> None:
     if not accept(event):
         return
@@ -216,7 +215,6 @@ def on_member_joined(event: dict, client: WebClient, context) -> None:
     threading.Thread(target=register_channel, args=(client, event["channel"]), daemon=True).start()
 
 
-@app.event("message")
 def on_thread_message(event: dict, client: WebClient, context) -> None:
     """一度メンションされたスレッドでは、監視を止めていなければ、同じ実行先で返信に応じる。"""
     thread_ts = event.get("thread_ts")
@@ -233,6 +231,11 @@ def on_thread_message(event: dict, client: WebClient, context) -> None:
     prompt = event.get("text", "").strip()
     if prompt or event.get("files"):
         route(client, {**event, "reaction_ts": event["ts"], "thread_reply": True}, prompt, None)
+
+
+# 履歴の再生でも同じ関数を直接呼び出す。
+app.event("app_mention")(on_mention)
+app.event("message")(on_thread_message)
 
 
 def resume_thread(key: str, turns: dict[str, dict]) -> None:

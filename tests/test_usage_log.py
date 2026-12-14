@@ -10,6 +10,7 @@ from unittest import mock
 from slack_sdk.errors import SlackApiError
 from support import AssistantTestCase
 
+from research_agent.application.ports import ModelResult, SessionNotFound
 from research_agent.application.usage import RunUsage, Tokens
 from research_agent.cli import claude
 from research_agent.slack import replies
@@ -21,6 +22,21 @@ def event(kind, **fields):
 
 
 class ClaudeUsageTest(unittest.TestCase):
+    def test_missing_session_is_only_retried_for_a_failed_resume(self):
+        profile = profiles.Profile("default", "指示", "{}", Path.cwd())
+        with mock.patch.object(claude, "stream_json", return_value=(1, "No conversation found")):
+            with self.assertRaises(SessionNotFound):
+                claude.run_claude("依頼", "old", "opus", profile, lambda event: None)
+            self.assertTrue(claude.run_claude("依頼", None, "opus", profile, lambda event: None).failed)
+
+    def test_reporter_reads_the_final_result(self):
+        def stream(command, prompt, cwd, env, collect, timeout, **kwargs):
+            collect({"type": "result", "result": "報告"})
+            return 0, ""
+
+        with mock.patch.object(claude, "stream_json", side_effect=stream):
+            self.assertEqual(claude.write_without_tools("材料", "指示", "opus"), "報告")
+
     def test_token_counts_are_logged_like_codex(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -44,7 +60,7 @@ class ClaudeUsageTest(unittest.TestCase):
         for item in events:
             self.assertNotIn("message", item)
             run.observe(item)
-        self.assertEqual(result, ("答え", "s1", False))
+        self.assertEqual(result, ModelResult("答え", "s1"))
         self.assertEqual((run.model, run.tokens), ("claude-opus-5-5", Tokens(31003, 120, 30000)))
         # 入力は Codex と同じく、キャッシュから読んだ分も含めた全体
         self.assertIn("turn usage model=opus input=61003 cached=30000 output=120", "\n".join(logs.output))

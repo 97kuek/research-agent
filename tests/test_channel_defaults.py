@@ -4,6 +4,7 @@ from unittest import mock
 
 from support import AssistantTestCase
 
+from research_agent.application.ports import ModelResult, SessionNotFound
 from research_agent.cli import runner as runner_module
 from research_agent.slack import channels
 from research_agent.storage import profiles, sessions
@@ -32,7 +33,7 @@ class ChannelTestCase(AssistantTestCase):
 
     def fake_codex(self, prompt, session, model, profile, on_event, env=None):
         self._append("codex.jsonl", {"session": session, "model": model, "effort": profile.effort})
-        return "Codex の返答", "codex-session", False
+        return ModelResult("Codex の返答", "codex-session")
 
     def mention(self, text, ts="100.1", channel="C1"):
         event = {"channel": channel, "ts": ts, "user": "U1", "text": f"<@BOT> {text}"}
@@ -105,9 +106,9 @@ class ChannelDefaultsTest(ChannelTestCase):
     def test_codex_replaces_a_missing_session_and_reuses_the_new_id(self):
         self.mention("元の依頼")
         with mock.patch.object(runner_module, "run_codex", side_effect=[
-            ("No conversation found", "codex-session", True),
-            ("返答", "new-session", False),
-            ("続き", "new-session", False),
+            SessionNotFound("codex-session"),
+            ModelResult("返答", "new-session"),
+            ModelResult("続き", "new-session"),
         ]) as runner:
             self.follow_up()
             self.follow_up(ts="102.1")

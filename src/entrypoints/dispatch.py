@@ -50,7 +50,10 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
                 thread_reply=event.get("thread_reply", False), report=event.get("report", False),
                 search_history=event.get("search_history", False), cancel_plan_completion=event.get("cancel_plan_completion", False),
             )
-            services = TurnServices(sessions, threadstate, watching, experiments, approvals.pending, runner.run, runner.write_report)
+            services = TurnServices(
+                sessions=sessions, threads=threadstate, watching=watching, experiments=experiments,
+                pending=approvals.pending, run_model=runner.run, write_report=runner.write_report,
+            )
             completed = turn.run(request, SlackConversation(client, event, open_experiment_thread), services, saved_attachments, cleanup)
     finally:
         replies.react(client.reactions_remove, channel, reaction_ts, "eyes", "no_reaction")
@@ -96,7 +99,7 @@ def open_experiment_thread(client: WebClient, channel: str, thread_ts: str, user
 
 def refresh_plan(client: WebClient, key: str) -> None:
     """ターンの外で、段取りに添えた「待っていること」を書き換える。ターンの途中なら、終わるときに書き直すので何もしない。"""
-    lock = turn.thread_locks[key]
+    lock = turn.thread_lock(key)
     if not lock.acquire(blocking=False):
         return
     try:

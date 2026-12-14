@@ -35,7 +35,8 @@ def stream_json(command: list[str], prompt: str, cwd: Path, env: dict[str, str],
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdin, tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as stderr:
         stdin.write(prompt)
         stdin.seek(0)
-        with subprocess.Popen(
+        # コマンドと引数は各 CLI が組み立て、依頼本文は stdin にだけ渡す。
+        with subprocess.Popen(  # noqa: S603
             command, cwd=cwd, env={**env, PROCESS_GROUP_MARKER: INSTANCE_ID},
             stdin=stdin, stdout=subprocess.PIPE, stderr=stderr,
             encoding="utf-8", errors="replace", start_new_session=True,
@@ -56,6 +57,8 @@ def stream_json(command: list[str], prompt: str, cwd: Path, env: dict[str, str],
             timer.start()
             grace = None
             try:
+                if proc.stdout is None:
+                    raise RuntimeError("CLI stdout is not connected")
                 for line in proc.stdout:
                     try:
                         event = json.loads(line)

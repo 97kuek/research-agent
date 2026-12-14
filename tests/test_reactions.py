@@ -57,7 +57,7 @@ class RequestReactionTest(AssistantTestCase):
                 yield
 
         with mock.patch.object(self.assistant.threadstate, "record_turn", record), ThreadPoolExecutor(max_workers=1) as pool:
-            with self.dispatch.turn.thread_locks["C1:100.1"]:
+            with self.dispatch.turn.thread_lock("C1:100.1"):
                 request = pool.submit(self.mention)
                 self.assertTrue(recorded.wait(3))
                 self.client.assistant_threads_setStatus.assert_not_called()
@@ -75,7 +75,7 @@ class RequestReactionTest(AssistantTestCase):
         ):
             self.mention()
         status.return_value.stop.assert_called_once()
-        self.assertFalse(self.dispatch.turn.thread_locks["C1:100.1"].locked())
+        self.assertFalse(self.dispatch.turn.thread_lock("C1:100.1").locked())
         self.assertEqual([item[0] for item in self._read("reactions.jsonl")], ["add", "remove"])
 
     def test_restart_finishes_reactions_on_the_original_message(self):

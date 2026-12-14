@@ -10,7 +10,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import urllib.parse
 import urllib.request
 from collections.abc import Collection
 from decimal import Decimal
@@ -47,7 +46,7 @@ def to_pdf(path: Path) -> Path | None:
         shutil.copyfile(path, source)
         command = [soffice, "--headless", f"-env:UserInstallation=file://{tmp}/profile", "--convert-to", "pdf", "--outdir", tmp, str(source)]
         try:
-            subprocess.run(command, capture_output=True, timeout=CONVERT_TIMEOUT, check=True)
+            subprocess.run(command, capture_output=True, timeout=CONVERT_TIMEOUT, check=True)  # noqa: S603
         except (subprocess.SubprocessError, OSError) as e:
             log.warning("failed to convert %s: %s", path.name, e)
             return None
@@ -82,23 +81,28 @@ def fetch(channel: str, ts: str, files: list[dict]) -> list[Attachment]:
         if not url or not f.get("id"):
             continue
         # Google ドライブなど外部のファイルは、URL が Slack の外を指す。そこへ assistant のトークンを送らない
-        if not (urllib.parse.urlparse(url).hostname or "").endswith(".slack.com"):
+        if not url.startswith("https://files.slack.com/"):
             log.warning("skip %s, which is not stored in Slack", f.get("name"))
             continue
         if (f.get("size") or 0) > MAX_ATTACHMENT_BYTES:
             log.warning("skip large attachment %s (%s bytes)", f.get("name"), f.get("size"))
             continue
         path = saved_path(channel, ts, f)
-        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {SLACK_BOT_TOKEN}"})
+        request = urllib.request.Request(url)  # noqa: S310
+        # 別ホストへのリダイレクトに認証ヘッダーを引き継がせない。
+        request.add_unredirected_header("Authorization", f"Bearer {SLACK_BOT_TOKEN}")
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
                 # files:read 権限がないと、ファイルの代わりにログイン画面の HTML が返る
                 if response.headers.get_content_type() == "text/html" and f.get("mimetype") != "text/html":
                     log.warning("got HTML instead of %s; is files:read granted?", f.get("name"))
                     continue
-                data = response.read()
+                data = response.read(MAX_ATTACHMENT_BYTES + 1)
+                if len(data) > MAX_ATTACHMENT_BYTES:
+                    log.warning("attachment exceeds the download limit: %s", f.get("name"))
+                    continue
         except Exception as e:
-            log.warning("failed to download %s: %s", f.get("name"), e)
+            log.warning("failed to download %s: %s", f.get("name"), type(e).__name__)
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)

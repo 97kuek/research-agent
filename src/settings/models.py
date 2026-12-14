@@ -57,7 +57,7 @@ class ModelCatalog:
         with self._lock:
             try:
                 data = self.path.read_bytes()
-                if data != self._previous:
+                if self._active is None or data != self._previous:
                     candidate = parse(data, self._available)
                     self._active = candidate
                     self._previous = data
@@ -71,7 +71,7 @@ class ModelCatalog:
     def update_available(self, available: Mapping[str, str]) -> None:
         """最後に受理した設定で新しい一覧を解決し、全系列を一度に切り替える。"""
         with self._lock:
-            if self._previous is not None:
+            if self._previous is not None and self._active is not None:
                 updated = parse(self._previous, available)
                 for alias, model in updated.items():
                     if model != self._active[alias]:

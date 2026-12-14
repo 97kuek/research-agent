@@ -5,6 +5,7 @@ from unittest import mock
 
 from support import KEY, REPLY, SESSION, AssistantTestCase, init
 
+from research_agent.application.ports import ModelResult
 from research_agent.domain.watching import UNWATCH_DIRECTIVE, split_directive
 from research_agent.settings import prompts
 from research_agent.slack import attachments
@@ -33,8 +34,8 @@ class WatchingTest(AssistantTestCase):
         super().fake_claude(prompt, session, model, profile, on_event, env)
         for text, (reply, is_error) in self.replies.items():
             if prompt.startswith(text):
-                return reply, SESSION, is_error
-        return REPLY, SESSION, False
+                return ModelResult(reply, SESSION, failed=is_error)
+        return ModelResult(REPLY, SESSION)
 
     def _event(self, text, ts, user="U1"):
         event = {"channel": "C1", "ts": ts, "thread_ts": "100.1", "user": user, "text": text}

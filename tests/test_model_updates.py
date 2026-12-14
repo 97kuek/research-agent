@@ -8,6 +8,7 @@ from unittest import mock
 
 from support import KEY, AssistantTestCase, die
 
+from research_agent.application.ports import ModelResult
 from research_agent.cli import discovery, runner
 from research_agent.settings.models import MODEL_FILE, ModelCatalog
 from research_agent.storage import sessions
@@ -68,7 +69,7 @@ class TurnModelTest(AssistantTestCase):
         def execute(prompt, session, alias, profile, on_event, env):
             calls.append((session, profile.target.id))
             catalog.update_available({"gpt-6.3-astra": "Astra 6.3"})
-            return "返答", "same-session", False
+            return ModelResult("返答", "same-session")
 
         with mock.patch.object(self.dispatch, "catalog", catalog), mock.patch.object(runner, "run_codex", execute):
             self.request(model="astra")
@@ -80,7 +81,7 @@ class TurnModelTest(AssistantTestCase):
         with mock.patch.object(self.dispatch, "catalog", catalog), mock.patch.object(runner, "run_codex", side_effect=lambda *args: die()):
             self.killed_in(lambda: self.request(model="astra"))
         catalog.update_available({"gpt-7-astra": "Astra 7"})
-        with mock.patch.object(self.dispatch, "catalog", catalog), mock.patch.object(runner, "run_codex", return_value=("返答", "session", False)) as execute:
+        with mock.patch.object(self.dispatch, "catalog", catalog), mock.patch.object(runner, "run_codex", return_value=ModelResult("返答", "session")) as execute:
             self.start_assistant()
         self.assertEqual(execute.call_args.args[3].target.id, "gpt-6.2-astra")
         self.assertEqual(sessions.get(KEY, "astra"), "session")

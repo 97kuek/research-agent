@@ -22,6 +22,7 @@ from slack_sdk.errors import SlackApiError
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
+from research_agent.application.ports import ModelResult
 from research_agent.cli import runner as runner_module
 from research_agent.cli.activity import ClaudeProgress
 from research_agent.settings import prompts
@@ -89,7 +90,7 @@ class TurnsInAThreadTest(StateTestCase):
                         raise outcome
                 else:
                     on_event(progress.translate(step))
-            return result, "session-1", False
+            return ModelResult(result, "session-1")
 
         profile = profiles.load(profiles.DEFAULT_PROFILE, {"work_dir": str(self.folder)})
         with (

@@ -12,7 +12,7 @@
 import json
 import logging
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from decimal import Decimal
 
@@ -58,7 +58,7 @@ def keep_latest(key: str, field: str, ts: str) -> None:
 
 
 @contextmanager
-def record_turn(key: str, ts: str, **record: object) -> Iterator[None]:
+def record_turn(key: str, ts: str, **record: object) -> Generator[None, None, None]:
     """依頼を受けてから終わるまで、記録を残す。ts はその依頼のメッセージ。
 
     例外で抜けても消す。assistant のプロセスが死んだときだけ、記録が残る（シグナルで死ぬと finally は走らない）。

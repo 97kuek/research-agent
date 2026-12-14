@@ -9,6 +9,7 @@ from unittest import mock
 from support import AssistantTestCase, die
 from test_plan import created, updated
 
+from research_agent.application.ports import ModelResult
 from research_agent.cli import runner as runner_module
 from research_agent.cli.activity import ClaudeProgress
 from research_agent.entrypoints import notifications
@@ -50,7 +51,7 @@ class ExperimentTest(AssistantTestCase):
             self.assertEqual(env[EXPERIMENT_DIR_ENV], str(self.job_dir))
             self.job_dir.mkdir(parents=True, exist_ok=True)
             (self.job_dir / "watch.json").write_text(json.dumps({"name": "実験 A"}))
-            return "実験を始めたよ", f"{model}-session", False
+            return ModelResult("実験を始めたよ", f"{model}-session")
 
         with (
             mock.patch.object(runner_module, "run_claude", runner),
@@ -132,13 +133,13 @@ class ExperimentTest(AssistantTestCase):
         def start(prompt, session, model, profile, on_event, env=None):
             self.job_dir.mkdir(parents=True, exist_ok=True)
             (self.job_dir / "watch.json").write_text('{"name": "実験 A"}')
-            return "実験を始めました", "codex-session", False
+            return ModelResult("実験を始めました", "codex-session")
 
         reports = []
 
         def report(prompt, session, model, profile, on_event, env=None):
             reports.append((prompt, session, model))
-            return "結果・考察・次のアクション", session, False
+            return ModelResult("結果・考察・次のアクション", session)
 
         with mock.patch.object(runner_module, "run_codex", start):
             sessions.select_model("C1:100.1", "astra")
@@ -199,7 +200,7 @@ class ExperimentTest(AssistantTestCase):
             progress = ClaudeProgress()
             for event in events:
                 on_event(progress.translate(event) if model == "sonnet" else event)
-            return "実験の進捗", "session-1", is_error
+            return ModelResult("実験の進捗", "session-1", failed=is_error)
 
         with mock.patch.object(runner_module, "run_claude" if model == "sonnet" else "run_codex", runner):
             self.dispatch.run_turn(self.client, {**self.event, "ts": ts, "user": user}, "実験を進めて", model)

@@ -17,6 +17,7 @@ for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
 
 from support import AssistantTestCase, init, init_and_die
 
+from research_agent.application.ports import ModelResult
 from research_agent.cli import runner
 from research_agent.slack import attachments
 from research_agent.storage import sessions, threadstate
@@ -46,6 +47,19 @@ class ConvertTest(unittest.TestCase):
         event = {"channel": "C1", "ts": "1.2", "files": [{"id": "F1", "name": "資料.pptx", "size": 4, "url_private": "https://files.slack.com/x", "mimetype": "application/pptx"}]}
         with mock.patch.object(attachments, "ATTACHMENTS_DIR", self.dir), mock.patch.object(attachments, "to_pdf", to_pdf), mock.patch("urllib.request.urlopen", return_value=response):
             return attachments.download(event)
+
+    def test_download_is_bounded_and_authentication_is_not_forwarded(self):
+        response = fake_urlopen()
+        with mock.patch.object(attachments, "ATTACHMENTS_DIR", self.dir), mock.patch.object(attachments, "MAX_ATTACHMENT_BYTES", 3), mock.patch("urllib.request.urlopen", response):
+            for url in ("http://files.slack.com/x", "https://other.slack.com/x", "https://files.slack.com.example.org/x"):
+                self.assertEqual(attachments.fetch("C1", "1.2", [file("x", url)]), [])
+            response.assert_not_called()
+            item = {**file("x"), "size": 1}
+            self.assertEqual(attachments.fetch("C1", "1.2", [item]), [])
+        request = response.call_args.args[0]
+        self.assertIn("Authorization", request.unredirected_hdrs)
+        self.assertNotIn("Authorization", request.headers)
+        response.return_value.read.assert_called_once_with(4)
 
     def test_office_files_are_passed_as_pdf(self):
         pdf = self.dir / "x.pdf"
@@ -244,7 +258,7 @@ class TurnTest(AssistantTestCase):
 
         def run(prompt, session, model, profile, on_event, env):
             turns.append((session, profile.attachments, profile.attachment_access))
-            return "返答", session, False
+            return ModelResult("返答", session)
 
         with mock.patch.object(runner, "run_codex", run):
             self.request(model="astra")

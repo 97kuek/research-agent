@@ -7,6 +7,7 @@ from unittest import mock
 
 from support import AssistantTestCase
 
+from research_agent.application.ports import ModelResult
 from research_agent.cli import runner as runner_module
 from research_agent.settings.contracts import NEW_THREAD_FILE
 from research_agent.storage import experiments, sessions
@@ -37,12 +38,12 @@ class ExperimentThreadTest(AssistantTestCase):
         turn = len(self.calls)
         if turn == 1:
             self.write("100.1", "200.1", "watch.json", {"name": "実験 A"})
-            return "実験 A を始めました", f"{model}-1", False
+            return ModelResult("実験 A を始めました", f"{model}-1")
         if turn == 2:
             self.write("100.1", "250.1", "new_thread.json", {"title": "実験 B <@U9>", "brief": "条件を 8B に変える"})
-            return "新しいスレッドで始めます", f"{model}-1", False
+            return ModelResult("新しいスレッドで始めます", f"{model}-1")
         on_event({"type": "system", "session_id": f"{model}-2"})
-        return "実験 B を始めました", f"{model}-2", False
+        return ModelResult("実験 B を始めました", f"{model}-2")
 
     def run_flow(self, model):
         target = "run_claude" if sessions.backend(model) == "claude" else "run_codex"

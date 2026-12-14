@@ -13,7 +13,7 @@ class AssistantEnvironmentTest(unittest.TestCase):
         env = dict.fromkeys(("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS", "GITHUB_TOKEN", "FILE_ONLY_TOKEN"), "fixture")
         with (mock.patch.dict(os.environ, env, clear=True), mock.patch("dotenv.load_dotenv"),
               mock.patch("dotenv.dotenv_values", return_value={"FILE_ONLY_TOKEN": ""})):
-            settings = runpy.run_path(str(config))
+            settings = runpy.run_path(str(config), run_name="research_agent.settings.test_config")
         for key in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "GITHUB_TOKEN", "FILE_ONLY_TOKEN"):
             self.assertNotIn(key, settings["CLAUDE_ENV"])
 
