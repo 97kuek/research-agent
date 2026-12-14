@@ -83,6 +83,7 @@ class ClaudeProgress:
 
     def __init__(self):
         self._calls = {}
+        self._seen = set()
 
     def translate(self, event: dict) -> dict:
         progress = {"type": "progress"}
@@ -97,6 +98,17 @@ class ClaudeProgress:
         if status := claude_status(event):
             progress["status"] = status
         if event.get("type") in {"assistant", "user"} and isinstance(content, list):
+            tools = []
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                if isinstance(call_id := block.get("id"), str):
+                    if call_id in self._seen:
+                        continue
+                    self._seen.add(call_id)
+                tools.append(block.get("name", ""))
+            if tools:
+                progress["tools"] = tools
             changes = [change for block in content if isinstance(block, dict) and (change := self._task_change(block))]
             if changes:
                 progress["task_changes"] = changes

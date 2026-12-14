@@ -3,4 +3,6 @@
 # [example-lab]
 # profile = "research"
 # work_dir = "~/research/example-lab"
+# toolset = "auto"  # research の実験終了後の自動報告だけ local。常に固定するなら current または local。
+# research_history = false  # true でメンション時に同じ公開チャンネルの関連投稿を補う。CLI の Slack 検索とは独立。
 # モデル・effort を省略するとアプリの既定値を継承する。

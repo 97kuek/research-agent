@@ -114,11 +114,12 @@ def base_settings() -> dict:
     deny = settings.setdefault("permissions", {}).setdefault("deny", [])
     path = RUNTIME_DIR / memory.DIRECTORY
     deny.extend((f"Read(/{path}/**)", f"Edit(/{path}/**)"))
+    deny.extend((f"Read(/{RUNTIME_DIR}/traces.jsonl)", f"Edit(/{RUNTIME_DIR}/traces.jsonl)"))
     return settings
 
 
 def load(name: str, channel: dict | None = None) -> Profile:
-    """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・model・effort・research_history）。"""
+    """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・model・effort・toolset・research_history）。"""
     channel = channel or {}
     settings = base_settings()
     prompt = [prompts.STATUS_HINT]
@@ -148,6 +149,9 @@ def load(name: str, channel: dict | None = None) -> Profile:
     if (effort := channel.get("effort", DEFAULT_EFFORT)) not in EFFORTS:
         log.warning("unknown effort %s for profile %s; using the default", effort, name)
         effort = DEFAULT_EFFORT
+    toolset = channel.get("toolset", "auto")
+    if toolset not in ("auto", "current", "local"):
+        raise ValueError("toolset は auto, current, local のいずれかを指定してください")
     return Profile(
         name,
         "\n\n".join(prompt),
@@ -157,6 +161,7 @@ def load(name: str, channel: dict | None = None) -> Profile:
         model,
         effort,
         guard_file=guard_file if guard else None,
+        toolset=toolset,
         builtin_tools=tuple(extra["builtin_tools"]) if "builtin_tools" in extra else None,
         research_history=channel.get("research_history") is True,
     )

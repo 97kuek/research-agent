@@ -27,7 +27,7 @@ from research_agent.cli import runner as runner_module
 from research_agent.cli.activity import ClaudeProgress
 from research_agent.settings import prompts
 from research_agent.slack import approval_messages, channels, conversation, replies
-from research_agent.storage import approvals, experiments, profiles, sessions, threadstate
+from research_agent.storage import approvals, experiments, profiles, sessions, threadstate, traces
 
 
 class StateTestCase(unittest.TestCase):
@@ -51,6 +51,7 @@ class StateTestCase(unittest.TestCase):
         self.addCleanup(logging.disable, logging.NOTSET)
         patches = (
             (threadstate, "THREADS_FILE", self.folder / "threads.json"),
+            (traces, "TRACE_FILE", self.folder / "traces.jsonl"),
             (experiments, "STATE_FILE", self.folder / "experiments.json"),
             (sessions, "SESSIONS_FILE", self.folder / "sessions.json"),
             (approvals, "RUNTIME_DIR", self.folder),

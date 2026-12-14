@@ -14,6 +14,8 @@ from datetime import UTC, datetime
 
 from slack_sdk import WebClient
 
+from ..application.trace import Trace
+
 log = logging.getLogger(__name__)
 
 SEARCH_LIMIT = 20
@@ -24,7 +26,7 @@ MENTION = re.compile(r"<[@!][^>]+>")
 
 
 def retrieve(client: WebClient, channel: str, current_thread: str, request_ts: str, query: str, users: Collection[str],
-             action_token: str | None) -> str:
+             action_token: str | None, *, trace: Trace | None = None) -> str:
     """関連する過去の投稿を、日付とリンク付きの JSON にして返す。見つからない・使えないときは空文字。"""
     query = MENTION.sub("", query).strip()[:QUERY_LENGTH]
     if not query or not action_token:
@@ -37,6 +39,8 @@ def retrieve(client: WebClient, channel: str, current_thread: str, request_ts: s
             "before": int(float(request_ts)), "limit": SEARCH_LIMIT,
         })
     except Exception as error:
+        if trace:
+            trace.history = "failed"
         log.warning("Slack search unavailable (%s)", getattr(error, "response", {}).get("error") or type(error).__name__)
         return ""
     records = []
@@ -52,5 +56,8 @@ def retrieve(client: WebClient, channel: str, current_thread: str, request_ts: s
         records.append({"date": date, "text": text[:POST_LENGTH], "source": link})
         if len(records) >= RESULT_POSTS:
             break
+    if trace:
+        trace.history = "success"
+        trace.hits, trace.kept = len(hits), len(records)
     log.info("Slack search in %s: %d hits, %d kept", channel, len(hits), len(records))
     return "【過去の Slack 投稿】\n" + json.dumps(records, ensure_ascii=False) if records else ""

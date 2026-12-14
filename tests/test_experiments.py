@@ -285,6 +285,7 @@ class ExperimentTest(AssistantTestCase):
         self.assertEqual(self.reports, [])
         result = subprocess.run(["/bin/sh", EXPERIMENT_WRAPPER, self.job_dir / "result.json", "--", "true"], stderr=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 75)
+        self.assertEqual([r["approval"] for r in self._read("traces.jsonl")], [None, "rejected", "rejected"])
 
     def test_restart_only_monitors_a_started_experiment(self):
         def launch(on_event):

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from slack_sdk import WebClient
 
+from ..application.trace import fingerprint
 from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, EFFORT_PATTERN, RUNTIME_DIR
 from ..storage import experiments, memory, profiles, sessions, threadstate, watching, workspace
@@ -61,6 +62,8 @@ class SlackConversation:
         """outbox・好みの記憶・assistant の機能の指示をプロファイルに足し、実験の監視フォルダを返す。"""
         outbox = workspace.outbox_dir(request.profile.work_dir, request.thread_ts)
         profile = profiles.allow_edit(request.profile, outbox)
+        # 作業場の絶対パス、利用者の好み、検索結果を足す前の共通指示を版にする。
+        request.trace.prompt_version = fingerprint(profile.prompt + "\n" + prompts.TEMPLATE_VERSION)
         fixed = [profile.prompt]
         if profile.builtin_tools is None:
             fixed.extend((prompts.EXPERIMENT_INSTRUCTIONS, prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend]))
@@ -89,7 +92,7 @@ class SlackConversation:
         request.profile = replace(request.profile, attachment_access=tuple(Path(path) for path in paths))
         if history_query and request.profile.research_history:
             found = research_history.retrieve(self.client, request.channel, request.thread_ts, request.ts, history_query, ALLOWED_USER_IDS,
-                                              self.event.get("action_token"))
+                                              self.event.get("action_token"), trace=request.trace)
             if found:
                 request.add_prompt(found)
         unread_included = False

@@ -47,4 +47,6 @@ def write_report(job_dir, result, model_id=None, on_event=None):
     except Exception:
         log.exception("the reporter failed")
         written = None
+    if not written and on_event:
+        on_event({"type": "report_failed"})
     return written or materials

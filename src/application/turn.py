@@ -34,7 +34,8 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
     key = request.key
     received = request.received_at
     # 過去の投稿の検索には、添付の説明などを足す前の依頼の文を使う
-    history_query = request.prompt if request.search_history and not request.resumed else None
+    question = request.prompt
+    history_query = question if request.search_history and not request.resumed else None
     status = chat.status(request, lambda: _waiting.get(key, 0))
 
     # 空いていれば添付の準備より先にステータスを出す。順番待ちなら、復旧用の記録を作ってから待つ
@@ -48,19 +49,28 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         thread_reply=request.thread_reply, report=request.report, report_key=request.report_key,
     )
     with record, ExitStack() as stack:
+        request.trace.advance("queue")
         if not started:
             _take_turn(key, status, received, stack, wait=True)
+        request.trace.advance("context")
         # 監視を止める判断を待つあいだに届いた返信は、メモとして残し、再開したときに渡す
         if request.thread_reply and services.watching.paused(key, request.ts):
             status.clear()
+            request.trace.outcome = "skipped"
             return False
         unread_included = chat.add_context(request, files, history_query)
         plan = chat.plan(request, status.refresh)
         if request.cancel_plan_completion:
             plan.clear_completion()
         plan.start()
+        request.trace.advance("model")
         result = _run_model(request, services, job_dir, [status.on_event, plan.on_event], received)
-        return _deliver(request, chat, services, result, status, plan, job_dir, unread_included, received)
+        if result.failed:
+            request.trace.failure_stage = "model"
+        completed = _deliver(request, chat, services, result, status, plan, job_dir, unread_included, received)
+        if completed:
+            request.trace.outcome = "success"
+        return completed
 
 
 def _take_turn(key, status, received, stack, *, wait):
@@ -121,7 +131,14 @@ def _run_model(request: Request, services: TurnServices, job_dir: Path, listener
             if event.get("type") != "usage":
                 on_event(event)
 
-        return services.run_model(request, session_id, collect, job_dir)
+        started = time.monotonic()
+        usage.failed = True
+        try:
+            output = services.run_model(request, session_id, collect, job_dir)
+            usage.failed = output.failed
+            return output
+        finally:
+            usage.duration_ms = round((time.monotonic() - started) * 1000)
 
     try:
         saved_session = resume = services.sessions.get(key, request.target)
@@ -131,6 +148,7 @@ def _run_model(request: Request, services: TurnServices, job_dir: Path, listener
         except SessionNotFound:
             # 作業場を動かすと、前のセッションは見つからなくなる
             log.warning("session %s not found in %s; starting a new one", resume, request.profile.work_dir)
+            request.trace.retries += 1
             result = execute(None)
         remember(result.session_id)
     except Exception:
@@ -152,10 +170,16 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         if unwatch:
             services.watching.pause(key, request.ts)
     if request.report and not is_error:
-        reporter = RunUsage(request.reporter.label, None)
-        result = services.write_report(job_dir, result, request.reporter.id, reporter.observe)
-        if reporter.started:
-            request.runs.append(reporter)
+        request.trace.advance("reporter")
+        reporter = RunUsage(request.reporter.label, None, role="reporter")
+        started = time.monotonic()
+        try:
+            result = services.write_report(job_dir, result, request.reporter.id, reporter.observe)
+        finally:
+            if reporter.started:
+                reporter.duration_ms = round((time.monotonic() - started) * 1000)
+                request.runs.append(reporter)
+    request.trace.advance("delivery")
     status.stop()
     if is_error:
         plan.clear_completion()
@@ -164,6 +188,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
     try:
         # 返信より先に、承認を待っていることを段取りに添える
         approval_ids = tuple(item["id"] for item in services.pending(key))
+        request.trace.pending = len(approval_ids)
         approval_pending = bool(approval_ids)
         plan.finish(approval_pending)
     except Exception:
@@ -191,6 +216,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         services.threads.end_turn(key, request.ts)
         return not is_error
     except Exception:
+        request.trace.failure_stage = "delivery"
         log.exception("failed to post reply")
         status.clear()
         return False

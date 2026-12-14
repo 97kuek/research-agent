@@ -159,7 +159,7 @@ def answer_approval(client: WebClient, event: dict, model: str | None, effort: s
     if not approve:
         if withdrawn := approvals.withdraw(key, ids):
             experiments.withdraw_pending(key, {item["id"] for item in withdrawn})
-            dispatch.run_turn(client, {**event, "cancel_plan_completion": True}, prompts.REJECTED, model, effort, profile=profile, models=models)
+            dispatch.run_turn(client, {**event, "cancel_plan_completion": True}, prompts.REJECTED, model, effort, profile=profile, models=models, approval="rejected")
         return
     if not (items := approvals.approve(key, ids)):
         return
@@ -169,7 +169,7 @@ def answer_approval(client: WebClient, event: dict, model: str | None, effort: s
     origin = experiments.approval_origin(key, items[0]["id"])
     if origin:
         event = {**event, "experiment_ts": origin}
-    dispatch.run_turn(client, event, prompt, model, effort, profile=profile, models=models)
+    dispatch.run_turn(client, event, prompt, model, effort, profile=profile, models=models, approval="approved")
 
 
 def on_approval_button(client: WebClient, body: dict, approve: bool) -> None:

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 
 from ..domain.models import Model
 from ..domain.profile import Profile
+from .trace import Trace
 from .usage import RunUsage
 
 
@@ -25,6 +26,7 @@ class Request:
     cancel_plan_completion: bool
     thread_reply: bool
     report: bool
+    trace: Trace
     experiment_ts: str | None = None
     report_key: str | None = None
     runs: list[RunUsage] = field(default_factory=list)

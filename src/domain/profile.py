@@ -27,6 +27,19 @@ class Profile:
     research_history: bool = False
     target: Model | None = None
     builtin_tools: tuple[str, ...] | None = None
+    toolset: str = "auto"
+
+    @property
+    def is_research(self) -> bool:
+        return self.name == "research" and self.guard_file is not None and self.builtin_tools is None
+
+    def toolset_for(self, *, report: bool) -> str:
+        """研究用の作業役は、実験の報告を準備する時だけ外部調査を省く。"""
+        if not self.is_research:
+            return "current"
+        if self.toolset == "auto":
+            return "local" if report else "current"
+        return self.toolset
 
 
 def normalize(name):

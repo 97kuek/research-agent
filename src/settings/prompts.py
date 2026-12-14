@@ -1,5 +1,7 @@
 """モデル向けの定型文を読み、プロトコルの定数と実行環境のパスを埋める。"""
 
+import hashlib
+import json
 import shlex
 import tomllib
 from string import Template
@@ -43,3 +45,5 @@ NO_THREAD_MESSAGE = approvals["missing_thread"]
 APPROVED = approvals["approved"]
 REJECTED = approvals["rejected"]
 UNANSWERED_APPROVAL = approvals["continue_without_approval"]
+
+TEMPLATE_VERSION = hashlib.sha256(json.dumps([workflow, experiments, approvals], sort_keys=True).encode()).hexdigest()

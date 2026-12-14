@@ -12,30 +12,34 @@ from slack_sdk import WebClient
 from ..application import turn
 from ..application.ports import TurnServices
 from ..application.request import Request
-from ..cli import runner
+from ..application.trace import Trace, fingerprint
+from ..cli import runner, toolsets
 from ..domain.models import REPORTER_MODEL, Model
 from ..domain.profile import Attachment, Profile
 from ..settings import prompts
 from ..settings.models import catalog
-from ..slack import channels, replies
+from ..slack import channels, replies, retry
 from ..slack.conversation import SlackConversation
 from ..slack.plan import PlanReporter
-from ..storage import approvals, experiments, sessions, threadstate, watching
+from ..storage import approvals, experiments, sessions, threadstate, traces, watching
 from . import notifications
 
 log = logging.getLogger(__name__)
 
 
 def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: str | None = None, resumed: bool = False,
-        saved_attachments: Sequence[Attachment] = (), profile: Profile | None = None, *, models=None, restored: dict | None = None) -> None:
+        saved_attachments: Sequence[Attachment] = (), profile: Profile | None = None, *, models=None, approval: str | None = None, restored: dict | None = None) -> None:
     """依頼の投稿に受付（eyes）を付けてターンを動かし、成功したら完了（white_check_mark）に替える。
 
     effort は、メッセージで指定したときだけチャンネルの既定を上書きする。
     resumed は再起動で止まったターンの続きで、また止まっても、もう続けない。
     """
     channel, reaction_ts = event["channel"], event.get("reaction_ts")
-    replies.react(client.reactions_add, channel, reaction_ts, "eyes", "already_reacted")
+    trace = Trace(event.get("received_at", time.monotonic()))
+    token = retry.attempts.set(0)
+    request = None
     try:
+        replies.react(client.reactions_add, channel, reaction_ts, "eyes", "already_reacted")
         with ExitStack() as cleanup:
             profile = profile or channels.for_channel(client, channel)
             if effort:
@@ -44,11 +48,14 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
             restored = restored or {}
             target = Model(**restored["target"]) if restored.get("target") else models[model]
             reporter = Model(**restored["reporter"]) if restored.get("reporter") else models[REPORTER_MODEL]
+            profile = toolsets.for_turn(profile, target, report=event.get("report", False))
+            # スレッド固有の outbox 権限を足す前に比較用の版を決める。
+            trace.toolset_version = fingerprint(toolsets.version_input(profile, target.backend))
             request = Request(
                 channel=channel, ts=event["ts"], thread_ts=event.get("thread_ts") or event["ts"], user=event.get("user"),
-                prompt=prompt, model=model, target=target, reporter=reporter, profile=replace(profile, target=target),
+                prompt=prompt, model=model, target=target, reporter=reporter, profile=profile,
                 experiment_ts=restored.get("experiment_ts") or event.get("experiment_ts"),
-                resumed=resumed, received_at=event.get("received_at", time.monotonic()), reaction_ts=reaction_ts,
+                trace=trace, resumed=resumed, received_at=trace.received_at, reaction_ts=reaction_ts,
                 thread_reply=event.get("thread_reply", False), report=event.get("report", False), report_key=event.get("report_key"),
                 search_history=event.get("search_history", False), cancel_plan_completion=event.get("cancel_plan_completion", False),
             )
@@ -58,6 +65,13 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
             )
             completed = turn.run(request, SlackConversation(client, event, open_experiment_thread), services, saved_attachments, cleanup)
     finally:
+        try:
+            traces.append(trace.finish(key=f"{channel}:{event['ts']}", resumed=resumed, approval=approval,
+                                       slack_retries=retry.attempts.get(), request=request))
+        except Exception as error:
+            log.warning("could not record turn trace (%s)", type(error).__name__)
+        finally:
+            retry.attempts.reset(token)
         replies.react(client.reactions_remove, channel, reaction_ts, "eyes", "no_reaction")
     if completed:
         replies.react(client.reactions_add, channel, reaction_ts, "white_check_mark", "already_reacted")

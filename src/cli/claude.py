@@ -13,6 +13,7 @@ from ..settings.models import catalog
 from ..storage.profiles import claude_settings
 from .activity import ClaudeProgress
 from .process import error_excerpt, stream_json
+from .toolsets import builtins, claude_tools
 
 log = logging.getLogger(__name__)
 
@@ -39,8 +40,7 @@ def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile
         "--output-format", "stream-json", "--verbose",
         "--settings", claude_settings(profile),
     ]
-    if profile.builtin_tools is not None:
-        cmd += ["--tools", ",".join(profile.builtin_tools), "--strict-mcp-config"]
+    cmd += claude_tools(builtins(profile))
     if session_id:
         cmd += ["--resume", session_id]
     log.info("run claude (profile=%s, model=%s, effort=%s, resume=%s)", profile.name, model, profile.effort, session_id)

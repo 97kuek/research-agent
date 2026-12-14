@@ -25,7 +25,7 @@ from research_agent.cli import runner as runner_module
 from research_agent.entrypoints import notifications
 from research_agent.settings import prompts
 from research_agent.slack import channels, conversation, replies
-from research_agent.storage import approvals, experiments, profiles, sessions, threadstate
+from research_agent.storage import approvals, experiments, profiles, sessions, threadstate, traces
 
 KEY = "C1:100.1"
 SESSION = "session-1"
@@ -75,6 +75,7 @@ class AssistantTestCase(unittest.TestCase):
             (approvals, "LOCK_FILE", self.folder / "approvals.lock"),
             (approvals, "LOG_FILE", self.folder / "guard.log"),
             (threadstate, "THREADS_FILE", self.folder / "threads.json"),
+            (traces, "TRACE_FILE", self.folder / "traces.jsonl"),
             (sessions, "SESSIONS_FILE", self.folder / "sessions.json"),
             (experiments, "STATE_FILE", self.folder / "experiments.json"),
             (notifications, "notifications", notifications.Notifications()),

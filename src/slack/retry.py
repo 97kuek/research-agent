@@ -1,11 +1,13 @@
 """Slack に明示的に拒否された 429 のみを短時間待って再送する。"""
 
 import time
+from contextvars import ContextVar
 
 from slack_sdk.http_retry import RetryHandler
 from slack_sdk.http_retry.response import HttpResponse
 
 MAX_WAIT_SECONDS = 10
+attempts: ContextVar[int] = ContextVar("slack_retries", default=0)
 
 
 def _wait_seconds(response: HttpResponse | None) -> int | None:
@@ -29,3 +31,4 @@ class RateLimitRetry(RetryHandler):
             time.sleep(delay)
             state.next_attempt_requested = True
             state.increment_current_attempt()
+            attempts.set(attempts.get() + 1)

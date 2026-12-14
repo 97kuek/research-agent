@@ -21,6 +21,7 @@ from ..settings.models import catalog
 from ..storage import memory, workspace
 from .activity import codex_item_status
 from .process import error_excerpt, stream_json
+from .toolsets import CODEX_LOCAL, codex_web
 
 log = logging.getLogger(__name__)
 # ChatGPT の Slack アプリの ID と、Claude の Slack コネクタのツール名の接頭辞（その後ろのツール名は両方で同じ）
@@ -97,7 +98,7 @@ def _config_overrides(profile, env=None, *, ssh_socket=None):
         f'projects.{json.dumps(str(work_dir))}.trust_level = "untrusted"',
         'allow_login_shell = false',
         'shell_environment_policy.inherit = "none"',
-        *_tool_settings(allow, deny),
+        *_tool_settings(allow, deny, local=profile.toolset == "local"),
         *(["apps._default.enabled=false"] if profile.builtin_tools is not None else []),
         *(f"shell_environment_policy.set.{key} = {json.dumps(value, ensure_ascii=False)}" for key, value in environment.items()),
     ]
@@ -129,7 +130,7 @@ def _file_access(profile, allow, deny, shell, ssh_socket):
         files[str(profile.outbox)] = "write" if allow_writes else "read"
         files[str(EXPERIMENT_WRAPPER)] = "read"
     # work_dir に assistant のリポジトリや runtime を指定した場合も、秘密と他スレッドの状態は読ませない
-    private = ("sessions.json", "threads.json", "approvals.json", "experiments.json", "assistant.log", "bot.log", "guard.log", memory.DIRECTORY)
+    private = ("sessions.json", "threads.json", "approvals.json", "experiments.json", "traces.jsonl", "assistant.log", "bot.log", "guard.log", memory.DIRECTORY)
     for path in (ENV_FILE, CODEX_STATE_DIR, *(RUNTIME_DIR / name for name in private)):
         files[str(path.resolve())] = "deny"
     if profile.memory_file:
@@ -159,7 +160,9 @@ def _shell_access(work_dir, ssh_socket):
     return files, environment
 
 
-def _tool_settings(allow, deny):
+def _tool_settings(allow, deny, *, local=False):
+    if local:
+        return list(CODEX_LOCAL)
     # WebSearch と WebFetch は、Codex では 1 つのホスト型ツール。シェルの通信許可とは別に決める
     web_tools = {"WebSearch", "WebFetch"}
     live_web = web_tools <= allow and not any(rule.split("(")[0] in web_tools for rule in deny)
@@ -170,7 +173,7 @@ def _tool_settings(allow, deny):
         and not any(fnmatchcase(rule, pattern) for pattern in deny)
     )
     return [
-        'web_search = "live"' if live_web else 'web_search = "disabled"',
+        codex_web(live_web),
         f"apps.{SLACK_APP}.default_tools_enabled = false",
         *(f"apps.{SLACK_APP}.tools.{tool}.enabled = true" for tool in slack_tools),
     ]
@@ -199,6 +202,10 @@ SESSION_MISSING = ("no rollout found for thread id", "no saved session found", "
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
 
 
+_TOOLS = {"command_execution": "Bash", "web_search": "WebSearch", "file_change": "Edit",
+          "collab_tool_call": "Agent", "mcp_tool_call": "mcp__", "dynamic_tool_call": "other"}
+
+
 class _Events:
     """codex exec --json の出力を読み、進捗を on_event に渡す。段取りは、フックが書く journal を優先する。"""
 
@@ -207,6 +214,7 @@ class _Events:
         self.completed = self.failed = self.native_plan = False
         self.last_message = self.error = ""
         self.plan_journal = None
+        self._tools = set()
 
     def read(self, event):
         kind = event.get("type")
@@ -215,7 +223,10 @@ class _Events:
             self.on_event({"session_id": self.session_id})
         self.drain_plan()
         if kind == "turn.started":
-            self.on_event({"type": "progress", "status": "考え中..."})
+            progress = {"type": "progress", "status": "考え中..."}
+            if isinstance(event.get("model"), str):
+                progress["model_name"] = event["model"]
+            self.on_event(progress)
         elif kind == "turn.completed":
             self.completed = True
             usage = event.get("usage") or {}
@@ -239,12 +250,22 @@ class _Events:
         if kind == "item.completed" and item.get("type") == "agent_message" and item.get("phase") != "commentary":
             self.last_message = (item.get("text") or "").strip()
         progress = {"type": "progress", "status": codex_item_status(item)}
+        if tool := _TOOLS.get(item.get("type")):
+            # 開始と完了が両方届く。完了だけの項目も 1 回に数える。
+            if item.get("type") == "mcp_tool_call":
+                tool = f"mcp__{item.get('tool', '')}"
+            item_id = item.get("id")
+            if isinstance(item_id, str) and item_id not in self._tools:
+                self._tools.add(item_id)
+                progress["tools"] = [tool]
+            elif not item_id and kind == "item.completed":
+                progress["tools"] = [tool]
         if item.get("type") == "todo_list" and not self.native_plan:
             progress["tasks"] = {
                 str(i): {"subject": step["text"], "status": "completed" if step["completed"] else "pending"}
                 for i, step in enumerate(item.get("items", ()), 1)
             }
-        if progress["status"]:
+        if progress["status"] or "tools" in progress:
             self.on_event(progress)
 
     def drain_plan(self):
