@@ -1,0 +1,36 @@
+[project]
+name = "research-agent-for-slack"
+version = "0.1.0"
+description = "Slack のメンションをサーバー上の Claude Code に渡し、結果をスレッドに返す assistant"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "slack-bolt>=1.18",
+    "python-dotenv>=1.0",
+    "websocket-client>=1.9.2",
+]
+
+[project.scripts]
+research-agent = "research_agent.entrypoints.assistant:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/research_agent"]
+
+[tool.ruff]
+line-length = 200
+
+[tool.ruff.lint]
+ignore = [
+    "BLE001",  # assistant は 1 件の失敗で止まらないよう、広く例外を受けてログに残す
+    "PLW1510", # subprocess の終了コードは呼び出し側で調べる
+    "ISC004",  # 長い文字列を行に分けて書く
+    "SIM102",  # 条件ごとにコメントを付けるため、if を分けて書くことがある
+]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+split-on-trailing-comma = false

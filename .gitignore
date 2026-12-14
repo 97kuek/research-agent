@@ -1,0 +1,17 @@
+# secrets
+config/.env
+
+# 実行時に生成されるもの（スレッドとセッションの対応表・ログ・Claude の作業場所）
+runtime/
+
+# python
+.venv/
+__pycache__/
+*.pyc
+
+# 運用環境ごとのチャンネル登録
+config/channels.toml
+profiles/persona.local.md
+
+# 公開用の成果物
+/dist/
