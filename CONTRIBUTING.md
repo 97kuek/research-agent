@@ -28,7 +28,5 @@ Linux のリポジトリルートで実行します。Slack やモデルの認�
 ```sh
 uv sync --locked --python 3.12
 uv run python -m unittest discover -s tests
-uvx ruff@0.17.7 check src tests examples
-uv run python examples/calendar/compare.py /tmp/calendar.svg
-cmp /tmp/calendar.svg examples/calendar/result.svg
+uvx ruff@0.17.7 check src tests
 ```
