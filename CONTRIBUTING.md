@@ -1,18 +1,17 @@
 # 開発に参加する
 
-バグ報告には OS、Python と CLI の版、再現手順、期待した結果を記載してください。実際の Slack 投稿や研究ファイルはサンプルに置き換えてください。機密情報の報告先は [SECURITY.md](SECURITY.md) にあります。
+## 問題を報告する
 
-## ブランチとプルリクエスト
+- GitHub Issues に、再現手順、期待した結果、実際の結果、使った OS と CLI の版を書いてください。
+- サンプルには架空のデータを使ってください。トークンや非公開の投稿を含む問題は、詳細を伏せて管理者に非公開の連絡先を問い合わせてください。
 
-`main` はそのまま起動できる状態に保ちます。変更は最新の `main` から短い作業ブランチを切り、`main` 宛てにプルリクエストを開いてください。ブランチ名は英小文字とハイフンで目的を表します（例 `feat/thread-summary`、`fix/slack-retry`）。
+## 変更を提案する
 
-プルリクエストは一つの目的に絞り、利用者から見た変更と確認手順を書いてください。CI の `Checks` が通ったらマージし、取り込み済みの作業ブランチは削除できます。公開後の `main` は履歴を共有するため、修正や取り消しも新しいコミットで行います。
+1. 最新の `main` から、目的が分かる作業ブランチを切ります。例は `feat/thread-summary`、`fix/slack-retry` です。
+2. 一緒に取り消せる変更を1コミットにまとめます。挙動を変える場合は、その挙動を確かめるテストも含めてください。
+3. `main` 宛てにプルリクエストを開き、利用者から見た変更と確認手順を書きます。CI の `Checks` が通ったらマージします。取り込み済みの修正を取り消すときも、新しいコミットを使います。
 
-## コミット
-
-一つのコミットには、一緒に取り込むか取り消すことができる変更をまとめます。挙動を変えるときは、その挙動を確かめるテストも同じコミットに含めてください。
-
-件名は Conventional Commits の `type(scope): description` 形式にします。`scope` は対象が明確になるときに付け、説明は英語の命令形で短く書きます。新機能は `feat`、不具合修正は `fix`、挙動を変えない整理は `refactor`、文書・テスト・CI・ビルドだけの変更はそれぞれ `docs`・`test`・`ci`・`build` を使います。
+コミットの件名は Conventional Commits 形式で、説明を英語の命令形にします。対象が明確になるときは括弧に範囲を入れます。
 
 ```text
 feat(slack): show token usage in thread replies
@@ -20,9 +19,11 @@ fix(storage): preserve approvals across restarts
 docs: explain how to configure a workspace
 ```
 
-## ローカルでの検証
+種類は機能追加が `feat`、修正が `fix`、挙動を変えない整理が `refactor`。文書・テスト・CI・ビルドのみの変更には `docs`・`test`・`ci`・`build` を使います。
 
-Linux で以下を実行すると、Slack ワークスペースやモデルの認証情報を用意せずに変更を検証できます。
+## ローカルで検証する
+
+Linux のリポジトリルートで実行します。Slack やモデルの認証情報は不要です。依存関係の向きや実行時の動作は[技術仕様](SPEC.md)を参照してください。
 
 ```sh
 uv sync --locked --python 3.12
@@ -31,5 +32,3 @@ uvx ruff@0.17.7 check src tests examples
 uv run python examples/calendar/compare.py /tmp/calendar.svg
 cmp /tmp/calendar.svg examples/calendar/result.svg
 ```
-
-依存方向と実装規約は [AGENTS.md](AGENTS.md)、起動・承認・復旧の仕様は [SPEC.md](SPEC.md) を参照してください。

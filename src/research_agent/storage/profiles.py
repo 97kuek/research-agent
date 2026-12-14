@@ -1,8 +1,8 @@
 """チャンネルごとのプロファイル（追加の指示と権限）。
 
-システムプロンプトには、どのチャンネルでも profiles/persona.md（共通のペルソナ）を入れる。
+システムプロンプトには、どのチャンネルでも prompts/assistant.md（共通の役割と口調）を入れる。
 そのうえで config/channels.toml でチャンネル名とプロファイル名を対応づけ、
-profiles/<名前>/prompt.md（システムプロンプトに追記）と permissions.json（許可・禁止を追加）を読む。
+profiles/<名前>/instructions.md（システムプロンプトに追記）と permissions.json（許可・禁止を追加）を読む。
 guard.toml があるプロファイルでは、それを規則にしたガード（guard.py）を PreToolUse フックとして付け、bot のリポジトリを Edit できなくする。
 channels.toml では、チャンネルごとに作業場（work_dir）、既定のモデル（model）とエフォート（effort）も決められる。
 対応づけのないチャンネルは、ペルソナと共通の設定（config/claude-settings.json）だけで動く。
@@ -26,7 +26,7 @@ from pathlib import Path
 from ..domain.models import DEFAULT_EFFORT
 from ..domain.profile import Profile, select_entry
 from ..settings import prompts
-from ..settings.config import CHANNELS_FILE, CLAUDE_MD_EXCLUDES, EFFORTS, PERSONA_FILE, PROFILES_DIR, ROOT_DIR, RUNTIME_DIR, SETTINGS_FILE, WORK_DIR
+from ..settings.config import ASSISTANT_INSTRUCTIONS, CHANNELS_FILE, CLAUDE_MD_EXCLUDES, EFFORTS, PROFILES_DIR, ROOT_DIR, RUNTIME_DIR, SETTINGS_FILE, WORK_DIR
 from ..settings.models import catalog
 from . import memory
 
@@ -122,11 +122,14 @@ def load(name: str, channel: dict | None = None) -> Profile:
     channel = channel or {}
     settings = base_settings()
     prompt = [prompts.STATUS_HINT]
-    if PERSONA_FILE.exists():
-        prompt.append(PERSONA_FILE.read_text())
+    if ASSISTANT_INSTRUCTIONS.exists():
+        prompt.append(ASSISTANT_INSTRUCTIONS.read_text())
     profile_dir = PROFILES_DIR / name
-    if (profile_dir / "prompt.md").exists():
-        prompt.append((profile_dir / "prompt.md").read_text())
+    instructions = profile_dir / "instructions.md"
+    if not instructions.is_file():
+        instructions = profile_dir / "prompt.md"  # 既存のカスタムプロファイル
+    if instructions.is_file():
+        prompt.append(instructions.read_text(encoding="utf-8"))
     extra = {}
     if (profile_dir / "permissions.json").exists():
         extra = json.loads((profile_dir / "permissions.json").read_text())

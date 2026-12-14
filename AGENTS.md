@@ -15,7 +15,7 @@ research-agent-for-slack/
 │   ├── storage/         # 状態と作業場のファイルの読み書き
 │   └── settings/        # 環境、モデル一覧、プロンプトの読み込み
 ├── SPEC.md              # 技術仕様書
-├── profiles/            # 指示と権限（persona.md + <プロファイル>/）
+├── profiles/            # 指示と権限（<プロファイル>/instructions.md とツール権限）
 ├── config/              # channels.toml（チャンネル ↔ プロファイル・作業場・モデル）、claude-settings.json（共通の権限）
 ├── bin/                 # エージェントが実験の実行と承認の取り下げに使うコマンド
 ├── tests/               # unittest
@@ -44,9 +44,9 @@ research-agent-for-slack/
 
 - `config/.env` の値は読まない・表示しない
 - **README は短く保つ**: 概要 / 呼び出し方 / 権限 / 初回セットアップの 4 節だけ。機能を足しても README には書かず、全体の仕組みと運用はルートの `SPEC.md` に、個々のモジュールの仕組みはその docstring に書く
-- Slack assistant が使う共通プロンプトは `profiles/persona.md` と各プロファイルの `prompt.md` に書く。この開発指示は通常の Slack 依頼には読み込ませない
-- assistant がコードからモデルに渡す文（機能の案内・依頼・ガードの返事）は `prompts.py` に集める。利用者に見せる Slack の文は、それを出すモジュールに置く
-- `src/`・`run.sh`・`pyproject.toml`・`uv.lock`・`config/.env` を変えたら再起動する。パッケージの配置や依存関係を変えたときは、本番の作業ツリーで先に `uv sync` を実行する。`profiles/` とほかの `config/` は依頼ごとに読み直すので不要
+- Slack assistant が使う共通プロンプトは `prompts/assistant.md` と各プロファイルの `instructions.md` に書く。この開発指示は通常の Slack 依頼には読み込ませない
+- assistant がコードからモデルに渡す文（機能の案内・依頼・ガードの返事）は `prompts/` の用途別 TOML に集める。利用者に見せる Slack の文は、それを出すモジュールに置く
+- `prompts/*.toml`・`src/`・`run.sh`・`pyproject.toml`・`uv.lock`・`config/.env` を変えたら再起動する。パッケージの配置や依存関係を変えたときは、本番の作業ツリーで先に `uv sync` を実行する。`profiles/` とほかの `config/` は依頼ごとに読み直すので不要
 - `run.sh` は動いている bash が少しずつ読むので、その場で書き換えない。別のファイルに書いて `mv` で置き換え、tmux のセッションごと起動し直す
 - Slack との接続のエラーが 5 分で 6 回続いたら、assistant は自分で終わって `run.sh` に起動し直させる（`watchdog.py`）。プロセスが生きたまま依頼を受け取れなくなるのを防ぐ
 - 再起動すると実行中のターンは止まる。次の起動でスレッドに知らせて 1 回だけ続けさせる（`assistant.resume_thread`）が、途中のコマンドはやり直しになる
@@ -54,7 +54,7 @@ research-agent-for-slack/
 - ガードのあるプロファイルの `work_dir` は、このリポジトリの外に置く（リポジトリの中は Edit できない）
 - サーバーは Linux だけを対象にする。Codex のサンドボックスは bwrap で、deny の中の deny や deny の中の read を扱えないので、`codex.py` の権限は `_for_bwrap` を通して渡す
 - 研究の文脈（テーマの CLAUDE.md やノート）はこのリポジトリに入れず、各チャンネルの作業場のリポジトリに置く
-- Slack で教わった好みはチャンネルと作業場の組み合わせごとに保存する。全チャンネルに適用する口調は `profiles/persona.md` に書く
+- Slack で教わった好みはチャンネルと作業場の組み合わせごとに保存する。全チャンネルに適用する口調は `prompts/assistant.md` に書く
 
 ## 実装規約
 

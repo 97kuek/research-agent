@@ -26,9 +26,8 @@ import tomllib
 from pathlib import Path
 
 from ..domain import commands
-from ..settings import prompts
 from ..settings.contracts import EXPERIMENT_WRAPPER
-from ..storage import approvals, memory
+from ..storage import approvals
 from . import experiment_commands
 
 ACTIONS = {"deny", "approve"}
@@ -45,6 +44,8 @@ def load_rules(path: str | Path) -> list[dict]:
 
 def decide(command: str, rules: list[dict], thread: str) -> tuple[str, dict | None, str | None]:
     """(判定, 当たった規則, Claude に返す理由) を返す。判定は allow・approved・pending・deny。"""
+    from ..settings import prompts
+
     rule = commands.match(command, rules, str(EXPERIMENT_WRAPPER))
     if rule is None:
         return "allow", None, None
@@ -82,18 +83,21 @@ def answer_output(message: str) -> dict:
 def pre_tool_use(event: dict, guard_file: str | Path | None, thread: str, memory_file: Path | None = None) -> dict | None:
     if event.get("tool_name") != "Bash":
         return None
+    from ..settings import prompts
+    from ..storage import memory
+
     command = event.get("tool_input", {}).get("command", "")
     private = approvals.RUNTIME_DIR / memory.DIRECTORY
     if str(private) in command or f"runtime/{memory.DIRECTORY}" in command:
-        return deny_output("好みの記録は agent-memory で扱う。保存先を直接操作しない。")
+        return deny_output(prompts.approvals["protect_memory"])
     if memory_file:
         try:
             if message := memory.answer(command, memory_file):
                 return answer_output(message)
         except ValueError:
-            return deny_output("好みを保存するときは、agent-memory --remember '好みを一文で' の形で呼ぶ。")
+            return deny_output(prompts.approvals["memory_usage"])
         except OSError:
-            return deny_output("好みの記録を読み書きできなかった。")
+            return deny_output(prompts.approvals["memory_error"])
     if guard_file and (reason := _decide_and_log(command, guard_file, thread)):
         return deny_output(reason)
     # 実験の一覧と停止は、ガードのあるスレッドでだけ扱う
@@ -111,4 +115,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        # PreToolUse は終了コード 2 で操作を止める。定型文や規則を読めない場合も対象。
+        print("操作の承認設定を読み取れませんでした。", file=sys.stderr)
+        sys.exit(2)

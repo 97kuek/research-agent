@@ -6,7 +6,7 @@ import subprocess
 from ..application.ports import SessionNotFound
 from ..domain.models import REPORTER_MODEL
 from ..settings import prompts
-from ..settings.config import PERSONA_FILE, PLAN_ENV, TIMEOUT_MESSAGE, TIMEOUT_SEC
+from ..settings.config import ASSISTANT_INSTRUCTIONS, PLAN_ENV, TIMEOUT_MESSAGE, TIMEOUT_SEC
 from ..settings.contracts import EXPERIMENT_DIR_ENV, REPORT_MATERIALS_FILE
 from ..settings.models import catalog
 from .claude import run_claude, write_without_tools
@@ -42,7 +42,7 @@ def write_report(job_dir, result, model_id=None, on_event=None):
     if not materials:
         return result
     try:
-        system_prompt = PERSONA_FILE.read_text(encoding="utf-8") + "\n\n" + prompts.REPORTER_INSTRUCTIONS
+        system_prompt = ASSISTANT_INSTRUCTIONS.read_text(encoding="utf-8") + "\n\n" + prompts.REPORTER_INSTRUCTIONS
         written = write_without_tools(prompts.REPORTER_PROMPT.format(materials=materials), system_prompt, model_id or catalog.current()[REPORTER_MODEL].id, on_event=on_event)
     except Exception:
         log.exception("the reporter failed")

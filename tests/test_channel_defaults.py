@@ -45,6 +45,17 @@ class ChannelTestCase(BotTestCase):
 
 
 class ChannelDefaultsTest(ChannelTestCase):
+    def test_profile_reads_old_and_new_instruction_names(self):
+        folder = self.folder / "custom"
+        folder.mkdir()
+        (folder / "prompt.md").write_text("旧指示")
+        with mock.patch.object(profiles, "PROFILES_DIR", self.folder):
+            self.assertIn("旧指示", profiles.load("custom").prompt)
+            (folder / "instructions.md").write_text("新指示")
+            prompt = profiles.load("custom").prompt
+        self.assertIn("新指示", prompt)
+        self.assertNotIn("旧指示", prompt)
+
     def test_global_defaults_and_one_turn_overrides(self):
         self.channel_file.write_text('[research]\nprofile = "default"\n')
         self.mention("最初の依頼")

@@ -11,15 +11,13 @@ from decimal import Decimal
 
 from slack_sdk import WebClient
 
+from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, THREAD_HISTORY_MAX_LEN
 from .messages import read_thread_messages, strip_user_mentions
 
 log = logging.getLogger(__name__)
 
-HEADING = (
-    "【実行先の切り替え】このスレッドでは、ここまで別のモデルが作業していた。以下は、あなたがまだ見ていないやりとり。"
-    "作業場と outbox のファイルは共通。"
-)
+HEADING = prompts.workflow["handoff"]
 OMITTED = "（これより前は長いので省略）"
 
 

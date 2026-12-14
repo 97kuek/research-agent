@@ -3,6 +3,10 @@
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
+# wheel では編集用の prompts/ がパッケージ内に収録される。
+PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
+if not PROMPTS_DIR.is_dir():
+    PROMPTS_DIR = ROOT_DIR / "prompts"
 # 実験の監視フォルダを CLI に渡す環境変数、実験を包むラッパー、新しいスレッドの依頼と台帳のファイル名（experiments.py）
 EXPERIMENT_DIR_ENV = "AGENT_EXPERIMENT_DIR"
 EXPERIMENT_WRAPPER = ROOT_DIR / "bin" / "agent-experiment"
