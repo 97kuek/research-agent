@@ -1,0 +1,183 @@
+"""実験や段取りの完了を、元の Slack スレッドに通知する。
+
+CLI は依頼に割り当てられたディレクトリに watch.json を置く。実験の実行環境は同じ場所に
+result.json を書く。bot はコマンドや PID を受け取らず、終了結果だけを読む。
+通知先は依頼イベントから取得し、監視と通知の状態を runtime/experiments.json に保存する。
+実験が終わったら、定型の通知は出さず、同じスレッドでターンを動かす（on_finish）。
+モデルは結果を確かめて、結果・考察・次のアクションを返す（prompts.REPORT_PROMPT）。
+段取りが終わったときも、同じ仕組みで通知する。実験が登録されていれば、その終了結果の通知に任せる。
+agent-stop-experiment で止めた実験（監視フォルダに stopped.json がある）は、報告を頼まずに監視を終える。
+止めたターンのモデルが、そのことを伝えているため。
+
+終わった実験は、作業場の EXPERIMENTS.md（実験台帳）に 1 節ずつ足す。スレッドをまたいでも前の実験をたどれるようにするため。
+bot は名前・スレッド・期間・終了コードを書き、結果と考察は報告のターンでモデルが書き込む。
+
+1 つのスレッドには 1 つの実験と、その結果・考察だけをまとめる。実験を登録したスレッドで別の実験を始めるときは、
+CLI が監視フォルダに new_thread.json を書き、bot が新しいスレッドを作って続きを頼む（dispatch.open_experiment_thread）。
+"""
+
+import json
+import logging
+import os
+import re
+import stat
+import threading
+import time
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from ..settings.config import RUNTIME_DIR
+from ..settings.contracts import LEDGER_FILE, NEW_THREAD_FILE
+from .files import write_atomic
+
+log = logging.getLogger(__name__)
+
+STATE_FILE = RUNTIME_DIR / "experiments.json"
+MARKER_BYTES = 4096
+DIRECTORY = ".experiments"
+TITLE_LEN = 120
+BRIEF_LEN = 3000
+
+_lock = threading.Lock()
+
+
+def _marker(folder, name, limit=MARKER_BYTES):
+    # 作業場の symlink や FIFO を開かず、小さい JSON のみを受け付ける。
+    try:
+        if any(path.is_symlink() for path in (folder, *folder.parents[:4])):
+            return None
+        with open(folder / name, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            data = handle.read(limit + 1)
+        if len(data) <= limit and isinstance(value := json.loads(data), dict):
+            return value
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def load():
+    try:
+        return json.loads(STATE_FILE.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def _save(records):
+    write_atomic(STATE_FILE, json.dumps(records, ensure_ascii=False, indent=2) + "\n")
+
+
+def _recipient(user):
+    return re.fullmatch(r"[UW][A-Z0-9]+", user or "") is not None
+
+
+def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Path) -> None:
+    """この依頼が作った watch.json があれば、依頼者と紐づけて記録する。"""
+    if not _recipient(user):
+        return
+    request = _marker(folder, "watch.json") or {}
+    name = request.get("name")
+    if not isinstance(name, str) or not (name := " ".join(name.split())[:120]):
+        return
+    key = f"{channel}:{thread_ts}:{ts}"
+    try:
+        with _lock:
+            records = load()
+            if key not in records:
+                records[key] = {"channel": channel, "thread_ts": thread_ts, "user": user, "name": name, "folder": str(folder), "started": time.time()}
+                _save(records)
+    except (OSError, ValueError):
+        log.exception("could not register experiment %s", key)
+
+
+def thread_experiments(channel: str, thread_ts: str) -> list[str]:
+    """このスレッドで登録した実験の名前（終わったものも含む。名前が残っていなければ「名前なし」）。"""
+    prefix = f"{channel}:{thread_ts}:"
+    return [record.get("name") or "名前なし" for key, record in load().items() if key.startswith(prefix)]
+
+
+def new_thread_request(folder: Path) -> tuple[str, str] | None:
+    """CLI が新しいスレッドで続けたいと書いていれば (題, 引き継ぎ) を返す。"""
+    request = _marker(folder, NEW_THREAD_FILE, limit=BRIEF_LEN * 4 + 1024) or {}
+    title, brief = request.get("title"), request.get("brief")
+    if not isinstance(title, str) or not (title := " ".join(title.split())[:TITLE_LEN]):
+        return None
+    # 題と引き継ぎは作業場から来るので、メンションに化けないようにする
+    title = re.sub(r"<[@!#][^>]*>", "", title).strip() or "名前なし"
+    brief = re.sub(r"<[@!#][^>]*>", "", brief if isinstance(brief, str) else "").strip()[:BRIEF_LEN]
+    return title, brief
+
+
+def plan_complete(channel: str, thread_ts: str, owner: dict) -> bool:
+    """完了通知を予約する。実験の監視が担当する場合や、予約済みの場合も True を返す。"""
+    if not _recipient(owner["user"]):
+        return True
+    origin = owner["ts"]
+    job_prefix = f"{channel}:{thread_ts}:"
+    key = f"plan:{job_prefix}{origin}"
+    try:
+        origin_ts = Decimal(origin)
+        with _lock:
+            records = load()
+            if key in records or any(
+                record_key.startswith(job_prefix) and Decimal(record_key[len(job_prefix):]) >= origin_ts
+                for record_key in records
+            ):
+                return True
+            records[key] = {"channel": channel, "thread_ts": thread_ts, "user": owner["user"]}
+            _save(records)
+    except (OSError, ValueError, InvalidOperation):
+        log.exception("could not register plan completion %s", key)
+        return False
+    return True
+
+
+def recover(unfinished: dict[str, dict[str, dict]]) -> None:
+    """元の依頼の記録が残っている間に、すでに作られた監視を保存する。"""
+    for key, turns in unfinished.items():
+        channel, thread_ts = key.split(":", 1)
+        for ts, turn in turns.items():
+            if folder := turn.get("job_dir"):
+                watch(channel=channel, thread_ts=thread_ts, ts=ts, user=turn.get("user"), folder=Path(folder))
+
+
+def mark_notified(key, record) -> bool:
+    try:
+        with _lock:
+            records = load()
+            # 名前は残す（スレッドにどの実験があったかを thread_experiments が見る）
+            records[key] = {"notified": True, **({"name": record["name"]} if record.get("name") else {})}
+            _save(records)
+    except OSError:
+        log.exception("could not save experiment notification %s", key)
+        return False
+    return True
+
+
+def append_ledger(record, name, code, stopped, link):
+    """作業場の実験台帳に、終わった実験の節を足す。書けなくても報告は止めない。"""
+    # 監視フォルダは <作業場>/outbox/<スレッド>/.experiments/<チャンネル>/<依頼>（SlackConversation.prepare が作る）
+    folder = Path(record["folder"])
+    if len(folder.parents) < 5 or folder.parents[1].name != DIRECTORY or folder.parents[3].name != "outbox":
+        return
+    work_dir = folder.parents[4]
+    if not isinstance(link, str) or not link:
+        link = "（リンクなし）"
+    started = time.strftime("%m/%d %H:%M", time.localtime(record["started"])) if record.get("started") else "不明"
+    ended = time.strftime("%m/%d %H:%M")
+    outcome = "止めた" if stopped else f"終了コード {code}"
+    path = work_dir / LEDGER_FILE
+    try:
+        with path.open("a", encoding="utf-8") as ledger:
+            if ledger.tell() == 0:
+                ledger.write("# 実験台帳\n\nbot が実験の終わりに足す。「結果：」は報告のターンで書く。\n")
+            ledger.write(f"\n## {ended} {name}\n- スレッド：{link}\n- 期間：{started}〜{ended}、{outcome}\n- 結果：\n")
+    except OSError:
+        log.exception("could not append %s to the experiment ledger", name)
+
+
+def outcome(folder: str):
+    directory = Path(folder)
+    code = (_marker(directory, "result.json") or {}).get("exit_code")
+    return code, _marker(directory, "stopped.json") is not None
