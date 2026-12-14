@@ -5,6 +5,7 @@
 # work_dir = "~/research/example-lab"
 # toolset = "auto"  # research の実験終了後の自動報告だけ local。常に固定するなら current または local。
 # auto_review = true  # 監視した実験の報告時に新しいセッションで1回振り返る。
+# nightly_review = true  # 毎日0時に変更のあった研究を棚卸し。auto_review とは独立。
 # research_owner = "U0123456789"  # 利用者が複数なら教訓を共有する本人を指定。1人なら省略できる。
 # research_history = false  # true でメンション時に同じ公開チャンネルの関連投稿を補う。CLI の Slack 検索とは独立。
 # モデル・effort を省略するとアプリの既定値を継承する。

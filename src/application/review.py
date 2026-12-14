@@ -17,20 +17,22 @@ class ResearchNotes(Protocol):
 
     def snapshot(self) -> tuple[str, str]: ...
     def context(self) -> dict[str, str]: ...
-    def experiments(self, focus: str | None) -> dict[str, str]: ...
+    def experiments(self, focus: str | None, *, nightly: bool = False) -> dict[str, str]: ...
     def save(self, previous: tuple[str, str], review: Review, thread: str) -> dict[str, str]: ...
 
 
-def reflect(notes: ResearchNotes, thread: str, ask: Callable[[str], str], focus: str | None = None, question: str = "") -> tuple[Review | None, dict[str, str]]:
+def reflect(notes: ResearchNotes, thread: str, ask: Callable[[str], str], focus: str | None = None, question: str = "", *, nightly: bool = False) -> tuple[Review | None, dict[str, str]]:
     with _locks[notes.work]:
-        entries = notes.experiments(focus)
+        entries = notes.experiments(focus, nightly=nightly)
         if not entries:
             return None, {}
         previous = notes.snapshot()
-        payload = {**notes.context(), "rules": previous[1][:5000], "experiments": entries, "focus": focus, "question": question[:1500]}
+        payload = {**notes.context(), "nightly": nightly, "experiments": entries, "focus": focus, "question": question[:1500]}
         result = Review.parse(ask(json.dumps(payload, ensure_ascii=False)), entries, focus)
         if not result:
             return None, {}
-        if notes.experiments(focus) != entries:
+        if focus:
+            result = result.for_experiment()
+        if notes.experiments(focus, nightly=nightly) != entries:
             raise ValueError("振り返り中に台帳が更新されました")
         return result, notes.save(previous, result, thread)

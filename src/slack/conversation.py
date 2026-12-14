@@ -99,7 +99,7 @@ class SlackConversation:
         request.profile = replace(request.profile, attachment_access=tuple(Path(path) for path in paths))
         if request.profile.is_research and request.user:
             try:
-                context = research.Notes(request.profile, request.channel, request.user).context()
+                context = research.Notes(request.profile, request.channel, request.user).request_context()
                 if any(context.values()):
                     request.add_prompt(prompts.review["context"] + json.dumps(context, ensure_ascii=False))
             except (OSError, ValueError):

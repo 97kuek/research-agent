@@ -2,19 +2,26 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 REVIEW_DIRECTIVE = "[[review]]"
 MARKER = re.compile(r"^<!-- research-agent:([A-Z0-9]+:[0-9.]+:[0-9.]+) -->$", re.MULTILINE)
 START = "<!-- review:start -->"
 END = "<!-- review:end -->"
+PROGRESS_START = "<!-- progress:start -->"
+PROGRESS_END = "<!-- progress:end -->"
 
 
-def evidence(ledger: str, channel: str, focus: str | None) -> dict[str, str]:
+def evidence(ledger: str, channel: str, focus: str | None, *, nightly: bool = False) -> dict[str, str]:
     """同じチャンネルで記録した直近の実験と、今回の対象を渡す。"""
     parts = MARKER.split(ledger)
     entries = {key: body.strip()[:1200] for key, body in zip(parts[1::2], parts[2::2], strict=True) if key.startswith(channel + ":")}
-    recent = dict(list(entries.items())[-20:])
+    items = list(entries.items())
+    # 長期の傾向も追えるように、夜間だけ過去の期間からも最大20件を均等に抽出する。
+    past = items[:-20] if nightly else []
+    if len(past) > 20:
+        past = [past[i * (len(past) - 1) // 19] for i in range(20)]
+    recent = dict(past + items[-20:])
     if focus:
         if focus not in entries:
             raise ValueError("対象の実験が台帳にありません")
@@ -30,6 +37,7 @@ class Review:
     sources: tuple[str, ...]
     rule: str
     lesson: str
+    progress: bool = False
 
     @classmethod
     def parse(cls, text: str, entries: dict[str, str], focus: str | None) -> "Review | None":
@@ -60,13 +68,25 @@ class Review:
             lesson = ""
         return cls(field("finding", 400), field("caveat", 300), field("next", 300), tuple(dict.fromkeys(sources)), rule, lesson)
 
+    def for_experiment(self) -> "Review":
+        return replace(self, rule="", lesson="", progress=True)
+
     def update(self, research: str, date: str) -> str:
         """管理する部分だけを交換する。境界が壊れているときは原文を残す。"""
-        body = (f"{START}\n## 実験からの見立て（{date}）\n\n"
+        start, end, title = START, END, "実験を横断した見立て"
+        if self.progress:
+            start, end, title = PROGRESS_START, PROGRESS_END, "直近の実験と仮説の検証状況"
+        # 二つの管理欄が重なっていると一方の更新がもう一方の記録を消してしまう。
+        for left, right in ((START, END), (PROGRESS_START, PROGRESS_END)):
+            if left not in research and right not in research:
+                continue
+            if research.count(left) != 1 or research.count(right) != 1 or research.index(left) > research.index(right):
+                raise ValueError("RESEARCH.md の振り返り欄が不正です")
+        if START in research and PROGRESS_START in research and not (research.index(END) < research.index(PROGRESS_START) or research.index(PROGRESS_END) < research.index(START)):
+            raise ValueError("RESEARCH.md の振り返り欄が重複しています")
+        body = (f"{start}\n## {title}（{date}）\n\n"
                 f"- 観測　{self.finding}\n- 反例・限界　{self.caveat}\n- 次の検討案　{self.next_step}\n"
-                f"- 根拠（EXPERIMENTS.md）　{', '.join(self.sources)}\n{END}")
-        if START not in research and END not in research:
+                f"- 根拠（EXPERIMENTS.md）　{', '.join(self.sources)}\n{end}")
+        if start not in research and end not in research:
             return (research or "# 研究の現在地\n").rstrip() + "\n\n" + body + "\n"
-        if research.count(START) != 1 or research.count(END) != 1 or research.index(START) > research.index(END):
-            raise ValueError("RESEARCH.md の振り返り欄が不正です")
-        return research.partition(START)[0] + body + research.partition(END)[2]
+        return research.partition(start)[0] + body + research.partition(end)[2]

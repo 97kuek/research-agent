@@ -119,7 +119,7 @@ def base_settings() -> dict:
 
 
 def load(name: str, channel: dict | None = None) -> Profile:
-    """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・model・effort・toolset・research_history・research_owner・auto_review）。"""
+    """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・model・effort・toolset・research_history・research_owner・auto_review・nightly_review）。"""
     channel = channel or {}
     settings = base_settings()
     prompt = [prompts.STATUS_HINT]

@@ -10,6 +10,7 @@ from ..application.experiments import Notifications
 from ..settings import prompts
 from ..slack import replies
 from ..storage import experiments
+from . import nightly
 
 log = logging.getLogger(__name__)
 POLL_SEC = 10
@@ -57,3 +58,4 @@ def start(client, on_finish) -> None:
             time.sleep(POLL_SEC)
 
     threading.Thread(target=loop, name="experiment-notifications", daemon=True).start()
+    nightly.start(client)

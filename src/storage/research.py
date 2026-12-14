@@ -1,5 +1,6 @@
 """作業場ごとの研究メモと、研究者本人が共有を承認した教訓を分けて保存する。"""
 
+import hashlib
 import json
 import os
 import re
@@ -10,7 +11,7 @@ import time
 from pathlib import Path
 
 from ..domain.profile import Profile
-from ..domain.review import Review, evidence
+from ..domain.review import END, MARKER, START, Review, evidence
 from ..settings.config import ROOT_DIR, RUNTIME_DIR
 from ..settings.contracts import LEDGER_FILE
 from . import memory
@@ -35,6 +36,21 @@ def _read(path: Path, limit: int = 128_000) -> str:
         return raw.decode()
 
 
+def last_experiment(work: Path) -> str | None:
+    keys = MARKER.findall(_read(work / LEDGER_FILE, 16_000_000))
+    if len({key.partition(":")[0] for key in keys}) != 1:
+        return None
+    return keys[-1]
+
+
+def last_night() -> str:
+    return _read(RUNTIME_DIR / "last-night.txt", 32)
+
+
+def finish_night(day: str) -> None:
+    write_atomic(RUNTIME_DIR / "last-night.txt", day)
+
+
 class Notes:
     def __init__(self, profile: Profile, channel: str, user: str):
         work = profile.work_dir.resolve()
@@ -55,17 +71,46 @@ class Notes:
             if self.shared.parent.is_symlink():
                 raise ValueError("教訓の保存先が不正です")
 
+    def nightly_file(self) -> Path:
+        identity = f"{self.channel}:{self.user}:{self.work}"
+        return self.private / f"nightly-{hashlib.sha256(identity.encode()).hexdigest()}.json"
+
+    def read_night(self) -> dict:
+        return json.loads(_read(self.nightly_file()) or "{}")
+
+    def save_night(self, state: dict) -> None:
+        write_atomic(self.nightly_file(), json.dumps(state, ensure_ascii=False))
+
+    def digest(self) -> str:
+        research, rules = self.snapshot()
+        # 夜間に自分で更新した欄だけでは翌日の再実行を引き起こさない。
+        body = re.sub(re.escape(START) + ".*?" + re.escape(END), "", research, flags=re.DOTALL)
+        inputs = [body.strip() or "# 研究の現在地", rules, self.experiments(None, nightly=True)]
+        return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+
     def context(self) -> dict[str, str]:
-        research = _read(self.research)
+        research, rules = self.snapshot()
+        if len(rules) > 5000:
+            rules = rules[:3000] + "\n…（中略）…\n" + rules[-2000:]
         if len(research) > 6000:
             research = research[:2500] + "\n…（中略）…\n" + research[-3500:]
         lessons = _read(self.shared) if self.shared else ""
         # 別テーマには承認済みの一文だけを渡し、取り消し用の番号は渡さない。
         sentences = re.findall(r"^- \[[a-f0-9]{12}\] (.+)$", lessons, re.MULTILINE)
-        return {"research": research, "lessons": "\n".join(sentences[-20:])}
+        return {"rules": rules, "research": research, "lessons": "\n".join(sentences[-20:])}
 
-    def experiments(self, focus: str | None) -> dict[str, str]:
-        return evidence(_read(self.work / LEDGER_FILE, 16_000_000), self.channel, focus)
+    def request_context(self) -> dict[str, str]:
+        data = self.context()
+        try:
+            entries = self.experiments(None)
+            data["recent"] = "\n".join(body.splitlines()[0][:140] for body in list(entries.values())[-5:] if body.startswith("## "))
+        except (OSError, ValueError):
+            # 台帳が大きすぎても、原則・研究方針・承認済みの教訓は渡す。
+            data["recent"] = ""
+        return data
+
+    def experiments(self, focus: str | None, *, nightly: bool = False) -> dict[str, str]:
+        return evidence(_read(self.work / LEDGER_FILE, 16_000_000), self.channel, focus, nightly=nightly)
 
     def snapshot(self) -> tuple[str, str]:
         return _read(self.research), _read(self.rules)

@@ -1,6 +1,7 @@
 """実験後の見直し、テーマ内の原則、本人の研究間で共有する教訓を確かめる。"""
 
 import json
+import time
 import tomllib
 from dataclasses import replace
 from unittest import mock
@@ -10,7 +11,7 @@ from support import AssistantTestCase
 from research_agent.application.review import reflect
 from research_agent.cli import codex, runner
 from research_agent.domain.review import REVIEW_DIRECTIVE, Review, evidence
-from research_agent.entrypoints import notifications
+from research_agent.entrypoints import nightly, notifications
 from research_agent.settings.models import catalog
 from research_agent.storage import experiments, profiles, research, sessions
 
@@ -47,6 +48,94 @@ class ReviewTest(AssistantTestCase):
     def choose(self, value, thread="100.1", user="U1"):
         body = {"user": {"id": user}, "channel": {"id": "C1"}, "message": {"thread_ts": thread}, "actions": [{"value": value}]}
         self.assistant.on_research_choice(mock.Mock(), body, self.client)
+
+    def configure_night(self):
+        self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n初回のみ改善\n<!-- research-agent:{LAST} -->\n再現せず\n")
+        experiments.STATE_FILE.write_text(json.dumps({LAST: {"notified": True}}))
+        self.client.conversations_info.return_value = {"channel": {"name": "lab"}}
+        profiles.CHANNELS_FILE.write_text(f'[lab]\nprofile="research"\nwork_dir="{self.notes.work}"\n')
+
+    def test_only_changed_themes_are_reviewed_once_at_midnight_or_after_downtime(self):
+        self.configure_night()
+        reflect(self.notes, "100.1", lambda data: result(finding="今回の記録"), LAST)
+        def tick(value):
+            nightly.tick(self.client, time.strptime(value, "%Y-%m-%d %H:%M"))
+
+        with mock.patch.object(runner, "review", return_value=result()) as ask:
+            tick("2026-12-14 23:59")
+            ask.assert_not_called()
+            tick("2026-12-15 00:00")
+            tick("2026-12-15 00:02")
+            tick("2026-12-16 00:00")
+            ask.assert_called_once()
+            data = json.loads(ask.call_args.args[0])
+            self.assertTrue(data["nightly"])
+            self.assertIn("今回の記録", data["research"])
+            self.assertIn("試行のルール", data["rules"])
+            self.assertEqual(len(self.posts()), 1)
+            self.assertEqual(len(self.blocks), 2)
+            self.assertNotIn(RULE, self.notes.rules.read_text())
+            self.assertFalse(self.notes.shared.exists())
+            self.ledger.write_text(self.ledger.read_text() + "追試結果\n")
+            ask.return_value = '{"unchanged":true}'
+            tick("2026-12-18 10:00")
+            tick("2026-12-19 00:00")
+            self.assertEqual(ask.call_count, 2)
+            self.assertEqual(len(self.posts()), 1)
+        reflect(self.notes, "100.1", lambda data: result(finding="次の実験"), LAST)
+        for phrase in ("次の実験", "手法A", "速度を優先"):
+            self.assertIn(phrase, self.notes.research.read_text())
+
+    def test_nightly_posts_retry_without_another_model_run(self):
+        self.configure_night()
+        with mock.patch.object(runner, "review", return_value=result()) as ask:
+            with mock.patch("research_agent.slack.replies.reply", side_effect=RuntimeError):
+                nightly.run_once(self.client, "2026-12-15")
+            nightly.run_once(self.client, "2026-12-16")
+            nightly.run_once(self.client, "2026-12-17")
+            ask.assert_called_once()
+        self.assertEqual(len(self.posts()), 1)
+        self.choose(self.blocks[1]["accessory"]["value"])
+        self.assertIn(LESSON, self.notes.context()["lessons"])
+
+    def test_nightly_requires_an_unambiguous_owner_workspace_and_destination(self):
+        self.configure_night()
+        with mock.patch.object(runner, "review") as ask:
+            config = profiles.CHANNELS_FILE.read_text()
+            for extra in ('nightly_review=false', 'research_owner="U2"', config.replace("[lab]", "[other]")):
+                profiles.CHANNELS_FILE.write_text(config + extra)
+                nightly.run_once(self.client, "2026-12-15")
+            profiles.CHANNELS_FILE.write_text(config)
+            self.client.conversations_info.return_value = {"channel": {"name": "elsewhere"}}
+            nightly.run_once(self.client, "2026-12-15")
+            self.client.conversations_info.return_value = {"channel": {"name": "lab"}}
+            experiments.STATE_FILE.write_text("{}")
+            nightly.run_once(self.client, "2026-12-15")
+            ask.assert_not_called()
+
+    def test_nightly_samples_older_experiments_without_losing_recent_ones(self):
+        ledger = "".join(f"<!-- research-agent:C1:1.1:{i}.1 -->\n実験\n" for i in range(70))
+        entries = evidence(ledger, "C1", None, nightly=True)
+        self.assertEqual(len(entries), 40)
+        self.assertIn("C1:1.1:0.1", entries)
+        self.assertIn("C1:1.1:49.1", entries)
+        self.assertEqual(list(entries)[-20:], list(evidence(ledger, "C1", None)))
+
+    def test_new_request_receives_recent_titles_without_the_whole_ledger(self):
+        self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n## 初回の比較\n実験の詳細\n<!-- research-agent:C2:1.1:2.1 -->\n## 別のテーマ\n")
+        self.request(profile=self.profile)
+        prompt = self.runs()[-1]["prompt"]
+        for text in ("試行のルール", "速度を優先", "初回の比較"):
+            self.assertIn(text, prompt)
+        for text in ("別のテーマ", "実験の詳細"):
+            self.assertNotIn(text, prompt)
+
+    def test_overlapping_review_fields_are_never_replaced(self):
+        text = "<!-- review:start --><!-- progress:start -->本文<!-- progress:end --><!-- review:end -->"
+        self.notes.research.write_text(text)
+        with self.assertRaises(ValueError):
+            reflect(self.notes, "100.1", lambda data: result())
+        self.assertEqual(self.notes.research.read_text(), text)
 
     def test_fresh_review_shares_only_the_approved_sentence(self):
         ledger = self.ledger.read_text()
@@ -108,7 +197,7 @@ class ReviewTest(AssistantTestCase):
             with mock.patch("research_agent.slack.replies.reply", side_effect=RuntimeError("Slack")):
                 notifications.notify_ready(self.client, self.dispatch.report_experiment)
                 notifications.notifications._running[LAST].join(5)
-            self.assertIn("blocks", experiments.load()[LAST]["report"])
+            self.assertNotIn("blocks", experiments.load()[LAST]["report"])
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             ask.assert_called_once()
@@ -116,7 +205,7 @@ class ReviewTest(AssistantTestCase):
         self.assertNotIn("report", experiments.load()[LAST])
         self.assertEqual(len(self.runs()), 1)
         self.assertIn("研究の振り返り", self.posts()[0])
-        self.assertEqual(len(self.blocks), 2)
+        self.assertEqual(len(self.blocks), 0)
 
     def test_review_cannot_replace_decisions_or_overwrite_a_concurrent_edit(self):
         self.notes.research.write_text("F1を主指標とする")
