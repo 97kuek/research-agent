@@ -1,0 +1,15 @@
+[Unit]
+Description=Slack research assistant
+
+[Service]
+Type=exec
+WorkingDirectory=%h/research-agent
+ExecStart=%h/research-agent/run.sh
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=75 78
+UMask=0077
+
+[Install]
+WantedBy=default.target

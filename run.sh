@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# assistant を常駐させる（tmux などの中で実行）。落ちたら 10 秒後に再起動する。
+# assistant を常駐させる（systemd --user または tmux）。落ちたら 10 秒後に再起動する。
 # Slack との接続が戻らないときは、assistant が自分で終わってここで起動し直す（watchdog.py）。
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 # assistant と claude が作るファイルは本人だけが読めるようにする（共用サーバーでほかのユーザーに見せないため）
 umask 077
-export PATH="$HOME/.local/bin:$PATH"
-mkdir -p runtime
+export PATH="$HOME/.local/bin:$HOME/.volta/bin:$PATH"
+mkdir -p runtime || exit 1
+exec 9>runtime/assistant.lock || exit 1
+if ! flock -n 9; then
+  echo "assistant.lock を取得できません。二重起動と flock の有無を確認してください。" >&2
+  exit 75
+fi
+if [[ ! -x .venv/bin/research-agent ]]; then
+  echo "uv sync --locked を実行してください。" >&2
+  exit 78
+fi
 
 LOG=runtime/assistant.log
 LOG_MAX_BYTES=$((10 * 1024 * 1024))
@@ -21,9 +30,27 @@ rotate_log() {
   mv "$LOG" "$LOG.1" && gzip "$LOG.1"
 }
 
+# サービス全体を止めると実験も終了する。reload では Python だけを入れ替える。
+assistant_pid=
+reload_assistant() {
+  if [[ -n "$assistant_pid" ]]; then
+    kill -TERM "$assistant_pid" 2>/dev/null || true
+  fi
+}
+trap reload_assistant HUP
+
 while true; do
   rotate_log
-  uv run research-agent 2>&1 | tee -a "$LOG"
+  # 子孫の実験にはロックを継承させない。ログ出力側の終了も待たない。
+  .venv/bin/research-agent 9>&- > >(tee -a "$LOG" 9>&-) 2>&1 &
+  assistant_pid=$!
+  wait "$assistant_pid"
+  status=$?
+  # HUP で wait が中断された場合も、終了を確認してから次を起動する。
+  if [[ "$status" -eq 129 ]]; then
+    wait "$assistant_pid" 2>/dev/null
+  fi
+  assistant_pid=
   echo "$(date '+%F %T') assistant exited, restarting in 10s" | tee -a "$LOG"
   sleep 10
 done

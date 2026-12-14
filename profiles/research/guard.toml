@@ -59,6 +59,12 @@ reason = "5 分以上 sleep で待たない。待つあいだ、スレッドの�
 # ---- 承認を待つ ----
 
 [[rule]]
+name = "systemd"
+action = "approve"
+pattern = '\bsystemd-run\b|\bsystemctl\b[^;&|\n]*\b(start|stop|reload|restart|enable|disable|kill|daemon-reload|mask|unmask)\b'
+reason = "常駐サービスの変更は実行中の実験にも影響する"
+
+[[rule]]
 name = "tmux"
 action = "approve"
 pattern = '\btmux\b[^;&|\n]*\b(new|new-session|new-window|kill-session|kill-server|kill-window|kill-pane|send-keys|respawn-pane)\b'

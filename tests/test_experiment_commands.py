@@ -42,6 +42,8 @@ class HarmlessCommandTest(unittest.TestCase):
     def test_real_calls_still_wait(self):
         for command, name in (
             ("nohup python train.py &", "background"),
+            ("systemctl --user restart research-agent", "systemd"),
+            ("systemd-run --user python train.py", "systemd"),
             ("grep -l x notes | xargs rm -rf", DELETE),
             ("cat $(nohup x)", "background"),
             ("ls; ssh gpu 'nohup python a.py &'", "background"),
