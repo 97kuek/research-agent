@@ -12,8 +12,6 @@ from ..domain.review import REVIEW_DIRECTIVE
 from ..domain.watching import UNWATCH_DIRECTIVE
 from .contracts import AGENTS_DIR, EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LAB_SEMINAR_TEMPLATE, LEDGER_FILE, NEW_THREAD_FILE, PLAN_MIN_STEPS, PROMPTS_DIR, REPORT_MATERIALS_FILE
 
-EXECUTOR_DIR = PROMPTS_DIR / "executor"
-
 
 def common_instructions() -> str:
     """実行役と報告役で口調を共有し、この環境だけの補足を末尾に加える。"""
@@ -49,7 +47,7 @@ def requested_skills(question: str) -> dict[str, str]:
 
 
 def executor_instructions(name: str) -> str:
-    path = EXECUTOR_DIR / name / "instructions.md"
+    path = PROMPTS_DIR / name / "instructions.md"
     if not path.is_file():
         return ""
     content = path.read_text(encoding="utf-8")
@@ -63,11 +61,12 @@ def _read(filename):
         return tomllib.load(source)
 
 
-research = _read("executor/research/context.toml")
+executor = _read("executor.toml")
+research = executor["research"]
 reviewer = _read("reviewer.toml")
 reporter = _read("reporter.toml")
 REVIEW_HINT = Template(research["hint"]).substitute(directive=REVIEW_DIRECTIVE)
-workflow = _read("executor/workflow.toml")
+workflow = executor["workflow"]
 STATUS_HINT = workflow["status_hint"]
 OUTBOX_HINT = workflow["outbox_hint"]
 PLAN_HINT = Template(workflow["plan_hint"]).substitute(min_steps=PLAN_MIN_STEPS)
@@ -80,7 +79,7 @@ MEMORY_HINT = workflow["memory_hint"]
 HISTORY_HINT = workflow["history_hint"]
 
 
-experiments = _read("executor/experiments.toml")
+experiments = executor["experiments"]
 EXPERIMENT_INSTRUCTIONS = Template(experiments["start_experiment"]).substitute(directory_env=EXPERIMENT_DIR_ENV, wrapper=shlex.quote(str(EXPERIMENT_WRAPPER)))
 NEW_THREAD_HINT = Template(experiments["suggest_new_thread"]).substitute(directory_env=EXPERIMENT_DIR_ENV, thread_file=NEW_THREAD_FILE)
 NEW_THREAD_PROMPT = experiments["start_new_thread"]
@@ -90,7 +89,7 @@ REPORTER_PROMPT = reporter["request"]
 EXPERIMENT_COMMANDS_HINT = experiments["monitor_experiments"]
 
 
-approvals = _read("executor/approvals.toml")
+approvals = executor["approvals"]
 APPROVE_MESSAGE = approvals["request_approval"]
 DENY_MESSAGE = approvals["deny_command"]
 NO_THREAD_MESSAGE = approvals["missing_thread"]
@@ -98,4 +97,4 @@ APPROVED = approvals["approved"]
 REJECTED = approvals["rejected"]
 UNANSWERED_APPROVAL = approvals["continue_without_approval"]
 
-TEMPLATE_VERSION = hashlib.sha256(json.dumps([workflow, experiments, approvals, research, reviewer, reporter], sort_keys=True).encode()).hexdigest()
+TEMPLATE_VERSION = hashlib.sha256(json.dumps([executor, reviewer, reporter], sort_keys=True).encode()).hexdigest()

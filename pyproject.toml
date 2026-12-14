@@ -22,7 +22,7 @@ package-dir = { research_agent = "src", "research_agent.prompts" = ".agents/prom
 include-package-data = false
 
 [tool.setuptools.package-data]
-"research_agent.prompts" = ["assistant.md", "reporter.toml", "reviewer.toml", "executor/*.toml", "executor/research/*.toml", "executor/research/instructions.md"]
+"research_agent.prompts" = ["assistant.md", "reporter.toml", "reviewer.toml", "executor.toml", "research/instructions.md"]
 
 [tool.ruff]
 line-length = 200

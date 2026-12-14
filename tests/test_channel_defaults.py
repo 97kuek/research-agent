@@ -50,7 +50,8 @@ class ChannelDefaultsTest(ChannelTestCase):
         folder = self.folder / "custom"
         folder.mkdir()
         (folder / "instructions.md").write_text("専用の手順")
-        with mock.patch.object(profiles.prompts, "EXECUTOR_DIR", self.folder):
+        (self.folder / "assistant.md").write_text("共通の指示")
+        with mock.patch.object(profiles.prompts, "PROMPTS_DIR", self.folder):
             self.assertIn("専用の手順", profiles.load("custom").prompt)
             self.assertNotIn("専用の手順", profiles.load("reader").prompt)
 
