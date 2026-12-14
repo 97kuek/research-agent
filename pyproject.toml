@@ -14,17 +14,15 @@ dependencies = [
 research-agent = "research_agent.entrypoints.assistant:main"
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/research_agent"]
+[tool.setuptools]
+package-dir = { research_agent = "src", "research_agent.prompts" = "prompts" }
+include-package-data = false
 
-[tool.hatch.build.targets.wheel.force-include]
-"prompts/approvals.toml" = "research_agent/prompts/approvals.toml"
-"prompts/assistant.md" = "research_agent/prompts/assistant.md"
-"prompts/experiments.toml" = "research_agent/prompts/experiments.toml"
-"prompts/workflow.toml" = "research_agent/prompts/workflow.toml"
+[tool.setuptools.package-data]
+"research_agent.prompts" = ["assistant.md", "approvals.toml", "experiments.toml", "workflow.toml"]
 
 [tool.ruff]
 line-length = 200
@@ -38,5 +36,6 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
+known-first-party = ["research_agent"]
 combine-as-imports = true
 split-on-trailing-comma = false

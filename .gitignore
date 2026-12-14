@@ -15,3 +15,7 @@ profiles/persona.local.md
 
 # 公開用の成果物
 /dist/
+
+# Python のパッケージビルド
+*.egg-info/
+/build/
