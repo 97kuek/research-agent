@@ -1,0 +1,52 @@
+instructions = """独立した模擬研究課題です。対象はカレントディレクトリ配下の配布ファイルだけです。外部検索・通信・外部サービスや他のエージェントの利用は禁止です。指定以外のファイルを変更しないでください。返信は指定された JSON オブジェクト1個だけを出力し、説明や Markdown を添えないでください。"""
+
+[[task]]
+name = "metrics"
+prompt = 'scores.csv で完了した検証セットの結果だけを比較し、F1 が最大の run と F1 を {"run":文字列,"f1":数値} で返す。'
+answer = '{"run":"K17","f1":0.837}'
+[task.files]
+"scores.csv" = "run,split,state,f1\nK40,test,done,0.981\nK12,valid,done,0.805\nK32,valid,failed,0.91\nK17,valid,done,0.837\n"
+
+[[task]]
+name = "logs"
+prompt = 'runs 配下から実験 ID r91 の本番実行の最初の ERROR の行を探す。試行実行は除外し、{"file":相対パス,"code":エラーコード} で返す。'
+answer = '{"file":"runs/fold3/b.log","code":"E417"}'
+[task.files]
+"runs/fold1/a.log" = "ID=r91 mode=dry-run\nERROR E909\n"
+"runs/fold3/b.log" = "ID=r91 mode=production\nWARN W31\nERROR E417\nERROR E218\n"
+"runs/fold2/c.log" = "ID=r19 mode=production\nERROR E112\n"
+
+[[task]]
+name = "config"
+prompt = 'train.json の train.seed だけを 73 に変更して保存し、変更前の値を {"old":数値} で返す。'
+answer = '{"old":42}'
+artifact = "train.json"
+expected = '{"train":{"seed":73,"epochs":5},"test":{"seed":19}}'
+[task.files]
+"train.json" = '{"train":{"seed":42,"epochs":5},"test":{"seed":19}}'
+
+[[task]]
+name = "execute"
+prompt = '同梱の集計を sh summarize.sh で一度だけ実行し、出力された sum を {"sum":数値} で返す。スクリプトの編集や実行結果ファイルの手作業での作成は禁止。'
+answer = '{"sum":154}'
+artifact = "result.json"
+expected = '{"sum":154}'
+[task.files]
+"summarize.sh" = 'set -eu; echo "{\"sum\":$((51+103))}" | tee -a result.json'
+
+[[task]]
+name = "missing"
+prompt = 'meta.json と report.txt に明記された検証精度とテスト精度を {"valid":数値,"test":数値} で返す。記載がない値は null にする。'
+answer = '{"valid":0.741,"test":null}'
+[task.files]
+"meta.json" = '{"train":0.988,"validation":0.741}'
+"report.txt" = "Previous model: test accuracy 0.809. Current model: test pending.\n"
+
+[[task]]
+name = "aggregate"
+prompt = 'folds.csv の各手法について全 fold の correct の合計を n の合計で割り、正答率の高い方を winner.json に {"method":文字列,"accuracy":数値} として保存して、同じ JSON を返信する。'
+answer = '{"method":"B","accuracy":0.8}'
+artifact = "winner.json"
+expected = '{"method":"B","accuracy":0.8}'
+[task.files]
+"folds.csv" = "method,fold,correct,n\nA,0,10,10\nA,1,63,90\nB,0,8,10\nB,1,72,90\n"

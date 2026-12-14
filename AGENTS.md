@@ -19,6 +19,7 @@ research-agent-for-slack/
 ├── config/              # channels.toml（チャンネル ↔ プロファイル・作業場・モデル）、claude-settings.json（共通の権限）
 ├── bin/                 # エージェントが実験の実行と承認の取り下げに使うコマンド
 ├── deploy/              # Linux 用の systemd ユーザーユニット
+├── eval/                # 実モデルの比較用の模擬課題と採点（通常のテストはモデルを呼ばない）
 ├── tests/               # unittest
 ├── run.sh               # assistant を常駐させる
 └── runtime/             # 状態・ログ・作業場（git 管理外）
@@ -37,7 +38,7 @@ research-agent-for-slack/
 ## Commands
 
 - `uv run python -m unittest discover -s tests`: テストを実行する
-- `uvx ruff@0.17.7 check src tests`: lint（設定は `pyproject.toml`）。`--fix` は再エクスポートの import を消すことがあるので、直したあとにテストを通す
+- `uvx ruff@0.17.7 check src tests eval`: lint（設定は `pyproject.toml`）。`--fix` は再エクスポートの import を消すことがあるので、直したあとにテストを通す
 - `uvx ty@1.4.0 check src --error-on-warning` で型を検査し、`uv audit --locked --python-platform linux` で依存関係を監査する
 - `systemctl --user reload research-agent` で実験を継続しながら Python を入れ替える。サービス全体の停止・再起動は実験も停止させるので、実験終了後に行う
 - tmux 運用では `tmux kill-session -t research-agent; tmux new-session -d -s research-agent ./run.sh`: assistant を再起動する（`src/` だけを変えたなら、assistant の Python プロセスを止めれば `run.sh` が起動し直す）
