@@ -138,7 +138,7 @@ class ReviewTest(AssistantTestCase):
         self.assertEqual(self.notes.research.read_text(), text)
 
     def test_diagram_request_includes_the_skill_only_for_research(self):
-        skill = (profiles.PROFILES_DIR.parent / "skills/seminar-slides/SKILL.md").read_text().strip()
+        skill = (profiles.ROOT_DIR / ".agents/skills/seminar-slides/SKILL.md").read_text().strip()
         self.request("今の構成がよくわかんないから図示して", profile=self.profile)
         self.request("結果を数値だけで説明して", profile=self.profile, ts="201.1")
         self.request("構成図を描いて", profile=profiles.load("reader"), ts="202.1")

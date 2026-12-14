@@ -46,16 +46,21 @@ class ChannelTestCase(AssistantTestCase):
 
 
 class ChannelDefaultsTest(ChannelTestCase):
-    def test_profile_reads_old_and_new_instruction_names(self):
+    def test_custom_executor_instructions_are_scoped_to_the_channel_profile(self):
         folder = self.folder / "custom"
         folder.mkdir()
-        (folder / "prompt.md").write_text("旧指示")
-        with mock.patch.object(profiles, "PROFILES_DIR", self.folder):
-            self.assertIn("旧指示", profiles.load("custom").prompt)
-            (folder / "instructions.md").write_text("新指示")
-            prompt = profiles.load("custom").prompt
-        self.assertIn("新指示", prompt)
-        self.assertNotIn("旧指示", prompt)
+        (folder / "instructions.md").write_text("専用の手順")
+        with mock.patch.object(profiles.prompts, "EXECUTOR_DIR", self.folder):
+            self.assertIn("専用の手順", profiles.load("custom").prompt)
+            self.assertNotIn("専用の手順", profiles.load("reader").prompt)
+
+    def test_missing_reader_permissions_or_research_guard_stops_dispatch(self):
+        with mock.patch.object(profiles, "ACCESS_DIR", self.folder):
+            with self.assertRaises(FileNotFoundError):
+                profiles.load("reader")
+            (self.folder / "research.json").write_text("{}")
+            with self.assertRaises(FileNotFoundError):
+                profiles.load("research")
 
     def test_global_defaults_and_one_turn_overrides(self):
         self.channel_file.write_text('[research]\nprofile = "default"\n')

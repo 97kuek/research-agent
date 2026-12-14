@@ -11,7 +11,7 @@ from ..application.request import Request
 from ..domain.models import REPORTER_MODEL, Model
 from ..domain.profile import Profile
 from ..settings import prompts
-from ..settings.config import ASSISTANT_INSTRUCTIONS, PLAN_ENV, TIMEOUT_MESSAGE, TIMEOUT_SEC
+from ..settings.config import PLAN_ENV, TIMEOUT_MESSAGE, TIMEOUT_SEC
 from ..settings.contracts import EXPERIMENT_DIR_ENV, REPORT_MATERIALS_FILE
 from ..settings.models import catalog
 from .claude import run_claude, write_without_tools
@@ -44,7 +44,7 @@ def write_report(job_dir, result, model_id=None, on_event=None):
     if not materials:
         return result
     try:
-        system_prompt = ASSISTANT_INSTRUCTIONS.read_text(encoding="utf-8") + "\n\n" + prompts.REPORTER_INSTRUCTIONS
+        system_prompt = prompts.common_instructions() + "\n\n" + prompts.REPORTER_INSTRUCTIONS
         written = write_without_tools(prompts.REPORTER_PROMPT.format(materials=materials), system_prompt, model_id or catalog.current()[REPORTER_MODEL].id, on_event=on_event)
     except Exception:
         log.exception("the reporter failed")
@@ -56,7 +56,7 @@ def write_report(job_dir, result, model_id=None, on_event=None):
 
 def review(prompt: str, target: Model, on_event: Callable[[dict], None]) -> str:
     """会話を引き継がず、作業場から離れて渡された根拠だけを読む。"""
-    instructions = prompts.review["instructions"]
+    instructions = prompts.reviewer["instructions"]
     if target.backend == "claude":
         return write_without_tools(prompt, instructions, target.id, on_event=on_event) or ""
     with tempfile.TemporaryDirectory() as folder:

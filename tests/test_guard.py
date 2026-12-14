@@ -19,7 +19,7 @@ from research_agent.settings.contracts import EXPERIMENT_WRAPPER
 from research_agent.storage import approvals
 
 ROOT = Path(__file__).resolve().parents[1]
-RULES = guard.load_rules(ROOT / "profiles/research/guard.toml")
+RULES = guard.load_rules(ROOT / "config/access/research.guard.toml")
 DELETE = "recursive-delete"
 
 
@@ -461,7 +461,7 @@ class WithdrawTest(unittest.TestCase):
         command = "systemctl --user restart research-agent"
         request_id, _ = self.block(command)
         approvals.approve(self.THREAD, [request_id])
-        rules = str(ROOT / "profiles/research/guard.toml")
+        rules = str(ROOT / "config/access/research.guard.toml")
         event = {"tool_name": "Bash", "tool_input": {"command": command}}
         env = {"AGENT_THREAD": self.THREAD, "AGENT_RUNTIME": str(self.folder)}
 

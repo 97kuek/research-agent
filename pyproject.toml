@@ -18,11 +18,11 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-package-dir = { research_agent = "src", "research_agent.prompts" = "prompts" }
+package-dir = { research_agent = "src", "research_agent.prompts" = ".agents/prompts" }
 include-package-data = false
 
 [tool.setuptools.package-data]
-"research_agent.prompts" = ["assistant.md", "approvals.toml", "experiments.toml", "review.toml", "workflow.toml"]
+"research_agent.prompts" = ["assistant.md", "reporter.toml", "reviewer.toml", "executor/*.toml", "executor/research/*.toml", "executor/research/instructions.md"]
 
 [tool.ruff]
 line-length = 200

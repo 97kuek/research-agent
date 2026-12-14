@@ -1,6 +1,7 @@
 """ツールを絞った条件での権限、ガード、実験の指示を確認する。"""
 
 import json
+import os
 import tomllib
 from dataclasses import replace
 from unittest import mock
@@ -17,6 +18,15 @@ from research_agent.storage import profiles
 class ToolsetTest(AssistantTestCase):
     def profile_for(self, name="research", mode="auto"):
         return profiles.load(name, {"toolset": mode, "work_dir": str(self.profile.work_dir)})
+
+    def test_local_instructions_supplement_the_default_and_respect_a_full_override(self):
+        local = self.folder / ".agents/prompts/assistant.local.md"
+        local.parent.mkdir(parents=True)
+        local.write_text("個人向けの補足")
+        with mock.patch.object(prompts, "AGENTS_DIR", self.folder / ".agents"), mock.patch.dict(os.environ, {"AGENT_INSTRUCTIONS_FILE": ""}):
+            self.assertEqual(prompts.common_instructions(), (prompts.PROMPTS_DIR / "assistant.md").read_text().rstrip() + "\n\n個人向けの補足")
+            os.environ["AGENT_INSTRUCTIONS_FILE"] = str(local)
+            self.assertEqual(prompts.common_instructions(), "個人向けの補足")
 
     def test_auto_selects_the_same_policy_for_every_model(self):
         profile = self.profile_for()
@@ -68,7 +78,7 @@ class ToolsetTest(AssistantTestCase):
                 self.assertNotIn(path.read_text().strip(), profile.prompt)
 
     def test_research_can_read_the_standalone_slide_template(self):
-        template = (profiles.PROFILES_DIR / "research/lab-seminar.html").resolve()
+        template = (profiles.ROOT_DIR / ".agents/skills/seminar-slides/lab-seminar.html").resolve()
         html = template.read_text()
         self.assertIn('class="slide cover"', html)
         self.assertIn('class="slide"', html)

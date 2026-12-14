@@ -14,7 +14,7 @@ from research_agent.settings.contracts import EXPERIMENT_WRAPPER
 from research_agent.storage import approvals
 
 ROOT = Path(__file__).resolve().parents[1]
-GUARD_FILE = ROOT / "profiles/research/guard.toml"
+GUARD_FILE = ROOT / "config/access/research.guard.toml"
 RULES = guard.load_rules(GUARD_FILE)
 THREAD = "C1:100.1"
 DELETE = "recursive-delete"

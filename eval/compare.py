@@ -27,8 +27,8 @@ MODES = ("current", "local")
 
 def instructions(backend):
     return "\n\n".join((
-        prompts.STATUS_HINT, (ROOT_DIR / "prompts/assistant.md").read_text(),
-        prompts.profile_instructions(ROOT_DIR / "profiles/research/instructions.md"),
+        prompts.STATUS_HINT, (ROOT_DIR / ".agents/prompts/assistant.md").read_text(),
+        prompts.executor_instructions("research"),
         prompts.EXPERIMENT_INSTRUCTIONS, prompts.PLAN_HINT + prompts.PLAN_TOOL[backend], prompts.REVIEW_HINT,
     ))
 

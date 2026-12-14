@@ -1,14 +1,7 @@
-"""チャンネルごとのプロファイル（追加の指示と権限）。
+"""チャンネルの作業場、実行役の指示、ツール権限を依頼ごとに組み合わせる。
 
-システムプロンプトには、どのチャンネルでも prompts/assistant.md（共通の役割と口調）を入れる。
-そのうえで config/channels.toml でチャンネル名とプロファイル名を対応づけ、
-profiles/<名前>/instructions.md（システムプロンプトに追記）と permissions.json（許可・禁止を追加）を読む。
-guard.toml があるプロファイルでは、それを規則にしたガード（guard.py）を PreToolUse フックとして付け、assistant のリポジトリを Edit できなくする。
-channels.toml では、チャンネルごとに作業場（work_dir）、既定のモデル（model）とエフォート（effort）も決められる。
-対応づけのないチャンネルは、ペルソナと共通の設定（config/claude-settings.json）だけで動く。
-assistant が招待されたチャンネル（と、未登録のままメンションされたチャンネル）は、register が channels.toml に足す。
-新規チャンネルには専用の作業場を作り、共通プロファイルを使う。
-ファイルは依頼のたびに読み直すので、編集は再起動なしで反映される。
+未登録のチャンネルには専用の作業場を作り、閲覧権限を割り当てる。
+config/access のガード規則は CLI の PreToolUse フックに渡す。
 """
 
 import json
@@ -26,9 +19,10 @@ from pathlib import Path
 from ..domain.models import DEFAULT_EFFORT
 from ..domain.profile import Profile, select_entry
 from ..settings import prompts
-from ..settings.config import ALLOWED_USER_IDS, ASSISTANT_INSTRUCTIONS, CHANNELS_FILE, CLAUDE_MD_EXCLUDES, EFFORTS, PROFILES_DIR, ROOT_DIR, RUNTIME_DIR, SETTINGS_FILE, WORK_DIR
+from ..settings.config import ACCESS_DIR, ALLOWED_USER_IDS, CHANNELS_FILE, CLAUDE_MD_EXCLUDES, EFFORTS, ROOT_DIR, RUNTIME_DIR, SETTINGS_FILE, WORK_DIR
 from ..settings.models import catalog
 from . import memory
+from .files import write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +79,7 @@ def register(channel_id: str, names: set[str]) -> tuple[str, Path, bool] | None:
         line = f'{json.dumps(name, ensure_ascii=False)} = {{ profile = "{READER_PROFILE}", work_dir = {json.dumps(str(work_dir), ensure_ascii=False)} }}'
         text = CHANNELS_FILE.read_text() if CHANNELS_FILE.exists() else ""
         CHANNELS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _write_atomic(CHANNELS_FILE, _insert_channel(text, line))
+        write_atomic(CHANNELS_FILE, _insert_channel(text, line))
         log.info("registered channel %s as %s", channel_id, name)
         return name, work_dir, created
 
@@ -99,12 +93,6 @@ def _insert_channel(text, line):
     result = "\n".join([*lines[:at], line, *lines[at:]]) + "\n"
     tomllib.loads(result)  # 壊れた設定は書かない
     return result
-
-
-def _write_atomic(path, text):
-    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temp.write_text(text)
-    temp.replace(path)
 
 
 def base_settings() -> dict:
@@ -122,22 +110,23 @@ def load(name: str, channel: dict | None = None) -> Profile:
     """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・model・effort・toolset・research_history・research_owner・auto_review・nightly_review）。"""
     channel = channel or {}
     settings = base_settings()
-    prompt = [prompts.STATUS_HINT]
-    if ASSISTANT_INSTRUCTIONS.exists():
-        prompt.append(ASSISTANT_INSTRUCTIONS.read_text())
-    profile_dir = PROFILES_DIR / name
-    instructions = profile_dir / "instructions.md"
-    if not instructions.is_file():
-        instructions = profile_dir / "prompt.md"  # 既存のカスタムプロファイル
-    if instructions.is_file():
-        prompt.append(prompts.profile_instructions(instructions))
+    if not name or Path(name).name != name or name == "..":
+        raise ValueError("プロファイル名にパスは指定できません")
+    prompt = [prompts.STATUS_HINT, prompts.common_instructions()]
+    if instructions := prompts.executor_instructions(name):
+        prompt.append(instructions)
+    access = ACCESS_DIR / f"{name}.json"
+    guard_file = ACCESS_DIR / f"{name}.guard.toml"
+    if name in ("reader", "research") and not access.is_file():
+        raise FileNotFoundError(access)
+    if name == "research" and not guard_file.is_file():
+        raise FileNotFoundError(guard_file)
     extra = {}
-    if (profile_dir / "permissions.json").exists():
-        extra = json.loads((profile_dir / "permissions.json").read_text())
+    if access.is_file():
+        extra = json.loads(access.read_text())
         permissions = settings.setdefault("permissions", {})
         for kind in ("allow", "deny"):
             permissions[kind] = permissions.get(kind, []) + extra.get(kind, [])
-    guard_file = profile_dir / "guard.toml"
     if guard := guard_file.exists():
         # ガードの規則や承認の状態を、Edit で書き換えさせない（// で始まる規則は絶対パス）
         permissions = settings.setdefault("permissions", {})

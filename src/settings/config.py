@@ -7,29 +7,16 @@ from pathlib import Path
 
 from dotenv import dotenv_values, load_dotenv
 
-from .contracts import PROMPTS_DIR, ROOT_DIR
+from .contracts import ROOT_DIR
 
 CONFIG_DIR = ROOT_DIR / "config"
-PROFILES_DIR = ROOT_DIR / "profiles"
+ACCESS_DIR = CONFIG_DIR / "access"
 # git 管理外。スレッドとセッションの対応表、ログ、添付ファイル、Claude の作業場所を置く
 RUNTIME_DIR = ROOT_DIR / "runtime"
 ATTACHMENTS_DIR = RUNTIME_DIR / "attachments"
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 ENV_FILE = CONFIG_DIR / ".env"
 load_dotenv(ENV_FILE)
-
-
-def _assistant_instructions() -> Path:
-    if configured := os.environ.get("AGENT_INSTRUCTIONS_FILE") or os.environ.get("AGENT_PERSONA_FILE"):
-        path = Path(configured).expanduser()
-        # 旧配布ファイルを明示していた環境でも改名後の共通指示を読む。
-        if path.exists() or (ROOT_DIR / path).resolve() != PROFILES_DIR / "persona.md":
-            return path
-    local = PROFILES_DIR / "persona.local.md"
-    return local if local.is_file() else PROMPTS_DIR / "assistant.md"
-
-
-ASSISTANT_INSTRUCTIONS = _assistant_instructions()
 CHANNELS_FILE = ROOT_DIR / Path(os.environ.get("AGENT_CHANNELS_FILE", CONFIG_DIR / "channels.toml")).expanduser()
 
 SLACK_BOT_TOKEN = os.environ["SLACK_BOT_TOKEN"]

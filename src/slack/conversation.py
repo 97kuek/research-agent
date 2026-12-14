@@ -105,7 +105,7 @@ class SlackConversation:
             try:
                 context = research.Notes(request.profile, request.channel, request.user).request_context()
                 if any(context.values()):
-                    request.add_prompt(prompts.review["context"] + json.dumps(context, ensure_ascii=False))
+                    request.add_prompt(prompts.research["context"] + json.dumps(context, ensure_ascii=False))
             except (OSError, ValueError):
                 log.warning("could not read research notes")
         if history_query and request.profile.research_history:

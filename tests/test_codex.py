@@ -110,7 +110,7 @@ class CodexTest(AssistantTestCase):
         self.assertFalse(sessions.uses_codex(KEY))
 
     def test_codex_execution_waits_for_slack_approval_and_reuses_its_session(self):
-        rules = guard.load_rules(profiles.PROFILES_DIR / "research" / "guard.toml")
+        rules = guard.load_rules(profiles.ACCESS_DIR / "research.guard.toml")
         command = "CUDA_VISIBLE_DEVICES=0 python train.py"
         decisions = []
         self.during_codex = lambda _: decisions.append(guard.decide(command, rules, KEY)[0])
@@ -202,7 +202,7 @@ print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 100, 'cach
     def test_hook_uses_the_shared_rules_and_exports_the_native_plan_status(self):
         from research_agent.cli import codex_hooks
 
-        rules = profiles.PROFILES_DIR / "research" / "guard.toml"
+        rules = profiles.ACCESS_DIR / "research.guard.toml"
         journal = self.folder / "plan.jsonl"
         bash = {"tool_name": "Bash", "tool_input": {"command": "CUDA_VISIBLE_DEVICES=0 python train.py"}}
         denied = codex_hooks.dispatch(bash, KEY, rules, journal)
