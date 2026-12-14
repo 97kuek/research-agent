@@ -1,4 +1,4 @@
-"""Slack との接続が壊れたまま戻らないときに、bot を終わらせて起動し直させる。
+"""Slack との接続が壊れたまま戻らないときに、assistant を終わらせて起動し直させる。
 
 Socket Mode のクライアントは、切れるとつなぎ直す。ところが、つないだ直後に毎回切れる状態に入ると、
 プロセスは生きたまま依頼を受け取れなくなる（2026-12-11 から 3 日、標準のクライアントがこの状態で止まっていた）。
@@ -45,7 +45,7 @@ class ConnectionWatchdog:
                 return
             self._fired = True
         log.error(
-            "Slack connection failed %d times in %d s (last: %s: %s); exiting so run.sh restarts the bot",
+            "Slack connection failed %d times in %d s (last: %s: %s); exiting so run.sh restarts the assistant",
             len(self._errors), self.window, type(error).__name__, error,
         )
         self._exit()

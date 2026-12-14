@@ -272,12 +272,12 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
 def catch_up(client: WebClient) -> None:
     """止まっていたあいだに届いた依頼を、届いたときと同じ経路で処理する。同じスレッドの依頼は古い順に 1 件ずつ。"""
     try:
-        bot_user_id = client.auth_test()["user_id"]
-        found = catchup.missed(client, bot_user_id)
+        assistant_id = client.auth_test()["user_id"]
+        found = catchup.missed(client, assistant_id)
     except Exception:
         log.exception("could not catch up on missed requests")
         return
-    context = SimpleNamespace(bot_user_id=bot_user_id)
+    context = SimpleNamespace(bot_user_id=assistant_id)
     threads = {}
     for kind, event in found:
         threads.setdefault((event["channel"], event.get("thread_ts") or event["ts"]), []).append((kind, event))
@@ -303,7 +303,7 @@ def main() -> None:
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     log.info("starting: work_dir=%s allowed_users=%s", WORK_DIR, sorted(ALLOWED_USER_IDS))
-    # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
+    # 新しいターンが動き出す前に、前の assistant の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
     unfinished = threadstate.take_unfinished_turns(experiments.recover)
     notifications.start(app.client, dispatch.report_experiment)

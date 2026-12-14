@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import HINT_SUFFIX, KEY, BotTestCase, die
+from support import HINT_SUFFIX, KEY, AssistantTestCase, die
 
 from research_agent.application.usage import Tokens
 from research_agent.cli import guard, runner as runner_module
@@ -17,13 +17,13 @@ from research_agent.slack import approval_messages, conversation, handoff
 from research_agent.storage import approvals, profiles, sessions
 
 
-class CodexTest(BotTestCase):
+class CodexTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
         self.profile.work_dir.mkdir()
         self.during_codex = lambda on_event: None
-        patches = ((runner_module, "run_codex", self.fake_codex), (self.bot, "ALLOWED_USER_IDS", {"U1"}), (conversation, "ALLOWED_USER_IDS", {"U1"}),
-                   (self.bot, "seen_events", set()))
+        patches = ((runner_module, "run_codex", self.fake_codex), (self.assistant, "ALLOWED_USER_IDS", {"U1"}), (conversation, "ALLOWED_USER_IDS", {"U1"}),
+                   (self.assistant, "seen_events", set()))
         for target, attr, value in patches:
             patch = mock.patch.object(target, attr, value)
             patch.start()
@@ -39,14 +39,14 @@ class CodexTest(BotTestCase):
         return "Codexの返答", "codex-session", False
 
     def mention(self, body, ts="100.1", **fields):
-        self.bot.on_mention({"channel": "C1", "ts": ts, "user": "U1", "text": f"<@BOT> {body}", **fields}, self.client)
+        self.assistant.on_mention({"channel": "C1", "ts": ts, "user": "U1", "text": f"<@BOT> {body}", **fields}, self.client)
 
     def test_codex_aliases_and_unmentioned_reply_use_the_same_session(self):
         self.mention("sol --high 論文の要約")
         self.mention("astra 手法も説明して", "101.1", thread_ts="100.1")
         self.mention("luna もっと短く", "102.1", thread_ts="100.1")
         event = {"channel": "C1", "ts": "103.1", "thread_ts": "100.1", "user": "U1", "text": "続けて"}
-        self.bot.on_thread_message(event, self.client, mock.Mock(bot_user_id="BOT"))
+        self.assistant.on_thread_message(event, self.client, mock.Mock(bot_user_id="BOT"))
         runs = self._read("codex.jsonl")
         self.assertEqual([r["model"] for r in runs], ["sol", "astra", "luna", "sol"])
         self.assertEqual([r["session"] for r in runs], [None, "codex-session", "codex-session", "codex-session"])
@@ -96,7 +96,7 @@ class CodexTest(BotTestCase):
         thread += [{"ts": "101.1", "user": "U1", "text": "sol 関連研究を集めて"},
                    {"ts": "101.5", "bot_id": "B1", "text": "論文を 5 本見つけました"}]
         event = {"channel": "C1", "ts": "102.1", "thread_ts": "100.1", "user": "U1", "text": "続けて"}
-        self.bot.on_thread_message(event, self.client, mock.Mock(bot_user_id="BOT"))
+        self.assistant.on_thread_message(event, self.client, mock.Mock(bot_user_id="BOT"))
         self.assertNotIn(handoff.HEADING, self._read("codex.jsonl")[1]["prompt"])
 
         thread += [{"ts": "102.1", "user": "U1", "text": "続けて"}, {"ts": "102.5", "bot_id": "B1", "text": "整理しました"}]
@@ -127,11 +127,11 @@ class CodexTest(BotTestCase):
         approval_messages.post_new(self.client, "C1", "100.1", KEY)
         body = {"user": {"id": "U1"}, "channel": {"id": "C1"}, "message": {"thread_ts": "100.1", "ts": "300.1"},
                 "actions": [{"action_ts": "101.1", "value": request_id}]}
-        thread = self.bot.threading.Thread
-        with mock.patch.object(self.bot.threading, "Thread",
+        thread = self.assistant.threading.Thread
+        with mock.patch.object(self.assistant.threading, "Thread",
                                side_effect=lambda target, args=(), **kw: mock.Mock(start=lambda: target(*args))
-                               if target == self.bot.answer_approval else thread(target=target, args=args, **kw)):
-            self.bot.on_approval_button(self.client, body, True)
+                               if target == self.assistant.answer_approval else thread(target=target, args=args, **kw)):
+            self.assistant.on_approval_button(self.client, body, True)
         self.assertEqual(self.runs(), [])
         self.assertEqual(self._read("codex.jsonl")[-1]["session"], "codex-session")
         self.assertIn("【承認】", self._read("codex.jsonl")[-1]["prompt"])
@@ -140,7 +140,7 @@ class CodexTest(BotTestCase):
         self.during_codex = die
         self.killed_in(lambda: self.mention("astra --high 元の依頼"))
         self.during_codex = lambda on_event: None
-        self.start_bot()
+        self.start_assistant()
         first, second = self._read("codex.jsonl")
         self.assertIsNone(first["session"])
         self.assertEqual((second["session"], second["model"], second["effort"]), ("codex-session", "astra", "high"))
@@ -229,7 +229,7 @@ print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 100, 'cach
         permissions = settings["permissions"]["slack"]
         self.assertEqual(permissions["filesystem"][str(self.profile.work_dir.resolve())], "write")
         self.assertTrue(permissions["network"]["enabled"])
-        # bot のリポジトリは :root の deny で隠れる（bwrap 向けに、重ねた deny は省く）
+        # assistant のリポジトリは :root の deny で隠れる（bwrap 向けに、重ねた deny は省く）
         self.assertEqual(permissions["filesystem"][":root"], "deny")
         self.assertEqual(permissions["filesystem"].get(str(profiles.ROOT_DIR.resolve()), "deny"), "deny")
 
@@ -284,10 +284,10 @@ class BwrapRulesTest(unittest.TestCase):
     def test_deny_inside_deny_is_dropped_and_reads_under_root_deny_stay(self):
         from research_agent.cli import codex
 
-        self.make("bot/config/.env", "ssh/known_hosts", "ssh/id_test")
+        self.make("assistant/config/.env", "ssh/known_hosts", "ssh/id_test")
         rules = codex._for_bwrap({
             ":root": "deny", ":minimal": "read",
-            str(self.root / "bot"): "deny", str(self.root / "bot/config/.env"): "deny",
+            str(self.root / "assistant"): "deny", str(self.root / "assistant/config/.env"): "deny",
             str(self.root / "ssh"): "deny", str(self.root / "ssh/known_hosts"): "read",
         })
         self.assertEqual(rules, {":root": "deny", ":minimal": "read", str(self.root / "ssh/known_hosts"): "read"})

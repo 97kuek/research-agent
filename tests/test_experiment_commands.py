@@ -105,6 +105,7 @@ class ListExperimentsTest(HookTestCase):
 class StopExperimentTest(HookTestCase):
     """agent-stop-experiment は、同じチャンネルの実験だけを、子プロセスまで止める。"""
 
+    @unittest.skipUnless(Path("/proc/self/environ").is_file(), "Linux の procfs が必要")
     def test_stops_the_wrapped_processes_and_marks_the_folder(self):
         folder = self.folder / "exp"
         folder.mkdir()

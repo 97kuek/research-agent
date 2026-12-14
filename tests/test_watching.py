@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
-from support import KEY, REPLY, SESSION, BotTestCase, init
+from support import KEY, REPLY, SESSION, AssistantTestCase, init
 
 from research_agent.domain.watching import UNWATCH_DIRECTIVE, split_directive
 from research_agent.settings import prompts
@@ -11,16 +11,16 @@ from research_agent.slack import attachments
 from research_agent.storage import threadstate, watching
 
 
-class WatchingTest(BotTestCase):
+class WatchingTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
         self.replies = {}
         self.received = []
         self.messages = []
         for target, attr, value in (
-            (self.bot, "ALLOWED_USER_IDS", {"U1"}),
+            (self.assistant, "ALLOWED_USER_IDS", {"U1"}),
             (attachments, "ALLOWED_USER_IDS", {"U1"}),
-            (self.bot, "seen_events", set()),
+            (self.assistant, "seen_events", set()),
         ):
             patch = mock.patch.object(target, attr, value)
             patch.start()
@@ -42,10 +42,10 @@ class WatchingTest(BotTestCase):
         return event
 
     def mention(self, text, ts):
-        self.bot.on_mention(self._event(f"<@BOT> {text}", ts), self.client)
+        self.assistant.on_mention(self._event(f"<@BOT> {text}", ts), self.client)
 
     def reply(self, text, ts, user="U1"):
-        self.bot.on_thread_message(self._event(text, ts, user), self.client, mock.Mock(bot_user_id="BOT"))
+        self.assistant.on_thread_message(self._event(text, ts, user), self.client, mock.Mock(bot_user_id="BOT"))
 
     def prompts(self):
         return [run["prompt"] for run in self.runs()]
@@ -148,7 +148,7 @@ class WatchingTest(BotTestCase):
     def test_queued_note_is_still_skipped_after_restart(self):
         self.stop_watching()
         turn = {"prompt": "loss は 0.32", "model": "opus", "user": "U1", "thread_reply": True}
-        self.bot.resume_thread(KEY, {"120.1": turn})
+        self.assistant.resume_thread(KEY, {"120.1": turn})
         self.assertEqual(len(self.runs()), 2)
 
     def test_mention_during_the_decision_wins_over_the_older_request(self):

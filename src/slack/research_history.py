@@ -1,9 +1,9 @@
 """同じチャンネルの過去の投稿を、Slack の検索（Real-time Search API の assistant.search.context）で探す。
 
-メンション付きの依頼の文で検索し、今のスレッドと、許可していない利用者・bot の投稿を除いて、リンクを添えて依頼に渡す。
+メンション付きの依頼の文で検索し、今のスレッドと、許可していない利用者・自動投稿を除いて、リンクを添えて依頼に渡す。
 意味での検索は Slack が行う（AI 検索を有効にした有料プランなら意味検索、そうでなければキーワード検索）。
-bot トークンで呼ぶには、search:read.public の権限と、メンションのイベントに入っている action_token が要る。
-action_token のない依頼（メンションのない返信や、bot が始めたターン）では検索しない。
+Bot Token で呼ぶには、search:read.public の権限と、メンションのイベントに入っている action_token が要る。
+action_token のない依頼（メンションのない返信や、assistant が始めたターン）では検索しない。
 """
 
 import json

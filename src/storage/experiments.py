@@ -1,7 +1,7 @@
 """実験や段取りの完了を、元の Slack スレッドに通知する。
 
 CLI は依頼に割り当てられたディレクトリに watch.json を置く。実験の実行環境は同じ場所に
-result.json を書く。bot はコマンドや PID を受け取らず、終了結果だけを読む。
+result.json を書く。assistant はコマンドや PID を受け取らず、終了結果だけを読む。
 通知先は依頼イベントから取得し、監視と通知の状態を runtime/experiments.json に保存する。
 実験が終わったら、定型の通知は出さず、同じスレッドでターンを動かす（on_finish）。
 モデルは結果を確かめて、結果・考察・次のアクションを返す（prompts.REPORT_PROMPT）。
@@ -10,10 +10,10 @@ agent-stop-experiment で止めた実験（監視フォルダに stopped.json �
 止めたターンのモデルが、そのことを伝えているため。
 
 終わった実験は、作業場の EXPERIMENTS.md（実験台帳）に 1 節ずつ足す。スレッドをまたいでも前の実験をたどれるようにするため。
-bot は名前・スレッド・期間・終了コードを書き、結果と考察は報告のターンでモデルが書き込む。
+assistant は名前・スレッド・期間・終了コードを書き、結果と考察は報告のターンでモデルが書き込む。
 
 1 つのスレッドには 1 つの実験と、その結果・考察だけをまとめる。実験を登録したスレッドで別の実験を始めるときは、
-CLI が監視フォルダに new_thread.json を書き、bot が新しいスレッドを作って続きを頼む（dispatch.open_experiment_thread）。
+CLI が監視フォルダに new_thread.json を書き、assistant が新しいスレッドを作って続きを頼む（dispatch.open_experiment_thread）。
 """
 
 import json
@@ -171,7 +171,7 @@ def append_ledger(record, name, code, stopped, link):
     try:
         with path.open("a", encoding="utf-8") as ledger:
             if ledger.tell() == 0:
-                ledger.write("# 実験台帳\n\nbot が実験の終わりに足す。「結果：」は報告のターンで書く。\n")
+                ledger.write("# 実験台帳\n\nassistant が実験の終わりに足す。「結果：」は報告のターンで書く。\n")
             ledger.write(f"\n## {ended} {name}\n- スレッド：{link}\n- 期間：{started}〜{ended}、{outcome}\n- 結果：\n")
     except OSError:
         log.exception("could not append %s to the experiment ledger", name)

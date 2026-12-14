@@ -38,7 +38,7 @@ research-agent-for-slack/
 - `uv run python -m unittest discover -s tests`: テストを実行する
 - `uvx ruff check src tests`: lint（設定は `pyproject.toml`）。`--fix` は再エクスポートの import を消すことがあるので、直したあとにテストを通す
 - `tmux kill-session -t research-agent; tmux new-session -d -s research-agent ./run.sh`: assistant を再起動する（`src/` だけを変えたなら、assistant の Python プロセスを止めれば `run.sh` が起動し直す）
-- `tail -n 50 runtime/bot.log`: ログを見る（ガードは `runtime/guard.log`）。10 MB を超えると、起動のたびに `bot.log.1.gz` … `bot.log.3.gz` に回す
+- `tail -n 50 runtime/assistant.log`: ログを見る（ガードは `runtime/guard.log`）。10 MB を超えると、起動のたびに `assistant.log.1.gz` … `assistant.log.3.gz` に回す
 
 ## Critical Rules
 

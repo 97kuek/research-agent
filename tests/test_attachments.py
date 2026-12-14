@@ -15,7 +15,7 @@ from unittest import mock
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
-from support import BotTestCase, init, init_and_die
+from support import AssistantTestCase, init, init_and_die
 
 from research_agent.cli import runner
 from research_agent.slack import attachments
@@ -133,7 +133,7 @@ class EarlierTest(unittest.TestCase):
             message("101.1", text="締め切りは来週\n図は 3 枚"),
             {**message("102.1"), "files": [deck]},
             message("103.1", user="U9", text="ほかの人の投稿"),
-            message("104.1", user=None, bot_id="B1", text="bot の投稿"),
+            message("104.1", user=None, bot_id="B1", text="assistant の投稿"),
             message("200.1", text="<@UBOT> 見てほしい"),
             message("201.1", text="あとの投稿"),
         )
@@ -150,10 +150,10 @@ class EarlierTest(unittest.TestCase):
         attachments.download({"channel": "C1", "ts": "101.1", "files": [file("a.md")]})
         self.assertEqual(self.names(self.earlier()), [["F_b.md_b.md"]])
 
-    def test_files_of_others_and_of_the_bot_are_not_passed(self):
+    def test_files_of_others_and_of_the_assistant_are_not_passed(self):
         self.thread(
             message("101.1", user="U9", files=["other.md"]),
-            message("102.1", user=None, bot_id="B1", files=["bot.html"]),
+            message("102.1", user=None, bot_id="B1", files=["assistant.html"]),
             message("103.1", user="U1", bot_id="B1", files=["app.html"]),
         )
         self.assertEqual(self.earlier(), [])
@@ -195,7 +195,7 @@ class EarlierTest(unittest.TestCase):
         self.assertEqual(sum(line.startswith("- い") for line in lines), 3)
 
 
-class TurnTest(BotTestCase):
+class TurnTest(AssistantTestCase):
     """依頼（turn.run）のプロンプトに、スレッドの前の投稿が付くことを確かめる。"""
 
     def setUp(self):
@@ -260,7 +260,7 @@ class TurnTest(BotTestCase):
         self.during_claude = init_and_die
         self.killed_in(self.request)
         self.during_claude = init
-        self.start_bot()
+        self.start_assistant()
         prompt = self.runs()[1]["prompt"]
         self.assertEqual(prompt.count("F_draft.md_draft.md"), 1)
         self.assertEqual(prompt.count("- 図の見直し\n"), 1)

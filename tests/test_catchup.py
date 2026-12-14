@@ -4,7 +4,7 @@ import threading
 import unittest
 from unittest import mock
 
-from support import BotTestCase
+from support import AssistantTestCase
 
 from research_agent.slack import catchup
 
@@ -43,8 +43,8 @@ class MissedTest(unittest.TestCase):
         self.replies[chat["ts"]] = [chat, message(40, text="続き", thread_ts=chat["ts"])]
         found = self.missed(
             message(100),                                                     # 未処理のメンション
-            message(200, reactions=[{"name": "eyes", "users": ["BOT"]}]),     # bot が受け付けた
-            message(250, reply_users=["BOT"]),                                # bot が返信した
+            message(200, reactions=[{"name": "eyes", "users": ["BOT"]}]),     # assistant が受け付けた
+            message(250, reply_users=["BOT"]),                                # assistant が返信した
             message(2 * DAY),                                                 # 24 時間より前
             message(300, user="U2"),                                          # 許可していない人
             message(400, text="メンションなし"),                                 # チャンネルへの投稿
@@ -64,11 +64,11 @@ class MissedTest(unittest.TestCase):
         self.assertEqual([event["channel"] for _, event in found], ["C2"])
 
 
-class CatchUpTest(BotTestCase):
+class CatchUpTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
         for attr, value in (("ALLOWED_USER_IDS", {"U1"}), ("seen_events", set())):
-            patcher = mock.patch.object(self.bot, attr, value)
+            patcher = mock.patch.object(self.assistant, attr, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -76,12 +76,12 @@ class CatchUpTest(BotTestCase):
         missed = {"channel": "C1", "ts": "300.1", "user": "U1", "text": "<@BOT> 止まっていたあいだの依頼"}
         self.client.auth_test.return_value = {"user_id": "BOT"}
         with mock.patch.object(catchup, "missed", return_value=[("mention", missed)]):
-            self.bot.catch_up(self.client)
+            self.assistant.catch_up(self.client)
         for thread in threading.enumerate():
             if thread.name.startswith("catch-up-"):
                 thread.join(5)
         # あとから同じイベントが届いても、二度は動かない
-        self.bot.on_mention(missed, self.client)
+        self.assistant.on_mention(missed, self.client)
         [run] = self.runs()
         self.assertTrue(run["prompt"].startswith("止まっていたあいだの依頼"))
 

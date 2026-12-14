@@ -91,7 +91,7 @@ def _run_model(request, services, job_dir, listeners, received):
         if first_event:
             log.info("turn latency model=%s first_cli_event_ms=%d", model, (time.monotonic() - received) * 1000)
             first_event = False
-        # bot が途中で止まっても同じセッションで続けられるよう、すぐに残す
+        # assistant が途中で止まっても同じセッションで続けられるよう、すぐに残す
         if (session := event.get("session_id")) and session != services.sessions.get(key, request.target):
             services.sessions.save(key, session, request.target)
         for listener in listeners:

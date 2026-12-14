@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from unittest import mock
 
-from support import BotTestCase, die
+from support import AssistantTestCase, die
 from test_plan import created, updated
 
 from research_agent.cli import runner as runner_module
@@ -17,7 +17,7 @@ from research_agent.settings.contracts import EXPERIMENT_DIR_ENV, LEDGER_FILE
 from research_agent.storage import approvals, experiments, profiles, sessions, threadstate
 
 
-class ExperimentTest(BotTestCase):
+class ExperimentTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
         self.event = {"channel": "C1", "ts": "200.1", "thread_ts": "100.1", "user": "U1"}
@@ -36,7 +36,7 @@ class ExperimentTest(BotTestCase):
         return (self.profile.work_dir.resolve() / LEDGER_FILE).read_text()
 
     def reported(self):
-        """実験の報告を頼んだ依頼の 1 行目（bot は定型の通知を出さない）。"""
+        """実験の報告を頼んだ依頼の 1 行目（assistant は定型の通知を出さない）。"""
         return [report.splitlines()[0] for *_, report in self.reports]
 
     def test_both_clis_receive_the_same_instructions_and_notify_the_requester(self):
@@ -105,7 +105,7 @@ class ExperimentTest(BotTestCase):
         self.assertIn("- スレッド：（リンクなし）", ledger)
         self.assertIn("終了コード 7\n- 結果：\n", ledger)
 
-    def test_bot_restart_saves_an_experiment_before_clearing_the_interrupted_request(self):
+    def test_assistant_restart_saves_an_experiment_before_clearing_the_interrupted_request(self):
         def start_experiment_and_crash(on_event):
             self.job_dir.mkdir(parents=True)
             (self.job_dir / "watch.json").write_text('{"name": "実験 A"}')
@@ -121,8 +121,8 @@ class ExperimentTest(BotTestCase):
             die()
 
         with mock.patch.object(threadstate, "take_unfinished_turns", take_and_crash):
-            self.killed_in(self.start_bot)
-        self.start_bot()
+            self.killed_in(self.start_assistant)
+        self.start_assistant()
         (self.job_dir / "result.json").write_text('{"exit_code": 0}')
         self.notify()
         self.assertEqual(self.reported(), ["【実験の終了】実験「実験 A」が終了コード 0 で終わった。結果のファイルとログを確かめる。Slack の報告文は、コードを見ていない報告役が、あなたの書く材料と図から書く。"])
@@ -277,6 +277,6 @@ class ExperimentTest(BotTestCase):
         events = [event for i in (1, 2, 3) for event in created(str(i), "実験")]
         events.extend(event for i in (1, 2, 3) for event in updated(str(i), "completed"))
         self.run_plan(events)
-        self.bot.answer_approval(self.client, {**self.event, "ts": "201.1"}, "sonnet", None, approve=False)
+        self.assistant.answer_approval(self.client, {**self.event, "ts": "201.1"}, "sonnet", None, approve=False)
         self.notify()
         self.assertEqual(self.notifications(), [])

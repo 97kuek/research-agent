@@ -43,16 +43,16 @@ CODEX_STATE_DIR = ROOT_DIR / Path(os.environ.get("RESEARCH_AGENT_CODEX_HOME", RU
 WORK_DIR = ROOT_DIR / Path(os.environ.get("CLAUDE_WORK_DIR", "runtime/workspace")).expanduser()
 # 許可するツールと、読ませない認証情報の一覧（claude --settings で渡す）
 SETTINGS_FILE = Path(os.environ.get("CLAUDE_SETTINGS", CONFIG_DIR / "claude-settings.json")).expanduser()
-# リポジトリの CLAUDE.md は bot を開発する Claude Code 向け。作業場（runtime/workspace）はリポジトリの中にあり、
-# Claude Code は親ディレクトリの CLAUDE.md も読むので、bot として動かす claude には読ませない（claudeMdExcludes で渡す）
+# リポジトリの CLAUDE.md は assistant を開発する Claude Code 向け。作業場（runtime/workspace）はリポジトリの中にあり、
+# Claude Code は親ディレクトリの CLAUDE.md も読むので、assistant として動かす claude には読ませない（claudeMdExcludes で渡す）
 CLAUDE_MD_EXCLUDES = [str(ROOT_DIR / "CLAUDE.md"), str(ROOT_DIR / ".claude" / "CLAUDE.md")]
 # Slack トークンなど .env の中身は claude に引き継がない（echo $SLACK_BOT_TOKEN で読めてしまうため）
-_bot_env = set(dotenv_values(ENV_FILE)) | {"SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "GITHUB_TOKEN", "NOTION_TOKEN"}
-# 利用者は日本時間で生活している。bot がプロンプトに書く時刻も、CLI のコマンド（date やログ）も日本時間にそろえる
+_assistant_env = set(dotenv_values(ENV_FILE)) | {"SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "GITHUB_TOKEN", "NOTION_TOKEN"}
+# 利用者は日本時間で生活している。assistant がプロンプトに書く時刻も、CLI のコマンド（date やログ）も日本時間にそろえる
 os.environ["TZ"] = os.environ.get("AGENT_TIMEZONE", "Asia/Tokyo")
 time.tzset()
-CLAUDE_ENV = {k: v for k, v in os.environ.items() if k not in _bot_env}
-# Claude が Bash から使う bot のコマンド（agent-approval）を PATH に入れる
+CLAUDE_ENV = {k: v for k, v in os.environ.items() if k not in _assistant_env}
+# Claude が Bash から使う assistant のコマンド（agent-approval）を PATH に入れる
 CLAUDE_ENV["PATH"] = f"{ROOT_DIR / 'bin'}:{CLAUDE_ENV.get('PATH', '')}"
 # claude.ai のコネクタが接続し終わるまで待ってから始める。
 # 待たないと、セッションを再開したときにコネクタのツールが「切断された」と扱われて使えなくなる
@@ -65,10 +65,10 @@ TIMEOUT_SEC = int(os.environ.get("CLAUDE_TIMEOUT_SEC", str(6 * 3600)))
 TIMEOUT_MESSAGE = "{hours} 時間たっても終わらなかったので止めました"
 SESSIONS_FILE = RUNTIME_DIR / "sessions.json"
 THREADS_FILE = RUNTIME_DIR / "threads.json"
-# bot の再起動で止まったターンは、次の起動で同じセッションで 1 回だけ続けさせる（assistant.resume_thread）
+# assistant の再起動で止まったターンは、次の起動で同じセッションで 1 回だけ続けさせる（assistant.resume_thread）
 RESTART_NOTICE = "再起動で作業が途中で止まったので、続きを進めます"
 RESTART_GIVE_UP = "続きを進めている途中でまた再起動が入ったので、ここで止めました。続ける場合は、もう一度依頼してください"
-# 前の bot が残した CLI に SIGTERM を送ってから、止まるのを待つ時間（cli.process.stop_leftovers）
+# 前の assistant が残した CLI に SIGTERM を送ってから、止まるのを待つ時間（cli.process.stop_leftovers）
 STOP_WAIT_SEC = 10
 
 # 実行先を切り替えたときに渡すスレッドのやりとりの上限（文字数、新しい方を残す）
@@ -94,14 +94,14 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 OPUS_PATTERN = re.compile(r"(?<![A-Za-z])opus(?![A-Za-z])", re.IGNORECASE)
 # 単語として置いた "--max" などでエフォートを選ぶ（"--maxで" も拾う）。iPhone は -- を — に変えるので、ダッシュも受ける
 EFFORT_PATTERN = re.compile(rf"(?<!\S)(?:--|－－|[—–])({'|'.join(EFFORTS)})(?![A-Za-z0-9_-])", re.IGNORECASE)
-# スレッド内の返信として扱う message イベントの subtype（編集・削除・bot 投稿などは無視する）
+# スレッド内の返信として扱う message イベントの subtype（編集・削除・自動投稿などは無視する）
 THREAD_MESSAGE_SUBTYPES = {None, "thread_broadcast", "file_share"}
 SLACK_CHUNK = 3500
 
 # ステータスは Slack 側で 2 分間返信がないと消えるので、それより短い間隔で再送する
 STATUS_HEARTBEAT_SEC = 90
 STATUS_MAX_LEN = 80
-# Slack は status の前にアプリ名を付けるが、loading_messages はそのまま出すので、そちらには bot が付ける
+# Slack は status の前にアプリ名を付けるが、loading_messages はそのまま出すので、そちらには assistant が付ける
 # （表示名は users:read がないと取れないので、ここに書く。Slack アプリの名前を変えたら、ここも直す）
 APP_NAME = "research-agent"
 # Claude の段取り（TaskCreate・TaskUpdate）を、スレッドにメッセージとして出す（plan.py）。

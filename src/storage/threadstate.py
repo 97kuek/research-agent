@@ -1,10 +1,10 @@
-"""スレッドごとの状態（runtime/threads.json）。Claude のセッションの外で、bot がスレッドについて覚えておくこと。
+"""スレッドごとの状態（runtime/threads.json）。Claude のセッションの外で、assistant がスレッドについて覚えておくこと。
 
 1 つのスレッドで研究を進めると、ターン（claude -p の 1 回の実行）がいくつも続く。ターンをまたいで要るものをここに置く。
 - plan: 段取りのメッセージ（plan.py）
 - brief: スレッドの題と URL（conversation.thread_brief）
 - attachment_paths: Codex が後のターンで読み返せる、このスレッドの添付
-- turns: 受けたのに、まだ終わっていない依頼（順番待ちも含む）。bot が途中で止まるとここに残り、次の起動で続きをさせる（assistant.resume_thread）
+- turns: 受けたのに、まだ終わっていない依頼（順番待ちも含む）。assistant が途中で止まるとここに残り、次の起動で続きをさせる（assistant.resume_thread）
 - approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、Claude が取り下げたときに消す（approval_messages.clear）
 - unwatched_at・mentioned_at・unread_from: メンションのない返信への反応を止めた位置など（watching.py）
 """
@@ -61,7 +61,7 @@ def keep_latest(key: str, field: str, ts: str) -> None:
 def record_turn(key: str, ts: str, **record: object) -> Iterator[None]:
     """依頼を受けてから終わるまで、記録を残す。ts はその依頼のメッセージ。
 
-    例外で抜けても消す。bot のプロセスが死んだときだけ、記録が残る（シグナルで死ぬと finally は走らない）。
+    例外で抜けても消す。assistant のプロセスが死んだときだけ、記録が残る（シグナルで死ぬと finally は走らない）。
     """
     with _lock:
         update(key, turns={**get(key).get("turns", {}), ts: record})

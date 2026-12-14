@@ -86,7 +86,7 @@ def stop_leftovers() -> None:
     """再起動で残った CLI を止める。同じセッションを同時に開かないようにする。"""
     if not (pids := _leftovers()):
         return
-    log.warning("stopping agent processes left by the previous bot: %s", sorted(pids))
+    log.warning("stopping agent processes left by the previous assistant: %s", sorted(pids))
     _send(pids, signal.SIGTERM)
     deadline = time.monotonic() + STOP_WAIT_SEC
     while (pids := _leftovers()) and time.monotonic() < deadline:

@@ -1,4 +1,4 @@
-"""テストの共通の準備。状態を一時フォルダに置き、Slack と CLI を偽物に差し替えた bot（BotTestCase）と、偽の CLI が使う関数。
+"""テストの共通の準備。状態を一時フォルダに置き、Slack と CLI を偽物に差し替えた assistant（AssistantTestCase）と、偽の CLI が使う関数。
 
 実行: uv run python -m unittest discover -s tests
 """
@@ -46,7 +46,7 @@ def init_and_die(on_event):
     die()
 
 
-class BotTestCase(unittest.TestCase):
+class AssistantTestCase(unittest.TestCase):
     """状態は一時的なフォルダに置き、Claude の実行と投稿はファイルに残す（子プロセスの分も読めるように）。"""
 
     @classmethod
@@ -54,7 +54,7 @@ class BotTestCase(unittest.TestCase):
         # assistant.py は読み込むときにログの出力先を設定するので、ほかのテストの出力に混ざらないよう止める
         with mock.patch("slack_bolt.App") as app, mock.patch("logging.basicConfig"):
             app.return_value.event.side_effect = lambda name: lambda handler: handler
-            cls.bot = importlib.import_module("research_agent.entrypoints.assistant")
+            cls.assistant = importlib.import_module("research_agent.entrypoints.assistant")
             cls.dispatch = importlib.import_module("research_agent.entrypoints.dispatch")
 
     def setUp(self):
@@ -77,20 +77,20 @@ class BotTestCase(unittest.TestCase):
             (sessions, "SESSIONS_FILE", self.folder / "sessions.json"),
             (experiments, "STATE_FILE", self.folder / "experiments.json"),
             (notifications, "start", lambda client, on_finish=None: None),
-            (self.bot.discovery, "start", lambda: None),
+            (self.assistant.discovery, "start", lambda: None),
             (channels, "for_channel", lambda client, channel: self.profile),
             # 招待されたチャンネルの登録（channels.register）が、本物の設定とホームに書かないようにする
             (profiles, "CHANNELS_FILE", self.folder / "channels.toml"),
             (profiles, "REGISTER_ROOT", self.folder / "home"),
             (channels, "_channel_names", {}),
-            (self.bot, "RUNTIME_DIR", self.folder),
+            (self.assistant, "RUNTIME_DIR", self.folder),
             (conversation, "RUNTIME_DIR", self.folder),
-            (self.bot, "WORK_DIR", self.folder / "work"),
+            (self.assistant, "WORK_DIR", self.folder / "work"),
             (runner_module, "run_claude", self.fake_claude),
             (replies, "reply", self.fake_post),
-            (self.bot, "stop_leftovers", self.mocks["stop_leftovers"]),
-            (self.bot, "SocketModeHandler", self.mocks["socket"]),
-            (self.bot.app, "client", self.client),
+            (self.assistant, "stop_leftovers", self.mocks["stop_leftovers"]),
+            (self.assistant, "SocketModeHandler", self.mocks["socket"]),
+            (self.assistant.app, "client", self.client),
         )
         for target, attr, value in patches:
             patcher = mock.patch.object(target, attr, value)
@@ -125,14 +125,14 @@ class BotTestCase(unittest.TestCase):
         event = {"channel": "C1", "ts": ts, "thread_ts": "100.1", "user": user}
         self.dispatch.run_turn(self.client, event, prompt, model, **kwargs)
 
-    def start_bot(self):
-        """bot を起動して、続きのターンが終わるのを待つ。"""
-        self.bot.main()
+    def start_assistant(self):
+        """assistant を起動して、続きのターンが終わるのを待つ。"""
+        self.assistant.main()
         for thread in threading.enumerate():
             if thread.name.startswith("resume-"):
                 thread.join(30)
 
-    def in_bot_process(self, work):
+    def in_assistant_process(self, work):
         """work を別のプロセスで動かして、終わるのを待つ。プロセスの終わり方（waitpid の status）を返す。"""
         with warnings.catch_warnings():
             # ほかのテストのスレッドが残っていると警告が出る。子プロセスは固まったら SIGALRM で死ぬので、テストは止まらない
@@ -149,5 +149,5 @@ class BotTestCase(unittest.TestCase):
         return os.waitpid(pid, 0)[1]
 
     def killed_in(self, work):
-        status = self.in_bot_process(work)
+        status = self.in_assistant_process(work)
         self.assertTrue(os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, f"not killed: {status}")

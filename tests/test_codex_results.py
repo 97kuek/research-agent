@@ -3,12 +3,12 @@
 from pathlib import Path
 from unittest import mock
 
-from support import BotTestCase
+from support import AssistantTestCase
 
 from research_agent.cli import codex
 
 
-class CodexResultsTest(BotTestCase):
+class CodexResultsTest(AssistantTestCase):
     def run_events(self, events, *, resume=None, reply=None, code=0, stderr=""):
         def stream(command, prompt, cwd, env, collect, timeout):
             for event in events:

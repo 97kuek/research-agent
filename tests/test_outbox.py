@@ -1,4 +1,4 @@
-"""プロファイルの Edit の許可（スレッドの outbox、ガードのあるプロファイルの bot のリポジトリ）を確かめる。
+"""プロファイルの Edit の許可（スレッドの outbox、ガードのあるプロファイルの assistant のリポジトリ）を確かめる。
 
 実行: uv run python -m unittest discover -s tests
 """
@@ -33,7 +33,7 @@ class OutboxTest(unittest.TestCase):
 class OwnRepositoryTest(unittest.TestCase):
     RULE = f"Edit(/{ROOT_DIR}/**)"
 
-    def test_a_guarded_profile_cannot_edit_the_bot(self):
+    def test_a_guarded_profile_cannot_edit_the_assistant(self):
         # ガードの規則や承認の状態を、Claude に書き換えさせない
         profile = profiles.load("research", {"work_dir": "~/research-workspace"})
         self.assertTrue(profile.guard)

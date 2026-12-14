@@ -1,4 +1,4 @@
-"""bot の認証を Claude の環境から除く。"""
+"""assistant の認証を Claude の環境から除く。"""
 
 import os
 import runpy
@@ -7,8 +7,8 @@ from pathlib import Path
 from unittest import mock
 
 
-class BotEnvironmentTest(unittest.TestCase):
-    def test_bot_tokens_are_not_passed_to_claude(self):
+class AssistantEnvironmentTest(unittest.TestCase):
+    def test_assistant_tokens_are_not_passed_to_claude(self):
         config = Path(__file__).resolve().parents[1] / "src/settings/config.py"
         env = dict.fromkeys(("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS", "GITHUB_TOKEN", "FILE_ONLY_TOKEN"), "fixture")
         with (mock.patch.dict(os.environ, env, clear=True), mock.patch("dotenv.load_dotenv"),

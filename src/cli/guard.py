@@ -4,14 +4,14 @@
 最初に当たった規則で決める。
 - deny: 実行させない。理由を Claude に返す
 - approve: このスレッドで利用者が承認したコマンドだけ通す。承認がなければ承認待ちに積み、
-  承認を求めてターンを終えるよう Claude に返す（bot が承認の案内をスレッドに出す）。
+  承認を求めてターンを終えるよう Claude に返す（assistant が承認の案内をスレッドに出す）。
   その操作をせずに済ませるなら、Claude が承認の依頼を取り下げる（agent-approval。取り下げたものは出さない）
 どれにも当たらなければ何も返さない（Bash は permissions で許可しているので、そのまま実行される）。
 文字列で調べるので、スクリプトの中で何をするかまでは見ない。防ぎたいのは操作の誤りで、悪意ではない。
 ただし、cat・tee でファイルに書くだけのヒアドキュメントの本文はデータなので調べない（strip_data_heredocs）。
 grep や ls のような読むだけのコマンドの引数（検索語やパス）も、承認を待つ規則では調べない（strip_read_only_args）。
-bot の実験ラッパー（bin/agent-experiment）で包んだ起動は、experiment = true の規則（裏での実行・GPU・長い待ち）では調べない
-（strip_experiment_launches）。bot が終了を監視し、agent-stop-experiment で止められるため。ほかの規則は中身も調べる。
+assistant の実験ラッパー（bin/agent-experiment）で包んだ起動は、experiment = true の規則（裏での実行・GPU・長い待ち）では調べない
+（strip_experiment_launches）。assistant が終了を監視し、agent-stop-experiment で止められるため。ほかの規則は中身も調べる。
 実行させない規則（鍵の読み出しなど）は、experiment = true でなければ引数も含めて調べる。
 
 使い方: python -m research_agent.cli.guard <guard.toml>。標準入力にフックの JSON、環境変数 AGENT_THREAD にスレッド。
@@ -73,7 +73,7 @@ def deny_output(reason: str) -> dict:
 
 
 def answer_output(message: str) -> dict:
-    """bot のツールの結果を固定の printf で CLI に返す。"""
+    """assistant のツールの結果を固定の printf で CLI に返す。"""
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "allow",
         "updatedInput": {"command": f"printf '%s\\n' {shlex.quote(message)}"},

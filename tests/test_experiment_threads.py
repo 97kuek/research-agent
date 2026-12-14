@@ -5,7 +5,7 @@ import threading
 import unittest
 from unittest import mock
 
-from support import BotTestCase
+from support import AssistantTestCase
 
 from research_agent.cli import runner as runner_module
 from research_agent.settings.contracts import NEW_THREAD_FILE
@@ -15,7 +15,7 @@ OLD_LINK = "https://example.slack.com/archives/C1/p1001"
 NEW_LINK = "https://example.slack.com/archives/C1/p3001"
 
 
-class ExperimentThreadTest(BotTestCase):
+class ExperimentThreadTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
         self.client.conversations_replies.return_value = {"messages": []}

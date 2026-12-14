@@ -7,23 +7,23 @@ from contextlib import contextmanager
 from unittest import mock
 
 from slack_sdk.errors import SlackApiError
-from support import BotTestCase, die
+from support import AssistantTestCase, die
 
 from research_agent.slack import conversation
 
 
-class RequestReactionTest(BotTestCase):
+class RequestReactionTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
         for attr, value in (("ALLOWED_USER_IDS", {"U1"}), ("seen_events", set())):
-            patch = mock.patch.object(self.bot, attr, value)
+            patch = mock.patch.object(self.assistant, attr, value)
             patch.start()
             self.addCleanup(patch.stop)
         self.client.reactions_add.side_effect = lambda **kwargs: self._append("reactions.jsonl", ["add", kwargs])
         self.client.reactions_remove.side_effect = lambda **kwargs: self._append("reactions.jsonl", ["remove", kwargs])
 
     def mention(self):
-        self.bot.on_mention({"channel": "C1", "ts": "100.1", "user": "U1", "text": "<@BOT> 元の依頼"}, self.client)
+        self.assistant.on_mention({"channel": "C1", "ts": "100.1", "user": "U1", "text": "<@BOT> 元の依頼"}, self.client)
 
     def test_reactions_move_from_eyes_to_green_check_on_the_request_message(self):
         self.mention()
@@ -31,7 +31,7 @@ class RequestReactionTest(BotTestCase):
             self._read("reactions.jsonl")[-1], ["add", {"channel": "C1", "timestamp": "200.1", "name": "eyes"}],
         )
         reply = {"channel": "C1", "ts": "200.1", "thread_ts": "100.1", "user": "U1", "text": "続きの依頼"}
-        self.bot.on_thread_message(reply, self.client, mock.Mock(bot_user_id="BOT"))
+        self.assistant.on_thread_message(reply, self.client, mock.Mock(bot_user_id="BOT"))
         self.assertEqual(self._read("reactions.jsonl"), [
             [action, {"channel": "C1", "timestamp": ts, "name": name}]
             for ts in ("100.1", "200.1")
@@ -48,7 +48,7 @@ class RequestReactionTest(BotTestCase):
 
     def test_queued_request_waits_to_show_status_but_is_recorded_for_restart(self):
         recorded = threading.Event()
-        turn = self.bot.threadstate.record_turn
+        turn = self.assistant.threadstate.record_turn
 
         @contextmanager
         def record(*args, **kwargs):
@@ -56,7 +56,7 @@ class RequestReactionTest(BotTestCase):
                 recorded.set()
                 yield
 
-        with mock.patch.object(self.bot.threadstate, "record_turn", record), ThreadPoolExecutor(max_workers=1) as pool:
+        with mock.patch.object(self.assistant.threadstate, "record_turn", record), ThreadPoolExecutor(max_workers=1) as pool:
             with self.dispatch.turn.thread_locks["C1:100.1"]:
                 request = pool.submit(self.mention)
                 self.assertTrue(recorded.wait(3))
@@ -82,7 +82,7 @@ class RequestReactionTest(BotTestCase):
         self.during_claude = die
         self.killed_in(self.mention)
         self.during_claude = lambda _: None
-        self.start_bot()
+        self.start_assistant()
         last = self._read("reactions.jsonl")[-2:]
         self.assertEqual(last, [
             ["remove", {"channel": "C1", "timestamp": "100.1", "name": "eyes"}],

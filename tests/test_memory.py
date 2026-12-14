@@ -2,13 +2,13 @@
 
 from unittest import mock
 
-from support import BotTestCase
+from support import AssistantTestCase
 
 from research_agent.cli import runner as runner_module
 from research_agent.storage import memory
 
 
-class MemoryTest(BotTestCase):
+class MemoryTest(AssistantTestCase):
     def test_memory_is_shared_by_both_runners_and_scoped_to_the_channel(self):
         self.profile.work_dir.mkdir()
         codex_prompts = []

@@ -243,7 +243,7 @@ class LongWaitRuleTest(unittest.TestCase):
 
 
 class SecretsRuleTest(unittest.TestCase):
-    def test_bot_tokens_are_out_of_reach(self):
+    def test_assistant_tokens_are_out_of_reach(self):
         self.assertEqual(rule_name("cat config/.env"), "secrets")
         self.assertEqual(rule_name("cat ~/research-agent-for-slack/config/.env | head"), "secrets")
         self.assertEqual(rule_name("cat ~/.ssh/id_ed25519"), "secrets")
@@ -451,7 +451,7 @@ class WithdrawTest(unittest.TestCase):
         return approvals.pending(self.THREAD)[-1]["id"], reason
 
     def run_cli(self, *args, thread=THREAD):
-        """bot が動かす Claude の Bash と同じく、別のプロセスで動かす。"""
+        """assistant が動かす Claude の Bash と同じく、別のプロセスで動かす。"""
         env = {**os.environ, "AGENT_THREAD": thread, "AGENT_RUNTIME": str(self.folder)}
         return subprocess.run([ROOT / "bin/agent-approval", *args], env=env, capture_output=True, text=True, timeout=60)
 
@@ -496,7 +496,7 @@ if __name__ == "__main__":
 
 
 class ExperimentLaunchTest(unittest.TestCase):
-    """bot の実験ラッパーで包んだ起動は、裏での実行と GPU の規則では止めない。ほかの規則は中身も調べる。"""
+    """assistant の実験ラッパーで包んだ起動は、裏での実行と GPU の規則では止めない。ほかの規則は中身も調べる。"""
 
     W = EXPERIMENT_WRAPPER
 

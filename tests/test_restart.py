@@ -1,6 +1,6 @@
-"""bot の再起動で止まったターンの続き（threadstate.record_turn、bot.resume_thread、cli.process.stop_leftovers）を確かめる。
+"""assistant の再起動で止まったターンの続き（threadstate.record_turn、assistant.resume_thread、cli.process.stop_leftovers）を確かめる。
 
-再起動で bot が死ぬと finally は走らないので、依頼を子プロセスで動かして本当に SIGKILL で殺し、そのあとに bot.main を動かす。
+再起動で assistant が死ぬと finally は走らないので、依頼を子プロセスで動かして本当に SIGKILL で殺し、そのあとに assistant.main を動かす。
 
 実行: uv run python -m unittest discover -s tests
 """
@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import KEY, REPLY, SESSION, BotTestCase, die, init, init_and_die
+from support import KEY, REPLY, SESSION, AssistantTestCase, die, init, init_and_die
 
 from research_agent.cli import process as cli
 from research_agent.settings.config import RESTART_GIVE_UP, RESTART_NOTICE, WAIT_REPLY
@@ -22,10 +22,10 @@ from research_agent.slack import replies
 from research_agent.storage import sessions, threadstate
 
 
-class ResumeTest(BotTestCase):
+class ResumeTest(AssistantTestCase):
     def test_finished_turn_is_not_resumed(self):
         self.request()
-        self.start_bot()
+        self.start_assistant()
         self.assertEqual(len(self.runs()), 1)
         self.assertEqual(self.posts(), [REPLY])
 
@@ -33,7 +33,7 @@ class ResumeTest(BotTestCase):
         self.during_claude = init_and_die
         self.killed_in(self.request)
         self.during_claude = init
-        self.start_bot()
+        self.start_assistant()
         first, second = self.runs()
         self.assertIsNone(first["session"])
         self.assertEqual(second["session"], SESSION)
@@ -42,7 +42,7 @@ class ResumeTest(BotTestCase):
         self.assertTrue(second["prompt"].endswith("【元の依頼】\n元の依頼"))
         self.assertEqual(self.posts(), [RESTART_NOTICE, REPLY])
         # 次の起動では、もう動かない
-        self.start_bot()
+        self.start_assistant()
         self.assertEqual(len(self.runs()), 2)
         self.assertEqual(self.posts(), [RESTART_NOTICE, REPLY])
 
@@ -50,7 +50,7 @@ class ResumeTest(BotTestCase):
         self.during_claude = init_and_die
         self.killed_in(self.request)
         for _ in range(4):
-            self.in_bot_process(self.start_bot)
+            self.in_assistant_process(self.start_assistant)
         self.assertEqual(len(self.runs()), 2)
         self.assertEqual(self.posts(), [RESTART_NOTICE, RESTART_GIVE_UP])
         self.assertEqual(threadstate.take_unfinished_turns(), {})
@@ -66,7 +66,7 @@ class ResumeTest(BotTestCase):
         self.during_claude = init_and_die
         self.killed_in(self.request)
         self.during_claude = record_is_gone
-        self.start_bot()
+        self.start_assistant()
         self.assertEqual(self.posts(), [RESTART_NOTICE, REPLY])
 
     def test_giving_up_takes_the_running_mark_off_the_steps(self):
@@ -74,9 +74,9 @@ class ResumeTest(BotTestCase):
         threadstate.update(KEY, plan={"ts": "150.1", "text": "", "session": SESSION, "tasks": tasks})
         self.during_claude = init_and_die
         self.killed_in(self.request)
-        self.killed_in(self.start_bot)
+        self.killed_in(self.start_assistant)
         self.during_claude = init
-        self.start_bot()
+        self.start_assistant()
         self.assertEqual(self.posts(), [RESTART_NOTICE, RESTART_GIVE_UP])
         text = threadstate.get(KEY)["plan"]["text"]
         self.assertIn("⬜ 調べる", text)
@@ -86,7 +86,7 @@ class ResumeTest(BotTestCase):
         self.during_claude = die
         self.killed_in(self.request)
         self.during_claude = init
-        self.start_bot()
+        self.start_assistant()
         second = self.runs()[1]
         self.assertIsNone(second["session"])
         self.assertTrue(second["prompt"].endswith("【元の依頼】\n元の依頼"))
@@ -96,14 +96,14 @@ class ResumeTest(BotTestCase):
         self.during_claude = die
         self.killed_in(self.request)
         self.during_claude = init
-        self.start_bot()
+        self.start_assistant()
         self.assertEqual(self.runs()[1]["session"], "older-session")
 
     def test_model_and_effort_are_kept(self):
         self.during_claude = init_and_die
         self.killed_in(lambda: self.request(model="opus", effort="max"))
         self.during_claude = init
-        self.start_bot()
+        self.start_assistant()
         second = self.runs()[1]
         self.assertEqual((second["model"], second["effort"]), ("opus", "max"))
 
@@ -121,18 +121,18 @@ class ResumeTest(BotTestCase):
         self.during_claude = lambda on_event: threading.Event().wait()
         self.killed_in(work)
         self.during_claude = init
-        self.start_bot()
+        self.start_assistant()
         _, running, waiting = self.runs()
         self.assertTrue(running["prompt"].endswith("【元の依頼】\n元の依頼"))
         self.assertTrue(waiting["prompt"].endswith("【元の依頼】\n次の依頼"))
         self.assertEqual(self.posts(), [RESTART_NOTICE, REPLY, REPLY])
 
 
-class NotResumedTest(BotTestCase):
+class NotResumedTest(AssistantTestCase):
     def assert_nothing_resumed(self):
         self.assertEqual(threadstate.get(KEY).get("turns", {}), {})
         before = len(self.runs())
-        self.start_bot()
+        self.start_assistant()
         self.assertEqual(len(self.runs()), before)
         self.assertNotIn(RESTART_NOTICE, self.posts())
 
@@ -151,7 +151,7 @@ class NotResumedTest(BotTestCase):
         self.assert_nothing_resumed()
 
 
-class StartupTest(BotTestCase):
+class StartupTest(AssistantTestCase):
     def test_cleans_up_before_anything_can_start_a_new_turn(self):
         order = []
         take = threadstate.take_unfinished_turns
@@ -163,7 +163,7 @@ class StartupTest(BotTestCase):
             return take(*args)
 
         with mock.patch.object(threadstate, "take_unfinished_turns", take_and_note):
-            self.start_bot()
+            self.start_assistant()
         self.assertEqual(order, ["stop", "take", "socket"])
 
 
@@ -195,7 +195,7 @@ class StopLeftoversTest(unittest.TestCase):
         if environ is not None:
             (folder / "environ").write_bytes(environ)
 
-    def test_stops_only_the_cli_this_bot_started(self):
+    def test_stops_only_the_cli_this_assistant_started(self):
         self.process(100, "claude", b"HOME=/home/a\0" + self.marker + b"\0")
         self.process(101, "claude", b"HOME=/home/a\0AGENT_THREAD=C1:100.1\0")
         self.process(102, "python3", self.marker + b"\0")

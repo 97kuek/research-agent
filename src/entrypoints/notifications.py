@@ -28,7 +28,7 @@ def _post_plan_complete(client, record):
 
 
 def start(client, on_finish) -> None:
-    """bot の起動時に、保存されている実験の監視を再開する。"""
+    """assistant の起動時に、保存されている実験の監視を再開する。"""
     def loop():
         while True:
             try:

@@ -3,10 +3,10 @@
 システムプロンプトには、どのチャンネルでも prompts/assistant.md（共通の役割と口調）を入れる。
 そのうえで config/channels.toml でチャンネル名とプロファイル名を対応づけ、
 profiles/<名前>/instructions.md（システムプロンプトに追記）と permissions.json（許可・禁止を追加）を読む。
-guard.toml があるプロファイルでは、それを規則にしたガード（guard.py）を PreToolUse フックとして付け、bot のリポジトリを Edit できなくする。
+guard.toml があるプロファイルでは、それを規則にしたガード（guard.py）を PreToolUse フックとして付け、assistant のリポジトリを Edit できなくする。
 channels.toml では、チャンネルごとに作業場（work_dir）、既定のモデル（model）とエフォート（effort）も決められる。
 対応づけのないチャンネルは、ペルソナと共通の設定（config/claude-settings.json）だけで動く。
-bot が招待されたチャンネル（と、未登録のままメンションされたチャンネル）は、register が channels.toml に足す。
+assistant が招待されたチャンネル（と、未登録のままメンションされたチャンネル）は、register が channels.toml に足す。
 新規チャンネルには専用の作業場を作り、共通プロファイルを使う。
 ファイルは依頼のたびに読み直すので、編集は再起動なしで反映される。
 """
@@ -170,7 +170,7 @@ def allow_edit(profile: Profile, folder: Path) -> Profile:
 
 
 def claude_settings(profile: Profile) -> str:
-    """Claude Code に bot のツールとガードのフックを追加する。"""
+    """Claude Code に assistant のツールとガードのフックを追加する。"""
     if not (profile.guard_file or profile.memory_file):
         return profile.settings
     settings = json.loads(profile.settings)

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from slack_sdk.errors import SlackApiError
-from support import BotTestCase
+from support import AssistantTestCase
 
 from research_agent.application.usage import RunUsage, Tokens
 from research_agent.cli import claude
@@ -50,7 +50,7 @@ class ClaudeUsageTest(unittest.TestCase):
         self.assertIn("turn usage model=opus input=61003 cached=30000 output=120", "\n".join(logs.output))
 
 
-class ReplyFooterTest(BotTestCase):
+class ReplyFooterTest(AssistantTestCase):
     def test_normal_turn_delivers_elapsed_time_model_effort_and_usage(self):
         self.during_claude = lambda callback: callback({"type": "usage", "tokens": Tokens(44600, 906, 276200)})
         with mock.patch.object(replies, "reply") as post:

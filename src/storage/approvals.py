@@ -1,12 +1,12 @@
 """Slack での承認の状態（runtime/approvals.json）。
 
-ガード（guard.py。Claude Code のフックとして別プロセスで動く）と bot の両方が読み書きするので、
+ガード（guard.py。Claude Code のフックとして別プロセスで動く）と assistant の両方が読み書きするので、
 ファイルロックをかけて扱う。スレッドごとに次の 2 つを持つ。
-- pending: 承認待ちのコマンド。ガードが積み、bot がスレッドで承認を求める。
-  その操作をせずに済ませるときは、Claude が agent-approval で取り下げる（取り下げたものは、bot がスレッドに出さない）
+- pending: 承認待ちのコマンド。ガードが積み、assistant がスレッドで承認を求める。
+  その操作をせずに済ませるときは、Claude が agent-approval で取り下げる（取り下げたものは、assistant がスレッドに出さない）
 - granted: 承認済みで、まだ実行していないコマンド。1 回実行すると消え、GRANT_TTL_SEC を過ぎても消える
 コマンドは全文の SHA-256 で照合する（承認したものと 1 文字でも違えば、承認し直しになる）。
-フックから bot の設定（.env）を読まずに使えるよう、標準ライブラリだけで書く。
+フックから assistant の設定（.env）を読まずに使えるよう、標準ライブラリだけで書く。
 """
 
 import fcntl
@@ -22,7 +22,7 @@ from ..domain import approvals as policy
 from ..settings.contracts import ROOT_DIR
 from .files import write_atomic
 
-# 既定は bot の runtime/（config.RUNTIME_DIR と同じ場所）。試すときは AGENT_RUNTIME で差し替える
+# 既定は assistant の runtime/（config.RUNTIME_DIR と同じ場所）。試すときは AGENT_RUNTIME で差し替える
 RUNTIME_DIR = Path(os.environ.get("AGENT_RUNTIME") or ROOT_DIR / "runtime")
 STATE_FILE = RUNTIME_DIR / "approvals.json"
 LOCK_FILE = RUNTIME_DIR / "approvals.lock"

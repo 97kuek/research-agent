@@ -24,6 +24,6 @@ Slack のスレッドから、自分の Linux サーバー上の Claude Code や
 4. **利用者を登録** — `(umask 077; cp -n config/.env.example config/.env)` を実行し、Bot Token、App-Level Token、依頼を許可する member ID を記入します。
 5. **起動して呼ぶ** — `tmux new-session -d -s research-agent ./run.sh` で起動し、Slack で `/invite @research-agent`、続けて `@research-agent 一言で挨拶して` と送ります。Codex だけを使う場合は利用可能な ID を[モデル設定](config/models.toml)に指定し、依頼の先頭に `gpt` を付けます。
 
-応答がないときは `runtime/bot.log` で接続状況を確認してください。👀 のあとで実行が失敗するときは、CLI のログインとモデル設定を確認します。
+応答がないときは `runtime/assistant.log` で接続状況を確認してください。👀 のあとで実行が失敗するときは、CLI のログインとモデル設定を確認します。
 
 [技術仕様](SPEC.md) · [開発に参加する](CONTRIBUTING.md) · [MIT ライセンス](LICENSE) · [元プロジェクト](https://github.com/joichiro-12/research-agent-for-slack)

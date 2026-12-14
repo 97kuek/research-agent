@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from support import KEY, BotTestCase, die
+from support import KEY, AssistantTestCase, die
 
 from research_agent.cli import discovery, runner
 from research_agent.settings.models import MODEL_FILE, ModelCatalog
@@ -60,7 +60,7 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(self.catalog.current()["sol"].id, "gpt-7-sol")
 
 
-class TurnModelTest(BotTestCase):
+class TurnModelTest(AssistantTestCase):
     def test_update_during_a_turn_applies_to_the_next_request_and_keeps_the_session(self):
         catalog = ModelCatalog(MODEL_FILE)
         calls = []
@@ -81,6 +81,6 @@ class TurnModelTest(BotTestCase):
             self.killed_in(lambda: self.request(model="astra"))
         catalog.update_available({"gpt-7-astra": "Astra 7"})
         with mock.patch.object(self.dispatch, "catalog", catalog), mock.patch.object(runner, "run_codex", return_value=("返答", "session", False)) as execute:
-            self.start_bot()
+            self.start_assistant()
         self.assertEqual(execute.call_args.args[3].target.id, "gpt-6.2-astra")
         self.assertEqual(sessions.get(KEY, "astra"), "session")

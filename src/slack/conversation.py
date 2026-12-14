@@ -45,7 +45,7 @@ class SlackConversation:
         saved = attachments.download(self.event)
         if saved:
             request.prompt = "\n\n".join([request.prompt or prompts.workflow["attachments_only"], attachments.describe(saved)])
-        # セッションがまだなければ、bot を呼ぶ前に書いた文も全部渡す。再起動の続きでは、元の依頼の記録に入っている
+        # セッションがまだなければ、assistant を呼ぶ前に書いた文も全部渡す。再起動の続きでは、元の依頼の記録に入っている
         if self.event.get("thread_ts"):
             new_session = not request.resumed and not sessions.get(request.key, request.target)
             known = (*threadstate.get(request.key).get("attachment_paths", ()), *(str(path) for path, _ in saved_attachments))
@@ -55,7 +55,7 @@ class SlackConversation:
         return tuple(dict.fromkeys([*saved_attachments, *saved]))
 
     def prepare(self, request, files):
-        """outbox・好みの記憶・bot の機能の指示をプロファイルに足し、実験の監視フォルダを返す。"""
+        """outbox・好みの記憶・assistant の機能の指示をプロファイルに足し、実験の監視フォルダを返す。"""
         outbox = workspace.outbox_dir(request.profile.work_dir, request.thread_ts)
         profile = profiles.allow_edit(request.profile, outbox)
         fixed = [profile.prompt]

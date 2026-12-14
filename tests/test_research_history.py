@@ -6,7 +6,7 @@ from dataclasses import replace
 from unittest import mock
 
 from slack_sdk.errors import SlackApiError
-from support import BotTestCase
+from support import AssistantTestCase
 
 from research_agent.settings import prompts
 from research_agent.slack import research_history
@@ -26,7 +26,7 @@ class RetrievalTest(unittest.TestCase):
         self.client.api_call.return_value = {"ok": True, "results": {"messages": [
             hit("280.1", "<@U1> 組成の偏りで検証スコアが悪化した"),
             hit("290.1", "別の人の記録", user="U2"),
-            hit("291.1", "bot の返信", is_author_bot=True),
+            hit("291.1", "assistant の返信", is_author_bot=True),
             hit("292.1", "別チャンネル", channel="C2"),
             hit("300.1", "今のスレッドの親"),
             hit("301.1", "今のスレッドの返信", permalink=f"{LINK}3011?thread_ts=300.1"),
@@ -56,16 +56,16 @@ class RetrievalTest(unittest.TestCase):
             self.assertEqual(self.retrieve(), "")
 
 
-class SlackResearchHistoryTest(BotTestCase):
+class SlackResearchHistoryTest(AssistantTestCase):
     def test_only_opted_in_channels_search_with_the_mentions_action_token(self):
         self.profile = replace(self.profile, research_history=True)
         event = {"channel": "C1", "ts": "300.1", "user": "U1", "text": "条件を探して", "action_token": "token"}
         with mock.patch.object(research_history, "retrieve", return_value="過去の実験メモ") as retrieve:
-            self.bot.route(self.client, event, event["text"], "sonnet")
+            self.assistant.route(self.client, event, event["text"], "sonnet")
             self.profile = replace(self.profile, research_history=False)
-            self.bot.route(self.client, {**event, "ts": "302.1"}, event["text"], "sonnet")
+            self.assistant.route(self.client, {**event, "ts": "302.1"}, event["text"], "sonnet")
         self.assertEqual(retrieve.call_count, 1)
-        self.assertEqual(retrieve.call_args.args[4:], ("条件を探して", self.bot.ALLOWED_USER_IDS, "token"))
+        self.assertEqual(retrieve.call_args.args[4:], ("条件を探して", self.assistant.ALLOWED_USER_IDS, "token"))
         self.assertIn("過去の実験メモ", self.runs()[0]["prompt"])
         self.assertNotIn("過去の実験メモ", self.runs()[1]["prompt"])
 
@@ -74,14 +74,14 @@ class SlackResearchHistoryTest(BotTestCase):
         with mock.patch.object(research_history, "retrieve", side_effect=["検索結果", "", ""]):
             for ts, thread in (("100.2", "100.1"), ("100.3", "100.1"), ("200.2", "200.1")):
                 event = {"channel": "C1", "ts": ts, "thread_ts": thread, "user": "U1", "action_token": "token"}
-                self.bot.route(self.client, event, "調べて", "opus")
+                self.assistant.route(self.client, event, "調べて", "opus")
         hit, miss, other = self.runs()
         self.assertEqual(hit["system"], miss["system"])
         self.assertEqual(miss["system"].replace("/100.1", "/200.1"), other["system"])
         self.assertIn(prompts.HISTORY_HINT, hit["system"])
         self.assertIn("検索結果", hit["prompt"])
         self.assertNotIn("検索結果", miss["prompt"])
-        self.assertTrue(hit["system"].endswith(prompts.OUTBOX_HINT.format(dir=self.profile.work_dir / "outbox/100.1")))
+        self.assertTrue(hit["system"].endswith(prompts.OUTBOX_HINT.format(dir=self.profile.work_dir.resolve() / "outbox/100.1")))
         self.assertIn("TaskCreate", hit["system"])
         self.assertNotIn("agent-plan", hit["system"])
 

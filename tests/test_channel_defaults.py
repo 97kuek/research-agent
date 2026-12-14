@@ -2,7 +2,7 @@
 
 from unittest import mock
 
-from support import BotTestCase
+from support import AssistantTestCase
 
 from research_agent.cli import runner as runner_module
 from research_agent.slack import channels
@@ -11,7 +11,7 @@ from research_agent.storage import profiles, sessions
 FOR_CHANNEL = channels.for_channel
 
 
-class ChannelTestCase(BotTestCase):
+class ChannelTestCase(AssistantTestCase):
     def setUp(self):
         super().setUp()
         self.channel_file = self.folder / "channels.toml"
@@ -23,8 +23,8 @@ class ChannelTestCase(BotTestCase):
             (profiles, "WORK_DIR", self.profile.work_dir),
             (channels, "_channel_names", {}),
             (runner_module, "run_codex", self.fake_codex),
-            (self.bot, "ALLOWED_USER_IDS", {"U1"}),
-            (self.bot, "seen_events", set()),
+            (self.assistant, "ALLOWED_USER_IDS", {"U1"}),
+            (self.assistant, "seen_events", set()),
         ):
             patcher = mock.patch.object(obj, name, value, create=True)
             patcher.start()
@@ -36,11 +36,11 @@ class ChannelTestCase(BotTestCase):
 
     def mention(self, text, ts="100.1", channel="C1"):
         event = {"channel": channel, "ts": ts, "user": "U1", "text": f"<@BOT> {text}"}
-        self.bot.on_mention(event, self.client)
+        self.assistant.on_mention(event, self.client)
 
     def follow_up(self, ts="101.1"):
         event = {"channel": "C1", "ts": ts, "user": "U1", "thread_ts": "100.1", "text": "続けて"}
-        self.bot.on_thread_message(event, self.client, mock.Mock(bot_user_id="BOT"))
+        self.assistant.on_thread_message(event, self.client, mock.Mock(bot_user_id="BOT"))
 
 
 
@@ -62,7 +62,7 @@ class ChannelDefaultsTest(ChannelTestCase):
         self.assertEqual((self.runs()[0]["model"], self.runs()[0]["effort"]), ("opus", "high"))
         self.mention("GPT 続けて", "102.1")
         self.mention("astra --low 比較して", "103.1")
-        self.bot.on_thread_message({"channel": "C1", "thread_ts": "103.1", "ts": "104.1", "user": "U1", "text": "続きを"},
+        self.assistant.on_thread_message({"channel": "C1", "thread_ts": "103.1", "ts": "104.1", "user": "U1", "text": "続きを"},
                                    self.client, mock.Mock(bot_user_id="BOT"))
         self.assertEqual([(r["model"], r["effort"]) for r in self._read("codex.jsonl")],
                          [("sol", "high"), ("astra", "low"), ("sol", "high")])
@@ -134,8 +134,8 @@ class ChannelRegistrationTest(ChannelTestCase):
         self.client.conversations_info.side_effect = lambda channel: {"channel": {"name": names[channel]}}
 
     def joined(self, channel, inviter="U1", user="BOT"):
-        with mock.patch.object(self.bot.threading, "Thread", side_effect=lambda target, args, **_: mock.Mock(start=lambda: target(*args))):
-            self.bot.on_member_joined({"channel": channel, "user": user, "inviter": inviter}, self.client, mock.Mock(bot_user_id="BOT"))
+        with mock.patch.object(self.assistant.threading, "Thread", side_effect=lambda target, args, **_: mock.Mock(start=lambda: target(*args))):
+            self.assistant.on_member_joined({"channel": channel, "user": user, "inviter": inviter}, self.client, mock.Mock(bot_user_id="BOT"))
 
     def registered(self):
         import tomllib
@@ -162,7 +162,7 @@ class ChannelRegistrationTest(ChannelTestCase):
 
     def test_ignored_invites_and_channels(self):
         self.joined("C2", inviter="U9")  # 許可していない人の招待
-        self.joined("C2", user="U1")  # bot 以外の参加
+        self.joined("C2", user="U1")  # assistant 以外の参加
         self.joined("C1")  # 登録済み
         self.assertEqual(set(self.registered()), {"research"})
         self.assertEqual(list(self.home.iterdir()), [])

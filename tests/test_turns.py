@@ -1,5 +1,5 @@
 """スレッドでターンが続くときの assistant.py の配線と、承認の依頼のメッセージ（ボタンと、答えが出たら消すこと）、
-スレッドの題（bot.thread_brief）を確かめる。
+スレッドの題（assistant.thread_brief）を確かめる。
 
 Slack にはつながず、Claude と投稿を差し替えて確かめる。
 
@@ -39,7 +39,7 @@ class StateTestCase(unittest.TestCase):
         # assistant.py は読み込むときにログの出力先を設定するので、ほかのテストの出力に混ざらないよう止める
         with mock.patch("slack_bolt.App") as app, mock.patch("logging.basicConfig"):
             app.return_value.event.side_effect = lambda name: lambda handler: handler
-            cls.bot = importlib.import_module("research_agent.entrypoints.assistant")
+            cls.assistant = importlib.import_module("research_agent.entrypoints.assistant")
             cls.dispatch = importlib.import_module("research_agent.entrypoints.dispatch")
 
     def setUp(self):
@@ -96,7 +96,7 @@ class TurnsInAThreadTest(StateTestCase):
             mock.patch.object(runner_module, "run_claude", side_effect=claude),
             mock.patch.object(replies, "reply") as post,
             mock.patch.object(conversation, "StatusReporter"),
-            mock.patch.object(self.bot.sessions, "SESSIONS_FILE", self.folder / "sessions.json"),
+            mock.patch.object(self.assistant.sessions, "SESSIONS_FILE", self.folder / "sessions.json"),
             mock.patch.object(channels, "for_channel", return_value=profile),
         ):
             self.dispatch.run_turn(self.client, {"channel": "C1", "ts": "100.1"}, prompt, "sonnet")
@@ -200,7 +200,7 @@ class ApprovalMessagesTest(StateTestCase):
 
     def reply(self, text):
         event = {"channel": "C1", "ts": "300.1", "thread_ts": "100.1", "user": "test"}
-        self.bot.route(self.client, event, text, "sonnet")
+        self.assistant.route(self.client, event, text, "sonnet")
 
     def deleted(self):
         return [call.kwargs["ts"] for call in self.client.chat_delete.call_args_list]
@@ -218,8 +218,8 @@ class ApprovalMessagesTest(StateTestCase):
             "message": {"ts": message_ts, "thread_ts": thread_ts},
             "actions": [{"action_id": action, "action_ts": "400.1", "value": ids or buttons[action]["value"]}],
         }
-        with mock.patch.object(self.bot.threading, "Thread") as thread:
-            self.bot.on_approval_button(self.client, body, action == self.bot.APPROVE_ACTION)
+        with mock.patch.object(self.assistant.threading, "Thread") as thread:
+            self.assistant.on_approval_button(self.client, body, action == self.assistant.APPROVE_ACTION)
         for call in thread.call_args_list:
             call.kwargs["target"](*call.kwargs["args"])
 
@@ -248,7 +248,7 @@ class ApprovalMessagesTest(StateTestCase):
         self.ask(command)
         *sections, actions = self.posted()["blocks"]
         self.assertTrue("".join(s["text"]["text"] for s in sections).endswith(command))
-        self.assertEqual(actions["elements"][0]["action_id"], self.bot.APPROVE_ACTION)
+        self.assertEqual(actions["elements"][0]["action_id"], self.assistant.APPROVE_ACTION)
 
     def test_an_undisplayable_command_cannot_be_approved_by_reply(self):
         self.ask("x" * 40000)
@@ -315,7 +315,7 @@ class ApprovalMessagesTest(StateTestCase):
         self.assertNotIn("bash a.sh", text)
         self.assertNotIn("bash b.sh", text)
         self.assertIn("bash c.sh", text)
-        self.press(self.bot.APPROVE_ACTION, "202.1")
+        self.press(self.assistant.APPROVE_ACTION, "202.1")
         prompt = self.handle.call_args.args[2]
         self.assertIn("bash b.sh", prompt)
         self.assertNotIn("bash c.sh", prompt)
@@ -336,8 +336,8 @@ class ApprovalMessagesTest(StateTestCase):
         self.assertEqual(markdown["text"]["type"], "plain_text")
         approve, reject = actions["elements"]
         item = approvals.pending(self.KEY)[0]
-        self.assertEqual((approve["action_id"], approve["value"]), (self.bot.APPROVE_ACTION, item["id"]))
-        self.assertEqual((reject["action_id"], reject["value"]), (self.bot.REJECT_ACTION, item["id"]))
+        self.assertEqual((approve["action_id"], approve["value"]), (self.assistant.APPROVE_ACTION, item["id"]))
+        self.assertEqual((reject["action_id"], reject["value"]), (self.assistant.REJECT_ACTION, item["id"]))
         # 承認だけ、触っただけで走らないよう確認を挟む
         self.assertIn("confirm", approve)
         self.assertNotIn("confirm", reject)
@@ -352,7 +352,7 @@ class ApprovalMessagesTest(StateTestCase):
 
     def test_approve_button_works_like_a_reply(self):
         self.ask()
-        self.press(self.bot.APPROVE_ACTION, "201.1")
+        self.press(self.assistant.APPROVE_ACTION, "201.1")
         self.assertEqual(self.deleted(), ["201.1"])
         self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
         self.assertEqual(self.handle.call_args.args[1], {"channel": "C1", "ts": "400.1", "thread_ts": "100.1", "user": "test"})
@@ -360,7 +360,7 @@ class ApprovalMessagesTest(StateTestCase):
 
     def test_reject_button_runs_nothing(self):
         self.ask()
-        self.press(self.bot.REJECT_ACTION, "201.1")
+        self.press(self.assistant.REJECT_ACTION, "201.1")
         self.assertEqual(self.deleted(), ["201.1"])
         self.assertTrue(self.handle.call_args.args[2].startswith("【却下】"))
         self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
@@ -369,7 +369,7 @@ class ApprovalMessagesTest(StateTestCase):
         # 古いメッセージのボタンで、あとから出た依頼まで承認してしまわない
         self.ask("bash a.sh")
         self.ask("bash b.sh")
-        self.press(self.bot.APPROVE_ACTION, "201.1")
+        self.press(self.assistant.APPROVE_ACTION, "201.1")
         self.assertEqual(self.deleted(), ["201.1"])
         self.assertIn("bash a.sh", self.handle.call_args.args[2])
         self.assertNotIn("bash b.sh", self.handle.call_args.args[2])
@@ -382,15 +382,15 @@ class ApprovalMessagesTest(StateTestCase):
 
     def test_pressing_twice_runs_once(self):
         self.ask()
-        self.press(self.bot.APPROVE_ACTION, "201.1")
-        self.press(self.bot.APPROVE_ACTION, "201.1")
+        self.press(self.assistant.APPROVE_ACTION, "201.1")
+        self.press(self.assistant.APPROVE_ACTION, "201.1")
         self.handle.assert_called_once()
-        self.press(self.bot.REJECT_ACTION, "201.1")
+        self.press(self.assistant.REJECT_ACTION, "201.1")
         self.handle.assert_called_once()
 
     def test_other_people_cannot_press(self):
         self.ask()
-        self.press(self.bot.APPROVE_ACTION, "201.1", user="U9")
+        self.press(self.assistant.APPROVE_ACTION, "201.1", user="U9")
         self.handle.assert_not_called()
         self.client.chat_delete.assert_not_called()
         self.assertTrue(approvals.pending(self.KEY))
@@ -401,8 +401,8 @@ class ApprovalMessagesTest(StateTestCase):
             "user": {"id": "test"}, "channel": {"id": "C1"}, "message": {"ts": "100.1"},
             "actions": [{"action_ts": "400.1", "value": approvals.pending(self.KEY)[0]["id"]}],
         }
-        with mock.patch.object(self.bot.threading, "Thread") as thread:
-            self.bot.on_approval_button(self.client, body, True)
+        with mock.patch.object(self.assistant.threading, "Thread") as thread:
+            self.assistant.on_approval_button(self.client, body, True)
         thread.assert_not_called()
 
 

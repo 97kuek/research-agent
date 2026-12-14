@@ -93,7 +93,7 @@ def _config_overrides(profile, env=None, *, ssh_socket=None):
         *_permissions(files, protected=(".codex", ".agents"), network=shell, workspace=work_dir),
         f"developer_instructions = {json.dumps(profile.prompt, ensure_ascii=False)}",
         f"model_reasoning_effort = {json.dumps(profile.effort)}",
-        # 作業場の .codex 設定や hooks は信頼しない。bot が追加したフックだけを実行する
+        # 作業場の .codex 設定や hooks は信頼しない。assistant が追加したフックだけを実行する
         f'projects.{json.dumps(str(work_dir))}.trust_level = "untrusted"',
         'allow_login_shell = false',
         'shell_environment_policy.inherit = "none"',
@@ -128,8 +128,8 @@ def _file_access(profile, allow, deny, shell, ssh_socket):
         files[str(profile.outbox.parent)] = "deny"
         files[str(profile.outbox)] = "write" if allow_writes else "read"
         files[str(EXPERIMENT_WRAPPER)] = "read"
-    # work_dir に bot のリポジトリや runtime を指定した場合も、秘密と他スレッドの状態は読ませない
-    private = ("sessions.json", "threads.json", "approvals.json", "experiments.json", "bot.log", "guard.log", memory.DIRECTORY)
+    # work_dir に assistant のリポジトリや runtime を指定した場合も、秘密と他スレッドの状態は読ませない
+    private = ("sessions.json", "threads.json", "approvals.json", "experiments.json", "assistant.log", "bot.log", "guard.log", memory.DIRECTORY)
     for path in (ENV_FILE, CODEX_STATE_DIR, *(RUNTIME_DIR / name for name in private)):
         files[str(path.resolve())] = "deny"
     if profile.memory_file:
@@ -269,7 +269,7 @@ class _Events:
 
 
 def cli_environment(env):
-    """CLI の認証は専用の状態ディレクトリに置く。bot のトークンやシェルの認証は継承しない。"""
+    """CLI の認証は専用の状態ディレクトリに置く。assistant のトークンやシェルの認証は継承しない。"""
     cli_env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ") if key in os.environ}
     cli_env["CODEX_HOME"] = str(CODEX_STATE_DIR)
     if env and "AGENT_THREAD" in env:
@@ -283,7 +283,7 @@ def _command(profile, model, env, session_id, journal, output):
         "-a", "never", "exec", "--json", "--strict-config",
         "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-C", str(profile.work_dir.resolve()),
         "-m", (profile.target or catalog.current()[model]).id, "-o", str(output),
-        "--dangerously-bypass-hook-trust",  # bot が足したフックを、非対話で使う
+        "--dangerously-bypass-hook-trust",  # assistant が足したフックを、非対話で使う
     ]
     overrides = _config_overrides(profile, env, ssh_socket=os.environ.get("SSH_AUTH_SOCK"))
     overrides.extend(_hook_settings(profile, (env or {}).get("AGENT_THREAD", ""), journal))
