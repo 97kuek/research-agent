@@ -149,7 +149,8 @@ def _run_model(request: Request, services: TurnServices, job_dir: Path, listener
             usage.duration_ms = round((time.monotonic() - started) * 1000)
 
     try:
-        saved_session = resume = services.sessions.get(key, request.target)
+        saved_session = services.sessions.get(key, request.target)
+        resume = None if request.renew_session else saved_session
         log.info("turn latency model=%s cli_start_ms=%d", model, (time.monotonic() - received) * 1000)
         try:
             result = execute(resume)
@@ -234,7 +235,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         if not is_error and (new_thread := services.experiments.new_thread_request(job_dir)):
             chat.open_thread(request, *new_thread)
         # 返信までのやりとりは、この実行先のセッションに入っている
-        if services.sessions.get(key, request.target):
+        if not (request.renew_session and is_error) and services.sessions.get(key, request.target):
             services.sessions.mark_seen(key, request.target, f"{time.time():.6f}")
         if not approval_pending and (completion := plan.completion) and services.experiments.plan_complete(channel, thread_ts, completion):
             plan.clear_completion()

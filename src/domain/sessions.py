@@ -2,6 +2,18 @@
 
 from decimal import Decimal
 
+IDLE_SECONDS = 7 * 86400
+MAX_REPLIES = 20
+
+
+def renewal_due(entry: dict, backend: str, ts: str) -> bool:
+    """実行先ごとの最終応答と、現在のセッションで返した回数を使う。"""
+    if not entry.get(backend):
+        return False
+    seen = entry.get("seen", {}).get(backend)
+    idle = seen is not None and Decimal(ts) - Decimal(seen) >= IDLE_SECONDS
+    return idle or entry.get("replies", {}).get(backend, 0) >= MAX_REPLIES
+
 
 def handoff_since(entry: dict, mine: str) -> tuple[bool, str | None]:
     other = "claude" if mine == "codex" else "codex"

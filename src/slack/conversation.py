@@ -10,7 +10,7 @@ from slack_sdk import WebClient
 from ..application.trace import fingerprint
 from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, EFFORT_PATTERN, RUNTIME_DIR
-from ..storage import experiments, memory, profiles, research, sessions, threadstate, watching, workspace
+from ..storage import approvals, experiments, memory, profiles, research, sessions, threadstate, watching, workspace
 from . import approval_messages, attachments, handoff, replies, research_history, review
 from .messages import strip_user_mentions
 from .plan import PlanReporter
@@ -96,16 +96,19 @@ class SlackConversation:
         # スレッドごとに異なる保存先は、共通指示の後ろに置いてキャッシュ可能な先頭を保つ。
         if request.profile.builtin_tools is None:
             request.add_instructions(prompts.OUTBOX_HINT.format(dir=request.profile.outbox))
-        known = threadstate.get(key).get("attachment_paths", [])
+        state = threadstate.get(key)
+        known = state.get("attachment_paths", [])
         paths = list(dict.fromkeys([*known, *(str(path) for path, _ in files)]))
         if paths != known:
             threadstate.update(key, attachment_paths=paths)
         request.profile = replace(request.profile, attachment_access=tuple(Path(path) for path in paths))
+        renew = False
         if request.profile.is_research and request.user:
             try:
                 context = research.Notes(request.profile, request.channel, request.user).request_context()
                 if any(context.values()):
                     request.add_prompt(prompts.research["context"] + json.dumps(context, ensure_ascii=False))
+                    renew = _can_renew(request, state)
             except (OSError, ValueError):
                 log.warning("could not read research notes")
         if history_query and request.profile.research_history:
@@ -122,11 +125,25 @@ class SlackConversation:
             except Exception as error:
                 log.warning("could not read unwatched posts in %s (%s)", key, type(error).__name__)
                 request.add_prompt(prompts.UNREAD_FAILED)
-        needed, since = sessions.handoff_since(key, request.target)
+        needed, since = (True, None) if renew else sessions.handoff_since(key, request.target)
         if needed and (transcript := handoff.transcript(self.client, request.channel, request.thread_ts, since, request.ts)):
+            # 履歴を取得できなければ既存のセッションを継続する。
+            request.renew_session = renew
             request.prompt = transcript + "\n\n【今回の依頼】\n" + request.prompt
         request.prompt += _feature_hints(request)
         return unread_included
+
+
+def _can_renew(request, state):
+    if request.resumed or request.report or request.approval or request.cancel_plan_completion:
+        return False
+    if not sessions.renewal_due(request.key, request.target, request.ts):
+        return False
+    tasks = (state.get("plan") or {}).get("tasks", {})
+    if any(task["status"] != "completed" for task in tasks.values()) or approvals.pending(request.key):
+        return False
+    return not any(key.startswith(request.key + ":") and not record.get("notified")
+                   for key, record in experiments.load().items())
 
 
 def _feature_hints(request):

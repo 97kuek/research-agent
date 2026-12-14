@@ -4,6 +4,7 @@
 - backend: いまの実行先（claude・codex）。別の実行先のモデルを指定すると切り替わり、指定のない返信はこの実行先で続ける。
   モデルの指定はその投稿だけに効き、指定のない返信は、実行先が合えばチャンネルの既定、合わなければ実行先の既定のモデルを使う
 - claude・codex: 実行先ごとのセッション ID（まだ始めていなければ None か、キーがない）
+- replies: 実行先ごとの、現在のセッションでの応答数。ID が変わったら数え直す。
 - seen: 実行先ごとに、最後にターンを終えた時刻（Slack の ts と同じ形）。切り替えたときに渡すやりとりの範囲を決める（handoff.py）
 登録済みのスレッドではメンションなしでも応じる。
 """
@@ -66,7 +67,10 @@ def save(key: str, session_id: str, model: str | Model = DEFAULT_MODEL) -> None:
         entry = _entry(sessions.get(key))
         if key not in sessions:
             entry["backend"] = backend(model)
-        entry[backend(model)] = session_id
+        name = backend(model)
+        if entry.get(name) != session_id:
+            entry.setdefault("replies", {})[name] = 0
+        entry[name] = session_id
         sessions[key] = entry
         _write(sessions)
 
@@ -93,8 +97,14 @@ def mark_seen(key: str, model: str | Model, ts: str) -> None:
         name = backend(model)
         if Decimal(entry["seen"].get(name) or 0) < Decimal(ts):
             entry["seen"][name] = ts
+            counts = entry.setdefault("replies", {})
+            counts[name] = counts.get(name, 0) + 1
         sessions[key] = entry
         _write(sessions)
+
+
+def renewal_due(key: str, model: Model, ts: str) -> bool:
+    return history.renewal_due(load().get(key, {}), model.backend, ts)
 
 
 def handoff_since(key: str, model: str | Model) -> tuple[bool, str | None]:
