@@ -1,0 +1,6 @@
+# 初期状態では未登録チャンネルに読み取り中心の専用作業場を作る。
+# 研究用の編集・Bash を許可するときだけ、対象を明示する。
+# [example-lab]
+# profile = "research"
+# work_dir = "~/research/example-lab"
+# モデル・effort を省略するとアプリの既定値を継承する。
