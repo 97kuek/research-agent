@@ -7,6 +7,7 @@ from unittest import mock
 from support import AssistantTestCase
 
 from research_agent.slack import catchup
+from research_agent.storage import experiments
 
 NOW = 1_000_000.0
 DAY = 86400
@@ -82,6 +83,19 @@ class CatchUpTest(AssistantTestCase):
             patcher = mock.patch.object(self.assistant, attr, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_repeated_restart_does_not_replay_an_experiment_or_its_approval(self):
+        folder = self.folder / "experiment"
+        folder.mkdir()
+        (folder / "watch.json").write_text('{"name":"実験 A"}')
+        (folder / "started.json").write_text('{"started":1234}')
+        experiments.recover({"C1:100.1": {"201.1": {"experiment_ts": "200.1", "job_dir": str(folder), "user": "U1"}}})
+        events = [("mention", {"channel": "C1", "thread_ts": "100.1", "ts": ts, "user": "U1", "text": "<@BOT> 実行"}) for ts in ("200.1", "201.1")]
+        with mock.patch.object(catchup, "missed", return_value=events), mock.patch.object(threading, "Thread") as worker:
+            self.assistant.catch_up(self.client)
+            worker.assert_not_called()
+        for _, event in events:
+            self.assertFalse(self.assistant.accept(event))
 
     def test_a_missed_mention_runs_once_through_the_usual_path(self):
         missed = {"channel": "C1", "ts": "300.1", "user": "U1", "text": "<@BOT> 止まっていたあいだの依頼"}

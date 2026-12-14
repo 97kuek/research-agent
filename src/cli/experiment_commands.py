@@ -19,7 +19,9 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from ..domain.experiments import Status
 from ..storage.approvals import RUNTIME_DIR
+from ..storage.experiment_state import inspect_experiment
 
 EXPERIMENTS_FILE = RUNTIME_DIR / "experiments.json"
 # 利用者の時刻で表示する
@@ -34,8 +36,8 @@ def _format(epoch):
     return datetime.fromtimestamp(epoch, TIMEZONE).strftime("%m/%d %H:%M")
 
 
-def running_experiments(channel: str, now: float | None = None) -> list[tuple[str, float, str, str]]:
-    """同じチャンネルで、終了コードがまだ書かれていない実験を [(名前, 始めた時刻, スレッド, フォルダ)] で返す。"""
+def running_experiments(channel: str, now: float | None = None) -> list[tuple[str, float, str, str, bool]]:
+    """同じチャンネルで、終了コードがまだ書かれていない実験を [(名前, 開始または登録時刻, スレッド, フォルダ, 開始待ち)] で返す。"""
     try:
         records = json.loads(EXPERIMENTS_FILE.read_text())
     except (OSError, ValueError):
@@ -45,15 +47,16 @@ def running_experiments(channel: str, now: float | None = None) -> list[tuple[st
         if record.get("notified") or record.get("channel") != channel or not record.get("folder"):
             continue
         folder = Path(record["folder"])
-        if (folder / "result.json").exists():
+        record = inspect_experiment(record)
+        if record["status"] not in (Status.PENDING, Status.RUNNING):
             continue
-        started = record.get("started")
+        started = record.get("started") or record.get("registered")
         if started is None:
             try:
                 started = (folder / "watch.json").stat().st_mtime
             except OSError:
                 continue
-        found.append((record.get("name", ""), started, record.get("thread_ts", ""), str(folder)))
+        found.append((record.get("name", ""), started, record.get("thread_ts", ""), str(folder), record["status"] == Status.PENDING))
     return sorted(found, key=lambda item: item[1])
 
 
@@ -61,8 +64,11 @@ def describe_running(channel: str, now: float | None = None) -> str:
     now = now or time.time()
     if not (found := running_experiments(channel, now)):
         return "このチャンネルで終わっていない実験はない。"
-    lines = ["このチャンネルで終わっていない実験（始めた順）:"]
-    for name, started, thread_ts, folder in found:
+    lines = ["このチャンネルで終わっていない実験（開始・登録順）:"]
+    for name, started, thread_ts, folder, pending in found:
+        if pending:
+            lines.append(f"- {name}: 開始待ち。スレッド {thread_ts}。監視フォルダ {folder}")
+            continue
         hours = (now - started) / 3600
         lines.append(f"- {name}: {_format(started)} に開始、{hours:.1f} 時間経過。スレッド {thread_ts}。監視フォルダ {folder}")
     return "\n".join(lines)

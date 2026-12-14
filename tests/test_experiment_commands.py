@@ -85,6 +85,15 @@ class HookTestCase(unittest.TestCase):
 
 
 class ListExperimentsTest(HookTestCase):
+    def test_waiting_for_approval_has_no_elapsed_runtime(self):
+        (self.folder / "experiments.json").write_text(json.dumps({
+            "C1:100.1:101.1": {"channel": "C1", "thread_ts": "100.1", "name": "準備", "folder": str(self.folder), "registered": time.time()},
+        }))
+        listed = self.hook("agent-experiments")
+        self.assertIn("開始待ち", listed)
+        self.assertNotIn("時間経過", listed)
+
+
     def test_running_experiments_are_listed_for_the_channel(self):
         running, done = self.folder / "a", self.folder / "b"
         for folder in (running, done):

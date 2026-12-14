@@ -1,7 +1,7 @@
 """実験や段取りの完了を、元の Slack スレッドに通知する。
 
 CLI は依頼に割り当てられたディレクトリに watch.json を置く。実験の実行環境は同じ場所に
-result.json を書く。assistant はコマンドや PID を受け取らず、終了結果だけを読む。
+started.json と result.json を書く。assistant は実験のコマンドや PID を受け取らず、開始・終了の記録を読む。
 通知先は依頼イベントから取得し、監視と通知の状態を runtime/experiments.json に保存する。
 実験が終わったら、定型の通知は出さず、同じスレッドでターンを動かす（on_finish）。
 モデルは結果を確かめて、結果・考察・次のアクションを返す（prompts.REPORT_PROMPT）。
@@ -18,43 +18,26 @@ CLI が監視フォルダに new_thread.json を書き、assistant が新しい�
 
 import json
 import logging
-import os
 import re
-import stat
 import threading
 import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from ..domain.experiments import Status
 from ..settings.config import RUNTIME_DIR
 from ..settings.contracts import LEDGER_FILE, NEW_THREAD_FILE
+from .experiment_state import cancel_pending, inspect_experiment, marker
 from .files import write_atomic
 
 log = logging.getLogger(__name__)
 
 STATE_FILE = RUNTIME_DIR / "experiments.json"
-MARKER_BYTES = 4096
 DIRECTORY = ".experiments"
 TITLE_LEN = 120
 BRIEF_LEN = 3000
 
 _lock = threading.Lock()
-
-
-def _marker(folder, name, limit=MARKER_BYTES):
-    # 作業場の symlink や FIFO を開かず、小さい JSON のみを受け付ける。
-    try:
-        if any(path.is_symlink() for path in (folder, *folder.parents[:4])):
-            return None
-        with open(folder / name, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return None
-            data = handle.read(limit + 1)
-        if len(data) <= limit and isinstance(value := json.loads(data), dict):
-            return value
-    except (OSError, ValueError, RecursionError):
-        pass
-    return None
 
 
 def load():
@@ -72,11 +55,11 @@ def _recipient(user):
     return re.fullmatch(r"[UW][A-Z0-9]+", user or "") is not None
 
 
-def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Path) -> None:
+def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Path, approval_ids: tuple[str, ...] = ()) -> None:
     """この依頼が作った watch.json があれば、依頼者と紐づけて記録する。"""
     if not _recipient(user):
         return
-    request = _marker(folder, "watch.json") or {}
+    request = marker(folder, "watch.json") or {}
     name = request.get("name")
     if not isinstance(name, str) or not (name := " ".join(name.split())[:120]):
         return
@@ -84,11 +67,67 @@ def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Pa
     try:
         with _lock:
             records = load()
-            if key not in records:
-                records[key] = {"channel": channel, "thread_ts": thread_ts, "user": user, "name": name, "folder": str(folder), "started": time.time()}
+            previous = records.get(key)
+            if previous and previous.get("notified"):
+                return
+            record = inspect_experiment(previous or {
+                "channel": channel, "thread_ts": thread_ts, "user": user, "name": name, "folder": str(folder), "registered": time.time(),
+            })
+            if approval_ids and record["status"] == Status.PENDING:
+                record["approval_ids"] = list(approval_ids)
+            elif record["status"] != Status.PENDING and "approval_ids" in record:
+                record = {field: value for field, value in record.items() if field != "approval_ids"}
+            if record != previous:
+                records[key] = record
                 _save(records)
     except (OSError, ValueError):
         log.exception("could not register experiment %s", key)
+
+
+def refresh(key: str, record: dict) -> dict:
+    current = inspect_experiment(record)
+    if current != record:
+        with _lock:
+            records = load()
+            if records.get(key) == record:
+                records[key] = current
+                _save(records)
+            else:
+                return records[key]
+    return current
+
+
+def withdraw_pending(thread: str, ids: set[str]) -> None:
+    """最後の承認依頼を却下した実験は、開始も終了報告もしない。"""
+    if not ids:
+        return
+    try:
+        _withdraw_pending(thread, ids)
+    except (OSError, ValueError):
+        log.exception("could not cancel pending experiments")
+
+
+def _withdraw_pending(thread, ids):
+    with _lock:
+        records = load()
+        changed = False
+        for key, record in records.items():
+            pending = set(record.get("approval_ids", ()))
+            if not key.startswith(thread + ":") or record.get("status") != Status.PENDING or not pending.intersection(ids):
+                continue
+            record["approval_ids"] = sorted(pending - ids)
+            changed = True
+            if not record["approval_ids"] and cancel_pending(Path(record["folder"])):
+                records[key] = {"name": record["name"], "notified": True, "status": Status.STOPPED, "exit_code": None}
+        if changed:
+            _save(records)
+
+
+def approval_origin(thread: str, approval_id: str) -> str | None:
+    for key, record in load().items():
+        if key.startswith(thread + ":") and approval_id in record.get("approval_ids", ()):
+            return key.rsplit(":", 1)[1]
+    return None
 
 
 def thread_experiments(channel: str, thread_ts: str) -> list[str]:
@@ -99,7 +138,7 @@ def thread_experiments(channel: str, thread_ts: str) -> list[str]:
 
 def new_thread_request(folder: Path) -> tuple[str, str] | None:
     """CLI が新しいスレッドで続けたいと書いていれば (題, 引き継ぎ) を返す。"""
-    request = _marker(folder, NEW_THREAD_FILE, limit=BRIEF_LEN * 4 + 1024) or {}
+    request = marker(folder, NEW_THREAD_FILE, limit=BRIEF_LEN * 4 + 1024) or {}
     title, brief = request.get("title"), request.get("brief")
     if not isinstance(title, str) or not (title := " ".join(title.split())[:TITLE_LEN]):
         return None
@@ -133,13 +172,34 @@ def plan_complete(channel: str, thread_ts: str, owner: dict) -> bool:
     return True
 
 
+def handled_requests() -> set[str]:
+    """再起動が続いて未完了ターンが消えたあとも、実験を履歴から再実行しない。"""
+    handled = set()
+    for key, record in load().items():
+        if key.startswith("plan:") or record.get("status") == Status.PENDING:
+            continue
+        handled.add(key)
+        if approval_ts := record.get("approval_ts"):
+            handled.add(f"{key.rsplit(':', 1)[0]}:{approval_ts}")
+    return handled
+
+
 def recover(unfinished: dict[str, dict[str, dict]]) -> None:
     """元の依頼の記録が残っている間に、すでに作られた監視を保存する。"""
     for key, turns in unfinished.items():
         channel, thread_ts = key.split(":", 1)
         for ts, turn in turns.items():
             if folder := turn.get("job_dir"):
-                watch(channel=channel, thread_ts=thread_ts, ts=ts, user=turn.get("user"), folder=Path(folder))
+                origin = turn.get("experiment_ts") or ts
+                watch(channel=channel, thread_ts=thread_ts, ts=origin, user=turn.get("user"), folder=Path(folder))
+                record = load().get(f"{key}:{origin}", {})
+                if record.get("notified") or record.get("status") in (Status.RUNNING, Status.COMPLETED, Status.FAILED, Status.STOPPED):
+                    turn["monitor_only"] = True
+                    if origin != ts:
+                        with _lock:
+                            records = load()
+                            records[f"{key}:{origin}"]["approval_ts"] = ts
+                            _save(records)
 
 
 def stage_report(key: str, text: str, footer: str) -> None:
@@ -156,7 +216,7 @@ def mark_notified(key: str) -> bool:
             records = load()
             record = records[key]
             # 名前は残す（スレッドにどの実験があったかを thread_experiments が見る）
-            records[key] = {"notified": True, **({"name": record["name"]} if record.get("name") else {})}
+            records[key] = {"notified": True, **{field: record[field] for field in ("name", "status", "exit_code", "approval_ts") if field in record}}
             _save(records)
     except OSError:
         log.exception("could not save experiment notification %s", key)
@@ -175,7 +235,7 @@ def append_ledger(record, name, code, stopped, link):
         link = "（リンクなし）"
     started = time.strftime("%m/%d %H:%M", time.localtime(record["started"])) if record.get("started") else "不明"
     ended = time.strftime("%m/%d %H:%M")
-    outcome = "止めた" if stopped else f"終了コード {code}"
+    outcome = "止めた" if stopped else "終了結果なし" if code is None else f"終了コード {code}"
     path = work_dir / LEDGER_FILE
     try:
         # 結果を台帳に書いた直後に再起動しても同じ節を増やさない。
@@ -189,9 +249,3 @@ def append_ledger(record, name, code, stopped, link):
             ledger.write(f"\n{marker}\n## {ended} {name}\n- スレッド：{link}\n- 期間：{started}〜{ended}、{outcome}\n- 結果：\n")
     except (OSError, UnicodeError):
         log.exception("could not append %s to the experiment ledger", name)
-
-
-def outcome(folder: str):
-    directory = Path(folder)
-    code = (_marker(directory, "result.json") or {}).get("exit_code")
-    return code, _marker(directory, "stopped.json") is not None

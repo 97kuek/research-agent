@@ -25,6 +25,7 @@ class Request:
     cancel_plan_completion: bool
     thread_reply: bool
     report: bool
+    experiment_ts: str | None = None
     report_key: str | None = None
     runs: list[RunUsage] = field(default_factory=list)
 

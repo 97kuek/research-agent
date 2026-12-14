@@ -5,12 +5,14 @@ import re
 from threading import Thread
 from typing import Protocol
 
+from ..domain.experiments import Status
+
 log = logging.getLogger(__name__)
 
 
 class ExperimentStore(Protocol):
     def load(self) -> dict: ...
-    def outcome(self, folder: str) -> tuple[object, bool]: ...
+    def refresh(self, key: str, record: dict) -> dict: ...
     def append_ledger(self, record, name, code, stopped, link) -> None: ...
     def mark_notified(self, key: str) -> bool: ...
 
@@ -46,9 +48,10 @@ class Notifications:
         if not record.get("folder"):
             complete_plan(record)
             return True
-        code, stopped = store.outcome(record["folder"])
-        if type(code) is not int or not 0 <= code <= 255:
+        record = store.refresh(key, record)
+        if record.get("notified") or record["status"] in (Status.PENDING, Status.RUNNING):
             return False
+        code, stopped = record["exit_code"], record["status"] == Status.STOPPED
         name = re.sub(r"<[@!#][^>]*>", "", record["name"]).strip() or "名前なし"
         store.append_ledger(record, name, code, stopped, permalink(record["channel"], record["thread_ts"]))
         # 非同期の報告は、ターンが実際に投稿を終えるまで通知済みにしない。

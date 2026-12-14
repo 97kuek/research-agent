@@ -9,10 +9,32 @@ fi
 
 result=$1
 shift 2
+case "$result" in
+    /*/result.json) folder=${result%/*} ;;
+    *) printf 'expected an absolute path ending in /result.json\n' >&2; exit 2 ;;
+esac
+
+# 初回だけ開始記録を公開する。Linux では結果を書き終えるまでロックし、
+# assistant が再起動しても、実行中と結果を残さずに終了した実験を区別できるようにする。
+temp=$(mktemp "$folder/.start.XXXXXX") || exit 1
+trap 'rm -f "$temp"' EXIT
+locked=false
+if [ "$(uname -s)" = Linux ]; then
+    exec 9>"$temp"
+    flock -n 9 || exit 1
+    locked=true
+fi
+printf '{"started":%s,"locked":%s}\n' "$(date +%s)" "$locked" > "$temp" || exit 1
+if [ -e "$result" ] || [ -e "$folder/stopped.json" ] || [ -e "$folder/started.json" ] ||
+        ! ln "$temp" "$folder/started.json"; then
+    printf 'experiment already started or finished: %s\n' "$folder" >&2
+    exit 75
+fi
+rm -f "$temp"
+
 AGENT_EXPERIMENT_RESULT=$result "$@"
 status=$?
 
 temp=$(mktemp "${result}.XXXXXX") || exit 1
-trap 'rm -f "$temp"' EXIT
 printf '{"exit_code":%s}\n' "$status" > "$temp" && mv -f "$temp" "$result" || exit 1
 exit "$status"

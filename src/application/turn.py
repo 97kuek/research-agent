@@ -44,7 +44,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
     record = services.threads.record_turn(
         key, request.ts, user=request.user, prompt=request.prompt, model=request.model, effort=request.profile.effort,
         resumed=request.resumed, attachments=[(str(path), mime) for path, mime in files], reaction_ts=request.reaction_ts,
-        job_dir=str(job_dir), target=asdict(request.target), reporter=asdict(request.reporter), cancel_plan_completion=request.cancel_plan_completion,
+        job_dir=str(job_dir), experiment_ts=request.experiment_ts, target=asdict(request.target), reporter=asdict(request.reporter), cancel_plan_completion=request.cancel_plan_completion,
         thread_reply=request.thread_reply, report=request.report, report_key=request.report_key,
     )
     with record, ExitStack() as stack:
@@ -157,16 +157,19 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         if reporter.started:
             request.runs.append(reporter)
     status.stop()
-    services.experiments.watch(channel=channel, thread_ts=thread_ts, ts=request.ts, user=request.user, folder=job_dir)
     if is_error:
         plan.clear_completion()
+    approval_ids = ()
     approval_pending = True
     try:
         # 返信より先に、承認を待っていることを段取りに添える
-        approval_pending = bool(services.pending(key))
+        approval_ids = tuple(item["id"] for item in services.pending(key))
+        approval_pending = bool(approval_ids)
         plan.finish(approval_pending)
     except Exception:
         log.exception("failed to finish the plan")
+    services.experiments.watch(channel=channel, thread_ts=thread_ts, ts=request.experiment_ts or request.ts,
+                               user=request.user, folder=job_dir, approval_ids=approval_ids)
     try:
         if unwatch and not result:
             status.clear()

@@ -47,6 +47,7 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
             request = Request(
                 channel=channel, ts=event["ts"], thread_ts=event.get("thread_ts") or event["ts"], user=event.get("user"),
                 prompt=prompt, model=model, target=target, reporter=reporter, profile=replace(profile, target=target),
+                experiment_ts=restored.get("experiment_ts") or event.get("experiment_ts"),
                 resumed=resumed, received_at=event.get("received_at", time.monotonic()), reaction_ts=reaction_ts,
                 thread_reply=event.get("thread_reply", False), report=event.get("report", False), report_key=event.get("report_key"),
                 search_history=event.get("search_history", False), cancel_plan_completion=event.get("cancel_plan_completion", False),

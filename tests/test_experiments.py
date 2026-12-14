@@ -2,7 +2,9 @@
 
 import json
 import subprocess
+import sys
 import threading
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -14,7 +16,7 @@ from research_agent.cli import runner as runner_module
 from research_agent.cli.activity import ClaudeProgress
 from research_agent.entrypoints import notifications
 from research_agent.settings import prompts
-from research_agent.settings.contracts import EXPERIMENT_DIR_ENV, LEDGER_FILE
+from research_agent.settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LEDGER_FILE
 from research_agent.storage import approvals, experiments, profiles, sessions, threadstate
 
 
@@ -216,7 +218,7 @@ class ExperimentTest(AssistantTestCase):
         self.notify()
         self.notify()
         self.assertEqual(self.reports, [])
-        self.assertEqual(json.loads(experiments.STATE_FILE.read_text()), {"C1:100.1:200.1": {"notified": True, "name": "実験 A"}})
+        self.assertEqual(json.loads(experiments.STATE_FILE.read_text()), {"C1:100.1:200.1": {"notified": True, "name": "実験 A", "status": "stopped", "exit_code": 143}})
         self.assertIn("実験 A\n", self.ledger())
         self.assertIn("、止めた\n", self.ledger())
 
@@ -236,6 +238,89 @@ class ExperimentTest(AssistantTestCase):
         self.assertIn("- スレッド：https://example.slack.com/archives/C1/p1001\n", ledger)
         self.assertIn("終了コード 0", ledger)
         self.assertIn("EXPERIMENTS.md", self.reports[0][3])
+
+    def test_concurrent_launches_and_retry_execute_only_once(self):
+        self.job_dir.mkdir(parents=True)
+        result = self.job_dir / "result.json"
+        counter = self.folder / "counter"
+        command = ["/bin/sh", EXPERIMENT_WRAPPER, result, "--", "/bin/sh", "-c", 'echo once >> "$1"; sleep 0.1; exit 7', "sh", counter]
+        children = [subprocess.Popen(command, stderr=subprocess.DEVNULL) for _ in range(8)]
+        self.assertEqual(sorted(p.wait(timeout=5) for p in children), [7] + [75] * 7)
+        self.assertEqual(subprocess.run(command, stderr=subprocess.DEVNULL).returncode, 75)
+        self.assertEqual(counter.read_text(), "once\n")
+        self.assertEqual(json.loads(result.read_text()), {"exit_code": 7})
+
+    def test_approval_keeps_original_directory_and_one_record(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        approval_id = approvals.request("C1:100.1", "train", "実験")
+        self.request()
+        key = "C1:100.1:200.1"
+        self.assertEqual(experiments.load()[key]["status"], "pending")
+
+        def launch(prompt, session, model, profile, on_event, env):
+            self.assertEqual(env[EXPERIMENT_DIR_ENV], str(self.job_dir))
+            (self.job_dir / "started.json").write_text('{"started":1234}')
+            return ModelResult("開始")
+
+        with mock.patch.object(runner_module, "run_claude", launch):
+            self.assistant.answer_approval(self.client, {**self.event, "ts": "201.1"}, "opus", None, True, [approval_id])
+        self.assertEqual(list(experiments.load()), [key])
+        self.assertEqual(experiments.load()[key]["status"], "running")
+        (self.job_dir / "result.json").write_text('{"exit_code":0}')
+        self.notify()
+        self.assertEqual(experiments.load()[key]["status"], "completed")
+        self.assertEqual(len(self.reports), 1)
+
+    def test_rejecting_the_last_approval_closes_only_unstarted_experiments(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        ids = [approvals.request("C1:100.1", command, "実験") for command in ("prepare", "train")]
+        self.request()
+        key = "C1:100.1:200.1"
+        for i, approval_id in enumerate(ids):
+            self.assistant.answer_approval(self.client, {**self.event, "ts": f"20{i + 1}.1"}, "opus", None, False, [approval_id])
+            self.assertEqual(experiments.load()[key]["status"], "pending" if i == 0 else "stopped")
+        self.notify()
+        self.assertEqual(self.reports, [])
+        result = subprocess.run(["/bin/sh", EXPERIMENT_WRAPPER, self.job_dir / "result.json", "--", "true"], stderr=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 75)
+
+    def test_restart_only_monitors_a_started_experiment(self):
+        def launch(on_event):
+            self.job_dir.mkdir(parents=True)
+            (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+            (self.job_dir / "started.json").write_text('{"started":1234}')
+            die()
+
+        self.during_claude = launch
+        self.killed_in(self.request)
+        self.during_claude = lambda _: None
+        self.start_assistant()
+        self.assertEqual(len(self.runs()), 1)
+        self.notify()
+        self.assertEqual(self.reports, [])
+        (self.job_dir / "result.json").write_text('{"exit_code":7}')
+        self.notify()
+        self.notify()
+        self.assertEqual(len(self.reports), 1)
+        self.assertEqual(experiments.load()["C1:100.1:200.1"]["status"], "failed")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux の flock が必要")
+    def test_absent_result_is_a_failure_only_after_lock_release(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        with subprocess.Popen(["/bin/sh", EXPERIMENT_WRAPPER, self.job_dir / "result.json", "--", "/bin/sh", "-c", "echo ready; read line"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            self.assertEqual(child.stdout.readline(), b"ready\n")
+            experiments.watch(**self.event, folder=self.job_dir)
+            self.notify()
+            self.assertEqual(self.reports, [])
+            child.kill()
+            child.communicate(timeout=5)
+        self.notify()
+        self.assertIn("実験の中断", self.reported()[0])
+        self.assertIsNone(experiments.load()["C1:100.1:200.1"]["exit_code"])
 
     def test_wrapper_records_exit_code_from_a_real_command(self):
         wrapper = Path(__file__).resolve().parents[1] / "bin" / "agent-experiment"

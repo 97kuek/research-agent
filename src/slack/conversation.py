@@ -72,7 +72,7 @@ class SlackConversation:
         # ガードのあるチャンネルでは、スレッドを 1 つの作業の単位として進める
         if request.profile.guard and not request.resumed:
             request.add_prompt(thread_brief(self.client, request.channel, request.thread_ts, request.key))
-        return outbox / experiments.DIRECTORY / request.channel / request.ts
+        return outbox / experiments.DIRECTORY / request.channel / (request.experiment_ts or request.ts)
 
     def add_context(self, request, files, history_query):
         """順番が来てから足す文脈。監視していなかった投稿を渡せたかを返す（渡せたら、返信のあとで既読にする）。"""

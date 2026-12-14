@@ -133,7 +133,8 @@ def route(client: WebClient, event: dict, prompt: str, model: str | None, effort
                 return
             answer_approval(client, event, model, effort, approve=bool(approve), ids=[pending[0]["id"]], models=models)
             return
-        approvals.withdraw(key)
+        withdrawn = approvals.withdraw(key)
+        experiments.withdraw_pending(key, {item["id"] for item in withdrawn})
         approval_messages.clear(client, channel, key)
         event = {**event, "cancel_plan_completion": True}
         prompt = prompts.UNANSWERED_APPROVAL.format(prompt=prompt)
@@ -156,7 +157,8 @@ def answer_approval(client: WebClient, event: dict, model: str | None, effort: s
     model = sessions.select_model(key, model, profile.model, models=models)
     approval_messages.clear(client, event["channel"], key, ids)
     if not approve:
-        if approvals.withdraw(key, ids):
+        if withdrawn := approvals.withdraw(key, ids):
+            experiments.withdraw_pending(key, {item["id"] for item in withdrawn})
             dispatch.run_turn(client, {**event, "cancel_plan_completion": True}, prompts.REJECTED, model, effort, profile=profile, models=models)
         return
     if not (items := approvals.approve(key, ids)):
@@ -164,6 +166,9 @@ def answer_approval(client: WebClient, event: dict, model: str | None, effort: s
     waited = int((time.time() - min(item["at"] for item in items)) // 60)
     commands = "\n".join(f"```\n{item['command']}\n```" for item in items)
     prompt = prompts.APPROVED.format(time=time.strftime("%H:%M"), waited=waited, commands=commands)
+    origin = experiments.approval_origin(key, items[0]["id"])
+    if origin:
+        event = {**event, "experiment_ts": origin}
     dispatch.run_turn(client, event, prompt, model, effort, profile=profile, models=models)
 
 
@@ -278,13 +283,18 @@ def catch_up(client: WebClient) -> None:
     try:
         assistant_id = client.auth_test()["user_id"]
         found = catchup.missed(client, assistant_id)
+        handled = experiments.handled_requests() if found else set()
     except Exception:
         log.exception("could not catch up on missed requests")
         return
     context = SimpleNamespace(bot_user_id=assistant_id)
     threads = {}
     for kind, event in found:
-        threads.setdefault((event["channel"], event.get("thread_ts") or event["ts"]), []).append((kind, event))
+        channel, thread_ts = event["channel"], event.get("thread_ts") or event["ts"]
+        if f"{channel}:{thread_ts}:{event['ts']}" in handled:
+            seen_events.accept(f"{channel}:{event['ts']}")
+            continue
+        threads.setdefault((channel, thread_ts), []).append((kind, event))
 
     def replay(events):
         for kind, event in events:
@@ -312,13 +322,15 @@ def main() -> None:
     unfinished = threadstate.take_unfinished_turns(experiments.recover)
     notifications.start(app.client, dispatch.report_experiment)
     for key, turns in unfinished.items():
-        # 実験報告は監視記録から再配送する。通常のターンと両方で再開しない。
-        turns = {ts: record for ts, record in turns.items() if not record.get("report_key")}
+        # 履歴からの再配送も防いでから、開始済みの実験と報告を監視側に任せる。
+        channel = key.split(":", 1)[0]
+        for ts, record in turns.items():
+            seen_events.accept(f"{channel}:{ts}")
+            if record.get("monitor_only"):
+                replies.react(app.client.reactions_remove, channel, record.get("reaction_ts"), "eyes", "no_reaction")
+        turns = {ts: record for ts, record in turns.items() if not record.get("report_key") and not record.get("monitor_only")}
         if not turns:
             continue
-        channel = key.split(":", 1)[0]
-        for ts in turns:
-            seen_events.accept(f"{channel}:{ts}")
         threading.Thread(target=resume_thread, args=(key, turns), daemon=True, name=f"resume-{key}").start()
     threading.Thread(target=catch_up, args=(app.client,), daemon=True, name="catch-up").start()
     # 標準の Socket Mode クライアントは BrokenPipeError でつなぎ直しを繰り返したまま戻らなかったので、websocket-client 版を使う
