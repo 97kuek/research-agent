@@ -35,7 +35,7 @@ class SlackConversation:
     def reply(self, request, text, seconds):
         footer = replies.usage_footer(seconds, request.runs)
         blocks = ()
-        if request.review:
+        if request.review and not request.review.progress:
             summary, blocks = review.describe(request.review, request.proposals)
             text = (text + "\n\n" + summary).strip()
         if request.report_key:

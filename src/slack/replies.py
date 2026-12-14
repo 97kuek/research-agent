@@ -56,8 +56,7 @@ def usage_footer(seconds: int, runs: Sequence[RunUsage]) -> str:
         label = f"{run.model} ({run.effort})" if run.effort else run.model
         if tokens := run.tokens:
             total = tokens.input + tokens.output + tokens.cache
-            label += (f" / {_count(total)} tokens (input {_count(tokens.input)} + output {_count(tokens.output)}"
-                      f" + cache {_count(tokens.cache)})")
+            label += f" / {_count(total)} tokens"
         lines.append(label)
     return f"{minutes}m {seconds:02d}s / " + "\n".join(lines)
 

@@ -16,7 +16,7 @@ def _button(kind: str, token: str, label: str, sentence: str) -> dict:
 
 
 def describe(result: Review, tokens: dict[str, str]) -> tuple[str, tuple[dict, ...]]:
-    text = f"**研究の振り返り**\n{result.finding}\n\n反例・限界　{result.caveat}\n次の検討案　{result.next_step}"
+    text = "\n".join(line for line in (result.finding, result.caveat, result.next_step) if line)
     blocks = []
     for kind, label, sentence in (("rule", "このテーマの原則に追加", result.rule), ("lesson", "自分の全研究に共有", result.lesson)):
         if token := tokens.get(kind):

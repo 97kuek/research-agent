@@ -66,7 +66,7 @@ class Review:
         lesson = field("lesson", 160, optional=True)
         if len(set(sources)) < 2 or re.search(r"[/@#0-9０-９]|https?:|www\.", lesson, re.IGNORECASE):
             lesson = ""
-        return cls(field("finding", 400), field("caveat", 300), field("next", 300), tuple(dict.fromkeys(sources)), rule, lesson)
+        return cls(field("finding", 400), field("caveat", 300, optional=True), field("next", 300, optional=True), tuple(dict.fromkeys(sources)), rule, lesson)
 
     def for_experiment(self) -> "Review":
         return replace(self, rule="", lesson="", progress=True)
@@ -84,9 +84,9 @@ class Review:
                 raise ValueError("RESEARCH.md の振り返り欄が不正です")
         if START in research and PROGRESS_START in research and not (research.index(END) < research.index(PROGRESS_START) or research.index(PROGRESS_END) < research.index(START)):
             raise ValueError("RESEARCH.md の振り返り欄が重複しています")
-        body = (f"{start}\n## {title}（{date}）\n\n"
-                f"- 観測　{self.finding}\n- 反例・限界　{self.caveat}\n- 次の検討案　{self.next_step}\n"
-                f"- 根拠（EXPERIMENTS.md）　{', '.join(self.sources)}\n{end}")
+        points = (("観測", self.finding), ("反例・限界", self.caveat), ("次の検討案", self.next_step))
+        details = "\n".join(f"- {label}　{text}" for label, text in points if text)
+        body = f"{start}\n## {title}（{date}）\n\n{details}\n- 根拠（EXPERIMENTS.md）　{', '.join(self.sources)}\n{end}"
         if start not in research and end not in research:
             return (research or "# 研究の現在地\n").rstrip() + "\n\n" + body + "\n"
         return research.partition(start)[0] + body + research.partition(end)[2]

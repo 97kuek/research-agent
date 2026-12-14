@@ -12,6 +12,7 @@ from research_agent.application.review import reflect
 from research_agent.cli import codex, runner
 from research_agent.domain.review import REVIEW_DIRECTIVE, Review, evidence
 from research_agent.entrypoints import nightly, notifications
+from research_agent.settings import prompts
 from research_agent.settings.models import catalog
 from research_agent.storage import experiments, profiles, research, sessions
 
@@ -48,6 +49,14 @@ class ReviewTest(AssistantTestCase):
     def choose(self, value, thread="100.1", user="U1"):
         body = {"user": {"id": user}, "channel": {"id": "C1"}, "message": {"thread_ts": thread}, "actions": [{"value": value}]}
         self.assistant.on_research_choice(mock.Mock(), body, self.client)
+
+    def test_direct_result_uses_the_same_style_without_a_second_model_call(self):
+        with mock.patch.object(runner, "write_report") as write:
+            self.request("候補を広げたときの正解網羅率を調べて")
+        write.assert_not_called()
+        system = self.runs()[0]["system"]
+        self.assertIn(prompts.common_instructions(), system)
+        self.assertNotIn("## 報告役", system)
 
     def configure_night(self):
         self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n初回のみ改善\n<!-- research-agent:{LAST} -->\n再現せず\n")
@@ -140,9 +149,10 @@ class ReviewTest(AssistantTestCase):
     def test_diagram_request_includes_the_skill_only_for_research(self):
         skill = (profiles.ROOT_DIR / ".agents/skills/seminar-slides/SKILL.md").read_text().strip()
         self.request("今の構成がよくわかんないから図示して", profile=self.profile)
+        self.request("アーキテクチャ図で示して", profile=self.profile, ts="200.2")
         self.request("結果を数値だけで説明して", profile=self.profile, ts="201.1")
         self.request("構成図を描いて", profile=profiles.load("reader"), ts="202.1")
-        self.assertEqual([skill in run["system"] for run in self.runs()], [True, False, False])
+        self.assertEqual([skill in run["system"] for run in self.runs()], [True, True, False, False])
 
     def test_duplicate_proposals_only_confirm_the_token_that_wrote_the_lesson(self):
         first, second = [reflect(self.notes, "100.1", lambda data: result())[1] for _ in range(2)]
@@ -219,8 +229,20 @@ class ReviewTest(AssistantTestCase):
             self.assertEqual(json.loads(ask.call_args.args[0])["focus"], LAST)
         self.assertNotIn("report", experiments.load()[LAST])
         self.assertEqual(len(self.runs()), 1)
-        self.assertIn("研究の振り返り", self.posts()[0])
+        self.assertNotIn("研究の振り返り", self.posts()[0])
+        self.assertNotIn("手法A", self.posts()[0])
+        self.assertIn("手法A", self.notes.research.read_text())
         self.assertEqual(len(self.blocks), 0)
+
+    def test_review_can_end_with_the_finding(self):
+        with mock.patch.object(runner, "run", return_value=runner.ModelResult(REVIEW_DIRECTIVE, "original")), \
+                mock.patch.object(runner, "review", return_value=result(caveat="", next="", rule="", lesson="")):
+            self.request("研究を振り返って")
+        self.assertEqual(self.posts(), ["手法Aの改善は再現できない"])
+        text = self.notes.research.read_text()
+        self.assertIn("手法A", text)
+        self.assertNotIn("反例・限界", text)
+        self.assertNotIn("次の検討案", text)
 
     def test_review_cannot_replace_decisions_or_overwrite_a_concurrent_edit(self):
         self.notes.research.write_text("F1を主指標とする")

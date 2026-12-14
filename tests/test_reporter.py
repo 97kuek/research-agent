@@ -8,6 +8,7 @@ from unittest import mock
 from research_agent.cli import runner as runner_module
 from research_agent.domain.models import REPORTER_MODEL
 from research_agent.entrypoints import dispatch
+from research_agent.settings import prompts
 from research_agent.settings.contracts import REPORT_MATERIALS_FILE
 
 
@@ -25,6 +26,7 @@ class RewriteReportTest(unittest.TestCase):
         prompt, system_prompt, model = write.call_args.args
         self.assertIn("Recall@10 は 75.2%", prompt)
         self.assertIn("## 報告役", system_prompt)
+        self.assertIn(prompts.common_instructions(), system_prompt)
         self.assertEqual(model, REPORTER_MODEL)
 
     def test_the_materials_are_posted_when_the_reporter_fails(self):

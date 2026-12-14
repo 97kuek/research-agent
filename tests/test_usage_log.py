@@ -79,11 +79,11 @@ class ReplyFooterTest(AssistantTestCase):
         with mock.patch.object(replies, "reply") as post:
             self.request(model="opus")
         footer = post.call_args.kwargs["footer"]
-        self.assertRegex(footer, r"^\d+m \d{2}s / Opus \(high\) / 321\.7K tokens \(input 44\.6K \+ output 906 \+ cache 276\.2K\)$")
+        self.assertRegex(footer, r"^\d+m \d{2}s / Opus \(high\) / 321\.7K tokens$")
 
     def test_only_last_chunk_has_context_and_accessible_fallback(self):
         footer = replies.usage_footer(35, [RunUsage("GPT-6.1-Terra", "medium", Tokens(44600, 906, 276200))])
-        self.assertEqual(footer, "0m 35s / GPT-6.1-Terra (medium) / 321.7K tokens (input 44.6K + output 906 + cache 276.2K)")
+        self.assertEqual(footer, "0m 35s / GPT-6.1-Terra (medium) / 321.7K tokens")
         with mock.patch.object(replies, "SLACK_CHUNK", 4):
             replies.post(self.client, "C1", "1.1", "abcdef", footer=footer)
         first, last = [call.kwargs for call in self.client.chat_postMessage.call_args_list]
@@ -93,7 +93,7 @@ class ReplyFooterTest(AssistantTestCase):
 
     def test_unknown_and_zero_usage_and_additional_reporter_are_distinct(self):
         self.assertEqual(replies.usage_footer(65, [RunUsage("Sol", "high"), RunUsage("Opus", None, Tokens(0, 0, 0))]),
-                         "1m 05s / Sol (high)\nOpus / 0 tokens (input 0 + output 0 + cache 0)")
+                         "1m 05s / Sol (high)\nOpus / 0 tokens")
 
     def test_only_rejected_blocks_trigger_a_plain_text_reply(self):
         for code in ("invalid_blocks", "invalid_blocks_format"):
