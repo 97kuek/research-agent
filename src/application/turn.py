@@ -209,7 +209,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
     status.stop()
     if is_error:
         plan.clear_completion()
-    approval_ids = ()
+    approval_ids = None
     approval_pending = True
     try:
         # 返信より先に、承認を待っていることを段取りに添える
@@ -222,7 +222,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
     services.experiments.watch(channel=channel, thread_ts=thread_ts, ts=request.experiment_ts or request.ts,
                                user=request.user, folder=job_dir, approval_ids=approval_ids)
     try:
-        if unwatch and not result:
+        if unwatch and not result and not request.report_key:
             status.clear()
         else:
             seconds = int(time.monotonic() - received)
@@ -238,8 +238,6 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
             services.sessions.mark_seen(key, request.target, f"{time.time():.6f}")
         if not approval_pending and (completion := plan.completion) and services.experiments.plan_complete(channel, thread_ts, completion):
             plan.clear_completion()
-        # 返信が届いたら、このあと止まっても続きは要らない
-        services.threads.end_turn(key, request.ts)
         return not is_error
     except Exception:
         request.trace.failure_stage = "delivery"

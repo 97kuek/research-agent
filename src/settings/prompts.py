@@ -23,6 +23,16 @@ def skill_files() -> dict[Path, str]:
     return files
 
 
+def requested_skills(question: str) -> dict[str, str]:
+    """依頼に合う手順だけを、読み取りを許可した一覧から取得する。"""
+    selected = {}
+    for path in skill_files():
+        name = path.parent.name
+        if any(word in question for word in review["skill_keywords"].get(name, ())):
+            selected[name] = path.read_text(encoding="utf-8")
+    return selected
+
+
 def profile_instructions(path: Path) -> str:
     content = path.read_text(encoding="utf-8")
     if "$research_skills" in content:

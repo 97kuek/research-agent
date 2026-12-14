@@ -68,7 +68,7 @@ class StatusReporter:
                 return
             self._text = text
             self._step_started = time.monotonic()
-        log.info("status: %s", text)
+        log.debug("status: %s", text)
         self._send(text)
 
     def refresh(self) -> None:

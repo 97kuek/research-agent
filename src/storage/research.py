@@ -155,12 +155,13 @@ class Notes:
                 return False
             text = proposal["text"]
             before = _read(destination)
-            if not self._contains(before, text, kind):
-                if kind == "lesson":
-                    updated = (before or "# 共通の教訓").rstrip() + f"\n- [{token}] {text}\n"
-                else:
-                    updated = before.rstrip() + f"\n\n- {text}\n"
-                write_atomic(destination, updated)
+            if self._contains(before, text, kind):
+                return False
+            if kind == "lesson":
+                updated = (before or "# 共通の教訓").rstrip() + f"\n- [{token}] {text}\n"
+            else:
+                updated = before.rstrip() + f"\n\n- {text}\n"
+            write_atomic(destination, updated)
             proposal["approved"] = time.time()
             write_atomic(path, json.dumps(proposal, ensure_ascii=False))
             return True

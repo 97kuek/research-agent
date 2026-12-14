@@ -283,8 +283,9 @@ def cli_environment(env):
     """CLI の認証は専用の状態ディレクトリに置く。assistant のトークンやシェルの認証は継承しない。"""
     cli_env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ") if key in os.environ}
     cli_env["CODEX_HOME"] = str(CODEX_STATE_DIR)
-    if env and "AGENT_THREAD" in env:
-        cli_env["AGENT_THREAD"] = env["AGENT_THREAD"]
+    for key in ("AGENT_THREAD", EXPERIMENT_DIR_ENV):
+        if env and key in env:
+            cli_env[key] = env[key]
     return cli_env
 
 

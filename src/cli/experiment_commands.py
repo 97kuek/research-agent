@@ -36,7 +36,7 @@ def _format(epoch):
     return datetime.fromtimestamp(epoch, TIMEZONE).strftime("%m/%d %H:%M")
 
 
-def running_experiments(channel: str, now: float | None = None) -> list[tuple[str, float, str, str, bool]]:
+def running_experiments(channel: str) -> list[tuple[str, float, str, str, bool]]:
     """同じチャンネルで、終了コードがまだ書かれていない実験を [(名前, 開始または登録時刻, スレッド, フォルダ, 開始待ち)] で返す。"""
     try:
         records = json.loads(EXPERIMENTS_FILE.read_text())
@@ -62,7 +62,7 @@ def running_experiments(channel: str, now: float | None = None) -> list[tuple[st
 
 def describe_running(channel: str, now: float | None = None) -> str:
     now = now or time.time()
-    if not (found := running_experiments(channel, now)):
+    if not (found := running_experiments(channel)):
         return "このチャンネルで終わっていない実験はない。"
     lines = ["このチャンネルで終わっていない実験（開始・登録順）:"]
     for name, started, thread_ts, folder, pending in found:

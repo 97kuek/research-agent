@@ -49,6 +49,10 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
             target = Model(**restored["target"]) if restored.get("target") else models[model]
             reporter = Model(**restored["reporter"]) if restored.get("reporter") else models[REPORTER_MODEL]
             profile = toolsets.for_turn(profile, target, report=event.get("report", False))
+            if profile.is_research and not event.get("report"):
+                for name, instructions in prompts.requested_skills(prompt).items():
+                    profile = replace(profile, prompt=profile.prompt + "\n\n" + instructions)
+                    log.info("included research skill=%s", name)
             # スレッド固有の outbox 権限を足す前に比較用の版を決める。
             trace.toolset_version = fingerprint(toolsets.version_input(profile, target.backend))
             request = Request(

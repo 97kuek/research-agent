@@ -55,7 +55,7 @@ def _recipient(user):
     return re.fullmatch(r"[UW][A-Z0-9]+", user or "") is not None
 
 
-def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Path, approval_ids: tuple[str, ...] = ()) -> None:
+def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Path, approval_ids: tuple[str, ...] | None = None) -> None:
     """この依頼が作った watch.json があれば、依頼者と紐づけて記録する。"""
     if not _recipient(user):
         return
@@ -73,8 +73,15 @@ def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Pa
             record = inspect_experiment(previous or {
                 "channel": channel, "thread_ts": thread_ts, "user": user, "name": name, "folder": str(folder), "registered": time.time(),
             })
+            withdrawn = (marker(folder, "withdrawn.json") or {}).get("withdrawn") is True
             if approval_ids and record["status"] == Status.PENDING:
                 record["approval_ids"] = list(approval_ids)
+                # 代わりの承認依頼が残る場合、古い取り下げは次のターンへ持ち越さない。
+                if withdrawn:
+                    (folder / "withdrawn.json").unlink(missing_ok=True)
+            elif approval_ids == () and record["status"] == Status.PENDING and withdrawn:
+                if cancel_pending(folder):
+                    record = {"name": name, "notified": True, "status": Status.STOPPED, "exit_code": None}
             elif record["status"] != Status.PENDING and "approval_ids" in record:
                 record = {field: value for field, value in record.items() if field != "approval_ids"}
             if record != previous:

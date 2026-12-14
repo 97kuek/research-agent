@@ -1,6 +1,7 @@
 """長い実験の観測を、プロバイダー共通のスレッド通知まで確かめる。"""
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -129,6 +130,20 @@ class ExperimentTest(AssistantTestCase):
         (self.job_dir / "result.json").write_text('{"exit_code": 0}')
         self.notify()
         self.assertEqual(self.reported(), ["【実験の終了】実験「実験 A」が終了コード 0 で終わった。結果のファイルとログを確かめる。Slack の報告文は、コードを見ていない報告役が、あなたの書く材料と図から書く。"])
+
+    def test_failed_report_still_delivers_the_exit_code_once(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        (self.job_dir / "result.json").write_text('{"exit_code":7}')
+        experiments.watch(**self.event, folder=self.job_dir)
+        with mock.patch.object(runner_module, "run", return_value=ModelResult("モデルの実行失敗", failed=True)) as run:
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            notifications.notifications._running["C1:100.1:200.1"].join(5)
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            run.assert_called_once()
+        self.assertEqual(len(self.posts()), 1)
+        self.assertIn("終了コード 7", self.posts()[0])
+        self.assertIn("モデルの実行失敗", self.posts()[0])
 
     def test_finished_experiment_is_reported_by_the_thread_model_once(self):
         # 実験を始めたのは Codex。終わったら、終わったことだけを投稿し、その投稿を依頼として同じセッションにまとめさせる
@@ -271,6 +286,24 @@ class ExperimentTest(AssistantTestCase):
         self.notify()
         self.assertEqual(experiments.load()[key]["status"], "completed")
         self.assertEqual(len(self.reports), 1)
+
+    def test_withdrawn_launch_is_closed_only_when_no_replacement_is_pending(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        key = "C1:100.1:200.1"
+        command = f"/bin/sh {EXPERIMENT_WRAPPER} {self.job_dir}/result.json -- train"
+        with mock.patch.dict(os.environ, {EXPERIMENT_DIR_ENV: str(self.job_dir)}):
+            first = approvals.request("C1:100.1", command, "実験")
+            approvals.withdraw_requests("C1:100.1", [first])
+            self.assertFalse((self.job_dir / "started.json").exists())
+            replacement = approvals.request("C1:100.1", command + " --new", "実験")
+            self.request()
+            self.assertEqual(experiments.load()[key]["approval_ids"], [replacement])
+            approvals.withdraw_requests("C1:100.1", [replacement])
+            self.request()
+        self.assertEqual(experiments.load()[key]["status"], "stopped")
+        self.notify()
+        self.assertFalse(self.reports)
 
     def test_rejecting_the_last_approval_closes_only_unstarted_experiments(self):
         self.job_dir.mkdir(parents=True)

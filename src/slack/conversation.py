@@ -39,6 +39,10 @@ class SlackConversation:
             summary, blocks = review.describe(request.review, request.proposals)
             text = (text + "\n\n" + summary).strip()
         if request.report_key:
+            if request.trace.failure_stage == "model" or not text.strip():
+                code = experiments.load()[request.report_key].get("exit_code")
+                outcome = "終了コードを確認できません" if code is None else f"終了コード {code}"
+                text = f"実験の終了を検知しました（{outcome}）。結果の分析は完了していません。\n{text}".strip()
             experiments.stage_report(request.report_key, text, footer, blocks=blocks)
         replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer, blocks=blocks)
 

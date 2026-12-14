@@ -19,7 +19,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..domain import approvals as policy
-from ..settings.contracts import ROOT_DIR
+from ..settings.contracts import EXPERIMENT_DIR_ENV, ROOT_DIR
+from .experiment_state import marker
 from .files import write_atomic
 
 # 既定は assistant の runtime/（config.RUNTIME_DIR と同じ場所）。試すときは AGENT_RUNTIME で差し替える
@@ -100,4 +101,9 @@ def withdraw_requests(thread: str, ids: Collection[str]) -> list[str]:
     items = withdraw(thread, ids)
     for item in items:
         log_decision({"thread": thread, "verdict": "withdrawn", "id": item["id"], "command": item["command"][:2000]})
+    # 同じターンで起動し直せるよう、停止の判断はターン終了時まで待つ。
+    if items and (directory := os.environ.get(EXPERIMENT_DIR_ENV)):
+        folder = Path(directory)
+        if marker(folder, "watch.json") and any(str(folder / "result.json") in item["command"] for item in items):
+            write_atomic(folder / "withdrawn.json", '{"withdrawn":true}\n')
     return [item["id"] for item in items]

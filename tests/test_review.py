@@ -137,6 +137,21 @@ class ReviewTest(AssistantTestCase):
             reflect(self.notes, "100.1", lambda data: result())
         self.assertEqual(self.notes.research.read_text(), text)
 
+    def test_diagram_request_includes_the_skill_only_for_research(self):
+        skill = (profiles.PROFILES_DIR.parent / "skills/seminar-slides/SKILL.md").read_text().strip()
+        self.request("今の構成がよくわかんないから図示して", profile=self.profile)
+        self.request("結果を数値だけで説明して", profile=self.profile, ts="201.1")
+        self.request("構成図を描いて", profile=profiles.load("reader"), ts="202.1")
+        self.assertEqual([skill in run["system"] for run in self.runs()], [True, False, False])
+
+    def test_duplicate_proposals_only_confirm_the_token_that_wrote_the_lesson(self):
+        first, second = [reflect(self.notes, "100.1", lambda data: result())[1] for _ in range(2)]
+        for kind in ("lesson", "rule"):
+            self.assertTrue(self.notes.approve(first[kind], kind, "100.1"))
+            self.assertFalse(self.notes.approve(second[kind], kind, "100.1"))
+        self.assertTrue(self.notes.withdraw(first["lesson"]))
+        self.assertNotIn(LESSON, self.notes.context()["lessons"])
+
     def test_fresh_review_shares_only_the_approved_sentence(self):
         ledger = self.ledger.read_text()
         question = "今期を振り返って、どこが課題になってる？"

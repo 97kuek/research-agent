@@ -56,6 +56,7 @@ def _review(client, name: str, profile: Profile, records: dict, day: str) -> Non
         state["pending"] = {"text": text, "blocks": blocks, "thread": thread, "at": time.time()}
     notes.save_night(state)
     _deliver(client, notes, state)
+    log.info("nightly review completed model=%s updated=%s proposals=%d tokens=%s", usage.model, bool(result), len(tokens), usage.tokens)
 
 
 def run_once(client, day: str) -> None:
