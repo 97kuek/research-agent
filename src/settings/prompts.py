@@ -47,10 +47,13 @@ def requested_skills(question: str) -> dict[str, str]:
 
 
 def executor_instructions(name: str) -> str:
-    path = PROMPTS_DIR / name / "instructions.md"
-    if not path.is_file():
-        return ""
-    content = path.read_text(encoding="utf-8")
+    if name == "research":
+        content = research["instructions"]
+    else:
+        path = PROMPTS_DIR / name / "instructions.md"
+        if not path.is_file():
+            return ""
+        content = path.read_text(encoding="utf-8")
     if "$research_skills" in content:
         content = content.replace("$research_skills", "\n".join(f"- {label}　`{file}`" for file, label in skill_files().items()))
     return content.replace("$lab_seminar_template", str(LAB_SEMINAR_TEMPLATE))

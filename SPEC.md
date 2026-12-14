@@ -37,7 +37,7 @@ Slack からのイベントは Socket Mode で受信する。アシスタント�
 |---|---|
 | 共通の役割・口調 | [assistant.md](.agents/prompts/assistant.md) |
 | 実行役の進捗・引き継ぎ・研究スキル・実験・承認 | [executor.toml](.agents/prompts/executor.toml) の workflow、research、experiments、approvals |
-| 研究の進め方・台帳の読み方 | [research/instructions.md](.agents/prompts/research/instructions.md) |
+| 研究の進め方・台帳の読み方 | [executor.toml](.agents/prompts/executor.toml) の `[research]` にある `instructions` |
 | 報告役が材料から書く Slack の報告 | [reporter.toml](.agents/prompts/reporter.toml) |
 | 振り返り役の実験レビュー・夜間の棚卸し | [reviewer.toml](.agents/prompts/reviewer.toml) |
 
@@ -54,7 +54,7 @@ Slack からのイベントは Socket Mode で受信する。アシスタント�
 | 権限と承認規則 | [閲覧](config/access/reader.json)、[研究](config/access/research.json)、[研究のガード](config/access/research.guard.toml) |
 | 運用固有の口調・方針 | `.agents/prompts/assistant.local.md` があれば共通指示に追記する（Git 管理外）。共通指示全体を置き換える場合は `AGENT_INSTRUCTIONS_FILE` で指定する。 |
 
-独自設定を移す場合は、チャンネルの `profile` 名を保ち、指示を `.agents/prompts/<名前>/instructions.md`、権限を `config/access/<名前>.json`、ガードを `config/access/<名前>.guard.toml` に置く。
+独自プロファイル（`research` 以外）を移す場合は、チャンネルの `profile` 名を保ち、指示を `.agents/prompts/<名前>/instructions.md`、権限を `config/access/<名前>.json`、ガードを `config/access/<名前>.guard.toml` に置く。
 
 - **新しいチャンネル**には専用の作業場と読み取り用の権限を割り当てる。編集や実験実行が必要な場合は、管理者が研究用プロファイルとリポジトリ外の作業場を指定する。
 - **操作の承認**はガードの規則に一致した Bash コマンドが対象。利用者は操作の全文を確認し、1件ずつボタンで承認・却下する。表示済みの承認待ちが1件なら、スレッドの返信でも答えられる。

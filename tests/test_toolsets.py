@@ -66,6 +66,11 @@ class ToolsetTest(AssistantTestCase):
             self.assertEqual(selected.toolset, "current")
             self.assertEqual(toolsets.builtins(selected), original.builtin_tools)
 
+    def test_research_instructions_come_from_the_executor_only_for_research(self):
+        heading = prompts.executor["research"]["instructions"].splitlines()[0]
+        self.assertIn(heading, self.profile_for("research").prompt)
+        self.assertNotIn(heading, self.profile_for("reader").prompt)
+
     def test_skill_index_grants_only_the_listed_files_and_omits_their_contents(self):
         self.assertEqual(len(prompts.skill_files()), 3)
         for name in ("reader", "research"):
