@@ -1,0 +1,175 @@
+"""依頼の順序、記録、実行、返信を進める。入出力は入口から受け取る。"""
+
+import logging
+import threading
+import time
+from collections import defaultdict
+from contextlib import ExitStack
+from dataclasses import asdict
+
+from ..domain.watching import split_directive
+from .ports import Conversation, SessionNotFound, TurnServices
+from .request import Request
+from .usage import RunUsage
+
+log = logging.getLogger(__name__)
+
+thread_locks = defaultdict(threading.Lock)
+_waiting = defaultdict(int)  # スレッドごとの、順番を待っている依頼の数
+_running_status = {}  # スレッドごとの、いま動いているターンのステータス
+_waiting_lock = threading.Lock()
+
+
+def run(request: Request, chat: Conversation, services: TurnServices, saved_attachments, cleanup: ExitStack):
+    key = request.key
+    received = request.received_at
+    # 過去の投稿の検索には、添付の説明などを足す前の依頼の文を使う
+    history_query = request.prompt if request.search_history and not request.resumed else None
+    status = chat.status(request, lambda: _waiting[key])
+
+    # 空いていれば添付の準備より先にステータスを出す。順番待ちなら、復旧用の記録を作ってから待つ
+    started = _take_turn(key, status, received, cleanup, wait=False)
+    files = chat.collect(request, saved_attachments)
+    job_dir = chat.prepare(request, files)
+    record = services.threads.record_turn(
+        key, request.ts, user=request.user, prompt=request.prompt, model=request.model, effort=request.profile.effort,
+        resumed=request.resumed, attachments=[(str(path), mime) for path, mime in files], reaction_ts=request.reaction_ts,
+        job_dir=str(job_dir), target=asdict(request.target), reporter=asdict(request.reporter), cancel_plan_completion=request.cancel_plan_completion,
+        thread_reply=request.thread_reply, report=request.report,
+    )
+    with record, ExitStack() as stack:
+        if not started:
+            _take_turn(key, status, received, stack, wait=True)
+        # 監視を止める判断を待つあいだに届いた返信は、メモとして残し、再開したときに渡す
+        if request.thread_reply and services.watching.paused(key, request.ts):
+            status.clear()
+            return False
+        unread_included = chat.add_context(request, files, history_query)
+        plan = chat.plan(request, status.refresh)
+        if request.cancel_plan_completion:
+            plan.clear_completion()
+        plan.start()
+        result, is_error = _run_model(request, services, job_dir, [status.on_event, plan.on_event], received)
+        return _deliver(request, chat, services, result, is_error, status, plan, job_dir, unread_included, received)
+
+
+def _take_turn(key, status, received, stack, *, wait):
+    """スレッドの順番を取り、ステータスを出し始める。wait=False で空いていなければ False。返すときの後始末は stack に積む。"""
+    lock = thread_locks[key]
+    if wait:
+        _count_waiting(key, 1)
+        try:
+            lock.acquire()
+        finally:
+            _count_waiting(key, -1)
+    elif not lock.acquire(blocking=False):
+        return False
+    stack.callback(lock.release)
+    stack.callback(_running_status.pop, key, None)
+    stack.callback(status.stop)
+    _running_status[key] = status
+    status.start(received)
+    return True
+
+
+def _count_waiting(key, delta):
+    with _waiting_lock:
+        _waiting[key] += delta
+        if not _waiting[key]:
+            del _waiting[key]
+    if current := _running_status.get(key):
+        current.refresh()
+
+
+def _run_model(request, services, job_dir, listeners, received):
+    """スレッドのセッションで CLI を動かし、(返答, エラーか) を返す。セッション ID は分かったらすぐに残す。"""
+    key, model = request.key, request.model
+    first_event = True
+
+    def on_event(event):
+        nonlocal first_event
+        if first_event:
+            log.info("turn latency model=%s first_cli_event_ms=%d", model, (time.monotonic() - received) * 1000)
+            first_event = False
+        # bot が途中で止まっても同じセッションで続けられるよう、すぐに残す
+        if (session := event.get("session_id")) and session != services.sessions.get(key, request.target):
+            services.sessions.save(key, session, request.target)
+        for listener in listeners:
+            listener(event)
+
+    def execute(session_id):
+        usage = RunUsage(request.target.label, request.profile.effort)
+        request.runs.append(usage)
+
+        def collect(event):
+            usage.observe(event)
+            if event.get("type") != "usage":
+                on_event(event)
+
+        return services.run_model(request, session_id, collect, job_dir)
+
+    try:
+        resume = services.sessions.get(key, request.target)
+        log.info("turn latency model=%s cli_start_ms=%d", model, (time.monotonic() - received) * 1000)
+        try:
+            result, session_id, is_error = execute(resume)
+        except SessionNotFound:
+            # 作業場を動かすと、前のセッションは見つからなくなる
+            log.warning("session %s not found in %s; starting a new one", resume, request.profile.work_dir)
+            result, session_id, is_error = execute(None)
+    except Exception as e:
+        log.exception("agent run failed (model=%s)", model)
+        return f"実行エラー: {e}", True
+    if session_id:
+        services.sessions.save(key, session_id, request.target)
+    return result, is_error
+
+
+def _deliver(request, chat, services, result, is_error, status, plan, job_dir, unread_included, received):
+    """返信と、そのあとに出すもの（承認の依頼・添付・新しいスレッド）を届ける。届けられたら True。"""
+    channel, thread_ts, key = request.channel, request.thread_ts, request.key
+    unwatch = False
+    if not is_error:
+        if unread_included:
+            services.watching.mark_read(key)
+        # 返信を見てすぐに書かれたメモにも反応しないよう、投稿する前に止める
+        result, unwatch = split_directive(result)
+        if unwatch:
+            services.watching.pause(key, request.ts)
+    if request.report and not is_error:
+        reporter = RunUsage(request.reporter.label, None)
+        result = services.write_report(job_dir, result, request.reporter.id, reporter.observe)
+        if reporter.started:
+            request.runs.append(reporter)
+    status.stop()
+    services.experiments.watch(channel=channel, thread_ts=thread_ts, ts=request.ts, user=request.user, folder=job_dir)
+    if is_error:
+        plan.clear_completion()
+    approval_pending = True
+    try:
+        # 返信より先に、承認を待っていることを段取りに添える
+        approval_pending = bool(services.pending(key))
+        plan.finish(approval_pending)
+    except Exception:
+        log.exception("failed to finish the plan")
+    try:
+        if unwatch and not result:
+            status.clear()
+        else:
+            chat.reply(request, result, int(time.monotonic() - received))
+        log.info("turn latency model=%s reply_posted_ms=%d", request.model, (time.monotonic() - received) * 1000)
+        chat.deliver_files_and_approvals(request)
+        if not is_error and (new_thread := services.experiments.new_thread_request(job_dir)):
+            chat.open_thread(request, *new_thread)
+        # 返信までのやりとりは、この実行先のセッションに入っている
+        if services.sessions.get(key, request.target):
+            services.sessions.mark_seen(key, request.target, f"{time.time():.6f}")
+        if not approval_pending and (completion := plan.completion) and services.experiments.plan_complete(channel, thread_ts, completion):
+            plan.clear_completion()
+        # 返信が届いたら、このあと止まっても続きは要らない
+        services.threads.end_turn(key, request.ts)
+        return not is_error
+    except Exception:
+        log.exception("failed to post reply")
+        status.clear()
+        return False

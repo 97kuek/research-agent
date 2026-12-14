@@ -1,0 +1,38 @@
+"""ターンを進めるための入力と、実行中に加わる文脈。"""
+
+from dataclasses import dataclass, field, replace
+
+from ..domain.models import Model
+from ..domain.profile import Profile
+from .usage import RunUsage
+
+
+@dataclass(kw_only=True)
+class Request:
+    channel: str
+    thread_ts: str
+    ts: str
+    user: str | None
+    prompt: str
+    model: str
+    target: Model
+    reporter: Model
+    profile: Profile
+    resumed: bool
+    received_at: float
+    reaction_ts: str | None
+    search_history: bool
+    cancel_plan_completion: bool
+    thread_reply: bool
+    report: bool
+    runs: list[RunUsage] = field(default_factory=list)
+
+    @property
+    def key(self) -> str:
+        return f"{self.channel}:{self.thread_ts}"
+
+    def add_prompt(self, text: str) -> None:
+        self.prompt += "\n\n" + text
+
+    def add_instructions(self, text: str) -> None:
+        self.profile = replace(self.profile, prompt=self.profile.prompt + "\n\n" + text)
