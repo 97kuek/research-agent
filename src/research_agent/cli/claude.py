@@ -1,0 +1,114 @@
+"""claude -p の起動と JSONL イベントの変換。"""
+
+import logging
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+
+from ..application.usage import Tokens
+from ..domain.profile import Profile
+from ..settings.config import CLAUDE_BIN, CLAUDE_ENV, TIMEOUT_SEC
+from ..settings.models import catalog
+from ..storage.profiles import claude_settings
+from .activity import ClaudeProgress
+from .process import stream_json
+
+log = logging.getLogger(__name__)
+
+
+def _send_usage(event, on_event):
+    usage = event.get("usage") or {}
+    if isinstance(usage.get("input_tokens"), int) and isinstance(usage.get("output_tokens"), int):
+        tokens = Tokens(usage["input_tokens"] + (usage.get("cache_creation_input_tokens") or 0),
+                        usage["output_tokens"], usage.get("cache_read_input_tokens") or 0)
+        on_event({"type": "usage", "tokens": tokens})
+
+
+def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile, on_event: Callable[[dict], None],
+               env: dict[str, str] | None = None, *, timeout: int = TIMEOUT_SEC) -> tuple[str, str | None, bool]:
+    """claude -p を stream-json で実行し、イベントを on_event に流しながら (返答, セッションID, エラーか) を返す。
+
+    profile.work_dir で、profile.effort のエフォートで動かす。env は claude（とそのフック）に足す環境変数。
+    """
+    cmd = [
+        CLAUDE_BIN, "-p",
+        "--model", (profile.target or catalog.current()[model]).id,
+        "--effort", profile.effort,
+        "--output-format", "stream-json", "--verbose",
+        "--settings", claude_settings(profile),
+    ]
+    if profile.builtin_tools is not None:
+        cmd += ["--tools", ",".join(profile.builtin_tools), "--strict-mcp-config"]
+    if session_id:
+        cmd += ["--resume", session_id]
+    log.info("run claude (profile=%s, model=%s, effort=%s, resume=%s)", profile.name, model, profile.effort, session_id)
+
+    result = None
+    progress = ClaudeProgress()
+
+    def collect(event):
+        nonlocal session_id, result
+        session_id = event.get("session_id") or session_id
+        if event.get("type") == "result":
+            result = event
+        else:
+            on_event(progress.translate(event))
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".md", encoding="utf-8") as system_prompt:
+        # システムプロンプトは引数だと ps で他のユーザーに見えるので、本人だけが読める一時ファイルで渡す
+        system_prompt.write(profile.prompt)
+        system_prompt.flush()
+        cmd += ["--append-system-prompt-file", system_prompt.name]
+        code, stderr = stream_json(cmd, prompt, profile.work_dir, {**CLAUDE_ENV, **(env or {})}, collect, timeout,
+                                   finished=lambda event: event.get("type") == "result")
+    if result is not None:
+        _send_usage(result, on_event)
+        usage = result.get("usage") or {}
+        cached = usage.get("cache_read_input_tokens") or 0
+        total = (usage.get("input_tokens") or 0) + cached + (usage.get("cache_creation_input_tokens") or 0)
+        log.info("turn usage model=%s input=%d cached=%d output=%d", model, total, cached, usage.get("output_tokens") or 0)
+    if result is None:
+        detail = (stderr or "no output")[-1500:]
+        return f"claude が結果を返さずに終了しました (exit {code}):\n```\n{detail}\n```", session_id, True
+    return result.get("result") or "(返答なし)", session_id, bool(result.get("is_error"))
+
+
+# 報告役は材料を読んで書くだけなので、ここまでで終わらなければ、作業役の材料をそのまま出す
+REPORTER_TIMEOUT_SEC = 600
+
+
+def write_without_tools(prompt: str, system_prompt: str, model: str, *, on_event: Callable[[dict], None] | None = None) -> str | None:
+    """ツールも MCP も持たせずに claude -p を 1 回動かし、返答を返す。失敗や空の返答なら None。
+
+    作業場の外（一時ディレクトリ）で動かすので、作業場の CLAUDE.md やコードは読まない。セッションも残さない。
+    """
+    result = None
+    progress = ClaudeProgress()
+
+    def collect(event):
+        nonlocal result
+        if event.get("type") == "result":
+            result = event
+            if on_event:
+                _send_usage(event, on_event)
+        elif on_event:
+            on_event(progress.translate(event))
+
+    with tempfile.TemporaryDirectory() as cwd, tempfile.NamedTemporaryFile(mode="w", suffix=".md", encoding="utf-8") as system:
+        system.write(system_prompt)
+        system.flush()
+        cmd = [
+            CLAUDE_BIN, "-p", "--model", model,
+            "--output-format", "stream-json", "--verbose",
+            "--tools", "", "--strict-mcp-config", "--no-session-persistence",
+            "--append-system-prompt-file", system.name,
+        ]
+        log.info("run claude without tools (model=%s)", model)
+        if on_event:
+            on_event({"type": "model_started"})
+        code, stderr = stream_json(cmd, prompt, Path(cwd), CLAUDE_ENV, collect, REPORTER_TIMEOUT_SEC,
+                                   finished=lambda event: event.get("type") == "result")
+    if result is None or result.get("is_error") or not (text := (result.get("result") or "").strip()):
+        log.warning("claude without tools returned no result (exit %s): %s", code, (stderr or "")[-300:])
+        return None
+    return text

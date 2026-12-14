@@ -1,0 +1,50 @@
+"""依頼で決定したモデルの実行と、報告役への引き渡し。"""
+
+import logging
+import subprocess
+
+from ..application.ports import SessionNotFound
+from ..domain.models import REPORTER_MODEL
+from ..settings import prompts
+from ..settings.config import PERSONA_FILE, PLAN_ENV, TIMEOUT_MESSAGE, TIMEOUT_SEC
+from ..settings.contracts import EXPERIMENT_DIR_ENV, REPORT_MATERIALS_FILE
+from ..settings.models import catalog
+from .claude import run_claude, write_without_tools
+from .codex import run_codex
+
+log = logging.getLogger(__name__)
+
+
+def run(request, resume, on_event, job_dir):
+    runner = {"claude": run_claude, "codex": run_codex}[request.target.backend]
+    env = {"AGENT_THREAD": request.key, EXPERIMENT_DIR_ENV: str(job_dir), **PLAN_ENV}
+    try:
+        result, session, failed = runner(request.prompt, resume, request.model, request.profile, on_event, env)
+        if resume and failed and "No conversation found" in result:
+            raise SessionNotFound(resume)
+        return result, session, failed
+    except subprocess.TimeoutExpired:
+        log.warning("%s timed out after %d s", request.model, TIMEOUT_SEC)
+        return TIMEOUT_MESSAGE.format(hours=TIMEOUT_SEC // 3600), None, True
+
+
+def write_report(job_dir, result, model_id=None, on_event=None):
+    """作業役が材料を書いていれば、コードを見ない報告役に Slack の報告文を書かせる。
+
+    作業役はコードの細部を知っているせいで、実装の言葉や造語が混ざり、考察も増えやすい。結果だけを見る報告役に書かせて読みやすくする。
+    数値の正しさと次のアクションは作業役の材料が決め、報告役は言い換えるだけにする。図は作業役が outbox に置き、返信のあとに添付される。
+    材料がなければ作業役の返答を、報告役が書けなければ材料をそのまま出す。
+    """
+    try:
+        materials = (job_dir / REPORT_MATERIALS_FILE).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return result
+    if not materials:
+        return result
+    try:
+        system_prompt = PERSONA_FILE.read_text(encoding="utf-8") + "\n\n" + prompts.REPORTER_INSTRUCTIONS
+        written = write_without_tools(prompts.REPORTER_PROMPT.format(materials=materials), system_prompt, model_id or catalog.current()[REPORTER_MODEL].id, on_event=on_event)
+    except Exception:
+        log.exception("the reporter failed")
+        written = None
+    return written or materials

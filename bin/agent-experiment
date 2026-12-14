@@ -1,0 +1,18 @@
+#!/bin/sh
+# 実験の終了コードを JSON に書く。監視対象のディレクトリは呼び出し元が用意する。
+# 実験とその子プロセスには、環境変数 AGENT_EXPERIMENT_RESULT で result.json のパスを渡す。
+# agent-stop-experiment（experiment_commands.py）は、この目印を持つプロセスを探して止める（サンドボックスの PID 名前空間をまたぐため）。
+if [ "$#" -lt 3 ] || [ "$2" != -- ]; then
+    printf 'Usage: %s /absolute/path/result.json -- command [args...]\n' "$0" >&2
+    exit 2
+fi
+
+result=$1
+shift 2
+AGENT_EXPERIMENT_RESULT=$result "$@"
+status=$?
+
+temp=$(mktemp "${result}.XXXXXX") || exit 1
+trap 'rm -f "$temp"' EXIT
+printf '{"exit_code":%s}\n' "$status" > "$temp" && mv -f "$temp" "$result" || exit 1
+exit "$status"

@@ -1,0 +1,132 @@
+"""無害なコマンドでは承認を求めないことと、実験の一覧・停止を、ガードのフックの入口で確かめる。"""
+
+import json
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from research_agent.cli import experiment_commands, guard
+from research_agent.domain import commands
+from research_agent.settings.contracts import EXPERIMENT_WRAPPER
+from research_agent.storage import approvals
+
+ROOT = Path(__file__).resolve().parents[1]
+GUARD_FILE = ROOT / "profiles/research/guard.toml"
+RULES = guard.load_rules(GUARD_FILE)
+THREAD = "C1:100.1"
+DELETE = "recursive-delete"
+
+
+def rule_name(command):
+    rule = commands.match(command, RULES, str(guard.EXPERIMENT_WRAPPER))
+    return rule and rule["name"]
+
+
+class HarmlessCommandTest(unittest.TestCase):
+    """ログに残っていた、承認を求めなくてよかったコマンド。"""
+
+    def test_words_in_read_only_commands_pass(self):
+        for command in (
+            'sed -n 1,110p a.py; grep -n "07-loop\\|nohup\\|--mode" README.md | head',
+            "ls outputs/nohup.log && tail -3 outputs/train.log",
+            "grep -rn 'CUDA_VISIBLE_DEVICES=' scripts | head",
+            "rm -rf /tmp/deckchk && mkdir /tmp/deckchk",
+            "rm -r -f /tmp/a/b/",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(rule_name(command))
+
+    def test_real_calls_still_wait(self):
+        for command, name in (
+            ("nohup python train.py &", "background"),
+            ("grep -l x notes | xargs rm -rf", DELETE),
+            ("cat $(nohup x)", "background"),
+            ("ls; ssh gpu 'nohup python a.py &'", "background"),
+            ("CUDA_VISIBLE_DEVICES=0 python train.py", "gpu"),
+            ("rm -rf /tmp/../home/example", DELETE),
+            ("rm -rf /tmp/a /home/example/x", DELETE),
+            ("rm -rf /tmp", DELETE),
+            ("cd /tmp && rm -rf deckchk", DELETE),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(rule_name(command), name)
+
+    def test_denied_reads_are_still_denied(self):
+        self.assertEqual(rule_name("grep Host ~/.ssh/config"), "secrets")
+        self.assertEqual(rule_name("cat config/.env"), "secrets")
+
+
+class HookTestCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        for module, attr, path in (
+            (approvals, "RUNTIME_DIR", self.folder), (approvals, "STATE_FILE", self.folder / "approvals.json"),
+            (approvals, "LOCK_FILE", self.folder / "approvals.lock"), (approvals, "LOG_FILE", self.folder / "guard.log"),
+            (experiment_commands, "EXPERIMENTS_FILE", self.folder / "experiments.json"),
+        ):
+            patcher = mock.patch.object(module, attr, path)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def hook(self, command, thread=THREAD):
+        """Claude Code と Codex のフックが呼ぶ入口（guard.pre_tool_use）。止めたら理由、置き換えたら返す文、通すなら None。"""
+        output = guard.pre_tool_use({"tool_name": "Bash", "tool_input": {"command": command}}, GUARD_FILE, thread)
+        if output is None:
+            return None
+        hook = output["hookSpecificOutput"]
+        return hook.get("permissionDecisionReason") or hook["updatedInput"]["command"]
+
+
+class ListExperimentsTest(HookTestCase):
+    def test_running_experiments_are_listed_for_the_channel(self):
+        running, done = self.folder / "a", self.folder / "b"
+        for folder in (running, done):
+            folder.mkdir()
+        (done / "result.json").write_text('{"exit_code": 0}')
+        (self.folder / "experiments.json").write_text(json.dumps({
+            "C1:100.1:101.1": {"channel": "C1", "thread_ts": "100.1", "name": "学習 A", "folder": str(running), "started": time.time() - 7200},
+            "C1:100.1:102.1": {"channel": "C1", "thread_ts": "100.1", "name": "学習 B", "folder": str(done), "started": time.time()},
+            "C2:100.1:103.1": {"channel": "C2", "thread_ts": "100.1", "name": "別チャンネル", "folder": str(running), "started": time.time()},
+            "C1:100.1:104.1": {"notified": True},
+        }))
+        listed = self.hook("agent-experiments")
+        self.assertIn("学習 A", listed)
+        self.assertIn("2.0 時間経過", listed)
+        self.assertNotIn("学習 B", listed)
+        self.assertNotIn("別チャンネル", listed)
+
+
+
+class StopExperimentTest(HookTestCase):
+    """agent-stop-experiment は、同じチャンネルの実験だけを、子プロセスまで止める。"""
+
+    def test_stops_the_wrapped_processes_and_marks_the_folder(self):
+        folder = self.folder / "exp"
+        folder.mkdir()
+        (self.folder / "experiments.json").write_text(json.dumps({
+            "C1:100.1:101.1": {"channel": "C1", "thread_ts": "100.1", "name": "学習", "folder": str(folder)},
+        }))
+        process = subprocess.Popen(["/bin/sh", str(EXPERIMENT_WRAPPER), str(folder / "result.json"), "--",
+                                    "/bin/sh", "-c", "sleep 60 & wait"])
+        self.addCleanup(process.kill)
+        deadline = time.time() + 5
+        while len(experiment_commands.experiment_processes(str(folder / "result.json"))) < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertIn("監視フォルダではない", self.hook(f"agent-stop-experiment {folder}", thread="C2:100.1"))
+        self.assertIn("実験を止めた", self.hook(f"agent-stop-experiment {folder}/"))
+        process.wait(timeout=10)
+        self.assertEqual(json.loads((folder / "result.json").read_text()), {"exit_code": 143})
+        self.assertTrue((folder / experiment_commands.STOPPED_FILE).exists())
+        self.assertEqual(experiment_commands.experiment_processes(str(folder / "result.json")), [])
+        self.assertIn("もう終わっている", self.hook(f"agent-stop-experiment {folder}"))
+        # kill の承認の規則には当たらない
+        self.assertNotIn(json.dumps("kill"), (self.folder / "guard.log").read_text() if (self.folder / "guard.log").exists() else "")
+
+
+if __name__ == "__main__":
+    unittest.main()

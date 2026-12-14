@@ -1,0 +1,125 @@
+"""ガードのフックが受ける、実験の一覧と停止のコマンド。
+
+`agent-experiments` は、同じチャンネルで終わっていない実験の一覧を返す（experiments.py の記録を読む）。
+進み具合や終わる見込みは、モデルがログを見て確かめる。
+`agent-stop-experiment <監視フォルダ>` は、同じチャンネルの実験を止める。実験ラッパーが渡す目印の環境変数
+（AGENT_EXPERIMENT_RESULT）を持つプロセスに SIGTERM を送り、監視フォルダに stopped.json を書く。
+assistant はこの実験を失敗として報告しない。
+
+ガードのフックから使うので、標準ライブラリだけで書く。
+"""
+
+import json
+import os
+import re
+import shlex
+import signal
+import time
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from ..storage.approvals import RUNTIME_DIR
+
+EXPERIMENTS_FILE = RUNTIME_DIR / "experiments.json"
+# 利用者の時刻で表示する
+TIMEZONE = ZoneInfo(os.environ.get("AGENT_TIMEZONE") or os.environ.get("TZ") or "UTC")
+LIST_COMMAND = re.compile(r"^\s*agent-experiments\s*$")
+STOP_COMMAND = re.compile(r"^\s*agent-stop-experiment(\s|$)")
+STOPPED_FILE = "stopped.json"
+MARKER_ENV = "AGENT_EXPERIMENT_RESULT"
+
+
+def _format(epoch):
+    return datetime.fromtimestamp(epoch, TIMEZONE).strftime("%m/%d %H:%M")
+
+
+def running_experiments(channel: str, now: float | None = None) -> list[tuple[str, float, str, str]]:
+    """同じチャンネルで、終了コードがまだ書かれていない実験を [(名前, 始めた時刻, スレッド, フォルダ)] で返す。"""
+    try:
+        records = json.loads(EXPERIMENTS_FILE.read_text())
+    except (OSError, ValueError):
+        return []
+    found = []
+    for record in records.values():
+        if record.get("notified") or record.get("channel") != channel or not record.get("folder"):
+            continue
+        folder = Path(record["folder"])
+        if (folder / "result.json").exists():
+            continue
+        started = record.get("started")
+        if started is None:
+            try:
+                started = (folder / "watch.json").stat().st_mtime
+            except OSError:
+                continue
+        found.append((record.get("name", ""), started, record.get("thread_ts", ""), str(folder)))
+    return sorted(found, key=lambda item: item[1])
+
+
+def describe_running(channel: str, now: float | None = None) -> str:
+    now = now or time.time()
+    if not (found := running_experiments(channel, now)):
+        return "このチャンネルで終わっていない実験はない。"
+    lines = ["このチャンネルで終わっていない実験（始めた順）:"]
+    for name, started, thread_ts, folder in found:
+        hours = (now - started) / 3600
+        lines.append(f"- {name}: {_format(started)} に開始、{hours:.1f} 時間経過。スレッド {thread_ts}。監視フォルダ {folder}")
+    return "\n".join(lines)
+
+
+def stop_experiment(channel: str, folder: str) -> str:
+    """同じチャンネルの、終わっていない実験を止めて、結果の文を返す。"""
+    try:
+        records = json.loads(EXPERIMENTS_FILE.read_text())
+    except (OSError, ValueError):
+        records = {}
+    folder = os.path.normpath(folder.rstrip("/")) if folder.startswith("/") else ""
+    if not any(record.get("channel") == channel and not record.get("notified") and record.get("folder") == folder
+               for record in records.values()):
+        return "このチャンネルで監視している実験の監視フォルダではない。`agent-experiments` で確かめる。"
+    path = Path(folder)
+    if (path / "result.json").exists():
+        return "この実験はもう終わっている。"
+    if not (pids := experiment_processes(str(path / "result.json"))):
+        return "この実験のプロセスが見つからない（目印を渡す前のラッパーで始めた実験か、別のマシンの実験）。ps で確かめて kill で止める。"
+    (path / STOPPED_FILE).write_text(json.dumps({"stopped": time.time()}) + "\n")
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return f"実験を止めた（{len(pids)} 個のプロセスに SIGTERM）。assistant はこの実験の終了を報告しない。止めたことは、この返信で伝える。"
+
+
+def experiment_processes(result: str | Path, proc: Path = Path("/proc")) -> list[int]:
+    """実験ラッパーが目印を渡したプロセスの番号を返す。読めないプロセスは飛ばす。"""
+    prefix, target = f"{MARKER_ENV}=".encode(), os.path.normpath(result)
+    found = []
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            environ = (entry / "environ").read_bytes()
+        except OSError:
+            continue
+        if any(item.startswith(prefix) and os.path.normpath(os.fsdecode(item[len(prefix):])) == target
+               for item in environ.split(b"\0")):
+            found.append(int(entry.name))
+    return found
+
+
+def answer(command: str, thread: str) -> str | None:
+    """agent-experiments・agent-stop-experiment なら、実行して結果の文を返す。ほかのコマンドなら None。"""
+    channel = thread.split(":", 1)[0]
+    if LIST_COMMAND.match(command):
+        return describe_running(channel)
+    if not STOP_COMMAND.match(command):
+        return None
+    try:
+        args = shlex.split(command)[1:]
+    except ValueError:
+        args = []
+    if len(args) != 1:
+        return "使い方: agent-stop-experiment <監視フォルダ>"
+    return stop_experiment(channel, args[0])
