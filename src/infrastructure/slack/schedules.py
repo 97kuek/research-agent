@@ -3,7 +3,6 @@
 import time
 from datetime import datetime
 
-from ...domain.models import DEFAULT_MODEL
 from ...domain.profile import normalize
 from ...domain.schedule import Schedule
 from ..settings.models import catalog
@@ -47,7 +46,7 @@ def _settings(entry: dict) -> str:
         flags.append("棚卸し " + ("有効" if entry.get("nightly_review", True) is True else "無効"))
         flags.append("実験後の振り返り " + ("有効" if entry.get("auto_review", True) is True else "無効"))
     model = entry.get("model")
-    flags.append(model if isinstance(model, str) and model in catalog.current() else DEFAULT_MODEL)
+    flags.append(model if isinstance(model, str) and model in catalog.current() else catalog.default())
     return "・".join(flags)
 
 

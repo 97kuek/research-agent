@@ -14,7 +14,7 @@ from ...application.ports import ModelResult
 from ...application.request import Request
 from ...application.trace import run_record
 from ...application.usage import RunUsage
-from ...domain.models import REPORTER_MODEL, Model
+from ...domain.models import Model
 from ...domain.profile import Profile
 from ...domain.review import Review
 from ..settings import prompts
@@ -29,7 +29,8 @@ log = logging.getLogger(__name__)
 
 
 def run(request: Request, resume: str | None, on_event: Callable[[dict], None], job_dir: Path) -> ModelResult:
-    env = {"AGENT_THREAD": request.key, EXPERIMENT_DIR_ENV: str(job_dir)}
+    env = {"AGENT_THREAD": request.key, EXPERIMENT_DIR_ENV: str(job_dir), "AGENT_USER": request.user or "",
+           "AGENT_APPROVAL_DIR": str(request.profile.work_dir.resolve())}
     # 再開に失敗して新規で試す場合にも、この時点で渡す範囲を決め直す。
     if request.trace.retries:
         request.trace.session = "recovered"
@@ -89,6 +90,8 @@ def _execute(target: Model, prompt: str, resume: str | None, model: str, profile
     runner = {"claude": run_claude, "codex": run_codex}[target.backend]
     try:
         return runner(prompt, resume, model, profile, on_event, env)
+    except FileNotFoundError:
+        return ModelResult(f"{target.backend} を起動できません。管理者に CLI と作業場の確認を依頼してください。", failed=True)
     except subprocess.TimeoutExpired:
         log.warning("%s timed out after %d s", model, TIMEOUT_SEC)
         return ModelResult(TIMEOUT_MESSAGE.format(hours=TIMEOUT_SEC // 3600), failed=True)
@@ -107,7 +110,7 @@ def write_report(job_dir, result, target: Model | None = None, on_event=None):
         return result
     if not materials:
         return result
-    return _write(prompts.REPORTER_PROMPT.format(materials=materials), materials, target or catalog.current()[REPORTER_MODEL], on_event)
+    return _write(prompts.REPORTER_PROMPT.format(materials=materials), materials, target or catalog.reporter(), on_event)
 
 
 def write_review(result: Review, target: Model, on_event: Callable[[dict], None]) -> str:
@@ -121,7 +124,7 @@ def write_review(result: Review, target: Model, on_event: Callable[[dict], None]
 def write_operations(purpose: str, evidence: dict, fallback: str) -> str:
     """会話や実験名を含まない集計だけを、ツールなしの報告役に渡す。"""
     prompt = prompts.reporter[purpose].format(materials=json.dumps(evidence, ensure_ascii=False))
-    target = catalog.current()[REPORTER_MODEL]
+    target = catalog.reporter()
     with measure(target, "reporter") as usage:
         return _write(prompt, fallback, target, usage.observe)
 

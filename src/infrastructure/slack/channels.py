@@ -55,6 +55,15 @@ def channel_names(client: WebClient, channel_id: str) -> set[str]:
     return _channel_names[channel_id]
 
 
+def refresh(client: WebClient, channel_id: str):
+    """承認や再開の直前に現在の参加状態と設定を取り直す。"""
+    info = client.conversations_info(channel=channel_id)["channel"]
+    if info.get("is_archived") or info.get("is_member") is not True or not names(info):
+        raise PermissionError
+    _channel_names[channel_id] = names(info)
+    return for_channel(client, channel_id)
+
+
 def for_channel(client: WebClient, channel_id: str):
     return profiles.find(channel_names(client, channel_id), channel_id)
 

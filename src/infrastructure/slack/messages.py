@@ -6,7 +6,7 @@ from contextvars import ContextVar
 
 from slack_sdk import WebClient
 
-from ...domain.models import DEFAULT_CODEX_MODEL
+from ...domain.models import DEFAULT_CODEX_MODEL, DEFAULT_MODEL
 from ..settings.config import EFFORTS
 from ..settings.models import catalog
 
@@ -27,7 +27,7 @@ def parse_mention(text: str, models=None) -> tuple[str | None, str | None, str]:
         alias = DEFAULT_CODEX_MODEL if word.lower() == "gpt" else word.lower()
         if effort is None and (match := _EFFORT.fullmatch(word)):
             effort = match[1].lower()
-        elif model is None and alias in (models or catalog.current()):
+        elif model is None and (alias in (models or catalog.current()) or alias in {DEFAULT_MODEL, DEFAULT_CODEX_MODEL}):
             model = alias
         else:
             break

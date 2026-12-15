@@ -15,14 +15,16 @@ class Model:
 DEFAULT_MODEL = "opus"
 DEFAULT_EFFORT = "high"
 DEFAULT_CODEX_MODEL = "sol"
-REPORTER_MODEL = "opus"
+REPORTER_MODEL = DEFAULT_MODEL
 
 
-def select_alias(models: Mapping[str, Model], backend: str | None, requested: str | None, channel_default: str | None) -> str:
+def select_alias(models: Mapping[str, Model], backend: str | None, requested: str | None, channel_default: str | None, default: str = DEFAULT_MODEL) -> str:
     if requested:
         return requested
     if channel_default is not None and channel_default in models and (backend is None or models[channel_default].backend == backend):
         return channel_default
+    if backend is None or models[default].backend == backend:
+        return default
     return DEFAULT_CODEX_MODEL if backend == "codex" else DEFAULT_MODEL
 
 

@@ -6,7 +6,6 @@ from collections import Counter
 from pathlib import Path
 
 from ...application.review import reflect
-from ...domain.models import DEFAULT_MODEL
 from ...domain.profile import Profile, normalize
 from ...domain.schedule import Delivery
 from ..cli import runner
@@ -63,7 +62,7 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
     if not due:
         return sent
     models = catalog.current()
-    target = models[profile.model or DEFAULT_MODEL]
+    target = models[profile.model or catalog.default(models)]
 
     def ask(data):
         with runner.measure(target, "reviewer") as usage:

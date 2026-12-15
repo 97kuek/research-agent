@@ -42,6 +42,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
     record = services.threads.record_turn(
         key, request.ts, user=request.user, prompt=request.prompt, model=request.model, effort=request.profile.effort,
         resumed=request.resumed, attachments=[(str(path), mime) for path, mime in files], reaction_ts=request.reaction_ts,
+        workspace=str(request.profile.work_dir.resolve()), profile=request.profile.name, approval=request.approval,
         job_dir=str(job_dir), experiment_ts=request.experiment_ts, target=asdict(request.target),
         thread_reply=request.thread_reply, report=request.report, report_key=request.report_key,
     )
