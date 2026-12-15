@@ -9,7 +9,7 @@ from unittest import mock
 from slack_sdk.errors import SlackApiError
 from support import AssistantTestCase, die
 
-from research_agent.slack import conversation
+from research_agent.infrastructure.slack import conversation
 
 
 class RequestReactionTest(AssistantTestCase):
@@ -60,11 +60,11 @@ class RequestReactionTest(AssistantTestCase):
             with self.dispatch.turn.thread_lock("C1:100.1"):
                 request = pool.submit(self.mention)
                 self.assertTrue(recorded.wait(3))
-                self.client.assistant_threads_setStatus.assert_not_called()
+                self.client.agents_sessions_setStatus.assert_not_called()
                 self.assertEqual(self.runs(), [])
             request.result(timeout=3)
-        calls = self.client.assistant_threads_setStatus.call_args_list
-        self.assertEqual(sum(bool(call.kwargs["loading_messages"]) for call in calls), 1)
+        calls = self.client.agents_sessions_setStatus.call_args_list
+        self.assertEqual([call.kwargs["status"] for call in calls], ["processing","active"])
         self.assertEqual(self.posts(), ["返答"])
 
     def test_attachment_preparation_error_releases_the_thread_and_clears_eyes(self):

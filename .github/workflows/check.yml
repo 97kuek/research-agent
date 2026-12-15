@@ -12,7 +12,7 @@ jobs:
           version: "0.13.10"
       - run: uv sync --locked --python 3.12
       - run: bash -n run.sh
-      - run: uvx ruff@0.17.7 check src tests eval
+      - run: uvx ruff@0.17.7 check src tests eval .agents/hooks
       # editable インストールのパッケージ名と src の対応を ty に渡す。
       - run: |
           ln -s "$GITHUB_WORKSPACE/src" "$RUNNER_TEMP/research_agent"

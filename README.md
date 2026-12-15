@@ -1,29 +1,41 @@
-# research-agent
+# Research Agent for Slack
 
 ## 概要
 
-Slack のスレッドから、自分の Linux サーバー上の Claude Code や Codex に研究を依頼できます。実験が終わると同じスレッドに結果と図が届き、そのまま追加の質問ができます。
+Slack から自分の Linux サーバー上の Claude Code や Codex に、調査や実験を依頼できます。
 
-## 呼び出し方
+- 資料を添付して質問し、同じスレッドで続きを相談できます。
+- 実験が終わると、結果と図がスレッドに届きます。
+- 毎朝の進捗報告など、定期実行も会話で設定できます。
 
-- **依頼する** — チャンネルで `@research-agent この図を説明して` と投稿します。資料を添付できます。
-- **続ける** — 同じスレッドなら「どの条件で差が大きい？」のように返信できます。
-- **モデルを選ぶ** — 既定は Claude。Codex に頼むときは `@research-agent gpt 結果を比較して` と指定します。
+## デモ
 
-## 権限
+**毎朝の報告を頼む会話例**
 
-登録された Slack member ID からの依頼を受け付けます。新しいチャンネルは専用の作業場と読み取り権限で始まります。編集や実験実行を許可する場合は、管理者が対象チャンネルに研究用プロファイルを指定します。[設定例](config/channels.example.toml)
+> **あなた**　@research-agent 毎朝、昨日の実験結果をまとめて<br>
+> **アシスタント**　毎朝、何時にまとめますか？<br>
+> **あなた**　朝8時でお願い<br>
+> **アシスタント**　毎日8時（日本時間）に、このチャンネルで昨日の実験結果を報告します。
 
-依頼本文・必要な履歴・添付は選んだモデルに渡ります。承認が必要な操作は、実行前にスレッドでコマンドの全文を確認できます。[権限と保存先の仕様](SPEC.md)
+- 設定を変えるときは「毎朝9時に変えて」と返信します。
+- Codex に頼むときは `@research-agent gpt この図を説明して` のように指定します。
 
 ## 初回セットアップ
 
-1. **準備** — Linux に uv、flock、使うモデルの CLI を用意します。リポジトリを clone し、ルートで `uv sync --locked` を実行します。確認環境は Python 3.12、Claude Code 2.1.346、Codex CLI 0.174.0 です。
-2. **CLI にログイン** — Claude Code は実行ユーザーでログインします。Codex を使う場合は bubblewrap を用意し、`CODEX_HOME="$PWD/runtime/codex" codex login` を実行します。Office 添付の PDF 変換には LibreOffice を使います。
-3. **Slack を接続** — [アプリ管理画面](https://api.slack.com/apps) で [manifest](config/slack-manifest.yaml) からアプリを作成し、インストールします。Socket Mode 用に `connections:write` 付きの App-Level Token を発行します。
-4. **利用者を登録** — `(umask 077; cp -n config/.env.example config/.env)` を実行し、Bot Token、App-Level Token、依頼を許可する member ID を記入します。
-5. **起動して呼ぶ** — [systemd の常駐設定](SPEC.md#linux-での常駐)か `./run.sh` で起動し、Slack で `/invite @research-agent`、続けて `@research-agent 一言で挨拶して` と送ります。Codex だけを使う場合は利用可能な ID を[モデル設定](config/models.toml)に指定し、依頼の先頭に `gpt` を付けます。
+1. Linux に Git、uv、flock と使う CLI を用意し、次を実行します。
 
-応答がないときは `runtime/assistant.log` で接続状況を確認してください。👀 のあとで実行が失敗するときは、CLI のログインとモデル設定を確認します。
+   ```sh
+   git clone https://github.com/97kuek/research-agent.git
+   cd research-agent
+   uv sync --locked --python 3.12
+   (umask 077; cp -n config/.env.example config/.env)
+   ```
+
+2. 使う CLI にログインします。Claude Code は `claude` を起動します。Codex は bubblewrap を用意し、`CODEX_HOME="$PWD/runtime/codex" codex login` を実行します。
+3. [Slack の管理画面](https://api.slack.com/apps)で [manifest](config/slack-manifest.yaml) からアプリを作成・インストールし、`connections:write` 付きの App-Level Token を発行します。
+4. `config/.env` に Bot Token、App-Level Token、利用を許可する Slack メンバー ID を記入します。
+5. `./run.sh` を起動し、Slack で `/invite @research-agent` の後に `@research-agent こんにちは` と送ります。
+
+Codex だけを使う場合は、[モデル設定](.agents/models.toml)で利用可能な ID を確認し、依頼の先頭に `gpt` を付けます。新しいチャンネルは閲覧用です。実験を動かす前に[権限と作業場の設定](SPEC.md#設定と権限)を確認してください。
 
 [技術仕様](SPEC.md) · [開発に参加する](CONTRIBUTING.md) · [MIT ライセンス](LICENSE) · [元プロジェクト](https://github.com/joichiro-12/research-agent-for-slack)

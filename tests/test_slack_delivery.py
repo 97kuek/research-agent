@@ -7,8 +7,8 @@ from unittest import mock
 from slack_sdk.http_retry.response import HttpResponse
 from slack_sdk.http_retry.state import RetryState
 
-from research_agent.slack.events import RecentEvents
-from research_agent.slack.retry import RateLimitRetry
+from research_agent.infrastructure.slack.events import RecentEvents
+from research_agent.infrastructure.slack.retry import RateLimitRetry
 
 
 class DeliveryTest(unittest.TestCase):

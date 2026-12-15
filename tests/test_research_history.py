@@ -8,9 +8,9 @@ from unittest import mock
 from slack_sdk.errors import SlackApiError
 from support import AssistantTestCase
 
-from research_agent.settings import prompts
-from research_agent.slack import research_history
-from research_agent.storage import profiles
+from research_agent.infrastructure.settings import prompts
+from research_agent.infrastructure.slack import research_history
+from research_agent.infrastructure.storage import profiles
 
 LINK = "https://test.slack.com/archives/C1/p"
 
@@ -52,7 +52,7 @@ class RetrievalTest(unittest.TestCase):
 
     def test_search_errors_do_not_stop_the_request(self):
         self.client.api_call.side_effect = SlackApiError("missing_scope", {"ok": False, "error": "missing_scope"})
-        with self.assertLogs("research_agent.slack.research_history", "WARNING"):
+        with self.assertLogs("research_agent.infrastructure.slack.research_history", "WARNING"):
             self.assertEqual(self.retrieve(), "")
 
 

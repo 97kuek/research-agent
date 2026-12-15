@@ -1,0 +1,91 @@
+"""定期実行の予定。時刻はすべて assistant の現地時刻で比較する。"""
+
+import json
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+DAYS = "月火水木金土日"
+
+
+@dataclass(frozen=True)
+class Schedule:
+    at: str
+    weekday: str | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.at, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", self.at, re.ASCII):
+            raise ValueError("時刻は HH:MM で指定してください")
+        if self.weekday is not None and self.weekday not in tuple(DAYS):
+            raise ValueError("曜日は月〜日の一文字で指定してください")
+
+    def next_after(self, now: datetime) -> datetime:
+        return self.latest(now) + timedelta(days=7 if self.weekday else 1)
+
+    def latest(self, now: datetime) -> datetime:
+        """停止中に複数の予定を過ぎた場合も、最新の1回だけを候補にする。"""
+        hour, minute = map(int, self.at.split(":"))
+        slot = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if slot > now:
+            slot -= timedelta(days=1)
+        if self.weekday:
+            slot -= timedelta(days=(slot.weekday() - DAYS.index(self.weekday)) % 7)
+        return slot
+
+
+@dataclass(frozen=True)
+class ChannelJob:
+    id: str
+    channel: str
+    owner: str
+    profile: str
+    work_dir: str
+    schedule: Schedule
+    task: str
+    model: str | None
+    effort: str | None
+    created: datetime
+
+
+DIRECTIVE = "[[job]]"
+
+
+@dataclass(frozen=True)
+class JobAction:
+    """会話で選べる変更だけを受け付ける。実行権限、投稿先、登録者は変更できない。"""
+
+    action: str
+    id: str | None = None
+    schedule: Schedule | None = None
+    task: str | None = None
+
+    @classmethod
+    def parse(cls, text: str) -> "JobAction":
+        if not text.startswith(DIRECTIVE):
+            raise ValueError
+        data = json.loads(text.removeprefix(DIRECTIVE))
+        if not isinstance(data, dict):
+            raise TypeError
+        action = data.pop("action", None)
+        if action == "list" and not data:
+            return cls(action)
+        job_id = None
+        if action in ("cancel", "update"):
+            job_id = data.pop("id", None)
+            if not isinstance(job_id, str) or not re.fullmatch("[a-f0-9]{12}", job_id):
+                raise ValueError
+            if action == "cancel" and not data:
+                return cls(action, job_id)
+        if action not in ("update", "create") or not data or data.keys() - {"at", "weekday", "task"}:
+            raise ValueError
+        task = data.get("task")
+        if "task" in data or action == "create":
+            if not isinstance(task, str) or not task.strip() or len(task) > 2000 or DIRECTIVE in task:
+                raise ValueError
+            task = task.strip()
+        timing = None
+        if action == "create" or "at" in data or "weekday" in data:
+            if "weekday" not in data or "at" not in data:
+                raise ValueError
+            timing = Schedule(data["at"], data["weekday"])
+        return cls(action, job_id, timing, task)

@@ -15,11 +15,11 @@ import tomllib
 from pathlib import Path
 
 from research_agent.application.usage import RunUsage, Tokens
-from research_agent.cli.activity import ClaudeProgress
-from research_agent.cli.toolsets import CODEX_LOCAL, LOCAL_TOOLS, claude_tools, codex_web
-from research_agent.settings import prompts
-from research_agent.settings.contracts import ROOT_DIR
-from research_agent.settings.models import catalog
+from research_agent.infrastructure.cli.activity import ClaudeProgress
+from research_agent.infrastructure.cli.toolsets import CODEX_LOCAL, LOCAL_TOOLS, claude_tools, codex_web
+from research_agent.infrastructure.settings import prompts
+from research_agent.infrastructure.settings.contracts import ROOT_DIR
+from research_agent.infrastructure.settings.models import catalog
 
 SUITE = Path(__file__).with_name("tasks.toml")
 MODES = ("current", "local")
@@ -27,8 +27,8 @@ MODES = ("current", "local")
 
 def instructions(backend):
     return "\n\n".join((
-        prompts.STATUS_HINT, (ROOT_DIR / "prompts/assistant.md").read_text(),
-        prompts.profile_instructions(ROOT_DIR / "profiles/research/instructions.md"),
+        (ROOT_DIR / ".agents/prompts/assistant.md").read_text(),
+        prompts.executor_instructions("research"),
         prompts.EXPERIMENT_INSTRUCTIONS, prompts.PLAN_HINT + prompts.PLAN_TOOL[backend], prompts.REVIEW_HINT,
     ))
 

@@ -18,9 +18,9 @@ for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
 from support import AssistantTestCase, init, init_and_die
 
 from research_agent.application.ports import ModelResult
-from research_agent.cli import runner
-from research_agent.slack import attachments
-from research_agent.storage import sessions, threadstate
+from research_agent.infrastructure.cli import runner
+from research_agent.infrastructure.slack import attachments
+from research_agent.infrastructure.storage import sessions, threadstate
 
 
 def fake_urlopen():

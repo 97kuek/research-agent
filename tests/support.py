@@ -7,6 +7,7 @@ import importlib
 import json
 import logging
 import os
+import runpy
 import signal
 import tempfile
 import threading
@@ -21,11 +22,13 @@ for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
 from research_agent.application.ports import ModelResult
-from research_agent.cli import runner as runner_module
-from research_agent.entrypoints import notifications
-from research_agent.settings import prompts
-from research_agent.slack import channels, conversation, replies
-from research_agent.storage import approvals, experiments, profiles, sessions, threadstate, traces
+from research_agent.infrastructure.cli import runner as runner_module
+from research_agent.infrastructure.entrypoints import notifications
+from research_agent.infrastructure.settings import prompts
+from research_agent.infrastructure.slack import channels, conversation, replies
+from research_agent.infrastructure.storage import approvals, experiments, profiles, sessions, threadstate, traces
+
+dispatch_hook = runpy.run_path(str(prompts.AGENTS_DIR / "hooks/pre_tool_use.py"))["dispatch"]
 
 KEY = "C1:100.1"
 SESSION = "session-1"
@@ -56,8 +59,8 @@ class AssistantTestCase(unittest.TestCase):
         with mock.patch("slack_bolt.App") as app, mock.patch("logging.basicConfig"):
             app.return_value.event.side_effect = lambda name: lambda handler: handler
             app.return_value.action.side_effect = lambda name: lambda handler: handler
-            cls.assistant = importlib.import_module("research_agent.entrypoints.assistant")
-            cls.dispatch = importlib.import_module("research_agent.entrypoints.dispatch")
+            cls.assistant = importlib.import_module("research_agent.infrastructure.entrypoints.assistant")
+            cls.dispatch = importlib.import_module("research_agent.infrastructure.entrypoints.dispatch")
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -70,7 +73,10 @@ class AssistantTestCase(unittest.TestCase):
         self.profile = profiles.Profile("default", "指示", "{}", self.folder / "work")
         self.during_claude = init
         self.mocks = {name: mock.Mock() for name in ("stop_leftovers", "socket")}
+        store = self.assistant.schedule.Jobs(self.folder / "jobs.sqlite3")
+        store.initialize()
         patches = (
+            (self.assistant.schedule, "store", store),
             (approvals, "RUNTIME_DIR", self.folder),
             (approvals, "STATE_FILE", self.folder / "approvals.json"),
             (approvals, "LOCK_FILE", self.folder / "approvals.lock"),
@@ -82,12 +88,13 @@ class AssistantTestCase(unittest.TestCase):
             (notifications, "notifications", notifications.Notifications()),
             (notifications, "start", lambda client, on_finish=None: None),
             (self.assistant.discovery, "start", lambda: None),
+            (self.assistant.schedule, "start", lambda client: None),
             (channels, "for_channel", lambda client, channel: self.profile),
             # 招待されたチャンネルの登録（channels.register）が、本物の設定とホームに書かないようにする
             (profiles, "CHANNELS_FILE", self.folder / "channels.toml"),
             (profiles, "REGISTER_ROOT", self.folder / "home"),
             (channels, "_channel_names", {}),
-            (self.assistant, "RUNTIME_DIR", self.folder),
+            (self.assistant, "RUNTIME_DIR", self.folder / "runtime"),
             (conversation, "RUNTIME_DIR", self.folder),
             (self.assistant, "WORK_DIR", self.folder / "work"),
             (runner_module, "run_claude", self.fake_claude),

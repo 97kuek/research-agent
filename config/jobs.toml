@@ -1,0 +1,5 @@
+# 組み込みジョブの実行時刻。AGENT_TIMEZONE（既定は日本時間）で指定する。
+# 毎週の場合は weekday = "月" のように曜日を1文字で追加する。
+[nightly_review]
+enabled = true
+at = "00:00"

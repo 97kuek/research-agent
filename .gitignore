@@ -11,7 +11,7 @@ __pycache__/
 
 # 運用環境ごとのチャンネル登録
 config/channels.toml
-profiles/persona.local.md
+.agents/prompts/assistant.local.md
 
 # 公開用の成果物
 /dist/

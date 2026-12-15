@@ -11,10 +11,10 @@ from test_research_history import hit
 
 from research_agent.application.ports import ModelResult, SessionNotFound
 from research_agent.application.usage import Tokens
-from research_agent.cli import codex, runner
-from research_agent.cli.activity import ClaudeProgress
-from research_agent.slack import conversation, replies, retry
-from research_agent.storage import approvals, traces
+from research_agent.infrastructure.cli import codex, runner
+from research_agent.infrastructure.cli.activity import ClaudeProgress
+from research_agent.infrastructure.slack import conversation, replies, retry
+from research_agent.infrastructure.storage import approvals, traces
 
 
 class TraceTest(AssistantTestCase):

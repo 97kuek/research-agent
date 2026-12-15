@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from eval import compare, report
-from research_agent.settings.models import catalog
+from research_agent.infrastructure.settings.models import catalog
 
 
 class EvaluationTest(unittest.TestCase):

@@ -4,7 +4,6 @@ import logging
 import threading
 import time
 import weakref
-from collections import defaultdict
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict
@@ -12,22 +11,21 @@ from pathlib import Path
 
 from ..domain.profile import Attachment
 from ..domain.review import REVIEW_DIRECTIVE
+from ..domain.schedule import DIRECTIVE
 from ..domain.watching import split_directive
-from .ports import Conversation, ModelResult, SessionNotFound, Status, TurnServices
+from .ports import Conversation, ModelResult, SessionNotFound, TurnServices
 from .request import Request
 from .usage import RunUsage
 
 log = logging.getLogger(__name__)
 
 _locks: weakref.WeakValueDictionary[str, threading.Lock] = weakref.WeakValueDictionary()
-_waiting: defaultdict[str, int] = defaultdict(int)  # スレッドごとの、順番を待っている依頼の数
-_running_status: dict[str, Status] = {}  # スレッドごとの、いま動いているターンのステータス
-_waiting_lock = threading.Lock()
+_locks_guard = threading.Lock()
 
 
 def thread_lock(key: str) -> threading.Lock:
     """最後の利用者が離れたスレッドは、ロックを保持し続けない。"""
-    with _waiting_lock:
+    with _locks_guard:
         return _locks.setdefault(key, threading.Lock())
 
 
@@ -37,7 +35,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
     # 過去の投稿の検索には、添付の説明などを足す前の依頼の文を使う
     question = request.prompt
     history_query = question if request.search_history and not request.resumed else None
-    status = chat.status(request, lambda: _waiting.get(key, 0))
+    status = chat.status(request)
 
     # 空いていれば添付の準備より先にステータスを出す。順番待ちなら、復旧用の記録を作ってから待つ
     started = _take_turn(key, status, received, cleanup, wait=False)
@@ -56,18 +54,24 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         request.trace.advance("context")
         # 監視を止める判断を待つあいだに届いた返信は、メモとして残し、再開したときに渡す
         if request.thread_reply and services.watching.paused(key, request.ts):
-            status.clear()
+            status.stop()
             request.trace.outcome = "skipped"
             return False
+        if request.reaction_ts and not (request.resumed or request.report or request.approval) and question.strip():
+            services.jobs.prepare(request)
         unread_included = chat.add_context(request, files, history_query)
-        plan = chat.plan(request, status.refresh)
+        plan = chat.plan(request)
         if request.cancel_plan_completion:
             plan.clear_completion()
         plan.start()
         request.trace.advance("model")
-        result = _run_model(request, services, job_dir, [status.on_event, plan.on_event], received)
+        result = _run_model(request, services, job_dir, plan.on_event, received)
         if result.failed:
             request.trace.failure_stage = "model"
+        elif DIRECTIVE in result.text:
+            result = services.jobs.manage(request, result.text.strip())
+            if result.failed:
+                request.trace.failure_stage = "schedule"
         elif request.profile.is_research and request.user:
             if request.report_key and request.profile.auto_review:
                 _review(request, services, "")
@@ -84,32 +88,15 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
 def _take_turn(key, status, received, stack, *, wait):
     """スレッドの順番を取り、ステータスを出し始める。wait=False で空いていなければ False。返すときの後始末は stack に積む。"""
     lock = thread_lock(key)
-    if wait:
-        _count_waiting(key, 1)
-        try:
-            lock.acquire()
-        finally:
-            _count_waiting(key, -1)
-    elif not lock.acquire(blocking=False):
+    if not lock.acquire(blocking=wait):
         return False
     stack.callback(lock.release)
-    stack.callback(_running_status.pop, key, None)
     stack.callback(status.stop)
-    _running_status[key] = status
     status.start(received)
     return True
 
 
-def _count_waiting(key, delta):
-    with _waiting_lock:
-        _waiting[key] += delta
-        if not _waiting[key]:
-            del _waiting[key]
-    if current := _running_status.get(key):
-        current.refresh()
-
-
-def _run_model(request: Request, services: TurnServices, job_dir: Path, listeners: Sequence[Callable[[dict], None]], received: float) -> ModelResult:
+def _run_model(request: Request, services: TurnServices, job_dir: Path, listener: Callable[[dict], None], received: float) -> ModelResult:
     """スレッドのセッションで CLI を動かし、実行結果を返す。セッション ID は分かったらすぐに残す。"""
     key, model = request.key, request.model
     first_event = True
@@ -127,8 +114,7 @@ def _run_model(request: Request, services: TurnServices, job_dir: Path, listener
             first_event = False
         # assistant が途中で止まっても同じセッションで続けられるよう、すぐに残す
         remember(event.get("session_id"))
-        for listener in listeners:
-            listener(event)
+        listener(event)
 
     def execute(session_id: str | None) -> ModelResult:
         usage = RunUsage(request.target.label, request.profile.effort)
@@ -149,7 +135,8 @@ def _run_model(request: Request, services: TurnServices, job_dir: Path, listener
             usage.duration_ms = round((time.monotonic() - started) * 1000)
 
     try:
-        saved_session = resume = services.sessions.get(key, request.target)
+        saved_session = services.sessions.get(key, request.target)
+        resume = None if request.renew_session else saved_session
         log.info("turn latency model=%s cli_start_ms=%d", model, (time.monotonic() - received) * 1000)
         try:
             result = execute(resume)
@@ -195,21 +182,23 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         result, unwatch = split_directive(result)
         if unwatch:
             services.watching.pause(key, request.ts)
-    if request.report and not is_error:
+    if not is_error and (request.report or request.review):
         request.trace.advance("reporter")
         reporter = RunUsage(request.reporter.label, None, role="reporter")
         started = time.monotonic()
         try:
-            result = services.write_report(job_dir, result, request.reporter.id, reporter.observe)
+            if request.report:
+                result = services.write_report(job_dir, result, request.reporter.id, reporter.observe)
+            else:
+                result = services.write_review(request.review, request.reporter.id, reporter.observe)
         finally:
             if reporter.started:
                 reporter.duration_ms = round((time.monotonic() - started) * 1000)
                 request.runs.append(reporter)
     request.trace.advance("delivery")
-    status.stop()
     if is_error:
         plan.clear_completion()
-    approval_ids = ()
+    approval_ids = None
     approval_pending = True
     try:
         # 返信より先に、承認を待っていることを段取りに添える
@@ -219,12 +208,11 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         plan.finish(approval_pending)
     except Exception:
         log.exception("failed to finish the plan")
+    status.stop(approval_pending)
     services.experiments.watch(channel=channel, thread_ts=thread_ts, ts=request.experiment_ts or request.ts,
                                user=request.user, folder=job_dir, approval_ids=approval_ids)
     try:
-        if unwatch and not result:
-            status.clear()
-        else:
+        if result or not unwatch or request.report_key:
             seconds = int(time.monotonic() - received)
             chat.reply(request, result, seconds)
         if request.report_key:
@@ -234,15 +222,13 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         if not is_error and (new_thread := services.experiments.new_thread_request(job_dir)):
             chat.open_thread(request, *new_thread)
         # 返信までのやりとりは、この実行先のセッションに入っている
-        if services.sessions.get(key, request.target):
+        if not (request.renew_session and is_error) and services.sessions.get(key, request.target):
             services.sessions.mark_seen(key, request.target, f"{time.time():.6f}")
         if not approval_pending and (completion := plan.completion) and services.experiments.plan_complete(channel, thread_ts, completion):
             plan.clear_completion()
-        # 返信が届いたら、このあと止まっても続きは要らない
-        services.threads.end_turn(key, request.ts)
         return not is_error
     except Exception:
         request.trace.failure_stage = "delivery"
         log.exception("failed to post reply")
-        status.clear()
+        status.stop()
         return False

@@ -1,11 +1,18 @@
-# 初期状態では未登録チャンネルに読み取り中心の専用作業場を作る。
-# 研究用の編集・Bash を許可するときだけ、対象を明示する。
-# [example-lab]
+# チャンネルごとに次のどちらかをコピーし、行頭の「# 」を外す。
+# モデルは .agents/models.toml の別名で指定する。例は opus または sol。
+# 利用者が複数の場合は research_owner に本人の Slack member ID を指定する。
+
+# ["example-lab"]
 # profile = "research"
 # work_dir = "~/research/example-lab"
-# toolset = "auto"  # research の実験終了後の自動報告だけ local。常に固定するなら current または local。
-# auto_review = true  # 監視した実験の報告時に新しいセッションで1回振り返る。
-# nightly_review = true  # 毎日0時に変更のあった研究を棚卸し。auto_review とは独立。
-# research_owner = "U0123456789"  # 利用者が複数なら教訓を共有する本人を指定。1人なら省略できる。
-# research_history = false  # true でメンション時に同じ公開チャンネルの関連投稿を補う。CLI の Slack 検索とは独立。
-# モデル・effort を省略するとアプリの既定値を継承する。
+# model = "opus"
+# effort = "high"
+# toolset = "auto"
+# research_history = false
+# auto_review = true
+# nightly_review = true
+# research_owner = "U0123456789"
+
+# ["example-reader"]
+# profile = "reader"
+# work_dir = "~/research/example-reader"

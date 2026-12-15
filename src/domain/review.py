@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 
 REVIEW_DIRECTIVE = "[[review]]"
 MARKER = re.compile(r"^<!-- research-agent:([A-Z0-9]+:[0-9.]+:[0-9.]+) -->$", re.MULTILINE)
+NEXT_SECTION = re.compile(r"^#{1,2} ", re.MULTILINE)
 START = "<!-- review:start -->"
 END = "<!-- review:end -->"
 PROGRESS_START = "<!-- progress:start -->"
@@ -15,7 +16,16 @@ PROGRESS_END = "<!-- progress:end -->"
 def evidence(ledger: str, channel: str, focus: str | None, *, nightly: bool = False) -> dict[str, str]:
     """同じチャンネルで記録した直近の実験と、今回の対象を渡す。"""
     parts = MARKER.split(ledger)
-    entries = {key: body.strip()[:1200] for key, body in zip(parts[1::2], parts[2::2], strict=True) if key.startswith(channel + ":")}
+    entries = {}
+    for key, body in zip(parts[1::2], parts[2::2], strict=True):
+        if not key.startswith(channel + ":"):
+            continue
+        # 次の監視 ID より前に、監視外の集計や別の計画が追記されることがある。
+        body = body.strip()
+        offset = 1 if body.startswith("## ") else 0
+        if section := NEXT_SECTION.search(body, offset):
+            body = body[:section.start()].rstrip()
+        entries[key] = body[:1200]
     items = list(entries.items())
     # 長期の傾向も追えるように、夜間だけ過去の期間からも最大20件を均等に抽出する。
     past = items[:-20] if nightly else []
@@ -38,6 +48,7 @@ class Review:
     rule: str
     lesson: str
     progress: bool = False
+    advice: str = ""
 
     @classmethod
     def parse(cls, text: str, entries: dict[str, str], focus: str | None) -> "Review | None":
@@ -66,16 +77,20 @@ class Review:
         lesson = field("lesson", 160, optional=True)
         if len(set(sources)) < 2 or re.search(r"[/@#0-9０-９]|https?:|www\.", lesson, re.IGNORECASE):
             lesson = ""
-        return cls(field("finding", 400), field("caveat", 300), field("next", 300), tuple(dict.fromkeys(sources)), rule, lesson)
+        return cls(field("finding", 400), field("caveat", 300, optional=True), field("next", 300, optional=True), tuple(dict.fromkeys(sources)), rule, lesson)
 
     def for_experiment(self) -> "Review":
         return replace(self, rule="", lesson="", progress=True)
 
+    def for_night(self, rules: str) -> "Review":
+        """夜間の提案は研究メモの参考情報にとどめ、原則の承認候補を作らない。"""
+        return replace(self, rule="", advice="" if self.rule in rules else self.rule)
+
     def update(self, research: str, date: str) -> str:
         """管理する部分だけを交換する。境界が壊れているときは原文を残す。"""
-        start, end, title = START, END, "実験を横断した見立て"
+        start, end, title = START, END, "実験から分かったこと"
         if self.progress:
-            start, end, title = PROGRESS_START, PROGRESS_END, "直近の実験と仮説の検証状況"
+            start, end, title = PROGRESS_START, PROGRESS_END, "直近の実験"
         # 二つの管理欄が重なっていると一方の更新がもう一方の記録を消してしまう。
         for left, right in ((START, END), (PROGRESS_START, PROGRESS_END)):
             if left not in research and right not in research:
@@ -84,9 +99,11 @@ class Review:
                 raise ValueError("RESEARCH.md の振り返り欄が不正です")
         if START in research and PROGRESS_START in research and not (research.index(END) < research.index(PROGRESS_START) or research.index(PROGRESS_END) < research.index(START)):
             raise ValueError("RESEARCH.md の振り返り欄が重複しています")
-        body = (f"{start}\n## {title}（{date}）\n\n"
-                f"- 観測　{self.finding}\n- 反例・限界　{self.caveat}\n- 次の検討案　{self.next_step}\n"
-                f"- 根拠（EXPERIMENTS.md）　{', '.join(self.sources)}\n{end}")
+        points = (("注意点", self.caveat), ("次の問い", self.next_step), ("比較するときの参考", self.advice))
+        details = "".join(f"\n\n**{label}**　{text}" for label, text in points if text)
+        sources = "\n".join(f"- `{key}`" for key in self.sources)
+        body = (f"{start}\n## {title}（{date}）\n\n{self.finding}{details}\n\n"
+                f"<details>\n<summary>根拠となる実験（EXPERIMENTS.md）</summary>\n\n{sources}\n\n</details>\n{end}")
         if start not in research and end not in research:
             return (research or "# 研究の現在地\n").rstrip() + "\n\n" + body + "\n"
         return research.partition(start)[0] + body + research.partition(end)[2]

@@ -7,9 +7,9 @@ from support import KEY, REPLY, SESSION, AssistantTestCase, init
 
 from research_agent.application.ports import ModelResult
 from research_agent.domain.watching import UNWATCH_DIRECTIVE, split_directive
-from research_agent.settings import prompts
-from research_agent.slack import attachments
-from research_agent.storage import threadstate, watching
+from research_agent.infrastructure.settings import prompts
+from research_agent.infrastructure.slack import attachments
+from research_agent.infrastructure.storage import threadstate, watching
 
 
 class WatchingTest(AssistantTestCase):

@@ -1,6 +1,7 @@
 """ツールを絞った条件での権限、ガード、実験の指示を確認する。"""
 
 import json
+import os
 import tomllib
 from dataclasses import replace
 from unittest import mock
@@ -8,15 +9,24 @@ from unittest import mock
 from support import AssistantTestCase
 
 from research_agent.application.ports import ModelResult
-from research_agent.cli import claude, codex, runner, toolsets
-from research_agent.settings import prompts
-from research_agent.settings.models import catalog
-from research_agent.storage import profiles
+from research_agent.infrastructure.cli import claude, codex, runner, toolsets
+from research_agent.infrastructure.settings import prompts
+from research_agent.infrastructure.settings.models import catalog
+from research_agent.infrastructure.storage import profiles
 
 
 class ToolsetTest(AssistantTestCase):
     def profile_for(self, name="research", mode="auto"):
         return profiles.load(name, {"toolset": mode, "work_dir": str(self.profile.work_dir)})
+
+    def test_local_instructions_supplement_the_default_and_respect_a_full_override(self):
+        local = self.folder / ".agents/prompts/assistant.local.md"
+        local.parent.mkdir(parents=True)
+        local.write_text("個人向けの補足")
+        with mock.patch.object(prompts, "AGENTS_DIR", self.folder / ".agents"), mock.patch.dict(os.environ, {"AGENT_INSTRUCTIONS_FILE": ""}):
+            self.assertEqual(prompts.common_instructions(), (prompts.PROMPTS_DIR / "assistant.md").read_text().rstrip() + "\n\n個人向けの補足")
+            os.environ["AGENT_INSTRUCTIONS_FILE"] = str(local)
+            self.assertEqual(prompts.common_instructions(), "個人向けの補足")
 
     def test_auto_selects_the_same_policy_for_every_model(self):
         profile = self.profile_for()
@@ -56,19 +66,25 @@ class ToolsetTest(AssistantTestCase):
             self.assertEqual(selected.toolset, "current")
             self.assertEqual(toolsets.builtins(selected), original.builtin_tools)
 
-    def test_skill_index_grants_only_the_listed_files_and_omits_their_contents(self):
+    def test_research_instructions_come_from_the_executor_only_for_research(self):
+        heading = prompts.executor["research"]["instructions"].splitlines()[0]
+        self.assertIn(heading, self.profile_for("research").prompt)
+        self.assertNotIn(heading, self.profile_for("reader").prompt)
+
+    def test_skill_index_is_research_only_and_omits_the_file_contents(self):
         self.assertEqual(len(prompts.skill_files()), 3)
         for name in ("reader", "research"):
             profile = self.profile_for(name)
-            files = tomllib.loads("\n".join(codex._config_overrides(profile)))["permissions"]["slack"]["filesystem"]
+            config = tomllib.loads("\n".join(codex._config_overrides(profile)))
             for path, description in prompts.skill_files().items():
                 self.assertEqual(description in profile.prompt, name == "research")
                 self.assertEqual(str(path) in profile.prompt, name == "research")
-                self.assertEqual(files.get(str(path)) == "read", name == "research")
+                if name == "reader":
+                    self.assertNotIn(str(path), config["permissions"]["slack"]["filesystem"])
                 self.assertNotIn(path.read_text().strip(), profile.prompt)
 
     def test_research_can_read_the_standalone_slide_template(self):
-        template = (profiles.PROFILES_DIR / "research/lab-seminar.html").resolve()
+        template = (profiles.ROOT_DIR / ".agents/skills/seminar-slides/lab-seminar.html").resolve()
         html = template.read_text()
         self.assertIn('class="slide cover"', html)
         self.assertIn('class="slide"', html)
@@ -76,14 +92,13 @@ class ToolsetTest(AssistantTestCase):
         for name in ("research", "reader"):
             profile = self.profile_for(name)
             config = tomllib.loads("\n".join(codex._config_overrides(profile)))
-            files = config["permissions"]["slack"]["filesystem"]
             if name == "research":
                 self.assertIn(str(template), profile.prompt)
                 self.assertNotIn(html, profile.prompt)
-                self.assertEqual(files[str(template)], "read")
+                self.assertEqual(config["sandbox_mode"], "danger-full-access")
             else:
                 self.assertNotIn(str(template), profile.prompt)
-                self.assertNotIn(str(template), files)
+                self.assertNotIn(str(template), config["permissions"]["slack"]["filesystem"])
 
     def test_report_worker_uses_local_tools_with_both_clis(self):
         self.client.conversations_replies.return_value = {"messages": []}
@@ -151,7 +166,7 @@ class ToolsetTest(AssistantTestCase):
 
     def test_local_codex_preserves_workspace_and_removes_hosted_tools(self):
         current, local = [tomllib.loads("\n".join(codex._config_overrides(self.profile_for(mode=mode)))) for mode in ("current", "local")]
-        self.assertEqual(current["permissions"], local["permissions"])
+        self.assertEqual(current["sandbox_mode"], local["sandbox_mode"])
         self.assertEqual(current["web_search"], "live")
         self.assertEqual(local["web_search"], "disabled")
         self.assertIn("apps", current)

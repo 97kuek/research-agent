@@ -1,4 +1,0 @@
-{
-  "builtin_tools": ["Read", "Grep", "Glob", "WebSearch", "WebFetch"],
-  "deny": ["Bash", "Edit", "Write"]
-}

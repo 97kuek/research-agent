@@ -1,6 +1,7 @@
 """長い実験の観測を、プロバイダー共通のスレッド通知まで確かめる。"""
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -12,12 +13,12 @@ from support import AssistantTestCase, die
 from test_plan import created, updated
 
 from research_agent.application.ports import ModelResult
-from research_agent.cli import runner as runner_module
-from research_agent.cli.activity import ClaudeProgress
-from research_agent.entrypoints import notifications
-from research_agent.settings import prompts
-from research_agent.settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LEDGER_FILE
-from research_agent.storage import approvals, experiments, profiles, sessions, threadstate
+from research_agent.infrastructure.cli import runner as runner_module
+from research_agent.infrastructure.cli.activity import ClaudeProgress
+from research_agent.infrastructure.entrypoints import notifications
+from research_agent.infrastructure.settings import prompts
+from research_agent.infrastructure.settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LEDGER_FILE
+from research_agent.infrastructure.storage import approvals, experiments, profiles, sessions, threadstate
 
 
 class ExperimentTest(AssistantTestCase):
@@ -130,6 +131,20 @@ class ExperimentTest(AssistantTestCase):
         self.notify()
         self.assertEqual(self.reported(), ["【実験の終了】実験「実験 A」が終了コード 0 で終わった。結果のファイルとログを確かめる。Slack の報告文は、コードを見ていない報告役が、あなたの書く材料と図から書く。"])
 
+    def test_failed_report_still_delivers_the_exit_code_once(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        (self.job_dir / "result.json").write_text('{"exit_code":7}')
+        experiments.watch(**self.event, folder=self.job_dir)
+        with mock.patch.object(runner_module, "run", return_value=ModelResult("モデルの実行失敗", failed=True)) as run:
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            notifications.notifications._running["C1:100.1:200.1"].join(5)
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            run.assert_called_once()
+        self.assertEqual(len(self.posts()), 1)
+        self.assertIn("終了コード 7", self.posts()[0])
+        self.assertIn("モデルの実行失敗", self.posts()[0])
+
     def test_finished_experiment_is_reported_by_the_thread_model_once(self):
         # 実験を始めたのは Codex。終わったら、終わったことだけを投稿し、その投稿を依頼として同じセッションにまとめさせる
         def start(prompt, session, model, profile, on_event, env=None):
@@ -179,7 +194,7 @@ class ExperimentTest(AssistantTestCase):
         (self.job_dir / "result.json").write_text('{"exit_code": 0}')
         experiments.watch(**self.event, folder=self.job_dir)
         key = "C1:100.1:200.1"
-        with mock.patch("research_agent.slack.replies.reply", side_effect=RuntimeError("Slack")):
+        with mock.patch("research_agent.infrastructure.slack.replies.reply", side_effect=RuntimeError("Slack")):
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             notifications.notifications._running[key].join(5)
         self.assertIn("report", experiments.load()[key])
@@ -272,6 +287,24 @@ class ExperimentTest(AssistantTestCase):
         self.assertEqual(experiments.load()[key]["status"], "completed")
         self.assertEqual(len(self.reports), 1)
 
+    def test_withdrawn_launch_is_closed_only_when_no_replacement_is_pending(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        key = "C1:100.1:200.1"
+        command = f"/bin/sh {EXPERIMENT_WRAPPER} {self.job_dir}/result.json -- train"
+        with mock.patch.dict(os.environ, {EXPERIMENT_DIR_ENV: str(self.job_dir)}):
+            first = approvals.request("C1:100.1", command, "実験")
+            approvals.withdraw_requests("C1:100.1", [first])
+            self.assertFalse((self.job_dir / "started.json").exists())
+            replacement = approvals.request("C1:100.1", command + " --new", "実験")
+            self.request()
+            self.assertEqual(experiments.load()[key]["approval_ids"], [replacement])
+            approvals.withdraw_requests("C1:100.1", [replacement])
+            self.request()
+        self.assertEqual(experiments.load()[key]["status"], "stopped")
+        self.notify()
+        self.assertFalse(self.reports)
+
     def test_rejecting_the_last_approval_closes_only_unstarted_experiments(self):
         self.job_dir.mkdir(parents=True)
         (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
@@ -286,6 +319,20 @@ class ExperimentTest(AssistantTestCase):
         result = subprocess.run(["/bin/sh", EXPERIMENT_WRAPPER, self.job_dir / "result.json", "--", "true"], stderr=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 75)
         self.assertEqual([r["approval"] for r in self._read("traces.jsonl")], [None, "rejected", "rejected"])
+
+    def test_launch_uses_the_scope_confirmed_after_approval(self):
+        self.job_dir.mkdir(parents=True)
+        watch = self.job_dir / "watch.json"
+        watch.write_text('{"name":"全体の比較"}')
+        experiments.watch(**self.event, folder=self.job_dir)
+        watch.write_text('{"name":"前半の照合"}')
+        (self.job_dir / "started.json").write_text('{"started":1234}')
+        self.notify()
+        watch.write_text('{"name":"開始後の変更"}')
+        (self.job_dir / "result.json").write_text('{"exit_code":0}')
+        self.notify()
+        self.assertIn("前半の照合", self.ledger())
+        self.assertIn("前半の照合", self.reported()[0])
 
     def test_restart_only_monitors_a_started_experiment(self):
         def launch(on_event):
@@ -409,10 +456,10 @@ class ExperimentTest(AssistantTestCase):
         self.assertEqual(self.notifications(), ["<@U1> 段取りの手順がすべて終わりました。"])
 
     def test_rejecting_an_approval_discards_the_deferred_notice(self):
-        approvals.request("C1:100.1", "test command", "確認が必要")
+        pending_id = approvals.request("C1:100.1", "test command", "確認が必要")
         events = [event for i in (1, 2, 3) for event in created(str(i), "実験")]
         events.extend(event for i in (1, 2, 3) for event in updated(str(i), "completed"))
         self.run_plan(events)
-        self.assistant.answer_approval(self.client, {**self.event, "ts": "201.1"}, "sonnet", None, approve=False)
+        self.assistant.answer_approval(self.client, {**self.event, "ts": "201.1"}, "sonnet", None, approve=False, ids=[pending_id])
         self.notify()
         self.assertEqual(self.notifications(), [])

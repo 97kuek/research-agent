@@ -6,7 +6,7 @@ from unittest import mock
 from support import AssistantTestCase
 
 from research_agent.application.ports import ModelResult, SessionNotFound
-from research_agent.cli import codex
+from research_agent.infrastructure.cli import codex
 
 
 class CodexResultsTest(AssistantTestCase):

@@ -16,10 +16,10 @@ from unittest import mock
 
 from support import KEY, REPLY, SESSION, AssistantTestCase, die, init, init_and_die
 
-from research_agent.cli import process as cli
-from research_agent.settings.config import RESTART_GIVE_UP, RESTART_NOTICE, WAIT_REPLY
-from research_agent.slack import replies
-from research_agent.storage import sessions, threadstate
+from research_agent.infrastructure.cli import process as cli
+from research_agent.infrastructure.settings.config import RESTART_GIVE_UP, RESTART_NOTICE
+from research_agent.infrastructure.slack import replies
+from research_agent.infrastructure.storage import sessions, threadstate
 
 
 class ResumeTest(AssistantTestCase):
@@ -78,9 +78,7 @@ class ResumeTest(AssistantTestCase):
         self.during_claude = init
         self.start_assistant()
         self.assertEqual(self.posts(), [RESTART_NOTICE, RESTART_GIVE_UP])
-        text = threadstate.get(KEY)["plan"]["text"]
-        self.assertIn("⬜ 調べる", text)
-        self.assertIn(WAIT_REPLY, text)
+        self.assertEqual(threadstate.get(KEY)["plan"]["title"], "返事待ち")
 
     def test_killed_before_the_session_is_known(self):
         self.during_claude = die

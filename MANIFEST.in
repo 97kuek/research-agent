@@ -1,7 +1,10 @@
-include AGENTS.md CLAUDE.md CONTRIBUTING.md SPEC.md run.sh
+include AGENTS.md CLAUDE.md CONTRIBUTING.md SPEC.md RELEASE.md run.sh
 include deploy/research-agent.service
 include bin/agent-approval bin/agent-experiment
-include config/.env.example config/channels.example.toml config/claude-settings.json config/models.toml config/slack-manifest.yaml
-include profiles/reader/permissions.json profiles/research/guard.toml profiles/research/instructions.md profiles/research/lab-seminar.html profiles/research/permissions.json
+include config/.env.example config/channels.example.toml config/jobs.toml config/slack-manifest.yaml
+include .agents/models.toml .agents/hooks/pre_tool_use.py
+include .agents/access/base.toml .agents/access/reader.toml .agents/access/research.toml .agents/access/research.guard.toml
 include tests/support.py uv.lock
-recursive-include skills SKILL.md
+recursive-include eval *.py *.toml *.csv
+recursive-include .agents/skills SKILL.md lab-seminar.html
+exclude .agents/prompts/assistant.local.md

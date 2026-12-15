@@ -3,7 +3,7 @@ import time
 import unittest
 from unittest import mock
 
-from research_agent.cli import process as cli
+from research_agent.infrastructure.cli import process as cli
 
 # 結果を出したあと終わらない CLI の代わり
 LINGERING = 'import json,time;print(json.dumps({"type":"result","result":"ok"}),flush=True);time.sleep(60)'

@@ -5,9 +5,9 @@ from unittest import mock
 from support import AssistantTestCase
 
 from research_agent.application.ports import ModelResult, SessionNotFound
-from research_agent.cli import runner as runner_module
-from research_agent.slack import channels
-from research_agent.storage import profiles, sessions
+from research_agent.infrastructure.cli import runner as runner_module
+from research_agent.infrastructure.slack import channels
+from research_agent.infrastructure.storage import profiles, sessions
 
 FOR_CHANNEL = channels.for_channel
 
@@ -46,16 +46,34 @@ class ChannelTestCase(AssistantTestCase):
 
 
 class ChannelDefaultsTest(ChannelTestCase):
-    def test_profile_reads_old_and_new_instruction_names(self):
+    def test_custom_executor_instructions_are_scoped_to_the_channel_profile(self):
         folder = self.folder / "custom"
         folder.mkdir()
-        (folder / "prompt.md").write_text("旧指示")
-        with mock.patch.object(profiles, "PROFILES_DIR", self.folder):
-            self.assertIn("旧指示", profiles.load("custom").prompt)
-            (folder / "instructions.md").write_text("新指示")
-            prompt = profiles.load("custom").prompt
-        self.assertIn("新指示", prompt)
-        self.assertNotIn("旧指示", prompt)
+        (folder / "instructions.md").write_text("専用の手順")
+        (self.folder / "assistant.md").write_text("共通の指示")
+        with mock.patch.object(profiles.prompts, "PROMPTS_DIR", self.folder):
+            self.assertIn("専用の手順", profiles.load("custom").prompt)
+            self.assertNotIn("専用の手順", profiles.load("reader").prompt)
+
+    def test_missing_reader_permissions_or_research_guard_stops_dispatch(self):
+        with mock.patch.object(profiles, "ACCESS_DIR", self.folder):
+            with self.assertRaises(FileNotFoundError):
+                profiles.load("reader")
+            (self.folder / "research.toml").write_text("")
+            with self.assertRaises(FileNotFoundError):
+                profiles.load("research")
+
+    def test_channel_templates_load_with_either_provider(self):
+        import tomllib
+
+        example = (profiles.ROOT_DIR / "config/channels.example.toml").read_text()
+        tables = example[example.index('# ["example-lab"]'):]
+        entries = tomllib.loads("\n".join(line.removeprefix("# ") for line in tables.splitlines()))
+        for model in ("opus", "sol"):
+            for entry in entries.values():
+                profile = profiles.load(entry["profile"], {**entry, "model": model})
+                self.assertEqual(profile.model, model)
+                self.assertEqual(profile.is_research, entry["profile"] == "research")
 
     def test_global_defaults_and_one_turn_overrides(self):
         self.channel_file.write_text('[research]\nprofile = "default"\n')

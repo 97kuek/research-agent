@@ -1,7 +1,7 @@
 [project]
 name = "research-agent-for-slack"
 version = "0.1.0"
-description = "Slack のメンションをサーバー上の Claude Code に渡し、結果をスレッドに返す assistant"
+description = "Slack のメンションをサーバー上の Claude Code または Codex に渡し、結果をスレッドに返す assistant"
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
@@ -11,18 +11,23 @@ dependencies = [
 ]
 
 [project.scripts]
-research-agent = "research_agent.entrypoints.assistant:main"
+research-agent = "research_agent.infrastructure.entrypoints.assistant:main"
 
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-package-dir = { research_agent = "src", "research_agent.prompts" = "prompts" }
+package-dir = { research_agent = "src", "research_agent.assets" = ".agents" }
 include-package-data = false
 
 [tool.setuptools.package-data]
-"research_agent.prompts" = ["assistant.md", "approvals.toml", "experiments.toml", "review.toml", "workflow.toml"]
+"research_agent.assets" = [
+    "models.toml", "hooks/pre_tool_use.py",
+    "access/base.toml", "access/reader.toml", "access/research.toml", "access/research.guard.toml",
+    "prompts/assistant.md", "prompts/reporter.toml", "prompts/reviewer.toml", "prompts/executor.toml",
+    "skills/*/SKILL.md", "skills/seminar-slides/lab-seminar.html",
+]
 
 [tool.ruff]
 line-length = 200
