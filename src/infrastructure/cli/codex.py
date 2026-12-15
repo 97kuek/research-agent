@@ -18,7 +18,7 @@ from ..settings.config import ATTACHMENTS_DIR, CODEX_BIN, CODEX_STATE_DIR, ENV_F
 from ..settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LAB_SEMINAR_TEMPLATE
 from ..settings.models import catalog
 from ..settings.prompts import skill_files
-from ..storage import memory, workspace
+from ..storage import memory, sessions, workspace
 from .process import error_excerpt, failure_kind, stream_json
 from .toolsets import CODEX_LOCAL, codex_web, hook_command, runs_on_host
 
@@ -217,12 +217,41 @@ _TOOLS = {"command_execution": "Bash", "web_search": "WebSearch", "file_change":
 class _Events:
     """codex exec --json の出力を読み、進捗を on_event に渡す。段取りは、フックが書く journal を優先する。"""
 
-    def __init__(self, model, session_id, on_event):
+    def __init__(self, model, session_id, on_event, thread=""):
+        self.thread = thread
+        self.resume = session_id
+        self.previous = self._exchange() if session_id else None
         self.model, self.session_id, self.on_event = model, session_id, on_event
         self.completed = self.failed = self.native_plan = False
         self.last_message = self.error = ""
         self.plan_journal = None
         self._tools = set()
+
+    def _exchange(self, totals=None):
+        session = self.resume if totals is None else self.session_id
+        if self.thread and session:
+            try:
+                return sessions.exchange_codex_usage(self.thread, session, totals)
+            except (OSError, ValueError):
+                log.warning("could not update Codex usage")
+        return None
+
+    def _usage(self, usage):
+        # turn.completed はモデルを変えても同一セッションの累計を返す。
+        totals = [usage.get("input_tokens"), usage.get("cached_input_tokens", 0), usage.get("output_tokens")]
+        if any(type(n) is not int or n < 0 for n in totals) or totals[0] < totals[1]:
+            return
+        self._exchange(totals)
+        if self.resume and self.session_id == self.resume:
+            previous = self.previous
+            if not isinstance(previous, list) or len(previous) != 3 or any(type(n) is not int or n < 0 for n in previous):
+                return
+            totals = [n - old for n, old in zip(totals, previous)]
+        inputs, cached, output = totals
+        if not 0 <= cached <= inputs or output < 0:
+            return
+        self.on_event({"type": "usage", "tokens": Tokens(inputs - cached, output, cached)})
+        log.info("turn usage model=%s input=%d cached=%d output=%d", self.model, inputs, cached, output)
 
     def read(self, event):
         kind = event.get("type")
@@ -237,13 +266,7 @@ class _Events:
             self.on_event(progress)
         elif kind == "turn.completed":
             self.completed = True
-            usage = event.get("usage") or {}
-            if isinstance(usage.get("input_tokens"), int) and isinstance(usage.get("output_tokens"), int):
-                cached = usage.get("cached_input_tokens") or 0
-                tokens = Tokens(usage["input_tokens"] - cached, usage["output_tokens"], cached)
-                self.on_event({"type": "usage", "tokens": tokens})
-            log.info("turn usage model=%s input=%d cached=%d output=%d", self.model,
-                     usage.get("input_tokens") or 0, usage.get("cached_input_tokens") or 0, usage.get("output_tokens") or 0)
+            self._usage(event.get("usage") or {})
         elif kind == "turn.failed":
             self.failed = True
             self.error = (event.get("error") or {}).get("message") or self.error
@@ -327,7 +350,7 @@ def run_codex(prompt: str, session_id: str | None, model: str, profile: Profile,
     CODEX_STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     if profile.outbox:
         workspace.prepare_outbox(profile.outbox)
-    events = _Events(model, session_id, on_event)
+    events = _Events(model, session_id, on_event, (env or {}).get("AGENT_THREAD", ""))
     with tempfile.TemporaryDirectory() as temp:
         journal, output = Path(temp) / "plan.jsonl", Path(temp) / "reply.txt"
         command = _command(profile, model, env, session_id, journal, output, ephemeral=ephemeral)

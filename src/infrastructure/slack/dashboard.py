@@ -110,7 +110,7 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
 <section><h2>ツール別の呼び出し回数</h2>{_ranking(week.tools)}</section></div>
 <section style="overflow-x:auto"><h2>モデルごとの処理結果</h2>
 <table><thead><tr><th>モデル</th><th>回数</th><th>成功時の中央値（秒）</th><th>失敗率（失敗/計測）</th><th>トークン</th></tr></thead>
-<tbody>{_models(week)}</tbody></table><small>再試行と報告役も1回ずつ計測。トークンはキャッシュを含みます。</small></section>
+<tbody>{_models(week)}</tbody></table><small>再試行・報告役・定期実行も1回ずつ計測。トークンはキャッシュを含みます。</small></section>
 <section><h2>実験の終了結果</h2><p>対象週　{completed}</p><p>前週　{_experiments(previous)}</p>
 <small>終了を検知した日で集計。手動停止と終了日時のない旧記録は含みません。</small></section>
 <section><h2>トークン使用量</h2><div class="grid">

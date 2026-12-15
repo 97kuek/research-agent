@@ -4,11 +4,16 @@ import json
 import logging
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ...application.ports import ModelResult
 from ...application.request import Request
+from ...application.trace import run_record
+from ...application.usage import RunUsage
 from ...domain.models import REPORTER_MODEL, Model
 from ...domain.profile import Profile
 from ...domain.review import Review
@@ -16,6 +21,7 @@ from ..settings import prompts
 from ..settings.config import TIMEOUT_MESSAGE, TIMEOUT_SEC
 from ..settings.contracts import EXPERIMENT_DIR_ENV, REPORT_MATERIALS_FILE
 from ..settings.models import catalog
+from ..storage import traces
 from .claude import run_claude, write_without_tools
 from .codex import run_codex
 
@@ -27,11 +33,33 @@ def run(request: Request, resume: str | None, on_event: Callable[[dict], None], 
     return _execute(request.target, request.prompt, resume, request.model, request.profile, on_event, env)
 
 
+@contextmanager
+def background(target: Model, role: str, effort: str | None = None):
+    """Slack の返信を伴わない実行も同じ形式で記録する。配送の成否はジョブ台帳に任せる。"""
+    usage = RunUsage(target.label, effort, role=role)
+    started = time.monotonic()
+    try:
+        yield usage
+    except Exception:
+        usage.failed = True
+        raise
+    finally:
+        usage.duration_ms = round((time.monotonic() - started) * 1000)
+        try:
+            traces.append({"schema": 1, "background": True, "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                           "outcome": "failed" if usage.failed else "success", "runs": [run_record(usage, target)]})
+        except Exception as error:
+            log.warning("could not record background usage (%s)", type(error).__name__)
+
+
 def run_scheduled(prompt: str, model: str, profile: Profile) -> ModelResult:
     """定期実行に会話のセッション、承認、監視フォルダを引き継がない。"""
     if not profile.target:
         raise ValueError("モデルが未指定です")
-    return _execute(profile.target, prompt, None, model, profile, lambda event: None, {"AGENT_THREAD": ""})
+    with background(profile.target, "scheduled", profile.effort) as usage:
+        result = _execute(profile.target, prompt, None, model, profile, usage.observe, {"AGENT_THREAD": ""})
+        usage.failed, usage.failure_kind = result.failed, result.failure_kind
+        return result
 
 
 def _execute(target: Model, prompt: str, resume: str | None, model: str, profile: Profile, on_event: Callable[[dict], None], env: dict[str, str]) -> ModelResult:
@@ -70,7 +98,9 @@ def write_review(result: Review, model_id: str, on_event: Callable[[dict], None]
 def write_operations(purpose: str, evidence: dict, fallback: str) -> str:
     """会話や実験名を含まない集計だけを、ツールなしの報告役に渡す。"""
     prompt = prompts.reporter[purpose].format(materials=json.dumps(evidence, ensure_ascii=False))
-    return _write(prompt, fallback, None, None)
+    target = catalog.current()[REPORTER_MODEL]
+    with background(target, "reporter") as usage:
+        return _write(prompt, fallback, target.id, usage.observe)
 
 
 def _write(prompt, fallback, model_id, on_event):

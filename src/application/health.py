@@ -18,7 +18,7 @@ def assess(records: Iterable[dict], experiments: Iterable[dict], since: float) -
             stamp = when.timestamp()
         except (TypeError, KeyError, ValueError, OverflowError, OSError):
             continue
-        if record.get("failure_stage") == "delivery" or record.get("outcome") == "success":
+        if not record.get("background") and (record.get("failure_stage") == "delivery" or record.get("outcome") == "success"):
             if delivery is None or delivery[0] <= stamp:
                 delivery = stamp, record.get("failure_stage") == "delivery"
         if not isinstance(record.get("runs"), list):
