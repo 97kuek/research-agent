@@ -134,6 +134,18 @@ class ChannelDefaultsTest(ChannelTestCase):
         self.assertEqual([(run["model"], run["effort"], run["prompt"]) for run in self.runs()],
                          [("sonnet", "low", "別の依頼")])
 
+    def test_effort_is_a_leading_option_only(self):
+        for text, expected in (
+            ("このコマンドの --high は何ですか？", (None, None, "このコマンドの --high は何ですか？")),
+            ("gpt －－LOW 例を見せて\nrun --high", ("sol", "low", "例を見せて\nrun --high")),
+            ("--max opus 比較  --medium と --high", ("opus", "max", "比較  --medium と --high")),
+            ("opus --highとは？", ("opus", None, "--highとは？")),
+            ("--high-speed を説明して", (None, None, "--high-speed を説明して")),
+            ("--max --low は使える？", (None, "max", "--low は使える？")),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.assistant.parse_mention("<@BOT> " + text), expected)
+
     def test_toml_changes_apply_to_new_threads_and_keep_existing_codex_threads(self):
         self.mention("元の依頼")
         self.channel_file.write_text('[research]\nprofile = "default"\nmodel = "luna"\neffort = "low"\n')

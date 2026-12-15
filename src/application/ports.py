@@ -9,6 +9,7 @@ from typing import Protocol
 from ..domain.models import Model
 from ..domain.profile import Attachment
 from ..domain.review import Review
+from ..domain.sessions import Session
 from .request import Request
 
 
@@ -25,7 +26,7 @@ class ModelResult:
 
 
 class Sessions(Protocol):
-    def get(self, key: str, model: Model) -> str | None: ...
+    def for_turn(self, key: str, model: Model, ts: str) -> Session: ...
     def save(self, key: str, session_id: str, model: Model) -> None: ...
     def mark_seen(self, key: str, model: Model, ts: str, *, notes: dict[str, str] | None = None, new_tokens: int = 0) -> None: ...
 

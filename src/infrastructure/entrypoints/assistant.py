@@ -26,7 +26,6 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode.websocket_client import SocketModeHandler
 from slack_sdk import WebClient
 
-from ...domain.models import DEFAULT_CODEX_MODEL
 from ..cli import discovery
 from ..cli.process import stop_leftovers
 from ..settings import prompts
@@ -34,7 +33,6 @@ from ..settings.config import (
     ALLOWED_USER_IDS,
     APPROVE_ACTION,
     CHANNELS_FILE,
-    EFFORT_PATTERN,
     LISTENER_WORKERS,
     REJECT_ACTION,
     RESTART_GIVE_UP,
@@ -48,7 +46,7 @@ from ..settings.config import (
 from ..settings.models import catalog
 from ..slack import approval_messages, catchup, channels, handoff, replies, review, watchdog
 from ..slack.events import RecentEvents
-from ..slack.messages import strip_user_mentions
+from ..slack.messages import parse_mention
 from ..slack.retry import RateLimitRetry
 from ..storage import approvals, experiments, layout, profiles, sessions, threadstate, watching
 from . import dispatch, monitor, notifications, schedule
@@ -61,22 +59,6 @@ app = App(token=SLACK_BOT_TOKEN, listener_executor=ThreadPoolExecutor(max_worker
 # 接続が途切れた投稿は届いている可能性がある。再送は明示的に拒否されたときに限る。
 app.client.retry_handlers = [RateLimitRetry(max_retry_count=1)]
 seen_events = RecentEvents(ttl=catchup.CATCHUP_HOURS * 3600)
-
-
-def parse_mention(text: str, models=None) -> tuple[str | None, str | None, str]:
-    """メンションの本文から (モデル, エフォート, 残りの依頼) を取り出す。指定がなければ None。"""
-    prompt = strip_user_mentions(text)
-    effort = None
-    if m := EFFORT_PATTERN.search(prompt):
-        effort, prompt = m.group(1).lower(), EFFORT_PATTERN.sub("", prompt).strip()
-    words = prompt.split(maxsplit=1)
-    if words:
-        alias = words[0].lower()
-        if alias == "gpt":
-            alias = DEFAULT_CODEX_MODEL
-        if alias in (models or catalog.current()):
-            return alias, effort, words[1] if len(words) > 1 else ""
-    return None, effort, prompt
 
 
 def accept(event: dict) -> bool:

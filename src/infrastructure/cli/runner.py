@@ -41,9 +41,12 @@ def run(request: Request, resume: str | None, on_event: Callable[[dict], None], 
     if request.history:
         prompt = request.history + "\n\n" + prompts.workflow["current_request"] + "\n" + prompt
     if request.notes is not None:
-        notes = sessions.notes_to_send(request.key, request.target, None if request.resumed else resume, request.notes)
+        notes = sessions.notes_to_send(request.session, None if request.resumed else resume, request.notes)
         text = research.prompt_context(notes) if notes else ""
-        request.trace.notes_full_chars = len(research.prompt_context(request.notes)) if any(request.notes.values()) else 0
+        # 全文を送る場合は計測にも同じ文字列を使う。削除の通知はメモ本文に数えない。
+        if any(request.notes.values()):
+            full = text if notes == request.notes else research.prompt_context(request.notes)
+            request.trace.notes_full_chars = len(full)
         request.trace.notes_sent_chars = len(text)
         if text:
             prompt += "\n\n" + text

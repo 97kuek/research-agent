@@ -6,11 +6,33 @@ from contextvars import ContextVar
 
 from slack_sdk import WebClient
 
+from ...domain.models import DEFAULT_CODEX_MODEL
+from ..settings.config import EFFORTS
+from ..settings.models import catalog
+
+_EFFORT = re.compile(rf"(?:--|－－|[—–])({'|'.join(EFFORTS)})", re.IGNORECASE)
 _USER_MENTION = re.compile(r"<@[A-Z0-9]+>")
 
 
 def strip_user_mentions(text: str) -> str:
     return _USER_MENTION.sub("", text).strip()
+
+
+def parse_mention(text: str, models=None) -> tuple[str | None, str | None, str]:
+    """先頭のモデル名と推論の強さを、どちらの順でも一つずつ読む。本文に入ったら止める。"""
+    prompt = strip_user_mentions(text)
+    model = effort = None
+    while prompt:
+        word, *rest = prompt.split(maxsplit=1)
+        alias = DEFAULT_CODEX_MODEL if word.lower() == "gpt" else word.lower()
+        if effort is None and (match := _EFFORT.fullmatch(word)):
+            effort = match[1].lower()
+        elif model is None and alias in (models or catalog.current()):
+            model = alias
+        else:
+            break
+        prompt = rest[0] if rest else ""
+    return model, effort, prompt
 
 
 _history: ContextVar[dict | None] = ContextVar("history", default=None)
@@ -24,6 +46,14 @@ def turn_history():
         yield
     finally:
         _history.reset(token)
+
+
+def thread_root(client: WebClient, channel: str, thread_ts: str) -> dict:
+    """添付の確認で親投稿を取得済みなら再利用し、未取得なら親だけを読む。"""
+    messages = (_history.get() or {}).get((channel, thread_ts))
+    if messages and messages[0].get("ts") == thread_ts:
+        return messages[0]
+    return client.conversations_replies(channel=channel, ts=thread_ts, limit=1)["messages"][0]
 
 
 def read_thread_messages(client: WebClient, channel: str, thread_ts: str) -> list[dict]:

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, replace
 from ..domain.models import Model
 from ..domain.profile import Profile
 from ..domain.review import Review
+from ..domain.sessions import Session
 from .trace import Trace
 from .usage import RunUsage
 
@@ -27,8 +28,10 @@ class Request:
     report: bool
     trace: Trace
     approval: str | None = None
+    session: Session = field(default_factory=Session)
     renew_session: bool = False
     history: str = ""
+    history_since: str | None = None
     notes: dict[str, str] | None = None
     experiment_ts: str | None = None
     report_key: str | None = None

@@ -1,10 +1,21 @@
 """セッションを切り替えるときに引き継ぐ履歴の範囲。"""
 
+from dataclasses import dataclass
 from decimal import Decimal
 
 IDLE_SECONDS = 7 * 86400
 MAX_REPLIES = 20
 MAX_NEW_TOKENS = 128_000
+
+
+@dataclass(frozen=True)
+class Session:
+    """同じ依頼で参照する実行先の状態。保存するときは最新の記録に反映する。"""
+
+    id: str | None = None
+    handoff: tuple[bool, str | None] = (False, None)
+    renewal_due: bool = False
+    note_versions: dict[str, str] | None = None
 
 
 def renewal_due(entry: dict, backend: str, ts: str) -> bool:

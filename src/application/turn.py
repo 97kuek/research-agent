@@ -36,6 +36,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
 
     # 空いていれば添付の準備より先にステータスを出す。順番待ちなら、復旧用の記録を作ってから待つ
     started = _take_turn(key, status, received, cleanup, wait=False)
+    request.session = services.sessions.for_turn(key, request.target, request.ts)
     files = chat.collect(request, saved_attachments)
     job_dir = chat.prepare(request, files)
     record = services.threads.record_turn(
@@ -48,6 +49,8 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         request.trace.advance("queue")
         if not started:
             _take_turn(key, status, received, stack, wait=True)
+            # 順番待ちの間に直前の依頼がセッションを更新している。
+            request.session = services.sessions.for_turn(key, request.target, request.ts)
         request.trace.advance("context")
         # 監視を止める判断を待つあいだに届いた返信は、メモとして残し、再開したときに渡す
         if request.thread_reply and services.watching.paused(key, request.ts):
@@ -134,7 +137,7 @@ def _run_model(request: Request, chat: Conversation, services: TurnServices, job
             usage.duration_ms = round((time.monotonic() - started) * 1000)
 
     try:
-        saved_session = services.sessions.get(key, request.target)
+        saved_session = request.session.id
         resume = None if request.renew_session else saved_session
         log.info("turn latency model=%s cli_start_ms=%d", model, (time.monotonic() - received) * 1000)
         try:
@@ -221,7 +224,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         if not is_error and (new_thread := services.experiments.new_thread_request(job_dir)):
             chat.open_thread(request, *new_thread)
         # 返信までのやりとりは、この実行先のセッションに入っている
-        if not (request.renew_session and is_error) and services.sessions.get(key, request.target):
+        if not (request.renew_session and is_error):
             tokens = next((run.tokens for run in reversed(request.runs) if run.role == "assistant"), None)
             services.sessions.mark_seen(key, request.target, f"{time.time():.6f}",
                                         notes=None if is_error else request.notes,

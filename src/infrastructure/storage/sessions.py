@@ -103,8 +103,9 @@ def select_model(key: str, model: str | None, channel_default: str | None = None
         entry = _entry(sessions.get(key))
         models = models or catalog.current()
         selected = select_alias(models, entry.get("backend"), model, channel_default)
-        sessions[key] = {**entry, "backend": models[selected].backend}
-        _write(sessions)
+        if entry.get("backend") != models[selected].backend:
+            sessions[key] = {**entry, "backend": models[selected].backend}
+            _write(sessions)
         return selected
 
 
@@ -112,13 +113,23 @@ def _versions(notes: dict[str, str]) -> dict[str, str]:
     return {key: hashlib.sha256(text.encode()).hexdigest() for key, text in notes.items()}
 
 
-def notes_to_send(key: str, model: Model, resume: str | None, notes: dict[str, str]) -> dict[str, str]:
+def for_turn(key: str, model: Model, ts: str) -> history.Session:
+    entry = _entry(load().get(key))
+    name = model.backend
+    return history.Session(
+        id=entry.get(name),
+        handoff=history.handoff_since(entry, name),
+        renewal_due=history.renewal_due(entry, name, ts),
+        note_versions=entry.get("note_versions", {}).get(name),
+    )
+
+
+def notes_to_send(session: history.Session, resume: str | None, notes: dict[str, str]) -> dict[str, str]:
     """同じセッションが受け取った項目だけ省く。空になった項目も変更として渡す。"""
-    entry = load().get(key, {}) if resume else {}
-    previous = entry.get("note_versions", {}).get(model.backend)
-    if not previous or entry.get(model.backend) != resume:
+    previous = session.note_versions
+    if not resume or not previous or session.id != resume:
         return notes if any(notes.values()) else {}
-    if history.handoff_since(_entry(entry), model.backend)[0]:
+    if session.handoff[0]:
         return notes
     return {k: notes[k] for k, version in _versions(notes).items() if previous.get(k) != version}
 
@@ -128,9 +139,9 @@ def mark_seen(key: str, model: str | Model, ts: str, *, notes: dict[str, str] | 
     with _lock:
         sessions = load()
         entry = _entry(sessions.get(key))
-        if key not in sessions:
-            entry["backend"] = backend(model)
         name = backend(model)
+        if not entry.get(name):
+            return
         if Decimal(entry["seen"].get(name) or 0) < Decimal(ts):
             entry["seen"][name] = ts
             counts = entry.setdefault("replies", {})
@@ -144,19 +155,3 @@ def mark_seen(key: str, model: str | Model, ts: str, *, notes: dict[str, str] | 
                 entry.setdefault("note_versions", {})[name] = _versions(notes)
         sessions[key] = entry
         _write(sessions)
-
-
-def renewal_due(key: str, model: Model, ts: str) -> bool:
-    return history.renewal_due(load().get(key, {}), model.backend, ts)
-
-
-def handoff_since(key: str, model: str | Model) -> tuple[bool, str | None]:
-    """別の実行先がこのスレッドで動いたあと、model の実行先がまだ見ていなければ、どこから渡すかを返す。
-
-    (渡すか, この ts より後を渡す) を返す。ts が None なら、スレッドの最初から渡す。
-    """
-    if key not in (sessions := load()):
-        return False, None
-    entry = _entry(sessions[key])
-    mine = backend(model)
-    return history.handoff_since(entry, mine)
