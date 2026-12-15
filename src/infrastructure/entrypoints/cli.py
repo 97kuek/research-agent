@@ -1,6 +1,7 @@
 """Slack 接続の前に、初回導入と起動時に共通の設定を点検する。"""
 
 import argparse
+import fcntl
 import logging
 import os
 import re
@@ -92,12 +93,37 @@ def check(*, doctor: bool, online: bool = False) -> bool:
     return not errors
 
 
+def confirm_delivery(key: str) -> None:
+    """運用者が元スレッドで確認した未確定の配送だけを閉じる。投稿はしない。"""
+    from ..settings.config import RUNTIME_DIR
+    from ..storage import experiments
+
+    with (RUNTIME_DIR / "assistant.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        record = experiments.load().get(key, {})
+        if record.get("delivery") not in ("partial", "unknown", "attachments") or not record.get("report"):
+            raise ValueError
+        if not experiments.mark_notified(key):
+            raise OSError
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Research Agent を起動する")
     sub = parser.add_subparsers(dest="command")
     doctor = sub.add_parser("doctor", help="投稿や推論をせずに導入状態を確認する")
     doctor.add_argument("--online", action="store_true", help="Slack の Bot 認証も確認する")
+    confirm = sub.add_parser("confirm-delivery", help="停止中に、手動で到達確認した実験報告を通知済みにする")
+    confirm.add_argument("key", help="experiments.json の実験キー")
     args = parser.parse_args()
+    if args.command == "confirm-delivery":
+        try:
+            confirm_delivery(args.key)
+        except BlockingIOError:
+            parser.exit(1, "稼働中のため更新できません。保守停止中に実行してください。\n")
+        except (OSError, ValueError):
+            parser.exit(1, "未確認の報告を更新できません。台帳と実験キーを確認してください。\n")
+        print("確認済みとして記録しました。投稿や実験の実行はありません。")
+        return
     if args.command:
         logging.disable(logging.CRITICAL)
     try:

@@ -227,6 +227,15 @@ class TurnTest(AssistantTestCase):
             message("101.1", files=["draft.md"]),
         ]}]
 
+    def test_unavailable_files_are_reported_to_the_model(self):
+        event = {"channel": "C1", "ts": "110.1", "user": "U1",
+                 "files": [{**file("large.csv"), "size": attachments.MAX_ATTACHMENT_BYTES + 1}, file("notes.docx")]}
+        with mock.patch.object(attachments, "to_pdf", return_value=None):
+            self.dispatch.run_turn(self.client, event, "比較して", "opus")
+        prompt = self.runs()[0]["prompt"]
+        self.assertIn("1 件を取得できません", prompt)
+        self.assertIn("原本", prompt)
+
     def test_the_first_request_gets_the_earlier_posts_and_the_next_does_not(self):
         self.request()
         self.request(ts="210.1")

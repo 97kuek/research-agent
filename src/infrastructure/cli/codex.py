@@ -110,6 +110,14 @@ def _config_overrides(profile, env=None, *, ssh_socket=None):
     ]
 
 
+def executable_access(binary: str) -> dict[str, str]:
+    """Linux ではサンドボックスの中からも CLI 本体を再実行する。"""
+    if executable := shutil.which(binary):
+        path = Path(executable)
+        return {str(path.absolute()): "read", str(path.resolve()): "read"}
+    return {}
+
+
 def _file_access(profile, allow, deny, shell, ssh_socket):
     """(パス → read・write・deny, シェルに渡す環境変数) を返す。後から入れたパスほど優先される。"""
     work_dir, root = profile.work_dir.resolve(), ROOT_DIR.resolve()
@@ -123,10 +131,7 @@ def _file_access(profile, allow, deny, shell, ssh_socket):
     if shell:
         shell_files, environment = _shell_access(work_dir, ssh_socket)
         files.update(shell_files)
-    if executable := shutil.which(CODEX_BIN):
-        # CLI 自身も、サンドボックス内で作業場の指示ファイルを読む補助プロセスになる
-        files[str(Path(executable).absolute())] = "read"
-        files[str(Path(executable).resolve())] = "read"
+    files.update(executable_access(CODEX_BIN))
     # 添付の親ディレクトリは共有される。依頼で受け取った実ファイルだけ許可する
     files[str(ATTACHMENTS_DIR.resolve())] = "deny"
     paths = {*profile.attachment_access, *(path for path, _ in profile.attachments)}

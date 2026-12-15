@@ -23,6 +23,14 @@ from research_agent.infrastructure.storage import sessions, threadstate
 
 
 class ResumeTest(AssistantTestCase):
+    def test_killed_while_posting_never_runs_the_turn_twice(self):
+        with mock.patch.object(replies, "reply", side_effect=lambda *args, **kwargs: die()):
+            self.killed_in(self.request)
+        self.start_assistant()
+        self.assertEqual(len(self.runs()), 1)
+        self.assertIn("再送しません", self.posts()[0])
+        self.assertFalse(threadstate.get(KEY).get("turns"))
+
     def test_restart_keeps_a_claim_until_the_worker_runs(self):
         self.during_claude = init_and_die
         self.killed_in(self.request)

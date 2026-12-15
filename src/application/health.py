@@ -42,6 +42,10 @@ def assess(records: Iterable[dict], experiments: Iterable[dict], since: float) -
         values[key] = f"{datetime.fromtimestamp(stamp):%m/%d %H:%M} {outcome}"
         if stamp >= since and outcome != "成功":
             issues[key] = f"{provider} の実行が{outcome}しました。サーバーで該当時刻のCLIの記録を確認してください。"
+    experiments = list(experiments)
+    pending = sum(not item.get("notified") and item.get("delivery") in ("partial", "unknown", "attachments") for item in experiments)
+    if pending:
+        issues["実験報告"] = f"到達を確認できない実験報告が{pending}件あります。元スレッドと添付の記録を照合してください。"
     results = sorted((stamp, status) for stamp, status in experiment_results(experiments) if stamp >= since)
     if len(results) >= 2 and all(status != "完了" for _, status in results[-2:]):
         labels = "、".join(status for _, status in results[-2:])

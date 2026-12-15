@@ -91,6 +91,14 @@ class ScheduleTest(unittest.TestCase):
         self.assertNotIn("not for logs", str(logs.output))
         self.assertEqual(self.history(), [("fail", "2026-12-14T08:00", "failed", "TimeoutError"), ("ok", "2026-12-14T08:00", "success", None)])
 
+    def test_unreadable_database_is_never_replaced(self):
+        path = self.store.path.with_name("damaged.sqlite3")
+        original = b"unreadable" * 100
+        path.write_bytes(original)
+        with self.assertRaises(sqlite3.DatabaseError):
+            Jobs(path).initialize()
+        self.assertEqual(path.read_bytes(), original)
+
     def test_migration_keeps_previous_day_and_only_catches_up_latest(self):
         now = datetime(2026, 12, 15, 12)
         with (mock.patch.object(schedule, "store", self.store), mock.patch.object(research, "last_night", return_value="2026-12-15"),
@@ -124,7 +132,7 @@ class ScheduleTest(unittest.TestCase):
             self.assertIn("旧版での確認日 2026-12-15", channel_jobs.operations.summary(self.store))
             self.store.claim("nightly_review", "2026-12-16T00:00")
             self.store.finish("nightly_review", "2026-12-16T00:00", None)
-            self.assertIn("2026-12-16T00:00 success", channel_jobs.operations.summary(self.store))
+            self.assertIn("2026-12-16T00:00 処理完了・配信未確認", channel_jobs.operations.summary(self.store))
 
 
 class ChannelJobTest(AssistantTestCase):
@@ -225,7 +233,7 @@ class ChannelJobTest(AssistantTestCase):
             self.mention("運用状況は？", "904.1", answer="[[tool]]status")
             data = json.loads(interpret.call_args.args[0])
             self.assertEqual(data["question"], "運用状況は？")
-            for text in ("実行中 1 件", "中断 1 件", "失敗 1 件", "2026-12-14T00:00 failed"):
+            for text in ("実行中 1 件", "中断 1 件", "失敗 1 件", "2026-12-14T00:00 失敗"):
                 self.assertIn(text, data["data"]["summary"])
             self.assertNotIn("private-data", str(data))
             self.assertEqual(self.posts()[-1], "1件が実行中です。")

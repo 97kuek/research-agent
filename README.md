@@ -42,7 +42,7 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
 1. Linux に Git、uv、flock、setsid と使う CLI を用意し、次を実行します。
 
    ```sh
-   git clone --branch v0.9.0 https://github.com/97kuek/research-agent.git
+   git clone --branch v0.9.1 https://github.com/97kuek/research-agent.git
    cd research-agent
    uv sync --locked --python 3.12
    (umask 077; cp -n config/.env.example config/.env)
@@ -78,4 +78,4 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
 - 招待直後は閲覧用です。実験を許可するには、[チャンネル設定](config/channels.example.toml)で `profile = "research"` とリポジトリ外の専用の `work_dir` を指定してください。[権限と作業場の設定](SPEC.md#設定と権限)も確認してください。
 - 最初の実験は「@research-agent CPU でモンテカルロ法を使って円周率を推定して。点数を100、1,000、10,000に変え、各100回の誤差を図にして。乱数シードと実験条件も記録して」と頼めます。GPU と Office 変換は任意です。
 
-[技術仕様](SPEC.md) · [開発に参加する](CONTRIBUTING.md) · [MIT ライセンス](LICENSE) · [元プロジェクト](https://github.com/joichiro-12/research-agent-for-slack)
+[技術仕様](SPEC.md) · [開発に参加する](CONTRIBUTING.md) · [脆弱性の報告](SECURITY.md) · [MIT ライセンス](LICENSE) · [元プロジェクト](https://github.com/joichiro-12/research-agent-for-slack)
