@@ -2,9 +2,10 @@
 
 import time
 from datetime import datetime
+from pathlib import Path
 
 from ...domain.profile import normalize
-from ...domain.schedule import Schedule
+from ...domain.schedule import Schedule, review_id
 from ..settings.models import catalog
 from ..storage import profiles
 from ..storage.jobs import Jobs
@@ -15,6 +16,10 @@ RESULTS = {
     "no_target": "配信先なし", "silent": "投稿なし", "delivered": "配信済み", "partial": "一部未配信",
 }
 NAMES = {"nightly_review": "研究メモの棚卸し", "usage_dashboard": "利用ダッシュボード", "release_check": "新バージョンの確認"}
+
+
+def label(key: str) -> str:
+    return NAMES[key.split(":")[0]]
 
 
 def when(schedule: Schedule) -> str:
@@ -32,7 +37,7 @@ def _timing(record: tuple[str, str] | None, schedule: Schedule) -> str:
 
 
 def builtins(results: dict[str, tuple[str, str]], active: dict[str, Schedule]) -> list[str]:
-    return [f"{NAMES[key]}　{when(schedule)}　{_timing(results.get(key), schedule)}" for key, schedule in active.items() if key in NAMES]
+    return [f"{label(key)}　{when(schedule)}　{_timing(results.get(key), schedule)}" for key, schedule in active.items()]
 
 
 def _settings(entry: dict) -> str:
@@ -61,12 +66,14 @@ def _channels(client) -> tuple[list[str], dict[str, str]]:
         if key := joined.get(normalize(name)):
             label = f"<#{key}>"
             labels[key] = label
+        if entry.get("work_dir"):
+            labels[review_id(str(Path(entry["work_dir"]).expanduser().resolve()))] = label
         lines.append(f"{label}　{_settings(entry)}")
     return lines, labels
 
 
 def listing(client, store: Jobs, active: dict[str, Schedule], *, channel: str | None = None, owner: str | None = None,
-            paused: dict[str, Schedule] | None = None, show_results: bool = True) -> str:
+            paused: dict[str, Schedule] | None = None, show_results: bool = True, workspace: Path | None = None) -> str:
     if (channel is None) != (owner is None):
         raise PermissionError
     jobs = store.registered(channel, owner)
@@ -75,16 +82,22 @@ def listing(client, store: Jobs, active: dict[str, Schedule], *, channel: str | 
         lines.append(f"全チャンネルの登録予定 {len(jobs)} 件")
     results = store.last_results() if jobs or active else {}
     for job in jobs:
-        timing = _timing(results.get(job.id), job.schedule)
+        timing = "停止中" if job.paused else _timing(results.get(job.id), job.schedule)
         if channel is None:
             lines.append(f"{labels.get(job.channel, '照合できない予定')}　{when(job.schedule)}　{timing}")
         else:
             lines.append(f"`{job.id}` {when(job.schedule)}　{job.task[:100]}\n{timing}")
-    if active or paused:
-        lines.append("サーバー全体の組み込みの定期実行")
-        if show_results:
-            lines.extend(builtins(results, active))
-        else:
-            lines.extend(f"{NAMES[key]}　{when(timing)}" for key, timing in active.items())
-        lines.extend(f"{NAMES[key]}　停止中（{when(timing)}）" for key, timing in (paused or {}).items())
+    local = review_id(str(workspace.resolve())) if workspace else None
+    for stopped, group in ((False, active), (True, paused or {})):
+        for key, timing in group.items():
+            if key.startswith("nightly_review:") and channel and key != local:
+                continue
+            line = f"{label(key)}　{when(timing)}"
+            if key in labels:
+                line = f"{labels[key]}　{line}"
+            if stopped:
+                line += "　停止中"
+            elif show_results or key == local:
+                line += "　" + _timing(results.get(key), timing)
+            lines.append(line)
     return "\n".join(lines) if lines else "このチャンネルであなたが登録した定期実行はありません。"

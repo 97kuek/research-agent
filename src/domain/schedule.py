@@ -1,5 +1,6 @@
 """定期実行の予定。時刻はすべて assistant の現地時刻で比較する。"""
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -54,8 +55,15 @@ class ChannelJob:
     model: str | None
     effort: str | None
     created: datetime
+    paused: bool = False
 
 
+def review_id(workspace: str) -> str:
+    """作業場名を実行履歴やログに出さず、チャンネル名が変わっても同じ予定を使う。"""
+    return "nightly_review:" + hashlib.sha256(workspace.encode()).hexdigest()[:20]
+
+
+BUILTINS = ("nightly_review", "usage_dashboard", "release_check")
 DIRECTIVE = "[[job]]"
 JOB_ID = re.compile(r"\b[a-f0-9]{12}\b", re.ASCII)
 
@@ -68,6 +76,13 @@ class JobAction:
     id: str | None = None
     schedule: Schedule | None = None
     task: str | None = None
+    keep_weekday: bool = False
+
+    def apply(self, current: Schedule, paused: bool) -> tuple[Schedule, bool]:
+        timing = self.schedule or current
+        if self.keep_weekday:
+            timing = Schedule(timing.at, current.weekday)
+        return timing, {"pause": True, "resume": False}.get(self.action, paused)
 
     @classmethod
     def parse(cls, text: str) -> "JobAction":
@@ -80,11 +95,15 @@ class JobAction:
         if action == "list" and not data:
             return cls(action)
         job_id = None
-        if action in ("cancel", "update"):
+        if action in ("cancel", "update", "pause", "resume", "reset"):
             job_id = data.pop("id", None)
-            if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
+            if not isinstance(job_id, str) or not (JOB_ID.fullmatch(job_id) or job_id in BUILTINS):
                 raise ValueError
-            if action == "cancel" and not data:
+            if job_id in BUILTINS and (action == "cancel" or "task" in data):
+                raise ValueError
+            if action == "reset" and job_id not in BUILTINS:
+                raise ValueError
+            if action in ("cancel", "pause", "resume", "reset") and not data:
                 return cls(action, job_id)
         if action not in ("update", "create") or not data or data.keys() - {"at", "weekday", "task"}:
             raise ValueError
@@ -95,7 +114,7 @@ class JobAction:
             task = task.strip()
         timing = None
         if action == "create" or "at" in data or "weekday" in data:
-            if "weekday" not in data or "at" not in data:
+            if "at" not in data or (action == "create" and "weekday" not in data):
                 raise ValueError
-            timing = Schedule(data["at"], data["weekday"])
-        return cls(action, job_id, timing, task)
+            timing = Schedule(data["at"], data.get("weekday"))
+        return cls(action, job_id, timing, task, timing is not None and "weekday" not in data)

@@ -9,7 +9,7 @@ from slack_sdk import WebClient
 
 from ...application.ports import ModelResult
 from ...application.request import Request
-from ...domain.schedule import DIRECTIVE, JOB_ID, ChannelJob, JobAction, Schedule
+from ...domain.schedule import BUILTINS, DIRECTIVE, JOB_ID, ChannelJob, JobAction, Schedule
 from ..cli import runner
 from ..settings import prompts
 from ..slack import channels, handoff, research_history, schedules
@@ -18,7 +18,7 @@ from . import builtin_jobs, channel_jobs, feedback, operations, schedule
 
 log = logging.getLogger(__name__)
 HISTORY = operations.DIRECTIVE + "history "
-LOOKUPS = {operations.DIRECTIVE + "jobs." + action: action for action in ("update", "cancel")}
+LOOKUPS = {operations.DIRECTIVE + "jobs." + action: action for action in ("update", "cancel", "pause", "resume")}
 
 
 @dataclass
@@ -39,8 +39,6 @@ class Tools:
         if request.profile.research_history and self.action_token:
             request.add_instructions(prompts.HISTORY_HINT)
         if request.profile.operations:
-            if request.user in builtin_jobs.ADMIN_IDS:
-                request.add_instructions(prompts.workflow["manage_builtin"])
             request.add_instructions(operations.instructions(self.builtins))
             request.add_instructions(prompts.workflow["diagnostics"])
         request.add_instructions(prompts.workflow["jobs"].replace("$timezone", time.strftime("%Z")))
@@ -51,6 +49,9 @@ class Tools:
         if not self.started or not request.user or not channels.authorized(request.channel, request.user):
             request.trace.failure_stage = "tool"
             return ModelResult("この依頼では運用情報や定期実行を操作できません。", failed=True)
+        # 旧セッションの出力も同じ検証経路に通す。
+        if text.startswith(operations.DIRECTIVE + "builtin "):
+            text = DIRECTIVE + text.removeprefix(operations.DIRECTIVE + "builtin ")
         if text in LOOKUPS or operations.DIRECTIVE not in text:
             result = self._schedule(request, text, question)
             if result.failed:
@@ -71,8 +72,6 @@ class Tools:
                 return self._history(request, text.removeprefix(HISTORY), question)
             if not request.profile.operations:
                 raise PermissionError
-            if text.startswith(operations.DIRECTIVE + "builtin "):
-                return builtin_jobs.propose(self.client, request, text.removeprefix(operations.DIRECTIVE + "builtin "))
             result, request.reply_file = operations.read(self.client, self.store, request.channel, self.builtins, text,
                                                          target=request.target, question=question, request=request)
             return ModelResult(result)
@@ -80,8 +79,6 @@ class Tools:
             return ModelResult("運用チャンネルの指定とアプリの参加、利用できる機能を確認してください。", failed=True)
         except Exception as error:
             log.warning("could not read tool data (%s)", type(error).__name__)
-            if text.startswith(operations.DIRECTIVE + "builtin "):
-                return ModelResult("設定は変更していません。組み込みの予定と変更内容を確認してください。", failed=True)
             if text.startswith(operations.DIRECTIVE + "issue "):
                 return ModelResult("公式 Issue を確認できません。番号と公開状態を確認し、時間をおいてお試しください。", failed=True)
             if text.startswith(operations.DIRECTIVE + "feedback "):
@@ -109,7 +106,7 @@ class Tools:
     def _select(self, request: Request, question: str, jobs: list[ChannelJob], intent: str) -> JobAction | ModelResult:
         if not jobs:
             return ModelResult("このチャンネルであなたが登録した定期実行はありません。", failed=True)
-        entries = [{"id": job.id, "at": job.schedule.at, "weekday": job.schedule.weekday, "task": job.task[:160]} for job in jobs]
+        entries = [{"id": job.id, "at": job.schedule.at, "weekday": job.schedule.weekday, "paused": job.paused, "task": job.task[:160]} for job in jobs]
         instructions = prompts.workflow["select_job"].replace("$action", intent)
         # 「そのうち朝の方」など、直前の聞き返しへの回答を同じスレッド内で解決する。
         history = handoff.transcript(self.client, request) if request.thread_ts != request.ts else ""
@@ -120,7 +117,7 @@ class Tools:
             return ModelResult(answer)
         # 予定の本文を読んだ後で、別の操作に切り替えることはできない。
         action = JobAction.parse(answer)
-        if action.action != intent or operations.DIRECTIVE in answer:
+        if action.action != intent or action.id not in {job.id for job in jobs} or operations.DIRECTIVE in answer:
             raise ValueError
         return action
 
@@ -133,6 +130,8 @@ class Tools:
                     return action
             else:
                 action = JobAction.parse(text)
+                if action.id in BUILTINS:
+                    return builtin_jobs.propose(self.client, request, action)
                 # 履歴や添付から推測した ID で直接変更しない。自然言語での指定は _select で照合する。
                 if action.id and JOB_ID.findall(question) != [action.id]:
                     return ModelResult("今回の投稿で対象の予定を確認できませんでした。予定の ID か内容を教えてください。", failed=True)
@@ -140,7 +139,7 @@ class Tools:
             if action.action == "list":
                 operator = request.profile.operations and operations.can_deliver(self.client, request.channel)
                 return ModelResult(schedules.listing(self.client, self.store, self.builtins, channel=request.channel, owner=request.user,
-                                                     paused=schedule.paused, show_results=operator))
+                                                     paused=schedule.paused, show_results=operator, workspace=request.profile.work_dir if request.profile.is_research else None))
             before = next((job for job in jobs if job.id == action.id), None)
             if before and self.started and before.created > self.started:
                 return ModelResult("この予定はすでに変更されています。最新の予定を確認してください。", failed=True)

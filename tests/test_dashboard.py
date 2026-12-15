@@ -90,6 +90,7 @@ class DeliveryTest(AssistantTestCase):
 
     def test_default_schedule_survives_restarts_at_both_deadlines(self):
         self.client.conversations_info.return_value = {"channel": {"name": "arbitrary", "is_member": True}}
+        self.enterContext(mock.patch.object(schedule.nightly, "targets", return_value={"nightly_review:test": None}))
         midnight = self.slot.replace(hour=0)
         self.store.seed("nightly_review", midnight - timedelta(days=1))
         with (mock.patch.object(schedule, "store", self.store),
@@ -101,7 +102,7 @@ class DeliveryTest(AssistantTestCase):
                     schedule.tick(self.client, jobs, now, lambda action: action())
                     self.assertEqual(review.call_count, int(now >= midnight))
                     self.assertEqual(self.client.files_upload_v2.call_count, int(now >= self.slot))
-        review.assert_called_once_with(self.client, "2026-12-21")
+        review.assert_called_once_with(self.client, "2026-12-21", "nightly_review:test")
         self.assertIn("2026-12-14", self.client.files_upload_v2.call_args.kwargs["filename"])
 
     def test_partial_delivery_and_lost_receipt_have_distinct_results(self):

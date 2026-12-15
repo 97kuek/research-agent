@@ -51,9 +51,12 @@ def change(client, store: Jobs, request: Request, action: JobAction, before: Cha
             if not store.change(before, None):
                 return conflict
             return ModelResult(f"「{before.task[:100]}」の定期実行を解除しました。すでに始まった処理は続きます。")
-        job = replace(before, task=action.task or before.task, schedule=action.schedule or before.schedule, created=now)
+        timing, paused = action.apply(before.schedule, before.paused)
+        job = replace(before, task=action.task or before.task, schedule=timing, paused=paused, created=now)
         if not store.change(before, job):
             return conflict
+    if job.paused:
+        return ModelResult(f"「{job.task[:100]}」は停止中です。再開後は{schedules.when(job.schedule)}に実行します。")
     next_slot = job.schedule.next_after(now)
     return ModelResult(f"{schedules.when(job.schedule)}にこのチャンネルで「{job.task[:100]}」を実行します。\n次回は {next_slot:%Y年%m月%d日 %H:%M} です。")
 
@@ -66,7 +69,7 @@ def _current(client, job: ChannelJob) -> Profile:
 
 
 def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: dict[str, Schedule] | None = None) -> Delivery:
-    if not store.current(job):
+    if job.paused or not store.current(job):
         return Delivery.NO_TARGET
     profile = _current(client, job)
     model = job.model or profile.model or catalog.default()

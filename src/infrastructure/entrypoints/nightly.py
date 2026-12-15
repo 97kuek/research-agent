@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ...application.review import reflect
 from ...domain.profile import Profile, normalize
-from ...domain.schedule import Delivery
+from ...domain.schedule import Delivery, review_id
 from ..cli import runner
 from ..settings.models import catalog
 from ..slack import replies, review
@@ -87,28 +87,23 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
     return sent
 
 
-def run_once(client, day: str) -> Delivery:
-    """一部の作業場で失敗しても残りを進め、配信結果を返す。"""
-    sent = failed = uncertain = False
-    entries = list(profiles.entries())
-    works = Counter(Path(entry["work_dir"]).expanduser().resolve() for _, entry in entries if entry.get("work_dir"))
-    records = experiments.load()
-    for name, entry in entries:
-        if entry["profile"] != "research" or not entry.get("work_dir") or entry.get("nightly_review", True) is not True:
-            continue
-        try:
-            profile = profiles.load("research", entry)
-            if works[profile.work_dir.resolve()] == 1:
-                sent = _review(client, name, profile, records, day) or sent
-        except (TimeoutError, ConnectionError):
-            uncertain = True
-        except Exception as error:
-            failed = True
-            log.warning("nightly review failed for %s (%s)", name, type(error).__name__)
-    if uncertain:
+def targets():
+    """重複する作業場を除き、設定と実行の両方で同じ対象を照合する。"""
+    entries = [(name, entry, Path(entry["work_dir"]).expanduser().resolve())
+               for name, entry in profiles.entries() if entry.get("work_dir")]
+    counts = Counter(path for _, _, path in entries)
+    return {review_id(str(path)): (name, entry) for name, entry, path in entries
+            if counts[path] == 1 and entry["profile"] == "research" and entry.get("nightly_review", True) is True}
+
+
+def run_once(client, day: str, scope: str) -> Delivery:
+    target = targets().get(scope)
+    if not target:
+        return Delivery.NO_TARGET
+    name, entry = target
+    try:
+        profile = profiles.load("research", entry)
+        sent = _review(client, name, profile, experiments.load(), day)
+        return Delivery.DELIVERED if sent else Delivery.SILENT
+    except (TimeoutError, ConnectionError):
         return Delivery.UNKNOWN
-    if failed:
-        if sent:
-            return Delivery.PARTIAL
-        raise RuntimeError("棚卸しに失敗した作業場があります")
-    return Delivery.DELIVERED if sent else Delivery.SILENT
