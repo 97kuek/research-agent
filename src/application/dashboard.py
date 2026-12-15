@@ -6,8 +6,38 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from statistics import median
 
+from ..domain.experiments import Status
 from .trace import model_id
 from .usage import SLACK_TOOLS, TOOLS
+
+
+@dataclass
+class ModelStats:
+    durations: list[int] = field(default_factory=list)
+    failures: int = 0
+    measured: int = 0
+    tokens: int = 0
+    with_tokens: int = 0
+
+    def summary(self) -> dict:
+        return {
+            "失敗率": f"{self.failures / self.measured:.1%}" if self.measured else "—",
+            "失敗数": self.failures, "成否記録": self.measured,
+            "中央値（秒）": round(median(self.durations) / 1000, 1) if self.durations else "—",
+            "トークン": self.tokens if self.with_tokens else "—", "使用量記録": self.with_tokens,
+        }
+
+
+def experiment_results(records: Iterable[dict]):
+    """報告の成否・依頼時刻と分け、終了を観測した時刻がある実験だけを数える。"""
+    for item in records:
+        stamp = item.get("finished")
+        if not isinstance(stamp, (float, int)) or isinstance(stamp, bool) or not 0 < stamp < 2**34:
+            continue
+        if item.get("status") == Status.COMPLETED:
+            yield stamp, "完了"
+        elif item.get("status") == Status.FAILED:
+            yield stamp, "中断" if item.get("exit_code") is None else "失敗"
 
 
 @dataclass
@@ -16,6 +46,9 @@ class Week:
     days: Counter[date] = field(default_factory=Counter)
     outcomes: Counter[str] = field(default_factory=Counter)
     models: Counter[str] = field(default_factory=Counter)
+    performance: dict[str, ModelStats] = field(default_factory=dict)
+    experiments: Counter[str] = field(default_factory=Counter)
+    failures: Counter[str] = field(default_factory=Counter)
     tools: Counter[str] = field(default_factory=Counter)
     tokens: Counter[str] = field(default_factory=Counter)
     durations: list[int] = field(default_factory=list)
@@ -29,6 +62,9 @@ class Week:
     def add(self, day: date, record: dict) -> None:
         self.days[day] += 1
         self.outcomes[record["outcome"]] += 1
+        if record["outcome"] == "failed":
+            stage = record.get("failure_stage")
+            self.failures[stage if stage in ("prepare", "context", "model", "tool", "schedule", "review", "reporter", "delivery") else "other"] += 1
         self.reports += int(record.get("report") is True)
         if record["outcome"] == "success" and type(duration := record.get("duration_ms")) is int and duration >= 0:
             self.durations.append(duration)
@@ -36,7 +72,14 @@ class Week:
             if not isinstance(run, dict):
                 continue
             name = run.get("model")
-            self.models[(model_id(name) if isinstance(name, str) else None) or "不明"] += 1
+            name = (model_id(name) if isinstance(name, str) else None) or "不明"
+            self.models[name] += 1
+            stats = self.performance.setdefault(name, ModelStats())
+            if type(run.get("failed")) is bool:
+                stats.measured += 1
+                stats.failures += int(run["failed"])
+                if not run["failed"] and type(ms := run.get("duration_ms")) is int and ms > 0:
+                    stats.durations.append(ms)
             tools = run.get("tools")
             if isinstance(tools, dict):
                 for tool, count in tools.items():
@@ -45,12 +88,18 @@ class Week:
             tokens = run.get("tokens")
             keys = ("input", "output", "cache")
             if isinstance(tokens, dict) and all(type(tokens.get(k)) is int and tokens[k] >= 0 for k in keys):
+                stats.with_tokens += 1
+                stats.tokens += sum(tokens[k] for k in keys)
                 self.measured_runs += 1
                 self.tokens.update({k: tokens[k] for k in keys})
 
 
-def compare(end: date, records: Iterable[dict]) -> tuple[Week, Week]:
+def compare(end: date, records: Iterable[dict], experiments: Iterable[dict] = ()) -> tuple[Week, Week]:
     current, previous = Week(end - timedelta(days=7)), Week(end - timedelta(days=14))
+    for stamp, outcome in experiment_results(experiments):
+        day = datetime.fromtimestamp(stamp).date()
+        if previous.start <= day < end:
+            (current if day >= current.start else previous).experiments[outcome] += 1
     for record in records:
         if record.get("outcome") not in ("success", "failed", "skipped") or not isinstance(record.get("runs", []), list):
             continue

@@ -69,8 +69,6 @@ class JobAction:
         action = data.pop("action", None)
         if action == "list" and not data:
             return cls(action)
-        if action == "run" and data == {"id": "usage_dashboard"}:
-            return cls(action, "usage_dashboard")
         job_id = None
         if action in ("cancel", "update"):
             job_id = data.pop("id", None)

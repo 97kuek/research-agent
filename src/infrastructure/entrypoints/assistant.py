@@ -51,7 +51,7 @@ from ..slack.events import RecentEvents
 from ..slack.messages import strip_user_mentions
 from ..slack.retry import RateLimitRetry
 from ..storage import approvals, experiments, layout, profiles, sessions, threadstate, watching
-from . import dispatch, notifications, schedule
+from . import dispatch, monitor, notifications, schedule
 
 # Bolt は App を作った時点のログレベルを引き継ぐので、App より先に設定する
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -332,4 +332,5 @@ def main() -> None:
     # 標準の Socket Mode クライアントは BrokenPipeError でつなぎ直しを繰り返したまま戻らなかったので、websocket-client 版を使う
     handler = SocketModeHandler(app, SLACK_APP_TOKEN)
     watchdog.attach(handler.client)
+    monitor.start(app.client, schedule.store, handler.client)
     handler.start()

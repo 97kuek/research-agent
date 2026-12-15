@@ -30,6 +30,19 @@ ERROR_EXCERPT_LEN = 600
 _SECRET = re.compile(r"(sk-[\w-]{8,}|Bearer\s+\S+|eyJ[\w-]{10,}\.[\w-]+\.[\w-]+|[A-Za-z0-9_-]{40,})")
 
 
+FAILURES = {
+    "context": ("context_length_exceeded", "context window", "context length"),
+    "limit": ("rate_limit", "rate limit", "too many requests", "usage limit", "quota", "hit your limit", "usage_limit"),
+    "auth": ("unauthorized", "authentication_failed", "invalid bearer token", "invalid_api_key", "authentication token", "not logged in"),
+    "model": ("model_not_found", "model is not supported", "unsupported model"),
+}
+
+
+def failure_kind(detail: str) -> str | None:
+    text = detail.lower()
+    return next((kind for kind, markers in FAILURES.items() if any(marker in text for marker in markers)), None)
+
+
 def error_excerpt(stream_error: str | None, stderr: str | None) -> str:
     """失敗の理由を、ログに残せる形にする。Slack には出さない（依頼の本文が混じりうる）。鍵らしい文字列は伏せる。
 

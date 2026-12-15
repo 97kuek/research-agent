@@ -28,6 +28,7 @@ class RunUsage:
     role: str = "assistant"
     duration_ms: int = 0
     failed: bool = False
+    failure_kind: str | None = None
 
     def observe(self, event: dict) -> None:
         self.started = True

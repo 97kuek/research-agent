@@ -4,7 +4,8 @@ import logging
 
 from slack_sdk import WebClient
 
-from ...domain.profile import normalize
+from ...domain.profile import normalize, select_entry
+from ..settings.config import ALLOWED_USER_IDS
 from ..storage import profiles
 
 log = logging.getLogger(__name__)
@@ -26,6 +27,22 @@ def joined(client: WebClient):
     yield from pages(client.users_conversations, "channels", types="public_channel,private_channel", exclude_archived=True, limit=200)
 
 
+def authorized(channel: str, user: str | None) -> bool:
+    return bool(user and user in ALLOWED_USER_IDS and channel.startswith(("C", "G")))
+
+
+def names(info: dict) -> set[str]:
+    return {normalize(info[k]) for k in ("name", "name_normalized") if info.get(k)}
+
+
+def current_entry(client: WebClient, channel: str) -> dict | None:
+    """権限や投稿先の確認には初回の名前キャッシュを使わない。"""
+    info = client.conversations_info(channel=channel)["channel"]
+    if info.get("is_archived") or info.get("is_member") is not True:
+        return None
+    return select_entry(names(info), profiles.entries())
+
+
 def channel_names(client: WebClient, channel_id: str) -> set[str]:
     """チャンネルの名前の候補（name と name_normalized）を返す。"""
     if channel_id not in _channel_names:
@@ -34,7 +51,7 @@ def channel_names(client: WebClient, channel_id: str) -> set[str]:
         except Exception as e:
             log.warning("could not resolve channel name for %s: %s", channel_id, e)
             return set()
-        _channel_names[channel_id] = {normalize(info[k]) for k in ("name", "name_normalized") if info.get(k)}
+        _channel_names[channel_id] = names(info)
     return _channel_names[channel_id]
 
 

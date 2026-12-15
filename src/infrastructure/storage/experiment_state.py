@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 from pathlib import Path
 
 from ...domain.experiments import Status, classify
@@ -76,4 +77,6 @@ def inspect_experiment(record: dict) -> dict:
     if type(started) is not int or not 0 < started < 2**34:
         started = record.get("started")
     status = classify(code, started=started is not None, stopped=marker(folder, "stopped.json") is not None, interrupted=interrupted)
+    if status in (Status.COMPLETED, Status.FAILED):
+        record = {**record, "finished": time.time()}
     return {**record, "status": status, "started": started, "exit_code": code}

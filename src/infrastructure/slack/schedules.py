@@ -1,0 +1,80 @@
+"""本人の予定と運用向け一覧の表示。予定時刻と前回結果は同じ基準で示す。"""
+
+import time
+from datetime import datetime
+
+from ...domain.models import DEFAULT_MODEL
+from ...domain.profile import normalize
+from ...domain.schedule import Schedule
+from ..settings.models import catalog
+from ..storage import profiles
+from ..storage.jobs import Jobs
+from . import channels
+
+NAMES = {"nightly_review": "研究メモの棚卸し", "usage_dashboard": "利用ダッシュボード"}
+
+
+def when(schedule: Schedule) -> str:
+    days = f"毎週{schedule.weekday}曜" if schedule.weekday else "毎日"
+    return f"{days} {schedule.at}（{time.strftime('%Z')}）"
+
+
+def _timing(store: Jobs, job_id: str, schedule: Schedule) -> str:
+    last = "まだ実行していません"
+    if (record := store.last_result(job_id)) and record[1] != "baseline":
+        slot, status = record
+        label = {"running": "実行中", "unknown": "結果不明", "failed": "失敗", "success": "完了"}[status]
+        last = f"前回 {slot.replace('T', ' ')} {label}"
+    return f"次回 {schedule.next_after(datetime.now()):%m月%d日 %H:%M}　{last}"
+
+
+def builtins(store: Jobs, active: dict[str, Schedule]) -> list[str]:
+    return [f"{NAMES[key]}　{when(schedule)}　{_timing(store, key, schedule)}" for key, schedule in active.items() if key in NAMES]
+
+
+def _settings(entry: dict) -> str:
+    research_mode = entry["profile"] == "research"
+    flags = [entry["profile"] if entry["profile"] in ("reader", "research") else "その他"]
+    if entry.get("operations") is True:
+        flags.append("運用")
+    if entry.get("research_history") is True:
+        flags.append("履歴検索")
+    if research_mode:
+        flags.append("棚卸し " + ("有効" if entry.get("nightly_review", True) is True else "無効"))
+        flags.append("実験後の振り返り " + ("有効" if entry.get("auto_review", True) is True else "無効"))
+    model = entry.get("model")
+    flags.append(model if isinstance(model, str) and model in catalog.current() else DEFAULT_MODEL)
+    return "・".join(flags)
+
+
+def _channels(client) -> tuple[list[str], dict[str, str]]:
+    # 名前を本文に書くと閲覧権限を反映できない。リンクの表示名は Slack に任せる。
+    joined = {name: info["id"] for info in channels.joined(client) for name in channels.names(info)}
+    entries = list(profiles.entries())
+    lines = [f"チャンネル設定 {len(entries)} 件"]
+    labels = {}
+    for index, (name, entry) in enumerate(entries, 1):
+        label = f"設定 {index}"
+        if key := joined.get(normalize(name)):
+            label = f"<#{key}>"
+            labels[key] = label
+        lines.append(f"{label}　{_settings(entry)}")
+    return lines, labels
+
+
+def listing(client, store: Jobs, active: dict[str, Schedule], *, channel: str | None = None, owner: str | None = None) -> str:
+    if (channel is None) != (owner is None):
+        raise PermissionError
+    jobs = store.registered(channel, owner)
+    lines, labels = _channels(client) if channel is None else ([], {})
+    if channel is None:
+        lines.append(f"全チャンネルの登録予定 {len(jobs)} 件")
+    for job in jobs:
+        timing = _timing(store, job.id, job.schedule)
+        if channel is None:
+            lines.append(f"{labels.get(job.channel, '照合できない予定')}　{when(job.schedule)}　{timing}")
+        else:
+            lines.append(f"`{job.id}` {when(job.schedule)}　{job.task[:100]}\n{timing}")
+    if active:
+        lines += ["組み込みの定期実行", *builtins(store, active)]
+    return "\n".join(lines) if lines else "このチャンネルであなたが登録した定期実行はありません。"

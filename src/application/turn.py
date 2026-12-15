@@ -11,7 +11,6 @@ from pathlib import Path
 
 from ..domain.profile import Attachment
 from ..domain.review import REVIEW_DIRECTIVE
-from ..domain.schedule import DIRECTIVE
 from ..domain.watching import split_directive
 from .ports import Conversation, ModelResult, SessionNotFound, TurnServices
 from .request import Request
@@ -58,7 +57,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
             request.trace.outcome = "skipped"
             return False
         if request.reaction_ts and not (request.resumed or request.report or request.approval) and question.strip():
-            services.jobs.prepare(request)
+            services.tools.prepare(request)
         unread_included = chat.add_context(request, files, history_query)
         plan = chat.plan(request)
         if request.cancel_plan_completion:
@@ -68,10 +67,8 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         result = _run_model(request, services, job_dir, plan.on_event, received)
         if result.failed:
             request.trace.failure_stage = "model"
-        elif DIRECTIVE in result.text:
-            result = services.jobs.manage(request, result.text.strip())
-            if result.failed:
-                request.trace.failure_stage = "schedule"
+        elif (answer := services.tools.answer(request, result.text.strip())) is not None:
+            result = answer
         elif request.profile.is_research and request.user:
             if request.report_key and request.profile.auto_review:
                 _review(request, services, "")
@@ -130,6 +127,7 @@ def _run_model(request: Request, services: TurnServices, job_dir: Path, listener
         try:
             output = services.run_model(request, session_id, collect, job_dir)
             usage.failed = output.failed
+            usage.failure_kind = output.failure_kind
             return output
         finally:
             usage.duration_ms = round((time.monotonic() - started) * 1000)

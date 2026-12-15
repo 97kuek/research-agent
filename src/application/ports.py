@@ -21,6 +21,7 @@ class ModelResult:
     text: str
     session_id: str | None = None
     failed: bool = False
+    failure_kind: str | None = None
 
 
 class Sessions(Protocol):
@@ -45,9 +46,9 @@ class Experiments(Protocol):
     def plan_complete(self, channel: str, thread_ts: str, owner: dict) -> bool: ...
 
 
-class JobManager(Protocol):
+class TurnTools(Protocol):
     def prepare(self, request: Request) -> None: ...
-    def manage(self, request: Request, text: str) -> ModelResult: ...
+    def answer(self, request: Request, text: str) -> ModelResult | None: ...
 
 
 class Status(Protocol):
@@ -78,7 +79,7 @@ class Conversation(Protocol):
 
 @dataclass(frozen=True)
 class TurnServices:
-    jobs: JobManager
+    tools: TurnTools
     sessions: Sessions
     threads: Threads
     watching: Watching

@@ -36,8 +36,24 @@ class Jobs:
                     job_id TEXT NOT NULL, slot TEXT NOT NULL, status TEXT NOT NULL,
                     started REAL, finished REAL, error TEXT, PRIMARY KEY(job_id, slot)
                 );
+                CREATE TABLE IF NOT EXISTS operations (
+                    id INTEGER PRIMARY KEY CHECK (id=1), snapshot TEXT NOT NULL
+                );
             """)
             db.execute("UPDATE job_runs SET status='unknown' WHERE status='running'")
+
+    def monitor_state(self) -> dict:
+        with self._db() as db:
+            row = db.execute("SELECT snapshot FROM operations WHERE id=1").fetchone()
+        if row:
+            return json.loads(row[0])
+        # 旧版で通知済みの警告は、最初の保存まで元のスレッドを引き継ぐ。
+        old = self.path.with_name("operations.json")
+        return json.loads(old.read_text()) if old.is_file() and not old.is_symlink() else {}
+
+    def save_monitor(self, state: dict) -> None:
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO operations(id, snapshot) VALUES (1, ?)", (json.dumps(state),))
 
     def seed(self, job_id: str, slot: datetime) -> None:
         """移行時や初回起動時の基準を一度だけ保存する。"""
@@ -71,6 +87,21 @@ class Jobs:
     def count_registered(self) -> int:
         with self._db() as db:
             return db.execute("SELECT count(*) FROM channel_jobs WHERE definition IS NOT NULL").fetchone()[0]
+
+    def unresolved(self, since: float) -> dict[str, int]:
+        """予定ごとの直近の終了結果だけを数える。解除済みの予定は除く。"""
+        with self._db() as db:
+            return dict(db.execute("""
+                WITH last AS (
+                    SELECT job_id, max(slot) AS slot FROM job_runs
+                    WHERE status NOT IN ('baseline', 'running') GROUP BY job_id
+                )
+                SELECT status, count(*) FROM job_runs JOIN last USING(job_id, slot)
+                LEFT JOIN channel_jobs ON channel_jobs.id=job_runs.job_id
+                WHERE status IN ('failed', 'unknown') AND started>=?
+                  AND (channel_jobs.id IS NULL OR definition IS NOT NULL)
+                GROUP BY status
+            """, (since,)))
 
     def outcomes(self, start: date, end: date) -> dict[str, int]:
         with self._db() as db:

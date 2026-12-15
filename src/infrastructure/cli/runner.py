@@ -67,6 +67,12 @@ def write_review(result: Review, model_id: str, on_event: Callable[[dict], None]
     return _write(prompt, fallback, model_id, on_event)
 
 
+def write_operations(purpose: str, evidence: dict, fallback: str) -> str:
+    """会話や実験名を含まない集計だけを、ツールなしの報告役に渡す。"""
+    prompt = prompts.reporter[purpose].format(materials=json.dumps(evidence, ensure_ascii=False))
+    return _write(prompt, fallback, None, None)
+
+
 def _write(prompt, fallback, model_id, on_event):
     try:
         system_prompt = prompts.common_instructions() + "\n\n" + prompts.REPORTER_INSTRUCTIONS
