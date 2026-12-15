@@ -72,6 +72,11 @@ class ExperimentTest(AssistantTestCase):
             self.assertIn(codex_plan, observed[1][1])
             self.assertNotIn(claude_plan, observed[1][1])
             self.assertEqual(observed[0][1], observed[1][1].replace(codex_plan, claude_plan))
+            for prompt, system in observed:
+                self.assertIn("agent-experiments", prompt)
+                self.assertIn("開始・進捗", system)
+                self.assertIn("日本時間", system)
+                self.assertIn("見積もれる", system)
             self.notify()
             self.assertEqual(self.reports, [])
             (self.job_dir / "result.json").write_text('{"exit_code": 0}')

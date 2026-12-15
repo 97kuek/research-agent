@@ -24,8 +24,8 @@ from ..storage.approvals import RUNTIME_DIR
 from ..storage.experiment_state import inspect_experiment
 
 EXPERIMENTS_FILE = RUNTIME_DIR / "state" / "experiments.json"
-# 利用者の時刻で表示する
-TIMEZONE = ZoneInfo(os.environ.get("AGENT_TIMEZONE") or os.environ.get("TZ") or "UTC")
+# 実験の終了見込みと同じ時刻で、開始と進捗確認の基準をモデルに渡す。
+JST = ZoneInfo("Asia/Tokyo")
 LIST_COMMAND = re.compile(r"^\s*agent-experiments\s*$")
 STOP_COMMAND = re.compile(r"^\s*agent-stop-experiment(\s|$)")
 STOPPED_FILE = "stopped.json"
@@ -33,7 +33,7 @@ MARKER_ENV = "AGENT_EXPERIMENT_RESULT"
 
 
 def _format(epoch):
-    return datetime.fromtimestamp(epoch, TIMEZONE).strftime("%m/%d %H:%M")
+    return datetime.fromtimestamp(epoch, JST).strftime("%m/%d %H:%M %Z")
 
 
 def running_experiments(channel: str) -> list[tuple[str, float, str, str, bool]]:
@@ -64,13 +64,15 @@ def describe_running(channel: str, now: float | None = None) -> str:
     now = now or time.time()
     if not (found := running_experiments(channel)):
         return "このチャンネルで終わっていない実験はない。"
-    lines = ["このチャンネルで終わっていない実験（開始・登録順）:"]
+    lines = [f"{_format(now)} 時点でこのチャンネルで終わっていない実験（開始・登録順）:"]
     for name, started, thread_ts, folder, pending in found:
         if pending:
             lines.append(f"- {name}: 開始待ち。スレッド {thread_ts}。監視フォルダ {folder}")
             continue
-        hours = (now - started) / 3600
-        lines.append(f"- {name}: {_format(started)} に開始、{hours:.1f} 時間経過。スレッド {thread_ts}。監視フォルダ {folder}")
+        elapsed = int(now - started)
+        minutes, seconds = divmod(elapsed, 60)
+        duration = f"{elapsed / 3600:.1f} 時間" if minutes >= 60 else f"{minutes}分{seconds}秒"
+        lines.append(f"- {name}: {_format(started)} に開始、{duration}経過。スレッド {thread_ts}。監視フォルダ {folder}")
     return "\n".join(lines)
 
 

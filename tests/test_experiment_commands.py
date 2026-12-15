@@ -86,6 +86,16 @@ class HookTestCase(unittest.TestCase):
 
 
 class ListExperimentsTest(HookTestCase):
+    def test_progress_has_a_japan_time_reference_across_midnight(self):
+        midnight = 15 * 3600  # UTC の 1 月 1 日 15 時は日本時間の翌日 0 時。
+        (self.folder / "experiments.json").write_text(json.dumps({
+            "C1:100.1:101.1": {"channel": "C1", "thread_ts": "100.1", "name": "計測", "folder": str(self.folder), "started": midnight - 60},
+        }))
+        listed = experiment_commands.describe_running("C1", now=midnight + 60)
+        self.assertIn("01/01 23:59 JST", listed)
+        self.assertIn("01/02 00:01 JST", listed)
+        self.assertIn("2分0秒経過", listed)
+
     def test_waiting_for_approval_has_no_elapsed_runtime(self):
         (self.folder / "experiments.json").write_text(json.dumps({
             "C1:100.1:101.1": {"channel": "C1", "thread_ts": "100.1", "name": "準備", "folder": str(self.folder), "registered": time.time()},

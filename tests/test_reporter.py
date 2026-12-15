@@ -28,6 +28,8 @@ class RewriteReportTest(unittest.TestCase):
         self.assertIn("Recall@10 は 75.2%", prompt)
         self.assertIn("## 報告役", system_prompt)
         self.assertIn(prompts.common_instructions(), system_prompt)
+        self.assertIn("1行目", system_prompt)
+        self.assertIn("承認後", system_prompt)
         self.assertEqual(model, REPORTER_MODEL)
 
     def test_codex_uses_an_isolated_session_and_does_not_switch_on_failure(self):
@@ -39,6 +41,8 @@ class RewriteReportTest(unittest.TestCase):
             _, session, model, profile, _ = codex.call_args.args
             self.assertIsNone(session)
             self.assertEqual((model, profile.target, profile.builtin_tools), (target.id, target, ()))
+            self.assertIn(prompts.common_instructions(), profile.prompt)
+            self.assertIn(prompts.REPORTER_INSTRUCTIONS, profile.prompt)
             self.assertTrue(codex.call_args.kwargs["ephemeral"])
             self.assertNotEqual(profile.work_dir, self.job_dir)
             usage = RunUsage("Sol", None, role="reporter")
