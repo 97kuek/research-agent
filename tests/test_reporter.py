@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from research_agent.application.usage import RunUsage
 from research_agent.domain.models import REPORTER_MODEL, Model
 from research_agent.infrastructure.cli import runner as runner_module
 from research_agent.infrastructure.entrypoints import dispatch
@@ -40,8 +41,11 @@ class RewriteReportTest(unittest.TestCase):
             self.assertEqual((model, profile.target, profile.builtin_tools), (target.id, target, ()))
             self.assertTrue(codex.call_args.kwargs["ephemeral"])
             self.assertNotEqual(profile.work_dir, self.job_dir)
-            codex.return_value = runner_module.ModelResult("エラー", failed=True)
-            self.assertEqual(runner_module.write_report(self.job_dir, "完了", target), "材料")
+            usage = RunUsage("Sol", None, role="reporter")
+            codex.return_value = runner_module.ModelResult("エラー", failed=True, failure_kind="limit")
+            self.assertEqual(runner_module.write_report(self.job_dir, "完了", target, usage.observe), "材料")
+            self.assertTrue(usage.failed)
+            self.assertEqual(usage.failure_kind, "limit")
             claude.assert_not_called()
 
     def test_the_materials_are_posted_when_the_reporter_fails(self):

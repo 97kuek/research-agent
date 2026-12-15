@@ -19,7 +19,7 @@ from research_agent.infrastructure.cli import guard, health, runner
 from research_agent.infrastructure.entrypoints import channel_jobs, nightly, schedule
 from research_agent.infrastructure.settings.contracts import EXPERIMENT_WRAPPER
 from research_agent.infrastructure.slack import channels, handoff, schedules
-from research_agent.infrastructure.storage import experiments, profiles, research, sessions
+from research_agent.infrastructure.storage import experiments, profiles, research, sessions, threadstate, traces
 from research_agent.infrastructure.storage.jobs import Jobs
 
 
@@ -217,14 +217,14 @@ class ChannelJobTest(AssistantTestCase):
 
     def test_normal_turn_does_not_read_jobs_or_operations(self):
         self.profile.operations = True
-        with (mock.patch.object(self.store, "registered") as jobs,
+        with (mock.patch.object(traces, "records") as records, mock.patch.object(self.store, "registered") as jobs,
               mock.patch.object(channel_jobs.operations, "summary") as summary,
               mock.patch.object(channel_jobs.schedules, "builtins") as builtins,
               mock.patch.object(runner, "_read_only") as interpret):
             self.mention("こんにちは", answer="こんにちは。")
             self.mention("毎朝まとめて", "901.1", answer="毎朝、何時にまとめますか？")
             self.mention("毎朝8時にお願い", "902.1", action="create", weekday=None, at="08:00", task="要約")
-            for call in (jobs, summary, builtins, interpret):
+            for call in (records, jobs, summary, builtins, interpret):
                 call.assert_not_called()
 
     def test_listing_reads_latest_results_once_including_builtins(self):
@@ -325,6 +325,111 @@ class ChannelJobTest(AssistantTestCase):
         self.assertIn("朝の予定ですか？", select.call_args.args[1])
         self.assertIn("確認します。", select.call_args.args[1])
         self.client.conversations_replies.assert_called_once()
+
+    def enable_operations(self):
+        profiles.CHANNELS_FILE.write_text(profiles.CHANNELS_FILE.read_text() + "operations=true\n")
+        self.profile.operations = True
+
+    def test_environment_uses_effective_permissions_and_existing_checks(self):
+        self.enable_operations()
+        with (mock.patch.object(health, "gpu", return_value="測定対象外") as gpu,
+              mock.patch.object(health, "logins", return_value={"Codex": "未導入"}),
+              mock.patch.object(runner, "interpret", return_value="確認しました。") as interpret):
+            self.mention("ここで実験できる？", answer="[[tool]]environment")
+            data = interpret.call_args.args[2]
+            self.assertTrue(data["研究用"])
+            self.assertTrue(data["ホストで直接実行"])
+            self.assertEqual(data["Codex"], "未導入")
+            self.assertNotIn(str(self.folder), str(data))
+            gpu.assert_called_once_with()
+            self.profile = profiles.load("reader", {"work_dir": str(self.profile.work_dir), "operations": True})
+            self.mention("ここでは？", "901.1", answer="[[tool]]environment")
+            self.assertFalse(interpret.call_args.args[2]["ホストで直接実行"])
+
+    def test_activity_is_scoped_and_excludes_the_question_itself(self):
+        self.enable_operations()
+        turns = {"1": {"user": "U1", "prompt": "private"}, "2": {"user": "U2"}}
+        threadstate.update("C1:1", turns=turns)
+        threadstate.update("C11:1", turns=turns)
+        experiments.STATE_FILE.write_text(json.dumps({
+            "C1:1:1": {"user": "U1", "status": "running", "name": "private"},
+            "C1:1:2": {"user": "U2", "status": "running"},
+            "C11:1:3": {"user": "U1", "status": "pending"},
+        }))
+        with mock.patch.object(runner, "interpret", return_value="1件です。") as interpret:
+            self.mention("進行中は？", answer="[[tool]]activity")
+            data = interpret.call_args.args[2]
+            self.assertEqual(list(data.values()), [1, 0, 1])
+            self.assertNotIn("private", str(data))
+
+    def test_diagnosis_shares_only_scoped_measurements(self):
+        self.enable_operations()
+        with mock.patch.object(runner, "run", return_value=ModelResult("private", failed=True, failure_kind="auth")):
+            self.assistant.on_mention({"channel": "C1", "ts": "800.1", "user": "U1", "text": "<@BOT> private"}, self.client)
+        record, = self._read("traces.jsonl")
+        self.assertNotIn("U1", str(record))
+        run = {**record["runs"][0], "tools": {"Read": 2, "private": 3}, "tokens": {"input": 1, "output": 2, "cache": 3, "private": 99}}
+        traces.append({**record, "runs": [run], "pending_approvals": 42, "private": "private"})
+        for extra in ({"channel_owner": "other"}, {"thread": "other"}, {"approval": "approved"}, {"background": True},
+                      {"channel_owner": None}, {"runs": [None]}):
+            traces.append({**record, **extra})
+        with (mock.patch.object(runner, "run", return_value=ModelResult("[[tool]]request")),
+              mock.patch.object(runner, "interpret", return_value="認証を確認してください。") as interpret):
+            self.assistant.on_mention({"channel": "C1", "thread_ts": "800.1", "ts": "801.1",
+                                       "user": "U1", "text": "<@BOT> さっきの失敗は？"}, self.client)
+            data = interpret.call_args.args[2]
+            latest, previous = data["本人の直近の依頼（新しい順）"]
+            self.assertEqual(previous["失敗箇所"], "model")
+            self.assertEqual(latest["モデル実行"][0]["分類"], "auth")
+            self.assertEqual(latest["モデル実行"][0]["トークン"], {"input": 1, "output": 2, "cache": 3})
+            self.assertEqual(latest["モデル実行"][0]["ツール回数"], {"Read": 2})
+            for secret in ("private", "pending_approvals", record["channel_owner"], record["thread"]):
+                self.assertNotIn(secret, str(data))
+            self.mention("直近は？", "802.1", user="U2", answer="[[tool]]request")
+            self.assertEqual(interpret.call_args.args[2]["本人の直近の依頼（新しい順）"], [])
+            self.mention("直近は？", "803.1", slack_channel="C2", answer="[[tool]]request")
+            self.assertEqual(interpret.call_args.args[2]["本人の直近の依頼（新しい順）"], [])
+            self.mention("直近は？", "804.1", answer="[[tool]]request")
+            self.assertEqual(len(interpret.call_args.args[2]["本人の直近の依頼（新しい順）"]), 3)
+
+    def test_history_excludes_unrelated_jobs_baselines_and_error_text(self):
+        self.enable_operations()
+        for i, (user, channel) in enumerate((("U1", "C1"), ("U2", "C1"), ("U1", "C2"))):
+            self.mention("予約", f"80{i}.1", user, channel, action="create", at="09:00", weekday=None, task="private-task")
+        mine, = self.store.registered("C1", "U1")
+        now = datetime.now()
+        self.store.seed("usage_dashboard", now - timedelta(days=10))
+        slot = (now - timedelta(days=7)).isoformat(timespec="minutes")
+        for key in ("nightly_review", "usage_dashboard", *(job.id for job in self.store.registered())):
+            self.store.claim(key, (now - timedelta(days=14)).isoformat(timespec="minutes"))
+            self.store.finish(key, (now - timedelta(days=14)).isoformat(timespec="minutes"), None)
+            self.store.claim(key, slot)
+            self.store.finish(key, slot, "private-error" if key == mine.id else None)
+        with (mock.patch.object(schedule, "active", {"usage_dashboard": Schedule("08:00", "月")}),
+              mock.patch.object(runner, "interpret", return_value="確認しました。") as interpret):
+            self.mention("先週のダッシュボードは？", answer="[[tool]]job_history")
+            rows, = interpret.call_args.args[2].values()
+            self.assertCountEqual(rows, [("利用ダッシュボード", slot, "success"), (mine.id, slot, "failed")])
+
+    def test_personal_tools_cannot_be_scheduled_or_delivered_after_revocation(self):
+        self.enable_operations()
+        self.mention("予約", action="create", at="08:00", weekday=None, task="状況")
+        job, = self.store.registered()
+        with (mock.patch.object(runner, "run_scheduled", return_value=ModelResult("[[tool]]request")) as run,
+              mock.patch.object(traces, "records") as records):
+            with self.assertRaises(PermissionError):
+                channel_jobs.execute(self.client, self.store, job, datetime.now())
+            self.assertNotIn("[[tool]]request", run.call_args.args[2].prompt)
+            records.assert_not_called()
+
+        def revoke(*args, **kwargs):
+            profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\n')
+            return "private"
+
+        with mock.patch.object(runner, "interpret", side_effect=revoke):
+            self.mention("直近は？", "901.1", answer="[[tool]]request")
+        self.assertNotIn("private", self.posts()[-1])
+        self.assertEqual(self._read("traces.jsonl")[-1]["failure_stage"], "tool")
 
     def test_scheduled_status_is_read_on_demand_and_charged_once(self):
         profiles.CHANNELS_FILE.write_text(profiles.CHANNELS_FILE.read_text() + "operations=true\n")

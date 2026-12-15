@@ -130,6 +130,8 @@ def write_without_tools(prompt: str, system_prompt: str, model: str, *, on_event
         code, stderr = stream_json(cmd, prompt, Path(cwd), CLAUDE_ENV, collect, REPORTER_TIMEOUT_SEC,
                                    finished=lambda event: event.get("type") == "result")
     if result is None or result.get("is_error") or not (text := (result.get("result") or "").strip()):
-        cli_failure("Claude", model, code, f"{(result or {}).get('result', '')} {stderr}")
+        failure = cli_failure("Claude", model, code, f"{(result or {}).get('result', '')} {stderr}")
+        if on_event:
+            on_event({"type": "model_failed", "failure_kind": failure.failure_kind})
         return None
     return text

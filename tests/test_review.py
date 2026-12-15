@@ -426,6 +426,8 @@ class ReviewTest(AssistantTestCase):
             self.assertFalse(config["features"]["apps"])
             cmd = codex._command(profile, model, {}, None, self.folder / "journal", self.folder / "output", ephemeral=kwargs["ephemeral"])
             self.assertIn("--ephemeral", cmd)
+            self.assertIn("features.shell_tool=false", cmd)
+            self.assertIn("features.view_image=false", cmd)
             self.assertNotIn("resume", cmd)
             return runner.ModelResult("ok")
 

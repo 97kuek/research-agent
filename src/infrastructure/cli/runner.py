@@ -160,4 +160,7 @@ def _read_only(prompt: str, instructions: str, target: Model, on_event: Callable
         profile = Profile("review", instructions, '{"permissions":{"deny":["Edit","Write","Bash"]}}',
                           Path(folder), target=target, builtin_tools=(), toolset="local")
         result = run_codex(prompt, None, target.id, profile, on_event, timeout=600, ephemeral=True)
-        return "" if result.failed else result.text.strip()
+        if result.failed:
+            on_event({"type": "model_failed", "failure_kind": result.failure_kind})
+            return ""
+        return result.text.strip()

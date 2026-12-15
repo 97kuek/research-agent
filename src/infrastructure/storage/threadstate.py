@@ -81,6 +81,12 @@ def end_turn(key: str, ts: str) -> None:
     change(key, remove)
 
 
+def active_count(channel: str, user: str, exclude_ts: str) -> int:
+    with _lock:
+        return sum(1 for key, state in _load().items() if key.startswith(channel + ":")
+                   for ts, turn in state.get("turns", {}).items() if ts != exclude_ts and turn.get("user") == user)
+
+
 def take_unfinished_turns(before_clear: Callable[[dict], None] | None = None) -> dict[str, dict[str, dict]]:
     """記録が残っている依頼を {スレッド: {ts: 記録}} で取り出して消す。
 

@@ -9,14 +9,15 @@ from datetime import date, datetime, timedelta
 
 from ...application.dashboard import Week, compare
 from ...application.request import Request
+from ...application.trace import recent_requests
 from ...domain.experiments import Status
 from ...domain.models import Model
 from ...domain.profile import select_entry
 from ...domain.schedule import DIRECTIVE as JOB_DIRECTIVE, Schedule
-from ..cli import health, runner
+from ..cli import health, runner, toolsets
 from ..settings import prompts
 from ..slack import channels, dashboard, replies, schedules
-from ..storage import experiments, profiles, research, traces
+from ..storage import experiments, profiles, research, threadstate, traces
 from ..storage.jobs import Jobs
 
 log = logging.getLogger(__name__)
@@ -35,12 +36,7 @@ def read(client, store: Jobs, channel: str, active: dict[str, Schedule], text: s
     if not can_deliver(client, channel):
         raise PermissionError
     attachment = None
-    if text == DIRECTIVE + "status":
-        data = {"summary": summary(store), "builtins": schedules.builtins(store.last_results(), active)}
-        result = runner.interpret(target, question, data, prompts.workflow["status_answer"], request=request)
-        if result.startswith((DIRECTIVE, JOB_DIRECTIVE)):
-            raise ValueError("運用状況の確認から別の操作はできません")
-    elif text == DIRECTIVE + "gpu":
+    if text == DIRECTIVE + "gpu":
         result = health.gpu(owners=request is not None)
         result = f"{datetime.now():%H:%M:%S} 時点のGPU使用状況\n{result}"
     elif text == DIRECTIVE + "inventory":
@@ -48,10 +44,46 @@ def read(client, store: Jobs, channel: str, active: dict[str, Schedule], text: s
     elif text == DIRECTIVE + "usage_dashboard" and "usage_dashboard" in active:
         result, attachment, _ = report(store, datetime.now(), live=True)
     else:
-        raise PermissionError
+        if text == DIRECTIVE + "status":
+            data = {"summary": summary(store), "builtins": schedules.builtins(store.last_results(), active)}
+        elif request and request.channel == channel and text.startswith(DIRECTIVE):
+            data = _diagnostics(store, active, text.removeprefix(DIRECTIVE), request)
+        else:
+            raise PermissionError
+        result = runner.interpret(target, question, data, prompts.workflow["status_answer"], request=request)
+        if result.startswith((DIRECTIVE, JOB_DIRECTIVE)):
+            raise ValueError("運用状況の確認から別の操作はできません")
     if not can_deliver(client, channel):
         raise PermissionError
     return result, attachment
+
+
+def _diagnostics(store: Jobs, active: dict[str, Schedule], name: str, request: Request) -> dict:
+    """本人の依頼にだけ応じる。利用者 ID やファイル内容はモデルに渡さない。"""
+    channel, user = request.channel, request.user
+    if not user or not channels.authorized(channel, user) or not request.profile.operations:
+        raise PermissionError
+    if name == "environment":
+        profile = request.profile
+        return {"今回の実行先": request.target.backend, "研究用": profile.is_research,
+                "ホストで直接実行": toolsets.runs_on_host(profile), "操作の承認規則": bool(profile.guard_file),
+                "GPU": health.gpu(), **health.logins()}
+    if name == "activity":
+        counts = Counter(record["status"] for key, record in experiments.load().items()
+                         if key.startswith(channel + ":") and record.get("user") == user and not record.get("notified")
+                         and record.get("status") in (Status.PENDING, Status.RUNNING))
+        return {"このチャンネルの本人の未完了依頼（順番待ちを含み、今回を除く）": threadstate.active_count(channel, user, request.ts),
+                "本人の実験（開始待ち）": counts[Status.PENDING], "本人の実験（実行中）": counts[Status.RUNNING]}
+    if name == "request":
+        thread = request.thread_ts if request.thread_ts != request.ts else None
+        return {"範囲": "このスレッド" if thread else "このチャンネル",
+                "本人の直近の依頼（新しい順）": recent_requests(traces.records(), channel, user, thread)}
+    if name == "job_history":
+        today = date.today()
+        names = {key: label for key, label in schedules.NAMES.items() if key in active}
+        rows = store.history(channel, user, names, today - timedelta(days=13), today + timedelta(days=1))
+        return {"今日を含む14日分の予定と実行結果": [(names.get(key, key), slot, status) for key, slot, status in rows]}
+    raise PermissionError
 
 
 def _last_review(store: Jobs) -> str:
