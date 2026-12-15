@@ -212,6 +212,36 @@ class ExperimentTest(AssistantTestCase):
         self.assertEqual(len(list((self.job_dir.parents[2] / "sent").iterdir())), 2)
         self.assertEqual(len(list((self.job_dir.parents[2] / "unknown").rglob("b.txt"))), 1)
 
+    def test_write_failure_keeps_the_previous_state(self):
+        from research_agent.infrastructure.storage import files
+
+        path = threadstate.THREADS_FILE
+        path.write_text('{"thread": {"turns": {}}}')
+        original = path.read_bytes()
+        for error in (PermissionError(), OSError(28, "full")):
+            with mock.patch.object(files.Path, "replace", side_effect=error), self.assertRaises(OSError):
+                threadstate.update("thread", turns={"new": {}})
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_confirm_delivery_requires_a_stopped_service_and_unconfirmed_report(self):
+        import fcntl
+
+        from research_agent.infrastructure.entrypoints.cli import confirm_delivery
+        from research_agent.infrastructure.settings import config
+
+        key = "C1:100.1:200.1"
+        self.enterContext(mock.patch.object(config, "RUNTIME_DIR", self.folder))
+        experiments.STATE_FILE.write_text(json.dumps({key: {"delivery": "partial", "report": {"text": "結果"}}}))
+        with (self.folder / "assistant.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                confirm_delivery(key)
+        confirm_delivery(key)
+        self.assertTrue(experiments.load()[key]["notified"])
+        with self.assertRaises(ValueError):
+            confirm_delivery(key)
+        self.assertFalse(self.posts())
+
     def test_split_report_does_not_resend_the_first_part_after_timeout(self):
         self.job_dir.mkdir(parents=True)
         (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')

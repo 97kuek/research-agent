@@ -43,6 +43,15 @@ class EvaluationTest(unittest.TestCase):
                     self.assertIn(system, args)
             self.assertNotEqual(current, local)
 
+    def test_codex_binary_is_visible_but_home_is_not(self):
+        with mock.patch.object(compare.shutil, "which", return_value="/home/example/bin/codex"):
+            args = compare.command(catalog.current()["sol"], "local", "指示", Path("/tmp/task"))
+        rule = next(value for value in args if value.startswith("permissions.eval.filesystem="))
+        files = tomllib.loads(rule)["permissions"]["eval"]["filesystem"]
+        self.assertEqual(files[":root"], "deny")
+        self.assertEqual(files["/home/example/bin/codex"], "read")
+        self.assertNotIn("/home/example", files)
+
     def test_correct_text_is_not_enough_for_a_file_task(self):
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root)

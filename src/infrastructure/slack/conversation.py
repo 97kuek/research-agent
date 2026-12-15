@@ -32,6 +32,8 @@ class SlackConversation:
         return PlanReporter(self.client, request.channel, request.thread_ts, request.key)
 
     def reply(self, request, text, seconds):
+        if not request.report_key:
+            threadstate.sending(request.key, request.ts)
         footer = replies.usage_footer(seconds, request.runs)
         if request.reply_file:
             dashboard.send(self.client, request.channel, request.thread_ts, f"{text}\n\n{footer}", request.reply_file)
@@ -57,6 +59,10 @@ class SlackConversation:
     def collect(self, request, saved_attachments):
         """依頼とスレッドの前の投稿の添付を集め、依頼にその説明を足す。saved_attachments は再起動の続きで記録から戻した添付。"""
         saved = attachments.download(self.event)
+        if missing := len(self.event.get("files") or []) - len(saved):
+            request.add_prompt(f"今回の添付のうち {missing} 件を取得できませんでした。容量上限、外部リンク、閲覧権限を確認するよう依頼者に伝えてください。未取得の内容は推測しないでください。")
+        if any(path.suffix.lower() in attachments.OFFICE_SUFFIXES for path, _ in saved):
+            request.add_prompt("PDF に変換できなかった Office ファイルは原本です。読めない部分は明示してください。")
         if saved:
             request.prompt = "\n\n".join([request.prompt or prompts.workflow["attachments_only"], attachments.describe(saved)])
         # セッションがまだなければ、assistant を呼ぶ前に書いた文も全部渡す。再起動の続きでは、元の依頼の記録に入っている

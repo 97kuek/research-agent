@@ -16,6 +16,7 @@ from pathlib import Path
 
 from research_agent.application.usage import RunUsage, Tokens
 from research_agent.infrastructure.cli.activity import ClaudeProgress
+from research_agent.infrastructure.cli.codex import executable_access
 from research_agent.infrastructure.cli.toolsets import CODEX_LOCAL, LOCAL_TOOLS, claude_tools, codex_web
 from research_agent.infrastructure.settings import prompts
 from research_agent.infrastructure.settings.contracts import ROOT_DIR
@@ -43,11 +44,13 @@ def command(model, mode, system, folder):
             "--allowedTools", "Read,Glob,Grep,Edit,Write,Bash(sh summarize.sh)", *tools, "--append-system-prompt", system,
         ]
     # 両条件とも実際のコネクタとユーザー設定を読み込まず、シェルの通信を止める。
+    files = {":root": "deny", ":minimal": "read", str(folder): "write", **executable_access("codex")}
+    permissions = ",".join(f'{json.dumps(path)}="{access}"' for path, access in files.items())
     cmd = ["codex", "-a", "never", "exec", "--json", "--ephemeral", "--strict-config", "--ignore-user-config",
            "--ignore-rules", "--skip-git-repo-check", "-C", str(folder), "-m", model.id]
     for setting in (
         'default_permissions="eval"', 'permissions.eval.network.enabled=false',
-        'permissions.eval.filesystem={":root"="deny",":minimal"="read",' + json.dumps(str(folder)) + '="write"}',
+        "permissions.eval.filesystem={" + permissions + "}",
         *(CODEX_LOCAL if local else (codex_web(True), "features.apps=false")),
         'project_doc_max_bytes=0', 'allow_login_shell=false',
         'shell_environment_policy.inherit="none"', 'shell_environment_policy.set.PATH="/usr/bin:/bin:/usr/sbin:/sbin"',
@@ -197,7 +200,7 @@ def main():
     system = instructions(model.backend)
     suite = tomllib.loads(SUITE.read_text())
     tools = LOCAL_TOOLS if model.backend == "claude" else CODEX_LOCAL
-    version = hashlib.sha256(SUITE.read_bytes() + system.encode() + str(tools).encode()).hexdigest()[:16]
+    version = hashlib.sha256(Path(__file__).read_bytes() + SUITE.read_bytes() + system.encode() + str(tools).encode()).hexdigest()[:16]
     options.output.parent.mkdir(parents=True, exist_ok=True)
     with options.output.open("a+", encoding="utf-8") as log:
         try:

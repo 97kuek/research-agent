@@ -66,6 +66,17 @@ def record_turn(key: str, ts: str, **record: object) -> Generator[None, None, No
         end_turn(key, ts)
 
 
+def sending(key: str, ts: str) -> None:
+    """返信開始後に停止した通常の依頼は、再実行せず本人の判断を待つ。"""
+    def mark(entry):
+        turns = entry.get("turns", {})
+        if ts not in turns:
+            return {}
+        return {"turns": {**turns, ts: {**turns[ts], "sending": True}}}
+
+    change(key, mark)
+
+
 def end_turn(key: str, ts: str) -> None:
     """依頼の記録を消す（もう消えていれば何もしない）。"""
     def remove(entry):

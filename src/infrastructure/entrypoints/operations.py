@@ -89,7 +89,7 @@ def _diagnostics(store: Jobs, active: dict[str, Schedule], name: str, request: R
 def _last_review(store: Jobs) -> str:
     last = store.last_result("nightly_review")
     if last and last[1] != "baseline":
-        return " ".join(last)
+        return f"{last[0]} {schedules.RESULTS.get(last[1], '結果不明')}"
     # 初回起動時の基準時刻だけでは、旧版で棚卸しを確認済みかどうか分からない。
     day = research.last_night().strip()
     return prompts.workflow["legacy_review"].format(day=date.fromisoformat(day)) if day else "none"

@@ -258,9 +258,14 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
     if not turns:
         log.warning("skipped resuming a turn after authorization check")
         return
-    fresh = {ts: record for ts, record in turns.items() if not record.get("resumed")}
+    sending = {ts for ts, record in turns.items() if record.get("sending")}
+    fresh = {ts: record for ts, record in turns.items() if not record.get("resumed") and ts not in sending}
     log.info("resuming %d of %d unfinished turns in %s", len(fresh), len(turns), key)
-    lines = ([RESTART_GIVE_UP] if len(fresh) < len(turns) else []) + ([RESTART_NOTICE] if fresh else [])
+    lines = ["返信中に停止しました。重複を避けるため再送しません。届いていない結果や添付をご確認ください。"] if sending else []
+    if len(fresh) + len(sending) < len(turns):
+        lines.append(RESTART_GIVE_UP)
+    if fresh:
+        lines.append(RESTART_NOTICE)
     try:
         replies.reply(client, channel, thread_ts, "\n".join(lines))
     except Exception:
@@ -269,7 +274,7 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
         # 続けないので、進行中のままの段取りを「返事を待ってる」に戻す
         dispatch.refresh_plan(client, key)
     for ts, record in turns.items():
-        if record.get("resumed"):
+        if record.get("resumed") or ts in sending:
             threadstate.end_turn(key, ts)
             replies.react(client.reactions_remove, channel, record.get("reaction_ts"), "eyes", "no_reaction")
     for ts, record in fresh.items():

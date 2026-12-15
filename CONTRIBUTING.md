@@ -2,8 +2,11 @@
 
 ## 不具合の報告
 
-- GitHub Issues に再現手順、期待した結果、実際の結果、OS と CLI のバージョンを書いてください。
+- [GitHub Issues](https://github.com/97kuek/research-agent/issues) に再現手順、期待した結果、実際の結果、OS と CLI のバージョンを書いてください。
 - 例には架空のデータを使い、トークンや非公開の会話は載せないでください。
+
+- 脆弱性は [非公開報告の手順](SECURITY.md) に従ってください。
+- 相手を尊重し、事実と推測を分けてください。個人への攻撃や差別的な発言は認めません。
 
 ## 変更の提案
 
@@ -13,13 +16,18 @@
 
 ## 手元での確認
 
-Linux で次を実行します。テストに Slack やモデルの認証情報は不要です。
+Linux の新しい checkout で次を実行します。テストに Slack やモデルの認証情報は不要です。
 
 ```sh
 uv sync --locked --python 3.12
 uv run --locked python -m unittest discover -s tests
 uvx ruff@0.17.7 check src tests eval .agents/hooks
-uvx ty@1.4.0 check src --error-on-warning
+checks=$(mktemp -d)
+ln -s "$PWD/src" "$checks/research_agent"
+uvx ty@1.4.0 check src eval --extra-search-path "$checks" --error-on-warning
+uv audit --locked --python-platform linux
 ```
+
+対象は Linux、Python 3.12、Slack 1ワークスペースです。保守者がリリース前に依存監査、Slack 権限の差分、上流と両 CLI の変更を確認します。
 
 実装の分け方は[コードの構成](SPEC.md#コードの構成)を参照してください。
