@@ -80,14 +80,15 @@ def _diagnostics(store: Jobs, active: dict[str, Schedule], name: str, request: R
                 "本人の直近の依頼（新しい順）": recent_requests(traces.records(), channel, user, thread)}
     if name == "job_history":
         today = date.today()
-        names = {key: label for key, label in schedules.NAMES.items() if key in active}
+        names = {key: schedules.label(key) for key in active}
         rows = store.history(channel, user, names, today - timedelta(days=13), today + timedelta(days=1))
         return {"今日を含む14日分の予定と実行結果": [(names.get(key, key), slot, schedules.RESULTS.get(status, "結果不明")) for key, slot, status in rows]}
     raise PermissionError
 
 
 def _last_review(store: Jobs) -> str:
-    last = store.last_result("nightly_review")
+    last = max((item for key, item in store.last_results().items()
+                if key.split(":")[0] == "nightly_review" and item[1] != "baseline"), default=None)
     if last and last[1] != "baseline":
         return f"{last[0]} {schedules.RESULTS.get(last[1], '結果不明')}"
     # 初回起動時の基準時刻だけでは、旧版で棚卸しを確認済みかどうか分からない。

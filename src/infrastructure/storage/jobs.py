@@ -11,7 +11,11 @@ from ...domain.schedule import ChannelJob, Delivery, Schedule
 
 
 def _encode(job: ChannelJob) -> str:
-    return json.dumps(asdict(job), default=datetime.isoformat, ensure_ascii=False)
+    data = asdict(job)
+    if not job.paused:
+        # 旧版の JSON と同じ形に保ち、更新時の比較と再開を壊さない。
+        del data["paused"]
+    return json.dumps(data, default=datetime.isoformat, ensure_ascii=False)
 
 
 class Jobs:
@@ -95,6 +99,18 @@ class Jobs:
     def save_monitor(self, state: dict) -> None:
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO operations(id, snapshot) VALUES (1, ?)", (json.dumps(state),))
+
+    def migrate_reviews(self, scopes: list[str]) -> None:
+        """旧版の全体設定と最終枠を最初の移行時だけ継承する。旧履歴は実績として複製しない。"""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM job_runs WHERE job_id LIKE 'nightly_review:%' LIMIT 1").fetchone():
+                return
+            for key in scopes:
+                db.execute("""INSERT OR IGNORE INTO builtin_overrides
+                              SELECT ?,at,weekday,paused,changed FROM builtin_overrides WHERE job_id='nightly_review'""", (key,))
+                db.execute("""INSERT OR IGNORE INTO job_runs(job_id,slot,status)
+                              SELECT ?,slot,'baseline' FROM job_runs WHERE job_id='nightly_review' ORDER BY slot DESC LIMIT 1""", (key,))
 
     def seed(self, job_id: str, slot: datetime) -> None:
         """移行時や初回起動時の基準を一度だけ保存する。"""

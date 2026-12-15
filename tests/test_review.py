@@ -11,7 +11,7 @@ from support import AssistantTestCase
 
 from research_agent.application.review import reflect
 from research_agent.domain.review import REVIEW_DIRECTIVE, Review, evidence
-from research_agent.domain.schedule import Delivery
+from research_agent.domain.schedule import Delivery, review_id
 from research_agent.infrastructure.cli import codex, runner
 from research_agent.infrastructure.entrypoints import nightly, notifications, schedule
 from research_agent.infrastructure.settings import prompts
@@ -65,6 +65,7 @@ class ReviewTest(AssistantTestCase):
         self.assertNotIn("## 報告役", system)
 
     def configure_night(self):
+        self.scope = review_id(str(self.notes.work.resolve()))
         self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n初回のみ改善\n<!-- research-agent:{LAST} -->\n再現せず\n")
         experiments.STATE_FILE.write_text(json.dumps({LAST: {"notified": True}}))
         self.client.conversations_info.return_value = {"channel": {"name": "lab"}}
@@ -115,7 +116,7 @@ class ReviewTest(AssistantTestCase):
               mock.patch.object(runner, "review", return_value=result()) as ask):
             for day, reads in (("2026-12-15", 2), ("2026-12-16", 1)):
                 read.reset_mock()
-                self.assertEqual(nightly.run_once(self.client, day), Delivery.DELIVERED if reads == 2 else Delivery.SILENT)
+                self.assertEqual(nightly.run_once(self.client, day, self.scope), Delivery.DELIVERED if reads == 2 else Delivery.SILENT)
                 self.assertEqual(sum(c.args[0] == self.ledger for c in read.call_args_list), reads)
             ask.assert_called_once()
 
@@ -128,9 +129,9 @@ class ReviewTest(AssistantTestCase):
             return result()
 
         with mock.patch.object(runner, "review", side_effect=append_other_channel) as ask:
-            with self.assertRaises(RuntimeError):
-                nightly.run_once(self.client, "2026-12-15")
-            self.assertEqual(nightly.run_once(self.client, "2026-12-16"), Delivery.SILENT)
+            with self.assertRaisesRegex(ValueError, "台帳が更新"):
+                nightly.run_once(self.client, "2026-12-15", self.scope)
+            self.assertEqual(nightly.run_once(self.client, "2026-12-16", self.scope), Delivery.SILENT)
             ask.assert_called_once()
         self.assertEqual(self.notes.snapshot(), original)
         self.assertFalse(self.posts())
@@ -145,13 +146,13 @@ class ReviewTest(AssistantTestCase):
 
         with mock.patch.object(runner, "review", side_effect=interrupt) as ask:
             with ThreadPoolExecutor(max_workers=2) as pool:
-                list(pool.map(lambda _: nightly.run_once(self.client, day), range(2)))
-            nightly.run_once(self.client, day)
+                list(pool.map(lambda _: nightly.run_once(self.client, day, self.scope), range(2)))
+            nightly.run_once(self.client, day, self.scope)
             ask.assert_called_once()
             self.assertTrue(self.notes.read_night()["running"])
             ask.side_effect = None
             ask.return_value = '{"unchanged":true}'
-            nightly.run_once(self.client, "2026-12-16")
+            nightly.run_once(self.client, "2026-12-16", self.scope)
             self.assertEqual(ask.call_count, 2)
             self.assertNotIn("running", self.notes.read_night())
         self.assertFalse(self.posts())
@@ -160,9 +161,9 @@ class ReviewTest(AssistantTestCase):
         self.configure_night()
         with mock.patch.object(runner, "review", return_value=result()) as ask:
             with mock.patch("research_agent.infrastructure.slack.replies.reply", side_effect=TimeoutError):
-                self.assertEqual(nightly.run_once(self.client, "2026-12-15"), Delivery.UNKNOWN)
-            nightly.run_once(self.client, "2026-12-16")
-            nightly.run_once(self.client, "2026-12-17")
+                self.assertEqual(nightly.run_once(self.client, "2026-12-15", self.scope), Delivery.UNKNOWN)
+            nightly.run_once(self.client, "2026-12-16", self.scope)
+            nightly.run_once(self.client, "2026-12-17", self.scope)
             ask.assert_called_once()
         self.assertFalse(self.posts())
         self.writer.assert_called_once()
@@ -174,13 +175,13 @@ class ReviewTest(AssistantTestCase):
             config = profiles.CHANNELS_FILE.read_text()
             for extra in ('nightly_review=false', 'research_owner="U2"', config.replace("[lab]", "[other]")):
                 profiles.CHANNELS_FILE.write_text(config + extra)
-                nightly.run_once(self.client, "2026-12-15")
+                nightly.run_once(self.client, "2026-12-15", self.scope)
             profiles.CHANNELS_FILE.write_text(config)
             self.client.conversations_info.return_value = {"channel": {"name": "elsewhere"}}
-            nightly.run_once(self.client, "2026-12-15")
+            nightly.run_once(self.client, "2026-12-15", self.scope)
             self.client.conversations_info.return_value = {"channel": {"name": "lab"}}
             experiments.STATE_FILE.write_text("{}")
-            nightly.run_once(self.client, "2026-12-15")
+            nightly.run_once(self.client, "2026-12-15", self.scope)
             ask.assert_not_called()
 
     def test_nightly_samples_older_experiments_without_losing_recent_ones(self):
@@ -323,7 +324,7 @@ class ReviewTest(AssistantTestCase):
         self.configure_night()
         self.writer.side_effect = RuntimeError
         with mock.patch.object(runner, "review", return_value=result(lesson="")):
-            nightly.run_once(self.client, "2026-12-15")
+            nightly.run_once(self.client, "2026-12-15", self.scope)
         self.assertEqual(self.posts(), ["手法Aの改善は再現できない\n試行不足"])
         self.assertFalse(self.blocks)
         self.assertIn(RULE, self.notes.context()["research"])
