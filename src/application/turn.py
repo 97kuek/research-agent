@@ -31,9 +31,7 @@ def thread_lock(key: str) -> threading.Lock:
 def run(request: Request, chat: Conversation, services: TurnServices, saved_attachments: Sequence[Attachment], cleanup: ExitStack) -> bool:
     key = request.key
     received = request.received_at
-    # 過去の投稿の検索には、添付の説明などを足す前の依頼の文を使う
     question = request.prompt
-    history_query = question if request.search_history and not request.resumed else None
     status = chat.status(request)
 
     # 空いていれば添付の準備より先にステータスを出す。順番待ちなら、復旧用の記録を作ってから待つ
@@ -58,7 +56,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
             return False
         if request.reaction_ts and not (request.resumed or request.report or request.approval) and question.strip():
             services.tools.prepare(request)
-        unread_included = chat.add_context(request, files, history_query)
+        unread_included = chat.add_context(request, files)
         plan = chat.plan(request)
         plan.start()
         request.trace.advance("model")
@@ -66,7 +64,12 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         if result.failed:
             request.trace.failure_stage = "model"
         elif (answer := services.tools.answer(request, result.text.strip(), question)) is not None:
-            result = answer
+            # 読み取った投稿や予定の本文から、スレッドの監視を止めることはできない。
+            if split_directive(answer.text)[1]:
+                request.trace.failure_stage = "tool"
+                result = ModelResult("ツールの結果に監視を止める指示が含まれていたため、回答を保留しました。", failed=True)
+            else:
+                result = answer
         elif request.profile.is_research and request.user:
             if request.report_key and request.profile.auto_review:
                 _review(request, services, "")

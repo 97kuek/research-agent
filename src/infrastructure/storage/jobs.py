@@ -124,11 +124,12 @@ class Jobs:
         with self._db() as db:
             return db.execute("SELECT 1 FROM channel_jobs WHERE id=? AND definition=?", (job.id, _encode(job))).fetchone() is not None
 
-    def registered(self, channel: str | None = None, owner: str | None = None) -> list[ChannelJob]:
+    def registered(self, channel: str | None = None, owner: str | None = None, *, job_id: str | None = None) -> list[ChannelJob]:
         jobs = []
         with self._db() as db:
             for (definition,) in db.execute("""SELECT definition FROM channel_jobs WHERE definition IS NOT NULL
-                                               AND (? IS NULL OR channel=?) AND (? IS NULL OR owner=?)""", (channel, channel, owner, owner)):
+                                               AND (? IS NULL OR channel=?) AND (? IS NULL OR owner=?)
+                                               AND (? IS NULL OR id=?)""", (channel, channel, owner, owner, job_id, job_id)):
                 data = json.loads(definition)
                 data["created"] = datetime.fromisoformat(data["created"])
                 data["schedule"] = Schedule(**data["schedule"])

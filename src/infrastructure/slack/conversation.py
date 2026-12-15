@@ -10,7 +10,7 @@ from ...application.trace import fingerprint
 from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, EFFORT_PATTERN, RUNTIME_DIR
 from ..storage import approvals, experiments, memory, profiles, research, sessions, threadstate, watching, workspace
-from . import approval_messages, attachments, dashboard, handoff, replies, research_history, review
+from . import approval_messages, attachments, dashboard, handoff, replies, review
 from .messages import strip_user_mentions
 from .plan import PlanReporter
 from .status import StatusReporter
@@ -71,15 +71,13 @@ class SlackConversation:
         """outbox・好みの記憶・assistant の機能の指示をプロファイルに足し、実験の監視フォルダを返す。"""
         outbox = workspace.outbox_dir(request.profile.work_dir, request.thread_ts)
         profile = profiles.allow_edit(request.profile, outbox)
-        # 作業場の絶対パス、利用者の好み、検索結果を足す前の共通指示を版にする。
+        # 作業場の絶対パス、利用者の好みを足す前の共通指示を版にする。
         request.trace.prompt_version = fingerprint(profile.prompt + "\n" + prompts.TEMPLATE_VERSION)
         fixed = [profile.prompt]
         if profile.builtin_tools is None:
             fixed.extend((prompts.EXPERIMENT_INSTRUCTIONS, prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend]))
         if profile.is_research and not request.report:
             fixed.append(prompts.REVIEW_HINT)
-        if profile.research_history:
-            fixed.append(prompts.HISTORY_HINT)
         instructions = "\n\n".join(fixed)
         memory_file = memory.location(RUNTIME_DIR, request.channel, profile.work_dir) if profile.builtin_tools is None else None
         request.profile = replace(profile, outbox=outbox, prompt=instructions, memory_file=memory_file, attachments=files)
@@ -93,7 +91,7 @@ class SlackConversation:
         history = handoff.transcript(self.client, request.channel, request.thread_ts, None, request.ts)
         request.history = history or request.history
 
-    def add_context(self, request, files, history_query):
+    def add_context(self, request, files):
         """順番が来てから足す文脈。監視していなかった投稿を渡せたかを返す（渡せたら、返信のあとで既読にする）。"""
         key = request.key
         if request.profile.memory_file:
@@ -110,16 +108,11 @@ class SlackConversation:
         renew = False
         if request.profile.is_research and request.user:
             try:
-                request.notes = research.Notes(request.profile, request.channel, request.user).request_context()
+                request.notes = research.Notes(request.profile, request.channel, request.user).context()
                 if any(request.notes.values()):
                     renew = _can_renew(request, state)
             except (OSError, ValueError):
                 log.warning("could not read research notes")
-        if history_query and request.profile.research_history:
-            found = research_history.retrieve(self.client, request.channel, request.thread_ts, request.ts, history_query, ALLOWED_USER_IDS,
-                                              self.event.get("action_token"), trace=request.trace)
-            if found:
-                request.add_prompt(found)
         unread_included = False
         if unread_from := watching.unread_from(key, request.ts):
             try:

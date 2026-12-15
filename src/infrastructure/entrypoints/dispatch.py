@@ -58,10 +58,9 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
                 experiment_ts=restored.get("experiment_ts") or event.get("experiment_ts"),
                 trace=trace, resumed=resumed, approval=approval, received_at=trace.received_at, reaction_ts=reaction_ts,
                 thread_reply=event.get("thread_reply", False), report=event.get("report", False), report_key=event.get("report_key"),
-                search_history=event.get("search_history", False),
             )
             services = TurnServices(
-                tools=tools.Tools(client, schedule.store, event.get("requested_model"), effort, schedule.active),
+                tools=tools.Tools(client, schedule.store, event.get("requested_model"), effort, schedule.active, action_token=event.get("action_token")),
                 sessions=sessions, threads=threadstate, watching=watching, experiments=experiments,
                 confirm_report=notifications.confirm_report, pending=approvals.pending, run_model=runner.run,
                 write_report=runner.write_report, review=_review, write_review=runner.write_review,

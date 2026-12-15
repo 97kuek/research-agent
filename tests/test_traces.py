@@ -16,7 +16,7 @@ from research_agent.application.usage import Tokens
 from research_agent.infrastructure.cli import codex, runner
 from research_agent.infrastructure.cli.activity import ClaudeProgress
 from research_agent.infrastructure.settings.models import catalog
-from research_agent.infrastructure.slack import conversation, replies, retry
+from research_agent.infrastructure.slack import channels, conversation, replies, retry
 from research_agent.infrastructure.storage import approvals, traces
 
 
@@ -26,7 +26,7 @@ class TraceTest(AssistantTestCase):
 
     def test_trace_has_usage_and_search_counts_without_content(self):
         self.profile = replace(self.profile, research_history=True, prompt="private-instructions")
-        event = {"channel": "C1", "ts": "300.1", "user": "U1", "action_token": "private-token", "search_history": True}
+        event = {"channel": "C1", "ts": "300.1", "user": "U1", "action_token": "private-token", "reaction_ts": "300.1"}
         self.client.api_call.return_value = {"results": {"messages": [hit("201.1", "private-history"), hit("202.1", "private-other", channel="C2")]}}
 
         def generate(on_event):
@@ -40,7 +40,9 @@ class TraceTest(AssistantTestCase):
             approvals.request("C1:300.1", "private-command", "private-reason")
 
         self.during_claude = generate
-        with mock.patch.object(conversation, "ALLOWED_USER_IDS", {"U1"}):
+        with (mock.patch.object(channels, "ALLOWED_USER_IDS", {"U1"}),
+              mock.patch("support.REPLY", "[[tool]]history private-query"),
+              mock.patch.object(runner, "_read_only", return_value="回答")):
             self.dispatch.run_turn(self.client, event, "private-prompt", "opus")
         [record] = self.records()
         self.assertNotIn("private", json.dumps(record))
@@ -50,7 +52,8 @@ class TraceTest(AssistantTestCase):
         self.assertEqual(record["pending_approvals"], 1)
         self.assertEqual(record["history"], {"status": "success", "hits": 2, "kept": 1})
         self.assertEqual(sum(record["stages_ms"].values()), record["duration_ms"])
-        [run] = record["runs"]
+        run, extra = record["runs"]
+        self.assertEqual(extra["role"], "tool")
         self.assertEqual((run["model"], run["model_source"]), ("claude-opus-5-5", "cli"))
         self.assertEqual(run["tokens"], {"input": 31, "output": 4, "cache": 12})
         self.assertEqual(run["tools"], {"Bash": 1, "mcp": 1, "other": 1, "slack_read_thread": 1})

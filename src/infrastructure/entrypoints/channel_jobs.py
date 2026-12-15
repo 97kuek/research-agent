@@ -79,7 +79,7 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     if profile.operations:
         context += "\n\n" + operations.instructions(builtins or {})
     if profile.is_research:
-        notes = research.Notes(profile, job.channel, job.owner).request_context()
+        notes = research.Notes(profile, job.channel, job.owner).context()
         if any(notes.values()):
             prompt += "\n\n" + research.prompt_context(notes)
     profile = replace(profile, prompt=profile.prompt + "\n\n" + context, effort=job.effort or profile.effort)

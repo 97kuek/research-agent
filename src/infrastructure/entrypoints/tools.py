@@ -2,21 +2,22 @@
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from slack_sdk import WebClient
 
 from ...application.ports import ModelResult
 from ...application.request import Request
-from ...domain.schedule import DIRECTIVE, ChannelJob, JobAction, Schedule
+from ...domain.schedule import DIRECTIVE, JOB_ID, ChannelJob, JobAction, Schedule
 from ..cli import runner
 from ..settings import prompts
-from ..slack import channels, handoff, schedules
+from ..slack import channels, handoff, research_history, schedules
 from ..storage.jobs import Jobs
 from . import channel_jobs, operations
 
 log = logging.getLogger(__name__)
+HISTORY = operations.DIRECTIVE + "history "
 LOOKUPS = {operations.DIRECTIVE + "jobs." + action: action for action in ("update", "cancel")}
 
 
@@ -27,12 +28,15 @@ class Tools:
     model: str | None
     effort: str | None
     builtins: dict[str, Schedule]
+    action_token: str | None = field(default=None, repr=False)
     started: datetime | None = None
 
     def prepare(self, request: Request) -> None:
         if not channels.authorized(request.channel, request.user):
             return
         self.started = datetime.now()
+        if request.profile.research_history and self.action_token:
+            request.add_instructions(prompts.HISTORY_HINT)
         if request.profile.operations:
             request.add_instructions(operations.instructions(self.builtins))
         request.add_instructions(prompts.workflow["jobs"].replace("$timezone", time.strftime("%Z")))
@@ -55,6 +59,8 @@ class Tools:
 
     def _read(self, request: Request, text: str, question: str) -> ModelResult:
         try:
+            if text.startswith(HISTORY):
+                return self._history(request, text.removeprefix(HISTORY), question)
             if not request.profile.operations:
                 raise PermissionError
             result, request.reply_file = operations.read(self.client, self.store, request.channel, self.builtins, text,
@@ -63,8 +69,26 @@ class Tools:
         except PermissionError:
             return ModelResult("運用チャンネルの指定とアプリの参加、利用できる機能を確認してください。", failed=True)
         except Exception as error:
-            log.warning("could not read operations data (%s)", type(error).__name__)
+            log.warning("could not read tool data (%s)", type(error).__name__)
+            if text.startswith(HISTORY):
+                return ModelResult("Slack の検索結果を確認できませんでした。", failed=True)
             return ModelResult("運用情報を取得できませんでした。定期実行の設定は変更していません。", failed=True)
+
+    def _history(self, request: Request, query: str, question: str) -> ModelResult:
+        if not request.profile.research_history or not self.action_token:
+            return ModelResult("この依頼ではチャンネルの履歴検索を利用できません。", failed=True)
+        if not query.isprintable() or DIRECTIVE in query or operations.DIRECTIVE in query:
+            return ModelResult("検索語を確認してください。", failed=True)
+        posts = research_history.retrieve(self.client, request.channel, request.thread_ts, request.ts, query,
+                                          channels.ALLOWED_USER_IDS, self.action_token, trace=request.trace)
+        if posts is None:
+            return ModelResult("Slack の過去の投稿を検索できませんでした。", failed=True)
+        if not posts:
+            return ModelResult("このチャンネルのほかのスレッドに、該当する投稿は見つかりませんでした。")
+        answer = runner.interpret(request.target, question, posts, prompts.workflow["history_answer"], request=request)
+        if DIRECTIVE in answer or operations.DIRECTIVE in answer:
+            return ModelResult("検索結果から別の操作は実行できません。", failed=True)
+        return ModelResult(answer)
 
     def _select(self, request: Request, question: str, jobs: list[ChannelJob], intent: str) -> JobAction | ModelResult:
         if not jobs:
@@ -93,7 +117,10 @@ class Tools:
                     return action
             else:
                 action = JobAction.parse(text)
-                jobs = self.store.registered(request.channel, request.user) if action.id else []
+                # 履歴や添付から推測した ID で直接変更しない。自然言語での指定は _select で照合する。
+                if action.id and JOB_ID.findall(question) != [action.id]:
+                    return ModelResult("今回の投稿で対象の予定を確認できませんでした。予定の ID か内容を教えてください。", failed=True)
+                jobs = self.store.registered(request.channel, request.user, job_id=action.id) if action.id else []
             if action.action == "list":
                 operator = request.profile.operations and operations.can_deliver(self.client, request.channel)
                 return ModelResult(schedules.listing(self.client, self.store, self.builtins if operator else {},

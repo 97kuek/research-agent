@@ -23,7 +23,6 @@ class Request:
     resumed: bool
     received_at: float
     reaction_ts: str | None
-    search_history: bool
     thread_reply: bool
     report: bool
     trace: Trace
