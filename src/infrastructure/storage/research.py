@@ -70,6 +70,10 @@ def last_night() -> str:
     return _read(RUNTIME_DIR / "state" / "last-night.txt", 32)
 
 
+def prompt_context(context: dict[str, str]) -> str:
+    return prompts.research["context"] + json.dumps(context, ensure_ascii=False)
+
+
 class Notes:
     def __init__(self, profile: Profile, channel: str, user: str):
         work = profile.work_dir.resolve()
@@ -120,10 +124,6 @@ class Notes:
         # 別テーマには承認済みの一文だけを渡し、取り消し用の番号は渡さない。
         sentences = re.findall(r"^- \[[a-f0-9]{12}\] (.+)$", lessons, re.MULTILINE)
         return {"rules": rules, "research": research, "lessons": "\n".join(sentences[-20:])}
-
-    def prompt_context(self) -> str:
-        context = self.request_context()
-        return prompts.research["context"] + json.dumps(context, ensure_ascii=False) if any(context.values()) else ""
 
     def request_context(self) -> dict[str, str]:
         data = self.context()

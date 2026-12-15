@@ -5,10 +5,12 @@
   モデルの指定はその投稿だけに効き、指定のない返信は、実行先が合えばチャンネルの既定、合わなければ実行先の既定のモデルを使う
 - claude・codex: 実行先ごとのセッション ID（まだ始めていなければ None か、キーがない）
 - replies: 実行先ごとの、現在のセッションでの応答数。ID が変わったら数え直す。
+- new_tokens・note_versions: セッションの新規処理量と、渡した研究メモの項目ごとのハッシュ。
 - seen: 実行先ごとに、最後にターンを終えた時刻（Slack の ts と同じ形）。切り替えたときに渡すやりとりの範囲を決める（handoff.py）
 登録済みのスレッドではメンションなしでも応じる。
 """
 
+import hashlib
 import json
 import threading
 from decimal import Decimal
@@ -70,6 +72,8 @@ def save(key: str, session_id: str, model: str | Model = DEFAULT_MODEL) -> None:
         name = backend(model)
         if entry.get(name) != session_id:
             entry.setdefault("replies", {})[name] = 0
+            entry.get("note_versions", {}).pop(name, None)
+            entry.get("new_tokens", {}).pop(name, None)
             if name == "codex":
                 entry.pop("codex_usage", None)
         entry[name] = session_id
@@ -104,7 +108,22 @@ def select_model(key: str, model: str | None, channel_default: str | None = None
         return selected
 
 
-def mark_seen(key: str, model: str | Model, ts: str) -> None:
+def _versions(notes: dict[str, str]) -> dict[str, str]:
+    return {key: hashlib.sha256(text.encode()).hexdigest() for key, text in notes.items()}
+
+
+def notes_to_send(key: str, model: Model, resume: str | None, notes: dict[str, str]) -> dict[str, str]:
+    """同じセッションが受け取った項目だけ省く。空になった項目も変更として渡す。"""
+    entry = load().get(key, {}) if resume else {}
+    previous = entry.get("note_versions", {}).get(model.backend)
+    if not previous or entry.get(model.backend) != resume:
+        return notes if any(notes.values()) else {}
+    if history.handoff_since(_entry(entry), model.backend)[0]:
+        return notes
+    return {k: notes[k] for k, version in _versions(notes).items() if previous.get(k) != version}
+
+
+def mark_seen(key: str, model: str | Model, ts: str, *, notes: dict[str, str] | None = None, new_tokens: int = 0) -> None:
     """model の実行先が、ts までのやりとりを見たと記録する。"""
     with _lock:
         sessions = load()
@@ -116,6 +135,13 @@ def mark_seen(key: str, model: str | Model, ts: str) -> None:
             entry["seen"][name] = ts
             counts = entry.setdefault("replies", {})
             counts[name] = counts.get(name, 0) + 1
+            if new_tokens:
+                totals = entry.setdefault("new_tokens", {})
+                totals[name] = totals.get(name, 0) + new_tokens
+            if notes is None:
+                entry.get("note_versions", {}).pop(name, None)
+            else:
+                entry.setdefault("note_versions", {})[name] = _versions(notes)
         sessions[key] = entry
         _write(sessions)
 

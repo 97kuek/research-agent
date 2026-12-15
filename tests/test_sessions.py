@@ -5,7 +5,10 @@ from unittest import mock
 
 from support import KEY, SESSION, AssistantTestCase
 
-from research_agent.domain.sessions import renewal_due
+from research_agent.application.ports import ModelResult, SessionNotFound
+from research_agent.application.usage import Tokens
+from research_agent.domain.sessions import MAX_NEW_TOKENS, renewal_due
+from research_agent.infrastructure.cli import runner
 from research_agent.infrastructure.storage import approvals, experiments, profiles, research, sessions, threadstate
 
 WEEK_LATER = "604900.1"
@@ -51,6 +54,65 @@ class SessionTest(AssistantTestCase):
         self.assertIsNone(self.runs()[0]["session"])
         self.assertEqual(sessions.get(KEY, "sol"), "other")
         self.assertEqual(sessions.load()[KEY]["replies"]["claude"], 1)
+
+    def test_only_changed_notes_are_sent_and_deletions_are_explicit(self):
+        rules = self.profile.work_dir / "AGENTS.md"
+        rules.write_text("引き継ぐ原則")
+        self.request()
+        self.request()
+        rules.write_text("修正済みの原則")
+        self.request()
+        rules.write_text("")
+        self.request()
+        initial, same, changed, removed = [r["prompt"] for r in self.runs()]
+        self.assertIn("引き継ぐ原則", initial)
+        self.assertNotIn("引き継ぐ原則", same)
+        self.assertNotIn("現在の方針", same)
+        self.assertIn("修正済みの原則", changed)
+        self.assertNotIn("現在の方針", changed)
+        self.assertIn('"rules": ""', removed)
+        self.assertNotIn("現在の方針", sessions.SESSIONS_FILE.read_text())
+
+    def test_switch_backend_recovery_and_lost_session_restore_notes(self):
+        self.request()
+        with mock.patch.object(runner, "run_codex", return_value=ModelResult("回答", "codex")) as codex:
+            self.request(model="sol")
+            self.request(model="astra")
+            self.assertIn("現在の方針", codex.call_args_list[0].args[0])
+            self.assertNotIn("現在の方針", codex.call_args_list[1].args[0])
+        self.request()
+        self.assertIn("現在の方針", self.runs()[-1]["prompt"])
+        self.request(resumed=True)
+        self.assertIn("現在の方針", self.runs()[-1]["prompt"])
+        with mock.patch.object(runner, "run_claude", side_effect=[SessionNotFound(), ModelResult("回答", "new")]) as cli:
+            self.request()
+            self.assertNotIn("現在の方針", cli.call_args_list[0].args[0])
+            self.assertIn("現在の方針", cli.call_args_list[1].args[0])
+
+    def test_failure_does_not_hide_a_note_update(self):
+        self.request()
+        (self.profile.work_dir / "RESEARCH.md").write_text("更新した問い")
+        with mock.patch.object(runner, "run_claude", return_value=ModelResult("失敗", SESSION, failed=True)):
+            self.request()
+        self.request()
+        self.assertIn("更新した問い", self.runs()[-1]["prompt"])
+
+    def test_large_session_ignores_cache_reads_and_waits_until_idle(self):
+        self.during_claude = lambda emit: emit({"type": "usage", "tokens": Tokens(MAX_NEW_TOKENS - 2, 1, 900000)})
+        self.request()
+        self.assertFalse(renewal_due(sessions.load()[KEY], "claude", "201"))
+        self.during_claude = lambda emit: emit({"type": "usage", "tokens": Tokens(1, 0, 0)})
+        self.request()
+        self.assertTrue(renewal_due(sessions.load()[KEY], "claude", "202"))
+        with mock.patch.object(approvals, "pending", return_value=[{"id": "1"}]):
+            self.request()
+        self.assertEqual(self.runs()[-1]["session"], SESSION)
+        with mock.patch.object(runner, "run_claude", return_value=ModelResult("回答", "fresh")) as cli:
+            self.request()
+            self.assertIsNone(cli.call_args.args[1])
+            self.assertIn("現在の方針", cli.call_args.args[0])
+            self.assertIn("前回の結果", cli.call_args.args[0])
+        self.assertFalse(renewal_due(sessions.load()[KEY], "claude", "203"))
 
     def check_continuation(self, **options):
         self.seed()

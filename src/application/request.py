@@ -30,6 +30,7 @@ class Request:
     trace: Trace
     approval: str | None = None
     renew_session: bool = False
+    notes: dict[str, str] | None = None
     experiment_ts: str | None = None
     report_key: str | None = None
     runs: list[RunUsage] = field(default_factory=list)
