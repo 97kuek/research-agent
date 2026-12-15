@@ -247,7 +247,7 @@ class LongWaitRuleTest(unittest.TestCase):
 class SecretsRuleTest(unittest.TestCase):
     def test_assistant_tokens_are_out_of_reach(self):
         self.assertEqual(rule_name("cat config/.env"), "secrets")
-        self.assertEqual(rule_name("cat ~/research-agent-for-slack/config/.env | head"), "secrets")
+        self.assertEqual(rule_name("cat ~/research-agent/config/.env | head"), "secrets")
         self.assertEqual(rule_name("cat ~/.ssh/id_ed25519"), "secrets")
 
     def test_the_example_file_is_readable(self):

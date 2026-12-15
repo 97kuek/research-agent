@@ -391,32 +391,30 @@ class ExperimentTest(AssistantTestCase):
     def notifications(self):
         return [call.kwargs["text"] for call in self.client.chat_postMessage.call_args_list if call.kwargs["text"].startswith("<@")]
 
-    def test_claude_notifies_the_original_requester_when_the_last_step_finishes(self):
+    def test_claude_finishes_without_an_extra_mention(self):
         self.run_plan([*created("1", "準備"), *created("2", "実行"), *created("3", "結果確認"), *updated("1", "completed")])
         self.run_plan([*updated("2", "completed")], ts="201.1", user="U2")
         self.assertEqual(self.notifications(), [])
         self.run_plan([*updated("3", "completed")], ts="202.1", user="U2")
-        self.assertEqual(self.notifications(), ["<@U1> 段取りの手順がすべて終わりました。"])
+        self.assertEqual(self.notifications(), [])
 
-    def test_codex_notifies_once_after_repeated_completed_snapshots(self):
+    def test_codex_finishes_without_an_extra_mention(self):
         pending = {str(i): {"subject": str(i), "status": "pending"} for i in range(1, 5)}
         done = {key: {**item, "status": "completed"} for key, item in pending.items()}
         self.run_plan([{"type": "progress", "tasks": pending}, {"type": "progress", "tasks": done}, {"type": "progress", "tasks": done}], model="sol")
         self.notify()
-        self.assertEqual(self.notifications(), ["<@U1> 段取りの手順がすべて終わりました。"])
-
-    def test_codex_notifies_when_the_last_update_also_removes_a_cancelled_step(self):
-        pending = {str(i): {"subject": str(i), "status": "pending"} for i in range(1, 5)}
-        done = {key: {**step, "status": "completed"} for key, step in pending.items() if key != "3"}
-        self.run_plan([{"type": "progress", "tasks": pending}], model="sol")
-        self.run_plan([{"type": "progress", "tasks": done}], model="sol", ts="201.1", user="U2")
-        self.assertEqual(self.notifications(), ["<@U1> 段取りの手順がすべて終わりました。"])
-
-    def test_codex_does_not_notify_when_only_the_unfinished_step_was_removed(self):
-        done = {str(i): {"subject": "試す", "status": "completed"} for i in range(1, 4)}
-        pending = {**done, "4": {"subject": "試す", "status": "pending"}}
-        self.run_plan([{"type": "progress", "tasks": pending}, {"type": "progress", "tasks": done}], model="sol")
         self.assertEqual(self.notifications(), [])
+
+        self.assertFalse(experiments.load())
+        self.client.chat_delete.assert_called_once()
+
+    def test_old_plan_completion_is_retired_without_posting(self):
+        key = "plan:C1:100.1:200.1"
+        with mock.patch.object(experiments, "load", return_value={key: {"user": "U1"}}), \
+                mock.patch.object(experiments, "mark_notified", return_value=True) as mark:
+            self.notify()
+        mark.assert_called_once_with(key)
+        self.client.chat_postMessage.assert_not_called()
 
     def test_background_experiment_waits_for_exit_and_sends_only_one_notice(self):
         self.job_dir.mkdir(parents=True)
@@ -429,37 +427,3 @@ class ExperimentTest(AssistantTestCase):
         self.notify()
         self.assertEqual(self.notifications(), [])
         self.assertEqual(len(self.reports), 1)
-
-    def test_deleting_a_step_or_failing_a_turn_does_not_signal_completion(self):
-        self.run_plan([*created("1", "準備"), *created("2", "実行"), *created("3", "記録"), *created("4", "検証")])
-        self.run_plan([*(event for i in (1, 2, 3) for event in updated(str(i), "completed")), *updated("4", "deleted")], ts="201.1")
-        self.run_plan([*(event for i in (5, 6, 7) for event in created(str(i), "再試行"))], ts="202.1")
-        self.run_plan([*(event for i in (5, 6, 7) for event in updated(str(i), "completed"))], ts="203.1", is_error=True)
-        self.run_plan([], ts="204.1")
-        self.assertEqual(self.notifications(), [])
-
-    def test_pending_approval_defers_completion_notification(self):
-        self.run_plan([*created("1", "準備"), *created("2", "実行"), *created("3", "記録")])
-        approvals.request("C1:100.1", "test command", "確認が必要")
-        self.run_plan([*(event for i in (1, 2, 3) for event in updated(str(i), "completed"))], ts="201.1")
-        self.assertEqual(self.notifications(), [])
-        approvals.approve("C1:100.1")
-        self.run_plan([], ts="202.1", user="U2")
-        self.assertEqual(self.notifications(), ["<@U1> 段取りの手順がすべて終わりました。"])
-
-    def test_appended_verification_step_must_finish_before_notifying(self):
-        events = [*created("1", "準備"), *created("2", "実行"), *created("3", "記録")]
-        events.extend(event for i in (1, 2, 3) for event in updated(str(i), "completed"))
-        self.run_plan([*events, *created("4", "追加検証")])
-        self.assertEqual(self.notifications(), [])
-        self.run_plan(updated("4", "completed"), ts="201.1", user="U2")
-        self.assertEqual(self.notifications(), ["<@U1> 段取りの手順がすべて終わりました。"])
-
-    def test_rejecting_an_approval_discards_the_deferred_notice(self):
-        pending_id = approvals.request("C1:100.1", "test command", "確認が必要")
-        events = [event for i in (1, 2, 3) for event in created(str(i), "実験")]
-        events.extend(event for i in (1, 2, 3) for event in updated(str(i), "completed"))
-        self.run_plan(events)
-        self.assistant.answer_approval(self.client, {**self.event, "ts": "201.1"}, "sonnet", None, approve=False, ids=[pending_id])
-        self.notify()
-        self.assertEqual(self.notifications(), [])

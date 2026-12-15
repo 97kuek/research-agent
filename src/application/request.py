@@ -24,7 +24,6 @@ class Request:
     received_at: float
     reaction_ts: str | None
     search_history: bool
-    cancel_plan_completion: bool
     thread_reply: bool
     report: bool
     trace: Trace

@@ -43,7 +43,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
     record = services.threads.record_turn(
         key, request.ts, user=request.user, prompt=request.prompt, model=request.model, effort=request.profile.effort,
         resumed=request.resumed, attachments=[(str(path), mime) for path, mime in files], reaction_ts=request.reaction_ts,
-        job_dir=str(job_dir), experiment_ts=request.experiment_ts, target=asdict(request.target), reporter=asdict(request.reporter), cancel_plan_completion=request.cancel_plan_completion,
+        job_dir=str(job_dir), experiment_ts=request.experiment_ts, target=asdict(request.target), reporter=asdict(request.reporter),
         thread_reply=request.thread_reply, report=request.report, report_key=request.report_key,
     )
     with record, ExitStack() as stack:
@@ -60,8 +60,6 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
             services.tools.prepare(request)
         unread_included = chat.add_context(request, files, history_query)
         plan = chat.plan(request)
-        if request.cancel_plan_completion:
-            plan.clear_completion()
         plan.start()
         request.trace.advance("model")
         result = _run_model(request, chat, services, job_dir, plan.on_event, received)
@@ -196,8 +194,6 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
                 reporter.duration_ms = round((time.monotonic() - started) * 1000)
                 request.runs.append(reporter)
     request.trace.advance("delivery")
-    if is_error:
-        plan.clear_completion()
     approval_ids = None
     approval_pending = True
     try:
@@ -227,8 +223,6 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
             services.sessions.mark_seen(key, request.target, f"{time.time():.6f}",
                                         notes=None if is_error else request.notes,
                                         new_tokens=tokens.input + tokens.output if tokens and request.profile.is_research else 0)
-        if not approval_pending and (completion := plan.completion) and services.experiments.plan_complete(channel, thread_ts, completion):
-            plan.clear_completion()
         return not is_error
     except Exception:
         request.trace.failure_stage = "delivery"

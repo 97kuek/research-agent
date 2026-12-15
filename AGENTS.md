@@ -1,4 +1,4 @@
-# Research Agent for Slack の設計思想
+# Research Agent の設計思想
 
 Slack で研究を頼んだ人が、実験中は席を離れ、戻ったら同じスレッドで結果と次の判断に必要なことを読めるようにする。
 

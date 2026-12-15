@@ -28,8 +28,7 @@ class SlackConversation:
         return StatusReporter(self.client, request.channel, request.thread_ts)
 
     def plan(self, request):
-        return PlanReporter(self.client, request.channel, request.thread_ts, request.key,
-                            requester={"user": request.user, "ts": request.ts})
+        return PlanReporter(self.client, request.channel, request.thread_ts, request.key)
 
     def reply(self, request, text, seconds):
         footer = replies.usage_footer(seconds, request.runs)
@@ -140,7 +139,7 @@ class SlackConversation:
 
 
 def _can_renew(request, state):
-    if request.resumed or request.report or request.approval or request.cancel_plan_completion:
+    if request.resumed or request.report or request.approval:
         return False
     if not sessions.renewal_due(request.key, request.target, request.ts):
         return False
