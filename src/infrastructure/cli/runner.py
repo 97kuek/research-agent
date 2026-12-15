@@ -31,19 +31,28 @@ log = logging.getLogger(__name__)
 def run(request: Request, resume: str | None, on_event: Callable[[dict], None], job_dir: Path) -> ModelResult:
     env = {"AGENT_THREAD": request.key, EXPERIMENT_DIR_ENV: str(job_dir)}
     # 再開に失敗して新規で試す場合にも、この時点で渡す範囲を決め直す。
+    if request.trace.retries:
+        request.trace.session = "recovered"
+    elif request.renew_session:
+        request.trace.session = "renewed"
+    else:
+        request.trace.session = "continued" if resume else "new"
     prompt = request.prompt
     if request.history:
         prompt = request.history + "\n\n" + prompts.workflow["current_request"] + "\n" + prompt
     if request.notes is not None:
         notes = sessions.notes_to_send(request.key, request.target, None if request.resumed else resume, request.notes)
-        if notes:
-            prompt += "\n\n" + research.prompt_context(notes)
+        text = research.prompt_context(notes) if notes else ""
+        request.trace.notes_full_chars = len(research.prompt_context(request.notes)) if any(request.notes.values()) else 0
+        request.trace.notes_sent_chars = len(text)
+        if text:
+            prompt += "\n\n" + text
     return _execute(request.target, prompt, resume, request.model, request.profile, on_event, env)
 
 
 @contextmanager
-def background(target: Model, role: str, effort: str | None = None):
-    """Slack の返信を伴わない実行も同じ形式で記録する。配送の成否はジョブ台帳に任せる。"""
+def measure(target: Model, role: str, effort: str | None = None, *, request: Request | None = None):
+    """会話中の呼び出しは依頼にまとめ、定期実行は単独で記録する。"""
     usage = RunUsage(target.label, effort, role=role)
     started = time.monotonic()
     try:
@@ -53,18 +62,21 @@ def background(target: Model, role: str, effort: str | None = None):
         raise
     finally:
         usage.duration_ms = round((time.monotonic() - started) * 1000)
-        try:
-            traces.append({"schema": 1, "background": True, "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                           "outcome": "failed" if usage.failed else "success", "runs": [run_record(usage, target)]})
-        except Exception as error:
-            log.warning("could not record background usage (%s)", type(error).__name__)
+        if request is not None:
+            request.runs.append(usage)
+        else:
+            try:
+                traces.append({"schema": 1, "background": True, "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                               "outcome": "failed" if usage.failed else "success", "runs": [run_record(usage, target)]})
+            except Exception as error:
+                log.warning("could not record background usage (%s)", type(error).__name__)
 
 
 def run_scheduled(prompt: str, model: str, profile: Profile) -> ModelResult:
     """定期実行に会話のセッション、承認、監視フォルダを引き継がない。"""
     if not profile.target:
         raise ValueError("モデルが未指定です")
-    with background(profile.target, "scheduled", profile.effort) as usage:
+    with measure(profile.target, "scheduled", profile.effort) as usage:
         result = _execute(profile.target, prompt, None, model, profile, usage.observe, {"AGENT_THREAD": ""})
         usage.failed, usage.failure_kind = result.failed, result.failure_kind
         return result
@@ -107,7 +119,7 @@ def write_operations(purpose: str, evidence: dict, fallback: str) -> str:
     """会話や実験名を含まない集計だけを、ツールなしの報告役に渡す。"""
     prompt = prompts.reporter[purpose].format(materials=json.dumps(evidence, ensure_ascii=False))
     target = catalog.current()[REPORTER_MODEL]
-    with background(target, "reporter") as usage:
+    with measure(target, "reporter") as usage:
         return _write(prompt, fallback, target.id, usage.observe)
 
 
@@ -125,7 +137,20 @@ def _write(prompt, fallback, model_id, on_event):
 
 def review(prompt: str, target: Model, on_event: Callable[[dict], None]) -> str:
     """会話を引き継がず、作業場から離れて渡された根拠だけを読む。"""
-    instructions = prompts.reviewer["instructions"]
+    return _read_only(prompt, prompts.reviewer["instructions"], target, on_event)
+
+
+def interpret(target: Model, question: str, data: object, instructions: str, *, request: Request | None = None) -> str:
+    """取得したデータを同じモデルに一度だけ渡す。作業場や他の操作へのアクセスは与えない。"""
+    prompt = json.dumps({"question": question, "data": data}, ensure_ascii=False)
+    with measure(target, "tool", request=request) as usage:
+        result = _read_only(prompt, instructions, target, usage.observe).strip()
+        if not result:
+            raise ValueError("ツールの結果を解釈できませんでした")
+        return result
+
+
+def _read_only(prompt: str, instructions: str, target: Model, on_event: Callable[[dict], None]) -> str:
     if target.backend == "claude":
         return write_without_tools(prompt, instructions, target.id, on_event=on_event) or ""
     with tempfile.TemporaryDirectory() as folder:

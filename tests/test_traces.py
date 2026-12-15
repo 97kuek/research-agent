@@ -59,7 +59,7 @@ class TraceTest(AssistantTestCase):
     def test_background_usage_does_not_count_as_reply_or_clear_delivery_failure(self):
         from datetime import date, timedelta
 
-        with runner.background(catalog.current()["opus"], "reviewer") as usage:
+        with runner.measure(catalog.current()["opus"], "reviewer") as usage:
             usage.observe({"type": "usage", "tokens": Tokens(11, 7, 3)})
         records = self.records()
         week, _ = compare(date.today() + timedelta(days=1), records)

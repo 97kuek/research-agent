@@ -49,9 +49,29 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
    ```
 
 2. 使う CLI にログインします。Claude Code は `claude` を起動します。Codex は bubblewrap を用意し、`CODEX_HOME="$PWD/runtime/codex" codex login` を実行します。
-3. [Slack の管理画面](https://api.slack.com/apps)で [manifest](config/slack-manifest.yaml) からアプリを作成・インストールし、`connections:write` 付きの App-Level Token を発行します。
-4. `config/.env` に Bot Token、App-Level Token、利用を許可する Slack メンバー ID を記入します。
-5. `./run.sh` を起動し、Slack で `/invite @research-agent` の後に `@research-agent こんにちは` と送ります。
+3. [Slack の管理画面](https://api.slack.com/apps)で **Create New App → From an app manifest** を選びます。ワークスペースを選択し、YAML 欄に [slack-manifest.yaml](config/slack-manifest.yaml) の全文を貼り付けて作成します。
+
+   ![Slack のアプリ作成画面で下側の From an app manifest を選ぶ](docs/setup/manifest.png)
+
+4. **Install App → Install to …** でインストールを許可します。表示された **Bot User OAuth Token**（`xoxb-`）を `config/.env` の `SLACK_BOT_TOKEN` に保存します。
+
+   <details>
+   <summary>インストールと Bot Token の場所を画面で見る</summary>
+
+   ![左の Install App からワークスペースにインストール](docs/setup/install.png)
+
+   ![Installed App Settings で Bot User OAuth Token の Copy を押す](docs/setup/bot-token.png)
+
+   </details>
+
+5. **Basic Information → App-Level Tokens → Generate Token and Scopes** で名前を付け、`connections:write` を追加します。発行されたトークン（`xapp-`）を `SLACK_APP_TOKEN` に保存します。
+
+   ![App-Level Tokens の下にある Generate Token and Scopes ボタン](docs/setup/app-token.png)
+
+6. Slack の自分のプロフィールで **… → メンバー ID をコピー** を選び、`ALLOWED_USER_IDS` に保存します。トークンや `config/.env` は共有しないでください。
+7. `./run.sh` を起動し、Slack で `/invite @research-agent` の後に 「@research-agent こんにちは」と送ります。
+
+画面例は [Slack 公式ガイド](https://docs.slack.dev/tools/bolt-js/tutorials/custom-steps-workflow-builder-new/) より。表示名は環境によって異なります。
 
 Codex だけを使う場合は、[モデル設定](.agents/models.toml)で利用可能な ID を確認し、依頼の先頭に `gpt` を付けます。新しいチャンネルは閲覧用です。実験を動かす前に[権限と作業場の設定](SPEC.md#設定と権限)を確認してください。
 

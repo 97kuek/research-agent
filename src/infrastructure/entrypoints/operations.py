@@ -8,9 +8,11 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 
 from ...application.dashboard import Week, compare
+from ...application.request import Request
 from ...domain.experiments import Status
+from ...domain.models import Model
 from ...domain.profile import select_entry
-from ...domain.schedule import Schedule
+from ...domain.schedule import DIRECTIVE as JOB_DIRECTIVE, Schedule
 from ..cli import health, runner
 from ..settings import prompts
 from ..slack import channels, dashboard, replies, schedules
@@ -21,18 +23,25 @@ log = logging.getLogger(__name__)
 DIRECTIVE = "[[tool]]"
 
 
-def instructions(store: Jobs, active: dict[str, Schedule]) -> str:
-    parts = [summary(store), prompts.workflow["tools"],
-             prompts.workflow["builtins"] + json.dumps(schedules.builtins(store, active), ensure_ascii=False)]
+def instructions(active: dict[str, Schedule]) -> str:
+    parts = [prompts.workflow["tools"]]
     if "usage_dashboard" in active:
         parts.append(prompts.workflow["dashboard_now"])
     return "\n\n".join(parts)
 
 
-def read(client, store: Jobs, channel: str, active: dict[str, Schedule], text: str, *, scheduled: bool = False) -> tuple[str, tuple[str, str] | None]:
+def read(client, store: Jobs, channel: str, active: dict[str, Schedule], text: str, *, target: Model, question: str,
+         request: Request | None = None) -> tuple[str, tuple[str, str] | None]:
+    if not can_deliver(client, channel):
+        raise PermissionError
     attachment = None
-    if text == DIRECTIVE + "gpu":
-        result = health.gpu(owners=not scheduled)
+    if text == DIRECTIVE + "status":
+        data = {"summary": summary(store), "builtins": schedules.builtins(store, active)}
+        result = runner.interpret(target, question, data, prompts.workflow["status_answer"], request=request)
+        if DIRECTIVE in result or JOB_DIRECTIVE in result:
+            raise ValueError("運用状況の確認から別の操作はできません")
+    elif text == DIRECTIVE + "gpu":
+        result = health.gpu(owners=request is not None)
         result = f"{datetime.now():%H:%M:%S} 時点のGPU使用状況\n{result}"
     elif text == DIRECTIVE + "inventory":
         result = schedules.listing(client, store, active)

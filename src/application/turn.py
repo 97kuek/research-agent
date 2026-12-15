@@ -67,7 +67,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         result = _run_model(request, chat, services, job_dir, plan.on_event, received)
         if result.failed:
             request.trace.failure_stage = "model"
-        elif (answer := services.tools.answer(request, result.text.strip())) is not None:
+        elif (answer := services.tools.answer(request, result.text.strip(), question)) is not None:
             result = answer
         elif request.profile.is_research and request.user:
             if request.report_key and request.profile.auto_review:

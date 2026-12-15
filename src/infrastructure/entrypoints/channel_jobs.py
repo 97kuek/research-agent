@@ -46,12 +46,12 @@ def change(client, store: Jobs, request: Request, action: JobAction, before: Cha
     else:
         if not before or before.channel != channel or before.owner != owner:
             return ModelResult("対象の予定が見つかりません。どの定期実行を変更しますか？", failed=True)
+        _current(client, before)
         conflict = ModelResult("この予定はすでに変更されています。最新の予定を確認してください。", failed=True)
         if action.action == "cancel":
             if not store.change(before, None):
                 return conflict
             return ModelResult(f"「{before.task[:100]}」の定期実行を解除しました。すでに始まった処理は続きます。")
-        _current(client, before)
         job = replace(before, task=action.task or before.task, schedule=action.schedule or before.schedule, created=now)
         if not store.change(before, job):
             return conflict
@@ -77,7 +77,7 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
         owner=job.owner, channel=job.channel, slot=slot.strftime("%Y-%m-%d %H:%M") + " " + time.strftime("%Z"))
     prompt = job.task
     if profile.operations:
-        context += "\n\n" + operations.instructions(store, builtins or {})
+        context += "\n\n" + operations.instructions(builtins or {})
     if profile.is_research:
         notes = research.Notes(profile, job.channel, job.owner).request_context()
         if any(notes.values()):
@@ -93,7 +93,7 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     if operations.DIRECTIVE in text:
         if not profile.operations or not store.current(job):
             raise PermissionError
-        text, attachment = operations.read(client, store, job.channel, builtins or {}, text, scheduled=True)
+        text, attachment = operations.read(client, store, job.channel, builtins or {}, text, target=target, question=job.task)
     if text and text != "%%NO_REPLY%%":
         current = _current(client, job)
         if profile.operations and not current.operations:
