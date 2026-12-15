@@ -8,10 +8,10 @@ from slack_sdk import WebClient
 
 from ...application.trace import fingerprint
 from ..settings import prompts
-from ..settings.config import ALLOWED_USER_IDS, EFFORT_PATTERN, RUNTIME_DIR
-from ..storage import approvals, experiments, memory, profiles, research, sessions, threadstate, watching, workspace
+from ..settings.config import ALLOWED_USER_IDS, RUNTIME_DIR
+from ..storage import approvals, experiments, memory, profiles, research, threadstate, watching, workspace
 from . import approval_messages, attachments, dashboard, handoff, replies, review
-from .messages import strip_user_mentions
+from .messages import parse_mention, strip_user_mentions, thread_root
 from .plan import PlanReporter
 from .status import StatusReporter
 
@@ -60,7 +60,7 @@ class SlackConversation:
             request.prompt = "\n\n".join([request.prompt or prompts.workflow["attachments_only"], attachments.describe(saved)])
         # セッションがまだなければ、assistant を呼ぶ前に書いた文も全部渡す。再起動の続きでは、元の依頼の記録に入っている
         if self.event.get("thread_ts"):
-            new_session = not request.resumed and not sessions.get(request.key, request.target)
+            new_session = not request.resumed and not request.session.id
             known = (*threadstate.get(request.key).get("attachment_paths", ()), *(str(path) for path, _ in saved_attachments))
             if found := attachments.earlier_posts(self.client, request.channel, request.thread_ts, request.ts, new_session, known_paths=known):
                 request.add_prompt(attachments.describe_earlier_posts(found))
@@ -88,8 +88,7 @@ class SlackConversation:
 
     def restore_history(self, request):
         # 実行先の切り替え時に渡した差分も含め、同じ履歴から一度だけ組み直す。
-        history = handoff.transcript(self.client, request.channel, request.thread_ts, None, request.ts)
-        request.history = history or request.history
+        handoff.transcript(self.client, request)
 
     def add_context(self, request, files):
         """順番が来てから足す文脈。監視していなかった投稿を渡せたかを返す（渡せたら、返信のあとで既読にする）。"""
@@ -122,11 +121,10 @@ class SlackConversation:
             except Exception as error:
                 log.warning("could not read unwatched posts in %s (%s)", key, type(error).__name__)
                 request.add_prompt(prompts.UNREAD_FAILED)
-        needed, since = (True, None) if renew else sessions.handoff_since(key, request.target)
-        if needed and (transcript := handoff.transcript(self.client, request.channel, request.thread_ts, since, request.ts)):
+        needed, since = (True, None) if renew else request.session.handoff
+        if needed and handoff.transcript(self.client, request, since):
             # 履歴を取得できなければ既存のセッションを継続する。
             request.renew_session = renew
-            request.history = transcript
         request.prompt += _feature_hints(request)
         return unread_included
 
@@ -134,7 +132,7 @@ class SlackConversation:
 def _can_renew(request, state):
     if request.resumed or request.report or request.approval:
         return False
-    if not sessions.renewal_due(request.key, request.target, request.ts):
+    if not request.session.renewal_due:
         return False
     tasks = (state.get("plan") or {}).get("tasks", {})
     if any(task["status"] != "completed" for task in tasks.values()) or approvals.pending(request.key):
@@ -157,13 +155,13 @@ def thread_brief(client: WebClient, channel: str, thread_ts: str, key: str) -> s
     brief = threadstate.get(key).get("brief")
     if not brief:
         try:
-            root = client.conversations_replies(channel=channel, ts=thread_ts, limit=1)["messages"][0]
+            root = thread_root(client, channel, thread_ts)
         except Exception:
             log.warning("could not read the first message of %s:%s", channel, thread_ts)
             return prompts.THREAD_BRIEF.format(title="分からない", url="分からない", thread_ts=thread_ts)
         # ほかの人が立てたスレッドの本文は、モデルに渡さない
         text = root.get("text", "") if root.get("user") in ALLOWED_USER_IDS else ""
-        text = EFFORT_PATTERN.sub("", strip_user_mentions(text)).strip()
+        text = parse_mention(text)[2] if text.lstrip().startswith("<@") else strip_user_mentions(text)
         brief = {"title": (text.splitlines() or [""])[0][:100], "url": replies.permalink(client, channel, thread_ts)}
         threadstate.update(key, brief=brief)
     return prompts.THREAD_BRIEF.format(title=brief["title"] or "分からない", url=brief["url"] or "分からない", thread_ts=thread_ts)

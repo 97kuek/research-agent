@@ -12,6 +12,7 @@ from functools import lru_cache
 
 from slack_sdk import WebClient
 
+from ...application.request import Request
 from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, THREAD_HISTORY_MAX_LEN
 from .messages import read_thread_messages, strip_user_mentions
@@ -28,10 +29,16 @@ def identity(client: WebClient) -> tuple[str, str | None]:
     return auth["user_id"], auth.get("bot_id")
 
 
-def transcript(client: WebClient, channel: str, thread_ts: str, after_ts: str | None, before_ts: str) -> str:
-    """after_ts（None ならスレッドの最初）より後、before_ts より前のやりとりを、切り替え先への依頼に添える文にする。なければ空。"""
-    body = conversation(client, channel, thread_ts, after_ts, before_ts)
-    return f"{HEADING}\n\n{body}" if body else ""
+def transcript(client: WebClient, request: Request, since: str | None = None) -> str:
+    """引き継ぎと予定の照合で同じ範囲の履歴を使う。差分だけでは足りないときは投稿一覧から組み直す。"""
+    if request.history and request.history_since == since:
+        return request.history
+    body = conversation(client, request.channel, request.thread_ts, since, request.ts)
+    if not body:
+        return ""
+    request.history = f"{HEADING}\n\n{body}"
+    request.history_since = since
+    return request.history
 
 
 def conversation(client: WebClient, channel: str, thread_ts: str, after_ts: str | None, before_ts: str) -> str:

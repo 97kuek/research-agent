@@ -96,7 +96,7 @@ class Tools:
         entries = [{"id": job.id, "at": job.schedule.at, "weekday": job.schedule.weekday, "task": job.task[:160]} for job in jobs]
         instructions = prompts.workflow["select_job"].replace("$action", intent)
         # 「そのうち朝の方」など、直前の聞き返しへの回答を同じスレッド内で解決する。
-        history = handoff.transcript(self.client, request.channel, request.thread_ts, None, request.ts) if request.thread_ts != request.ts else ""
+        history = handoff.transcript(self.client, request) if request.thread_ts != request.ts else ""
         if history:
             question = history + "\n\n" + prompts.workflow["current_request"] + "\n" + question
         answer = runner.interpret(request.target, question, entries, instructions, request=request)

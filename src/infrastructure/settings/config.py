@@ -1,7 +1,6 @@
 """設定値。秘密情報は config/.env、共通の権限は .agents/access/ に置く。"""
 
 import os
-import re
 import time
 from pathlib import Path
 
@@ -73,7 +72,6 @@ MAX_UPLOADS = 10
 
 # 努力量を指定するオプション
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-EFFORT_PATTERN = re.compile(rf"(?<!\S)(?:--|－－|[—–])({'|'.join(EFFORTS)})(?![A-Za-z0-9_-])", re.IGNORECASE)
 # スレッド内の返信として扱う message イベントの subtype（編集・削除・自動投稿などは無視する）
 THREAD_MESSAGE_SUBTYPES = {None, "thread_broadcast", "file_share"}
 SLACK_CHUNK = 3500

@@ -1,10 +1,13 @@
 """研究スレッドのセッションを、安全に引き継げる区切りで更新する。"""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest import mock
 
 from support import KEY, SESSION, AssistantTestCase
 
+from research_agent.application import turn
 from research_agent.application.ports import ModelResult, SessionNotFound
 from research_agent.application.usage import Tokens
 from research_agent.domain.sessions import MAX_NEW_TOKENS, renewal_due
@@ -54,6 +57,33 @@ class SessionTest(AssistantTestCase):
         self.assertIsNone(self.runs()[0]["session"])
         self.assertEqual(sessions.get(KEY, "sol"), "other")
         self.assertEqual(sessions.load()[KEY]["replies"]["claude"], 1)
+
+    def test_continuation_reads_session_once_and_rechecks_at_save(self):
+        with mock.patch.object(research, "prompt_context", wraps=research.prompt_context) as encode:
+            self.request()
+            encode.assert_called_once()
+        with mock.patch.object(sessions, "load", wraps=sessions.load) as read:
+            self.request(ts="201.1")
+            self.assertEqual(read.call_count, 2)
+        self.assertEqual(sessions.load()[KEY]["replies"]["claude"], 2)
+
+    def test_waiting_turn_uses_session_saved_by_the_turn_ahead(self):
+        ready = Event()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with turn.thread_lock(KEY):
+                self.client.conversations_replies.side_effect = lambda **kwargs: ready.set() or [{"messages": []}]
+                waiting = pool.submit(self.request)
+                self.assertTrue(ready.wait(timeout=5))
+                sessions.save(KEY, "latest")
+            waiting.result(timeout=5)
+        self.assertEqual(self.runs()[0]["session"], "latest")
+
+    def test_unchanged_backend_is_not_rewritten(self):
+        with mock.patch.object(sessions, "_write", wraps=sessions._write) as write:
+            self.assertEqual(sessions.select_model(KEY, "sonnet"), "sonnet")
+            write.assert_not_called()
+            sessions.select_model(KEY, "sol")
+            write.assert_called_once()
 
     def test_only_changed_notes_are_sent_and_deletions_are_explicit(self):
         rules = self.profile.work_dir / "AGENTS.md"
