@@ -14,7 +14,7 @@ from ..cli import runner
 from ..settings import prompts
 from ..slack import channels, handoff, research_history, schedules
 from ..storage.jobs import Jobs
-from . import channel_jobs, feedback, operations
+from . import builtin_jobs, channel_jobs, feedback, operations, schedule
 
 log = logging.getLogger(__name__)
 HISTORY = operations.DIRECTIVE + "history "
@@ -39,6 +39,8 @@ class Tools:
         if request.profile.research_history and self.action_token:
             request.add_instructions(prompts.HISTORY_HINT)
         if request.profile.operations:
+            if request.user in builtin_jobs.ADMIN_IDS:
+                request.add_instructions(prompts.workflow["manage_builtin"])
             request.add_instructions(operations.instructions(self.builtins))
             request.add_instructions(prompts.workflow["diagnostics"])
         request.add_instructions(prompts.workflow["jobs"].replace("$timezone", time.strftime("%Z")))
@@ -61,12 +63,16 @@ class Tools:
 
     def _read(self, request: Request, text: str, question: str) -> ModelResult:
         try:
+            if text.startswith(operations.DIRECTIVE + "issue "):
+                return feedback.issue(self.store, request, text.removeprefix(operations.DIRECTIVE + "issue "), question, "release_check" in self.builtins)
             if text.startswith(operations.DIRECTIVE + "feedback "):
                 return feedback.draft(self.client, request, text.removeprefix(operations.DIRECTIVE + "feedback "))
             if text.startswith(HISTORY):
                 return self._history(request, text.removeprefix(HISTORY), question)
             if not request.profile.operations:
                 raise PermissionError
+            if text.startswith(operations.DIRECTIVE + "builtin "):
+                return builtin_jobs.propose(self.client, request, text.removeprefix(operations.DIRECTIVE + "builtin "))
             result, request.reply_file = operations.read(self.client, self.store, request.channel, self.builtins, text,
                                                          target=request.target, question=question, request=request)
             return ModelResult(result)
@@ -74,6 +80,10 @@ class Tools:
             return ModelResult("運用チャンネルの指定とアプリの参加、利用できる機能を確認してください。", failed=True)
         except Exception as error:
             log.warning("could not read tool data (%s)", type(error).__name__)
+            if text.startswith(operations.DIRECTIVE + "builtin "):
+                return ModelResult("設定は変更していません。組み込みの予定と変更内容を確認してください。", failed=True)
+            if text.startswith(operations.DIRECTIVE + "issue "):
+                return ModelResult("公式 Issue を確認できません。番号と公開状態を確認し、時間をおいてお試しください。", failed=True)
             if text.startswith(operations.DIRECTIVE + "feedback "):
                 return ModelResult("下書きの表示を確認できませんでした。GitHub には投稿していません。", failed=True)
             if text.startswith(HISTORY):
@@ -129,8 +139,8 @@ class Tools:
                 jobs = self.store.registered(request.channel, request.user, job_id=action.id) if action.id else []
             if action.action == "list":
                 operator = request.profile.operations and operations.can_deliver(self.client, request.channel)
-                return ModelResult(schedules.listing(self.client, self.store, self.builtins if operator else {},
-                                                     channel=request.channel, owner=request.user))
+                return ModelResult(schedules.listing(self.client, self.store, self.builtins, channel=request.channel, owner=request.user,
+                                                     paused=schedule.paused, show_results=operator))
             before = next((job for job in jobs if job.id == action.id), None)
             if before and self.started and before.created > self.started:
                 return ModelResult("この予定はすでに変更されています。最新の予定を確認してください。", failed=True)

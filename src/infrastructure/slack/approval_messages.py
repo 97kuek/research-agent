@@ -16,21 +16,22 @@ from ..storage import approvals, threadstate
 log = logging.getLogger(__name__)
 
 
-def buttons(request_id: str, *, can_approve: bool) -> dict:
+def buttons(request_id: str, *, can_approve: bool, approve: str = APPROVE_ACTION, reject_action: str = REJECT_ACTION,
+            description: str = "このコマンドを実行します") -> dict:
     """押したメッセージの分だけに答えられるよう、value に承認 ID を入れる。
 
     スマホで触っただけでコマンドが走らないよう、承認には確認を挟む。却下は何も実行しないので挟まない。
     """
     confirm = {
         "title": {"type": "plain_text", "text": "承認する？"},
-        "text": {"type": "plain_text", "text": "このコマンドを実行します"},
+        "text": {"type": "plain_text", "text": description},
         "confirm": {"type": "plain_text", "text": "実行する"},
         "deny": {"type": "plain_text", "text": "戻る"},
     }
-    reject = {"type": "button", "action_id": REJECT_ACTION, "text": {"type": "plain_text", "text": "却下"}, "value": request_id}
+    reject = {"type": "button", "action_id": reject_action, "text": {"type": "plain_text", "text": "却下"}, "value": request_id}
     elements = []
     if can_approve:
-        elements.append({"type": "button", "action_id": APPROVE_ACTION, "text": {"type": "plain_text", "text": "承認"},
+        elements.append({"type": "button", "action_id": approve, "text": {"type": "plain_text", "text": "承認"},
                          "style": "primary", "value": request_id, "confirm": confirm})
     elements.append(reject)
     return {"type": "actions", "elements": elements}

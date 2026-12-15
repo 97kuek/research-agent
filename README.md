@@ -7,6 +7,7 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
 - 資料を添付して質問し、同じスレッドで続きを相談できます。
 - 実験が終わると、結果と図がスレッドに届きます。
 - 毎朝の進捗報告など、定期実行も会話で設定できます。
+- 使っているスレッドから[改善を提案し、対応版の導入通知を受け取れます](SPEC.md#改善要望とバージョンの確認)。
 
 ## デモ
 
@@ -42,7 +43,7 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
 1. Linux に Git、uv、flock、setsid と使う CLI を用意し、次を実行します。
 
    ```sh
-   git clone --branch v0.10.0 https://github.com/97kuek/research-agent.git
+   git clone --branch v0.11.0 https://github.com/97kuek/research-agent.git
    cd research-agent
    uv sync --locked --python 3.12
    (umask 077; cp -n config/.env.example config/.env)
