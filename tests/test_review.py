@@ -11,6 +11,7 @@ from support import AssistantTestCase
 
 from research_agent.application.review import reflect
 from research_agent.domain.review import REVIEW_DIRECTIVE, Review, evidence
+from research_agent.domain.schedule import Delivery
 from research_agent.infrastructure.cli import codex, runner
 from research_agent.infrastructure.entrypoints import nightly, notifications, schedule
 from research_agent.infrastructure.settings import prompts
@@ -114,7 +115,7 @@ class ReviewTest(AssistantTestCase):
               mock.patch.object(runner, "review", return_value=result()) as ask):
             for day, reads in (("2026-12-15", 2), ("2026-12-16", 1)):
                 read.reset_mock()
-                self.assertEqual(nightly.run_once(self.client, day), 0)
+                self.assertEqual(nightly.run_once(self.client, day), Delivery.DELIVERED if reads == 2 else Delivery.SILENT)
                 self.assertEqual(sum(c.args[0] == self.ledger for c in read.call_args_list), reads)
             ask.assert_called_once()
 
@@ -127,8 +128,9 @@ class ReviewTest(AssistantTestCase):
             return result()
 
         with mock.patch.object(runner, "review", side_effect=append_other_channel) as ask:
-            self.assertEqual(nightly.run_once(self.client, "2026-12-15"), 1)
-            self.assertEqual(nightly.run_once(self.client, "2026-12-16"), 0)
+            with self.assertRaises(RuntimeError):
+                nightly.run_once(self.client, "2026-12-15")
+            self.assertEqual(nightly.run_once(self.client, "2026-12-16"), Delivery.SILENT)
             ask.assert_called_once()
         self.assertEqual(self.notes.snapshot(), original)
         self.assertFalse(self.posts())
@@ -154,19 +156,17 @@ class ReviewTest(AssistantTestCase):
             self.assertNotIn("running", self.notes.read_night())
         self.assertFalse(self.posts())
 
-    def test_nightly_posts_retry_without_another_model_run(self):
+    def test_nightly_does_not_repeat_an_unconfirmed_post(self):
         self.configure_night()
         with mock.patch.object(runner, "review", return_value=result()) as ask:
-            with mock.patch("research_agent.infrastructure.slack.replies.reply", side_effect=RuntimeError):
-                nightly.run_once(self.client, "2026-12-15")
+            with mock.patch("research_agent.infrastructure.slack.replies.reply", side_effect=TimeoutError):
+                self.assertEqual(nightly.run_once(self.client, "2026-12-15"), Delivery.UNKNOWN)
             nightly.run_once(self.client, "2026-12-16")
             nightly.run_once(self.client, "2026-12-17")
             ask.assert_called_once()
-        self.assertEqual(len(self.posts()), 1)
+        self.assertFalse(self.posts())
         self.writer.assert_called_once()
-        self.assertEqual(self.posts(), [self.writer.return_value])
-        self.choose(self.blocks[0]["accessory"]["value"])
-        self.assertIn(LESSON, self.notes.context()["lessons"])
+        self.assertEqual(self.notes.read_night()["unconfirmed"]["text"], self.writer.return_value)
 
     def test_nightly_requires_an_unambiguous_owner_workspace_and_destination(self):
         self.configure_night()

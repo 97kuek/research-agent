@@ -1,6 +1,5 @@
 """実験の監視に台帳、Slack の通知先、報告ターンを渡す。"""
 
-import logging
 from functools import partial
 from pathlib import Path
 
@@ -10,7 +9,6 @@ from ..settings import prompts
 from ..slack import replies
 from ..storage import experiments
 
-log = logging.getLogger(__name__)
 POLL_SEC = 10
 notifications = Notifications()
 
@@ -31,13 +29,11 @@ def notify_ready(client, on_finish):
 def _redeliver(client, record):
     report = record["report"]
     channel, thread_ts = record["channel"], record["thread_ts"]
-    replies.reply(client, channel, thread_ts, report["text"], footer=report["footer"], blocks=report.get("blocks", ()))
+    key = record["key"]
+    replies.reply(client, channel, thread_ts, report["text"], footer=report["footer"], blocks=report.get("blocks", ()), report_key=key)
     folder = Path(record["folder"])
     if len(folder.parents) >= 4 and folder.parents[1].name == experiments.DIRECTORY and folder.parents[2].name == thread_ts and folder.parents[3].name == "outbox":
-        try:
-            replies.upload_outbox(client, channel, thread_ts, folder.parents[2])
-        except Exception:
-            log.exception("could not attach files to the delivered report")
+        replies.upload_outbox(client, channel, thread_ts, folder.parents[2], report_key=key)
 
 
 def start(client, on_finish) -> None:

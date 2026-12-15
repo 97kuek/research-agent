@@ -7,7 +7,7 @@ from datetime import datetime
 from functools import partial
 from typing import Protocol
 
-from ..domain.schedule import Schedule
+from ..domain.schedule import Delivery, Schedule
 
 log = logging.getLogger(__name__)
 
@@ -16,14 +16,14 @@ log = logging.getLogger(__name__)
 class Job:
     id: str
     schedule: Schedule
-    execute: Callable[[datetime], None]
+    execute: Callable[[datetime], Delivery | None]
     created: datetime | None = None
 
 
 class Runs(Protocol):
     def latest(self) -> dict[str, str]: ...
     def claim(self, job_id: str, slot: str) -> bool: ...
-    def finish(self, job_id: str, slot: str, error: str | None) -> None: ...
+    def finish(self, job_id: str, slot: str, error: str | None, delivery: Delivery | None = None) -> None: ...
 
 
 def _run(job: Job, slot: datetime, runs: Runs) -> None:
@@ -32,13 +32,13 @@ def _run(job: Job, slot: datetime, runs: Runs) -> None:
         if not runs.claim(job.id, key):
             return
         try:
-            job.execute(slot)
+            delivery = job.execute(slot)
         except Exception as error:
             # 利用者の依頼や API の応答をログや履歴に残さない。
             runs.finish(job.id, key, type(error).__name__)
             log.warning("scheduled job failed id=%s slot=%s (%s)", job.id, key, type(error).__name__)
         else:
-            runs.finish(job.id, key, None)
+            runs.finish(job.id, key, None, delivery)
             log.info("scheduled job completed id=%s slot=%s", job.id, key)
     except Exception as error:
         log.error("could not record scheduled job id=%s slot=%s (%s)", job.id, key, type(error).__name__)

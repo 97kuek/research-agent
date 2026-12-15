@@ -13,7 +13,7 @@ from ...application.trace import recent_requests
 from ...domain.experiments import Status
 from ...domain.models import Model
 from ...domain.profile import select_entry
-from ...domain.schedule import DIRECTIVE as JOB_DIRECTIVE, Schedule
+from ...domain.schedule import DIRECTIVE as JOB_DIRECTIVE, Delivery, Schedule
 from ..cli import health, runner, toolsets
 from ..settings import prompts
 from ..slack import channels, dashboard, replies, schedules
@@ -82,7 +82,7 @@ def _diagnostics(store: Jobs, active: dict[str, Schedule], name: str, request: R
         today = date.today()
         names = {key: label for key, label in schedules.NAMES.items() if key in active}
         rows = store.history(channel, user, names, today - timedelta(days=13), today + timedelta(days=1))
-        return {"今日を含む14日分の予定と実行結果": [(names.get(key, key), slot, status) for key, slot, status in rows]}
+        return {"今日を含む14日分の予定と実行結果": [(names.get(key, key), slot, schedules.RESULTS.get(status, "結果不明")) for key, slot, status in rows]}
     raise PermissionError
 
 
@@ -168,21 +168,31 @@ def destinations(client) -> set[str]:
     return {c["id"] for c in channels.joined(client) if _enabled(select_entry(channels.names(c), entries))}
 
 
-def publish(client, store: Jobs, slot: datetime) -> None:
+def publish(client, store: Jobs, slot: datetime) -> Delivery:
     """アプリが参加している運用チャンネルを送信直前に再確認する。"""
     recipients = destinations(client)
     if not recipients:
-        return
+        return Delivery.NO_TARGET
     text, attachment, review = report(store, slot)
-    failed = False
+    posted = delivered = 0
+    failed = uncertain = False
     for channel in recipients:
         try:
             if can_deliver(client, channel):
                 parent = replies.post(client, channel, None, text)[0]
+                posted += 1
                 if can_deliver(client, channel):
                     dashboard.send(client, channel, parent, review, attachment)
+                    delivered += 1
+        except (TimeoutError, ConnectionError):
+            uncertain = True
         except Exception as error:
             log.warning("could not deliver usage dashboard (%s)", type(error).__name__)
             failed = True
+    if uncertain:
+        return Delivery.UNKNOWN
+    if posted and delivered != len(recipients):
+        return Delivery.PARTIAL
     if failed:
         raise RuntimeError("利用ダッシュボードを送信できなかったチャンネルがあります")
+    return Delivery.DELIVERED if delivered else Delivery.NO_TARGET

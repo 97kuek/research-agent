@@ -9,7 +9,7 @@ from ...application.ports import ModelResult
 from ...application.request import Request
 from ...domain.models import DEFAULT_MODEL
 from ...domain.profile import Profile
-from ...domain.schedule import DIRECTIVE, ChannelJob, JobAction, Schedule
+from ...domain.schedule import DIRECTIVE, ChannelJob, Delivery, JobAction, Schedule
 from ..cli import runner, toolsets
 from ..settings import prompts
 from ..settings.models import catalog
@@ -66,9 +66,9 @@ def _current(client, job: ChannelJob) -> Profile:
     return profile
 
 
-def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: dict[str, Schedule] | None = None) -> None:
+def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: dict[str, Schedule] | None = None) -> Delivery:
     if not store.current(job):
-        return
+        return Delivery.NO_TARGET
     profile = _current(client, job)
     model = job.model or profile.model or DEFAULT_MODEL
     target = catalog.current()[model]
@@ -99,7 +99,13 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
         if profile.operations and not current.operations:
             raise PermissionError
         if store.current(job):
-            if attachment:
-                dashboard.send(client, job.channel, None, text, attachment)
-            else:
-                replies.reply(client, job.channel, None, text)
+            try:
+                if attachment:
+                    dashboard.send(client, job.channel, None, text, attachment)
+                else:
+                    replies.reply(client, job.channel, None, text)
+            except (TimeoutError, ConnectionError):
+                return Delivery.UNKNOWN
+            return Delivery.DELIVERED
+        return Delivery.NO_TARGET
+    return Delivery.SILENT

@@ -7,7 +7,7 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from ...domain.schedule import ChannelJob, Schedule
+from ...domain.schedule import ChannelJob, Delivery, Schedule
 
 
 def _encode(job: ChannelJob) -> str:
@@ -40,6 +40,9 @@ class Jobs:
                     id INTEGER PRIMARY KEY CHECK (id=1), snapshot TEXT NOT NULL
                 );
             """)
+            # 旧版の処理成功には配信結果が残っていない。旧列は切り戻しのため維持する。
+            if "delivery" not in {row[1] for row in db.execute("PRAGMA table_info(job_runs)")}:
+                db.execute("ALTER TABLE job_runs ADD COLUMN delivery TEXT")
             db.execute("UPDATE job_runs SET status='unknown' WHERE status='running'")
 
     def monitor_state(self) -> dict:
@@ -66,7 +69,7 @@ class Jobs:
         """各予定で時刻が最新の行を一括取得する。時刻と予定 ID の組は一意。"""
         with self._db() as db:
             rows = db.execute("""
-                SELECT job_id, slot, status FROM job_runs
+                SELECT job_id, slot, coalesce(delivery, status) FROM job_runs
                 JOIN (SELECT job_id, max(slot) AS slot FROM job_runs GROUP BY job_id) USING(job_id, slot)
             """)
             return {job: (slot, status) for job, slot, status in rows}
@@ -83,14 +86,14 @@ class Jobs:
                 WHERE NOT EXISTS (SELECT 1 FROM job_runs WHERE job_id=? AND (slot>=? OR status='running'))
             """, (job_id, slot, job_id, slot)).rowcount == 1
 
-    def finish(self, job_id: str, slot: str, error: str | None) -> None:
+    def finish(self, job_id: str, slot: str, error: str | None, delivery: Delivery | None = None) -> None:
         with self._db() as db:
-            db.execute("UPDATE job_runs SET status=?, finished=unixepoch(), error=? WHERE job_id=? AND slot=?",
-                       ("failed" if error else "success", error, job_id, slot))
+            db.execute("UPDATE job_runs SET status=?, finished=unixepoch(), error=?, delivery=? WHERE job_id=? AND slot=?",
+                       ("failed" if error else "success", error, delivery, job_id, slot))
 
     def last_result(self, job_id: str) -> tuple[str, str] | None:
         with self._db() as db:
-            return db.execute("SELECT slot, status FROM job_runs WHERE job_id=? ORDER BY slot DESC LIMIT 1", (job_id,)).fetchone()
+            return db.execute("SELECT slot, coalesce(delivery, status) FROM job_runs WHERE job_id=? ORDER BY slot DESC LIMIT 1", (job_id,)).fetchone()
 
     def count_registered(self) -> int:
         with self._db() as db:
@@ -104,18 +107,18 @@ class Jobs:
                     SELECT job_id, max(slot) AS slot FROM job_runs
                     WHERE status NOT IN ('baseline', 'running') GROUP BY job_id
                 )
-                SELECT status, count(*) FROM job_runs JOIN last USING(job_id, slot)
+                SELECT CASE WHEN delivery='partial' THEN 'failed' ELSE coalesce(delivery,status) END AS result, count(*) FROM job_runs JOIN last USING(job_id, slot)
                 LEFT JOIN channel_jobs ON channel_jobs.id=job_runs.job_id
-                WHERE status IN ('failed', 'unknown') AND started>=?
+                WHERE (status IN ('failed', 'unknown') OR delivery IN ('partial', 'unknown')) AND started>=?
                   AND (channel_jobs.id IS NULL OR definition IS NOT NULL)
-                GROUP BY status
+                GROUP BY 1
             """, (since,)))
 
     def history(self, channel: str, owner: str, builtins: dict[str, str], start: date, end: date) -> list[tuple[str, str, str]]:
         """有効な組み込みと本人の登録済み予定に限り、予定時刻と成否だけを返す。"""
         with self._db() as db:
             return db.execute("""
-                SELECT job_id, slot, status FROM job_runs
+                SELECT job_id, slot, coalesce(delivery, status) FROM job_runs
                 WHERE slot>=? AND slot<? AND status IN ('running', 'success', 'failed', 'unknown')
                   AND (job_id IN (SELECT value FROM json_each(?)) OR job_id IN (
                     SELECT id FROM channel_jobs WHERE channel=? AND owner=? AND definition IS NOT NULL
@@ -125,8 +128,8 @@ class Jobs:
 
     def outcomes(self, start: date, end: date) -> dict[str, int]:
         with self._db() as db:
-            return dict(db.execute("""SELECT status, count(*) FROM job_runs
-                                      WHERE slot>=? AND slot<? AND status!='baseline' GROUP BY status""",
+            return dict(db.execute("""SELECT coalesce(delivery, status), count(*) FROM job_runs
+                                      WHERE slot>=? AND slot<? AND status!='baseline' GROUP BY 1""",
                                    (start.isoformat(), end.isoformat())))
 
     def register(self, job: ChannelJob) -> bool:

@@ -10,7 +10,6 @@
 """
 
 import json
-import logging
 import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -18,19 +17,17 @@ from contextlib import contextmanager
 from ..settings.config import THREADS_FILE
 from .files import write_atomic
 
-log = logging.getLogger(__name__)
-
 _lock = threading.RLock()
 
 
 def _load():
-    if not THREADS_FILE.exists():
-        return {}
     try:
-        return json.loads(THREADS_FILE.read_text())
-    except json.JSONDecodeError:
-        log.warning("%s is not valid JSON; starting over", THREADS_FILE)
+        state = json.loads(THREADS_FILE.read_text())
+    except FileNotFoundError:
         return {}
+    if not isinstance(state, dict) or any(not isinstance(item, dict) for item in state.values()):
+        raise ValueError("threads.json の形式が正しくありません。元の記録を保全して復元してください。")
+    return state
 
 
 def _write(state):
