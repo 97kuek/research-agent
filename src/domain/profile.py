@@ -30,6 +30,7 @@ class Profile:
     toolset: str = "auto"
     research_owner: str | None = None
     auto_review: bool = True
+    operations: bool = False
 
     @property
     def is_research(self) -> bool:

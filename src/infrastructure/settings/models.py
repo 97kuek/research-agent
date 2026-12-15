@@ -22,9 +22,10 @@ def parse(data: bytes, available: Mapping[str, str] | None = None) -> Mapping[st
     for alias, spec in raw.items():
         if alias == "gpt" or not re.fullmatch(r"[a-z][a-z0-9_-]*", alias):
             raise ValueError(f"モデルの別名が不正: {alias!r}")
-        if not isinstance(spec, dict) or set(spec) - {"family"} != {"backend", "id", "label"}:
+        if not isinstance(spec, dict) or set(spec) - {"family", "pinned"} != {"backend", "id", "label"}:
             raise ValueError(f"{alias} には backend・id・label が必要")
         family = spec.pop("family", None)
+        pinned = spec.pop("pinned", False)
         model = Model(**spec)
         if model.backend not in ("claude", "codex"):
             raise ValueError(f"{alias} の backend は claude または codex を指定する")
@@ -32,11 +33,14 @@ def parse(data: bytes, available: Mapping[str, str] | None = None) -> Mapping[st
             raise ValueError(f"{alias} の id が不正")
         if not isinstance(model.label, str) or not model.label.strip() or not model.label.isprintable():
             raise ValueError(f"{alias} の label が不正")
-        if family is not None:
-            if (model.backend != "codex" or not isinstance(family, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", family)
-                    or not re.fullmatch(rf"gpt-[0-9]+(?:\.[0-9]+)*-{re.escape(family)}", model.id)):
-                raise ValueError(f"{alias} の family と基準の id が一致しない")
-            model = latest_in_family(family, model, available or {})
+        if type(pinned) is not bool or (pinned and family is not None):
+            raise ValueError(f"{alias} の pinned は真偽値で指定し、旧形式の family と併用しない")
+        match = re.fullmatch(r"gpt-[0-9]+(?:\.[0-9]+)*-([a-z0-9]+(?:-[a-z0-9]+)*)", model.id) if model.backend == "codex" else None
+        # 旧形式では別名と異なる系列も明示できた。既存の独自設定はそのまま使う。
+        if family is not None and (not match or family != match[1]):
+            raise ValueError(f"{alias} の family と基準の id が一致しない")
+        if match and not pinned and (family or alias) == match[1]:
+            model = latest_in_family(match[1], model, available or {})
         models[alias] = model
     for alias, backend in {DEFAULT_MODEL: "claude", REPORTER_MODEL: "claude", DEFAULT_CODEX_MODEL: "codex"}.items():
         if alias not in models or models[alias].backend != backend:

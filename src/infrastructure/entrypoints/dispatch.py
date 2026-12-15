@@ -61,7 +61,8 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
                 search_history=event.get("search_history", False), cancel_plan_completion=event.get("cancel_plan_completion", False),
             )
             services = TurnServices(
-                jobs=channel_jobs.ChannelJobs(client, schedule.store, event.get("requested_model"), effort), sessions=sessions, threads=threadstate, watching=watching, experiments=experiments,
+                jobs=channel_jobs.ChannelJobs(client, schedule.store, event.get("requested_model"), effort, schedule.active),
+                sessions=sessions, threads=threadstate, watching=watching, experiments=experiments,
                 confirm_report=notifications.confirm_report, pending=approvals.pending, run_model=runner.run,
                 write_report=runner.write_report, review=_review, write_review=runner.write_review,
             )

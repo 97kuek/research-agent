@@ -10,6 +10,14 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
 
 ## デモ
 
+**円周率を推定して、結果を図で受け取る**
+
+![Slackでモンテカルロ法による円周率の推定と、点の数による精度の比較を依頼する様子](docs/slack-demo-request.png)
+
+![同じスレッドに届いた実験結果の表とグラフ。各条件で500回試すと、点の数を100倍にしたときの誤差は約10分の1になりました。](docs/slack-demo-response.png)
+
+[添付グラフを原寸で見る](docs/monte-carlo-pi.png)
+
 **毎朝の報告を頼む会話例**
 
 > **あなた**　@research-agent 毎朝、昨日の実験結果をまとめて<br>
@@ -20,9 +28,18 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
 - 設定を変えるときは「毎朝9時に変えて」と返信します。
 - Codex に頼むときは `@research-agent gpt この図を説明して` のように指定します。
 
+<details>
+<summary>毎週届く利用レポートの例を見る</summary>
+
+[運用チャンネルの設定](SPEC.md#運用チャンネル)
+
+![架空データで表示した週次レポート。日別の件数と前週比較、モデル別・ツール別の利用回数を確認できます。](docs/usage-dashboard.png)
+
+</details>
+
 ## 初回セットアップ
 
-1. Linux に Git、uv、flock と使う CLI を用意し、次を実行します。
+1. Linux に Git、uv、flock、setsid と使う CLI を用意し、次を実行します。
 
    ```sh
    git clone https://github.com/97kuek/research-agent.git

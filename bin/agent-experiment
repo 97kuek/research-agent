@@ -2,6 +2,13 @@
 # 実験の終了コードを JSON に書く。監視対象のディレクトリは呼び出し元が用意する。
 # 実験とその子プロセスには、環境変数 AGENT_EXPERIMENT_RESULT で result.json のパスを渡す。
 # agent-stop-experiment（experiment_commands.py）は、この目印を持つプロセスを探して止める（サンドボックスの PID 名前空間をまたぐため）。
+# nohup だけでは、CLI がツール終了時にプロセスグループを停止すると実験も消える。
+# 開始を知らせる前に監視役ごと切り離す。直接呼び出したときは終了コードも引き継ぐ。
+if [ "$1" != --in-session ]; then
+    exec setsid --wait /bin/sh "$0" --in-session "$@"
+fi
+shift
+
 if [ "$#" -lt 3 ] || [ "$2" != -- ]; then
     printf 'Usage: %s /absolute/path/result.json -- command [args...]\n' "$0" >&2
     exit 2

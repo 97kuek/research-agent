@@ -19,7 +19,7 @@ from ...domain.profile import Profile, select_entry
 from ..settings import prompts
 from ..settings.config import ACCESS_DIR, ALLOWED_USER_IDS, CHANNELS_FILE, CLAUDE_MD_EXCLUDES, EFFORTS, ROOT_DIR, RUNTIME_DIR, SETTINGS_FILE, WORK_DIR
 from ..settings.models import catalog
-from . import memory
+from . import memory, research
 from .files import write_atomic
 
 log = logging.getLogger(__name__)
@@ -45,10 +45,24 @@ def entries() -> Iterator[tuple[str, dict]]:
 
 def find(names: set[str], channel_id: str) -> Profile:
     if entry := select_entry(names, entries()):
+        _prepare_workspace(entry)
         return load(entry["profile"], entry)
     work_dir = _channel_workspace(channel_id)
     work_dir.mkdir(parents=True, exist_ok=True)
     return load(READER_PROFILE, {"work_dir": str(work_dir)})
+
+
+def _prepare_workspace(entry: dict) -> None:
+    if entry.get("profile") == "research" and entry.get("work_dir"):
+        try:
+            research.initialize(Path(entry["work_dir"]).expanduser())
+        except (OSError, ValueError, RuntimeError) as error:
+            log.warning("could not initialize research workspace (%s)", type(error).__name__)
+
+
+def prepare_workspaces() -> None:
+    for _, entry in entries():
+        _prepare_workspace(entry)
 
 
 def _channel_workspace(channel_id: str) -> Path:
@@ -65,7 +79,10 @@ def register(channel_id: str, names: set[str]) -> tuple[str, Path, bool] | None:
     if not channel_id.startswith(("C", "G")):
         return None
     with _register_lock:
-        if not names or select_entry(names, entries()):
+        if not names:
+            return None
+        if entry := select_entry(names, entries()):
+            _prepare_workspace(entry)
             return None
         name = min(names)
         work_dir = _channel_workspace(channel_id)
@@ -101,7 +118,7 @@ def base_settings() -> dict:
 
 
 def load(name: str, channel: dict | None = None) -> Profile:
-    """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・model・effort・toolset・research_history・research_owner・auto_review・nightly_review）。"""
+    """権限プロファイルと channels.toml のチャンネル設定を組み合わせる。"""
     channel = channel or {}
     settings = base_settings()
     if not name or Path(name).name != name or name == "..":
@@ -160,6 +177,7 @@ def load(name: str, channel: dict | None = None) -> Profile:
         auto_review=channel.get("auto_review", True) is True,
         builtin_tools=tuple(extra["builtin_tools"]) if "builtin_tools" in extra else None,
         research_history=channel.get("research_history") is True,
+        operations=channel.get("operations") is True,
     )
 
 

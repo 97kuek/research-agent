@@ -3,3 +3,9 @@
 [nightly_review]
 enabled = true
 at = "00:00"
+
+# operations = true のチャンネルだけに、前日までの7日間を報告する。
+[usage_dashboard]
+enabled = true
+weekday = "月"
+at = "08:00"

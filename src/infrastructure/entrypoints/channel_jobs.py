@@ -19,6 +19,7 @@ from ..settings.models import catalog
 from ..slack import replies
 from ..storage import profiles, research
 from ..storage.jobs import Jobs
+from . import operations
 
 log = logging.getLogger(__name__)
 
@@ -53,16 +54,26 @@ def _describe(store: Jobs, job: ChannelJob) -> str:
 class ChannelJobs:
     """このターンで本人に提示した予定と、変更前の定義を対応させる。"""
 
-    def __init__(self, client, store: Jobs, model: str | None, effort: str | None):
+    def __init__(self, client, store: Jobs, model: str | None, effort: str | None, builtins: dict[str, Schedule]):
         self.model = model
         self.effort = effort
         self.client = client
         self.store = store
         self.visible: dict[str, ChannelJob] | None = None
+        self.builtins = builtins
+
+    def _builtins(self) -> list[str]:
+        names = {"nightly_review": "研究メモの棚卸し", "usage_dashboard": "利用ダッシュボード"}
+        return [f"{names[name]}　{_when(schedule)}" for name, schedule in self.builtins.items() if name in names]
 
     def prepare(self, request: Request) -> None:
         if not request.user or request.user not in ALLOWED_USER_IDS or not request.channel.startswith(("C", "G")):
             return
+        if request.profile.operations:
+            request.add_instructions(operations.summary(self.store))
+            request.add_instructions(prompts.workflow["builtins"] + json.dumps(self._builtins(), ensure_ascii=False))
+            if "usage_dashboard" in self.builtins:
+                request.add_instructions(prompts.workflow["dashboard_now"])
         try:
             jobs = self.store.registered(request.channel, request.user)
         except Exception as error:
@@ -82,15 +93,29 @@ class ChannelJobs:
         try:
             return ModelResult(self._apply(request, request.user, action))
         except PermissionError:
+            if action.action == "run":
+                return ModelResult("利用ダッシュボードを出せませんでした。運用チャンネルの指定とアプリの参加、週次配信の設定を確認してください。", failed=True)
             return ModelResult("参加中のチャンネルと作業場を確認できないため、定期実行を設定できませんでした。", failed=True)
         except Exception as error:
             log.warning("could not manage scheduled job (%s)", type(error).__name__)
+            if action.action == "run":
+                return ModelResult("利用ダッシュボードを作成できませんでした。定期配信の予定は変更していません。", failed=True)
             return ModelResult("定期実行の設定を確認できませんでした。", failed=True)
 
     def _apply(self, request: Request, owner: str, action: JobAction) -> str:
         channel = request.channel
+        if action.action == "run":
+            if not request.profile.operations or action.id not in self.builtins:
+                raise PermissionError
+            text, attachment = operations.report(self.store, datetime.now(), live=True)
+            if not operations.can_deliver(self.client, channel) or owner not in ALLOWED_USER_IDS:
+                raise PermissionError
+            request.reply_file = attachment
+            return text
         if action.action == "list":
             lines = [_describe(self.store, job) for job in self.store.registered(channel, owner)]
+            if request.profile.operations and self.builtins:
+                lines += ["組み込みの定期実行", *self._builtins()]
             return "\n".join(lines) if lines else "このチャンネルであなたが登録した定期実行はありません。"
         now = datetime.now()
         if action.action == "create" and action.task and action.schedule:
@@ -136,6 +161,8 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime) -> None:
     context = prompts.executor["scheduled_job"]["instructions"].format(
         owner=job.owner, channel=job.channel, slot=slot.strftime("%Y-%m-%d %H:%M") + " " + time.strftime("%Z"))
     prompt = job.task
+    if profile.operations:
+        context += "\n\n" + operations.summary(store)
     if profile.is_research and (context_text := research.Notes(profile, job.channel, job.owner).prompt_context()):
         prompt += "\n\n" + context_text
     profile = replace(profile, prompt=profile.prompt + "\n\n" + context, effort=job.effort or profile.effort)
@@ -146,6 +173,8 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime) -> None:
     if DIRECTIVE in text:
         raise ValueError("定期実行からの登録はできません")
     if text and text != "%%NO_REPLY%%":
-        _current(client, job)
+        current = _current(client, job)
+        if profile.operations and not current.operations:
+            raise PermissionError
         if store.current(job):
             replies.reply(client, job.channel, None, text)

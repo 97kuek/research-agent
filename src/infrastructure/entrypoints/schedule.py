@@ -13,11 +13,12 @@ from ...domain.schedule import Schedule
 from ..settings.config import CONFIG_DIR, RUNTIME_DIR
 from ..storage import research
 from ..storage.jobs import Jobs
-from . import channel_jobs, nightly
+from . import channel_jobs, nightly, operations
 
 log = logging.getLogger(__name__)
 store = Jobs(RUNTIME_DIR / "state" / "jobs.sqlite3")
 JOBS_FILE = CONFIG_DIR / "jobs.toml"
+active: dict[str, Schedule] = {}
 
 
 def builtins(client) -> list[Job]:
@@ -25,7 +26,7 @@ def builtins(client) -> list[Job]:
         if nightly.run_once(client, slot.date().isoformat()):
             raise RuntimeError("棚卸しに失敗した作業場があります")
 
-    actions = {"nightly_review": review}
+    actions = {"nightly_review": review, "usage_dashboard": partial(operations.publish, client, store)}
     config = tomllib.loads(JOBS_FILE.read_text()) if JOBS_FILE.exists() else {"nightly_review": {"at": "00:00"}}
     jobs = []
     for name, item in config.items():
@@ -37,10 +38,12 @@ def builtins(client) -> list[Job]:
 
 
 def initialize(client, now: datetime) -> list[Job]:
+    global active
     store.initialize()
     try:
         jobs = builtins(client)
     except (OSError, ValueError, KeyError) as error:
+        active = {}
         log.error("could not load built-in schedules (%s)", type(error).__name__)
         return []
     latest = store.latest()
@@ -55,7 +58,8 @@ def initialize(client, now: datetime) -> list[Job]:
             first_hour = job.id == "nightly_review" and slot.date() == now.date() and now.hour == 0
             baseline = slot - timedelta(minutes=1) if first_hour or now - slot < timedelta(minutes=1) else slot
         store.seed(job.id, baseline)
-    log.info("schedule ready builtins=%s timezone=%s", [job.id for job in jobs], time.strftime("%Z"))
+    active = {job.id: job.schedule for job in jobs}
+    log.info("schedule ready builtins=%s timezone=%s", list(active), time.strftime("%Z"))
     return jobs
 
 

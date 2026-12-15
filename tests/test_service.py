@@ -23,6 +23,30 @@ class ServiceTest(unittest.TestCase):
                 self.fail(f"timed out waiting for {path}")
             time.sleep(0.05)
 
+    def test_experiment_survives_cleanup_of_launching_shell_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            command = """
+nohup /bin/sh "$1" "$PWD/result.json" -- /bin/sh -c '
+    touch running
+    for i in $(seq 1 100); do
+        if test -e finish; then exit 7; fi
+        sleep 0.05
+    done
+    exit 1
+' > run.log 2>&1 < /dev/null &
+exec sleep 60
+"""
+            with subprocess.Popen(["/bin/sh", "-c", command, "launcher", ROOT / "bin/agent-experiment"], cwd=root, start_new_session=True) as shell:
+                try:
+                    self.wait_for(root / "running")
+                finally:
+                    os.killpg(shell.pid, signal.SIGKILL)
+                    shell.wait(timeout=5)
+            (root / "finish").touch()
+            self.wait_for(root / "result.json")
+            self.assertEqual(json.loads((root / "result.json").read_text()), {"exit_code": 7})
+
     def test_reload_keeps_experiment_and_rejects_duplicate_start(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

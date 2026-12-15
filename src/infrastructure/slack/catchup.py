@@ -12,22 +12,13 @@ import time
 from slack_sdk import WebClient
 
 from ..settings.config import ALLOWED_USER_IDS, THREAD_MESSAGE_SUBTYPES
+from .channels import joined, pages
 
 log = logging.getLogger(__name__)
 CATCHUP_HOURS = 24
 # 親の投稿がこれより前のスレッドは、返信も見ない
 PARENT_DAYS = 7
 PAGE = 200
-
-
-def _pages(fetch, field, **params):
-    while True:
-        page = fetch(**params)
-        yield from page[field]
-        cursor = (page.get("response_metadata") or {}).get("next_cursor")
-        if not isinstance(cursor, str) or not cursor or cursor == params.get("cursor"):
-            return
-        params["cursor"] = cursor
 
 
 def missed(client: WebClient, assistant_id: str, now: float | None = None) -> list[tuple[str, dict]]:
@@ -37,11 +28,11 @@ def missed(client: WebClient, assistant_id: str, now: float | None = None) -> li
     found = []
     for channel in _channels(client):
         try:
-            parents = _pages(client.conversations_history, "messages", channel=channel, oldest=str(now - PARENT_DAYS * 86400), limit=PAGE)
+            parents = pages(client.conversations_history, "messages", channel=channel, oldest=str(now - PARENT_DAYS * 86400), limit=PAGE)
             for parent in parents:
                 messages = [parent]
                 if float(parent.get("latest_reply") or 0) >= since:
-                    messages = list(_pages(client.conversations_replies, "messages", channel=channel, ts=parent["ts"], oldest=str(since), limit=PAGE))
+                    messages = list(pages(client.conversations_replies, "messages", channel=channel, ts=parent["ts"], oldest=str(since), limit=PAGE))
                 found += _unanswered(channel, messages, since, assistant_id)
         except Exception as error:
             log.warning("could not read the history of %s (%s)", channel, type(error).__name__)
@@ -50,7 +41,7 @@ def missed(client: WebClient, assistant_id: str, now: float | None = None) -> li
 
 def _channels(client):
     try:
-        return [c["id"] for c in _pages(client.users_conversations, "channels", types="public_channel,private_channel", exclude_archived=True, limit=PAGE)]
+        return [c["id"] for c in joined(client)]
     except Exception as error:
         log.warning("could not list the assistant's channels (%s)", type(error).__name__)
         return []

@@ -14,20 +14,20 @@ def fingerprint(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:24]
 
 
-def _model_id(value: str) -> str | None:
+def model_id(value: str) -> str | None:
     if re.fullmatch(r"(?:opus|sonnet|haiku|claude-(?:opus|sonnet|haiku)(?:-[0-9.]+)*|gpt-[0-9.]+(?:-[a-z]{1,12})?)", value):
         return value
     return None
 
 
 def _run(usage: RunUsage, model: Model) -> dict:
-    actual = _model_id(usage.model) if usage.reported else None
+    actual = model_id(usage.model) if usage.reported else None
     tokens = usage.tokens
     counts = None
     if tokens and all(type(value) is int and value >= 0 for value in (tokens.input, tokens.output, tokens.cache)):
         counts = {"input": tokens.input, "output": tokens.output, "cache": tokens.cache}
     return {
-        "role": usage.role, "backend": model.backend, "model": actual or _model_id(model.id),
+        "role": usage.role, "backend": model.backend, "model": actual or model_id(model.id),
         "model_source": "cli" if actual else "configured", "effort": usage.effort,
         "tokens": counts, "duration_ms": usage.duration_ms,
         "tools": dict(usage.tools), "tool_calls": usage.tools.total(), "failed": usage.failed,

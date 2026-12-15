@@ -21,3 +21,21 @@ def append(record: dict) -> None:
                 raise OSError("invalid trace file")
             os.fchmod(output.fileno(), 0o600)
             output.write(line)
+
+
+def records():
+    """書き込み中の末尾や破損行を除き、1行ずつ集計に渡す。"""
+    try:
+        fd = os.open(TRACE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    with os.fdopen(fd, "rb") as source:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("invalid trace file")
+        for line in source:
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(record, dict) and record.get("schema") == 1:
+                yield record

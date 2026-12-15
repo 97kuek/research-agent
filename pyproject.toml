@@ -1,6 +1,6 @@
 [project]
 name = "research-agent-for-slack"
-version = "0.1.0"
+version = "0.2.0"
 description = "Slack のメンションをサーバー上の Claude Code または Codex に渡し、結果をスレッドに返す assistant"
 license = "MIT"
 requires-python = ">=3.12"

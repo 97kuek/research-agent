@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import stat
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -20,6 +21,27 @@ from .files import exclusive, write_atomic
 
 _LOCK = threading.Lock()
 EXPIRY = 7 * 86400
+
+
+def initialize(work_dir: Path) -> None:
+    """研究用の作業場に不足するファイルだけ用意する。既存の空ファイルやリンクも上書きしない。"""
+    work = work_dir.resolve()
+    root = ROOT_DIR.resolve()
+    if work.is_relative_to(root) or root.is_relative_to(work):
+        raise ValueError("研究専用の作業場が必要です")
+    work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name in ("AGENTS.md", LEDGER_FILE, "RESEARCH.md", "CLAUDE.md"):
+        path = work / name
+        if os.path.lexists(path):
+            continue
+        # 招待と依頼が重なっても、完成したテンプレートを最初の1回だけ公開する。
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=work) as temp:
+            temp.write(prompts.research["templates"][name])
+            temp.flush()
+            try:
+                os.link(temp.name, path)
+            except FileExistsError:
+                pass
 
 
 def _read(path: Path, limit: int = 128_000) -> str:
