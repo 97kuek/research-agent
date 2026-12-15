@@ -43,6 +43,9 @@ class RunUsage:
                     name = tool.rsplit("__", 1)[-1]
                     key = name if name in SLACK_TOOLS else "mcp"
                 self.tools[key] += 1
+        if event.get("type") == "model_failed":
+            self.failure_kind = event.get("failure_kind")
+            self.failed = True
         if event.get("type") == "report_failed":
             self.failed = True
         if event.get("type") == "usage":

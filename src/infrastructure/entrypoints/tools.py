@@ -39,6 +39,7 @@ class Tools:
             request.add_instructions(prompts.HISTORY_HINT)
         if request.profile.operations:
             request.add_instructions(operations.instructions(self.builtins))
+            request.add_instructions(prompts.workflow["diagnostics"])
         request.add_instructions(prompts.workflow["jobs"].replace("$timezone", time.strftime("%Z")))
 
     def answer(self, request: Request, text: str, question: str) -> ModelResult | None:

@@ -111,6 +111,18 @@ class Jobs:
                 GROUP BY status
             """, (since,)))
 
+    def history(self, channel: str, owner: str, builtins: dict[str, str], start: date, end: date) -> list[tuple[str, str, str]]:
+        """有効な組み込みと本人の登録済み予定に限り、予定時刻と成否だけを返す。"""
+        with self._db() as db:
+            return db.execute("""
+                SELECT job_id, slot, status FROM job_runs
+                WHERE slot>=? AND slot<? AND status IN ('running', 'success', 'failed', 'unknown')
+                  AND (job_id IN (SELECT value FROM json_each(?)) OR job_id IN (
+                    SELECT id FROM channel_jobs WHERE channel=? AND owner=? AND definition IS NOT NULL
+                  ))
+                ORDER BY slot DESC, job_id
+            """, (start.isoformat(), end.isoformat(), json.dumps(list(builtins)), channel, owner)).fetchall()
+
     def outcomes(self, start: date, end: date) -> dict[str, int]:
         with self._db() as db:
             return dict(db.execute("""SELECT status, count(*) FROM job_runs

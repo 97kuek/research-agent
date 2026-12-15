@@ -3,11 +3,14 @@
 import hashlib
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from ..domain.models import Model
-from .usage import RunUsage
+from .usage import SLACK_TOOLS, TOOLS, RunUsage
+
+STAGES = ("prepare", "queue", "context", "model", "tool", "schedule", "review", "reporter", "delivery")
 
 
 def fingerprint(value: str) -> str:
@@ -61,8 +64,11 @@ class Trace:
         failure = (self.failure_stage or self.stage) if self.outcome == "failed" else None
         self.advance("done")
         runs = [run_record(run, request.target) for run in request.runs] if request else []
+        scope = {}
+        if request and request.user and request.profile.operations and not approval:
+            scope = {"channel_owner": fingerprint(f"{request.channel}:{request.user}"), "thread": fingerprint(request.key)}
         return {
-            "schema": 1, "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            **scope, "schema": 1, "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "request_id": fingerprint(key), "resumed": resumed, "report": bool(request and request.report),
             "outcome": self.outcome, "failure_stage": failure, "prompt_version": self.prompt_version,
             "toolset": request.profile.toolset if request else None, "toolset_version": self.toolset_version,
@@ -72,3 +78,40 @@ class Trace:
             "context": {"session": self.session, "notes_full_chars": self.notes_full_chars, "notes_sent_chars": self.notes_sent_chars},
             "history": {"status": self.history, "hits": self.hits, "kept": self.kept},
         }
+
+
+def recent_requests(records, channel: str, user: str, thread: str | None) -> list[dict]:
+    """該当する本人の直近3件から、診断に使う計測値だけを取り出す。"""
+    owner = fingerprint(f"{channel}:{user}")
+    scope = fingerprint(f"{channel}:{thread}") if thread else None
+    recent = deque(maxlen=3)
+    for record in records:
+        if record.get("channel_owner") != owner or (scope and record.get("thread") != scope):
+            continue
+        if record.get("background") or record.get("approval") or record.get("outcome") not in ("success", "failed"):
+            continue
+        try:
+            when = datetime.fromisoformat(record["finished_at"]).astimezone()
+            runs = [_run_summary(run) for run in record["runs"]]
+            stages = {key: ms for key, ms in record["stages_ms"].items() if key in STAGES and type(ms) is int and ms >= 0}
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
+            continue
+        stage = record.get("failure_stage")
+        recent.append({"終了": when.isoformat(timespec="seconds"), "成否": record["outcome"],
+                       "失敗箇所": stage if stage in STAGES else None, "処理時間ms": stages, "モデル実行": runs})
+    return list(reversed(recent))
+
+
+def _run_summary(run: dict) -> dict:
+    tokens = run.get("tokens")
+    counts = {k: tokens[k] for k in ("input", "output", "cache")} if tokens else None
+    if counts and not all(type(n) is int and n >= 0 for n in counts.values()):
+        counts = None
+    tools = {name: n for name, n in run.get("tools", {}).items()
+             if (name in TOOLS or name in SLACK_TOOLS or name in ("other", "mcp")) and type(n) is int and n > 0}
+    role, cause = run.get("role"), run.get("failure_kind")
+    return {
+        "役割": role if role in ("assistant", "tool", "reviewer", "reporter") else None,
+        "モデル": model_id(run.get("model") or ""), "トークン": counts, "ツール回数": tools,
+        "失敗": run.get("failed") is True, "分類": cause if cause in ("auth", "limit", "context", "model") else None,
+    }

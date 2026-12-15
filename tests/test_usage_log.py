@@ -46,6 +46,12 @@ class ClaudeUsageTest(unittest.TestCase):
                 self.assertEqual(result.failure_kind, kind)
                 self.assertIn(guidance, result.text)
 
+    def test_reporter_keeps_only_the_failure_category(self):
+        events = []
+        with mock.patch.object(claude, "stream_json", return_value=(1, "private detail: not logged in")):
+            self.assertIsNone(claude.write_without_tools("材料", "指示", "opus", on_event=events.append))
+        self.assertEqual(events[-1], {"type": "model_failed", "failure_kind": "auth"})
+
     def test_reporter_reads_the_final_result(self):
         def stream(command, prompt, cwd, env, collect, timeout, **kwargs):
             collect({"type": "result", "result": "報告"})

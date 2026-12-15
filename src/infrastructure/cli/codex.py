@@ -320,7 +320,8 @@ def _command(profile, model, env, session_id, journal, output, *, ephemeral=Fals
     overrides.extend(_hook_settings(profile, (env or {}).get("AGENT_THREAD", ""), journal))
     if ephemeral:
         command.append("--ephemeral")
-        overrides.append("project_doc_max_bytes=0")
+        # 診断・報告には渡した材料だけを使う。通常の研究用のシェルには影響させない。
+        overrides.extend(("project_doc_max_bytes=0", "features.shell_tool=false", "features.view_image=false"))
     elif profile.work_dir.resolve().is_relative_to(ROOT_DIR.resolve()):
         overrides.append("project_doc_max_bytes=0")
     else:
