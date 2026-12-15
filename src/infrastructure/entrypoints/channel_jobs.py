@@ -77,8 +77,10 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     prompt = job.task
     if profile.operations:
         context += "\n\n" + operations.instructions(store, builtins or {})
-    if profile.is_research and (context_text := research.Notes(profile, job.channel, job.owner).prompt_context()):
-        prompt += "\n\n" + context_text
+    if profile.is_research:
+        notes = research.Notes(profile, job.channel, job.owner).request_context()
+        if any(notes.values()):
+            prompt += "\n\n" + research.prompt_context(notes)
     profile = replace(profile, prompt=profile.prompt + "\n\n" + context, effort=job.effort or profile.effort)
     result = runner.run_scheduled(prompt, model, profile)
     if result.failed:

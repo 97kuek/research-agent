@@ -21,7 +21,7 @@ from ..settings import prompts
 from ..settings.config import TIMEOUT_MESSAGE, TIMEOUT_SEC
 from ..settings.contracts import EXPERIMENT_DIR_ENV, REPORT_MATERIALS_FILE
 from ..settings.models import catalog
-from ..storage import traces
+from ..storage import research, sessions, traces
 from .claude import run_claude, write_without_tools
 from .codex import run_codex
 
@@ -30,7 +30,13 @@ log = logging.getLogger(__name__)
 
 def run(request: Request, resume: str | None, on_event: Callable[[dict], None], job_dir: Path) -> ModelResult:
     env = {"AGENT_THREAD": request.key, EXPERIMENT_DIR_ENV: str(job_dir)}
-    return _execute(request.target, request.prompt, resume, request.model, request.profile, on_event, env)
+    # 再開に失敗して新規で試す場合にも、この時点で渡す範囲を決め直す。
+    prompt = request.prompt
+    if request.notes is not None:
+        notes = sessions.notes_to_send(request.key, request.target, None if request.resumed else resume, request.notes)
+        if notes:
+            prompt += "\n\n" + research.prompt_context(notes)
+    return _execute(request.target, prompt, resume, request.model, request.profile, on_event, env)
 
 
 @contextmanager

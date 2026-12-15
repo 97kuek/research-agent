@@ -221,7 +221,10 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
             chat.open_thread(request, *new_thread)
         # 返信までのやりとりは、この実行先のセッションに入っている
         if not (request.renew_session and is_error) and services.sessions.get(key, request.target):
-            services.sessions.mark_seen(key, request.target, f"{time.time():.6f}")
+            tokens = next((run.tokens for run in reversed(request.runs) if run.role == "assistant"), None)
+            services.sessions.mark_seen(key, request.target, f"{time.time():.6f}",
+                                        notes=None if is_error else request.notes,
+                                        new_tokens=tokens.input + tokens.output if tokens and request.profile.is_research else 0)
         if not approval_pending and (completion := plan.completion) and services.experiments.plan_complete(channel, thread_ts, completion):
             plan.clear_completion()
         return not is_error
