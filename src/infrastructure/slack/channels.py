@@ -51,6 +51,8 @@ def channel_names(client: WebClient, channel_id: str) -> set[str]:
         except Exception as e:
             log.warning("could not resolve channel name for %s: %s", channel_id, e)
             return set()
+        if info.get("is_archived") or info.get("is_member") is not True:
+            return set()
         _channel_names[channel_id] = names(info)
     return _channel_names[channel_id]
 
@@ -65,7 +67,7 @@ def refresh(client: WebClient, channel_id: str):
 
 
 def for_channel(client: WebClient, channel_id: str):
-    return profiles.find(channel_names(client, channel_id), channel_id)
+    return profiles.find(channel_names(client, channel_id))
 
 
 def register(client: WebClient, channel_id: str):

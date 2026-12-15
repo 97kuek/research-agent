@@ -97,7 +97,7 @@ class MonitorTest(AssistantTestCase):
         super().setUp()
         self.store = Jobs(self.folder / "jobs.sqlite3")
         self.store.initialize()
-        profiles.CHANNELS_FILE.write_text('[ops]\nprofile="reader"\noperations=true\n')
+        profiles.CHANNELS_FILE.write_text('[ops]\nprofile="research"\noperations=true\n')
         self.client.users_conversations.return_value = {"channels": [{"id": "C1", "name": "ops"}]}
         self.client.conversations_info.return_value = {"channel": {"is_member": True, "name": "ops"}}
         self.sample = self.enterContext(mock.patch.object(health, "sample", return_value=({"GPU": "50%"}, {})))
@@ -143,10 +143,10 @@ class MonitorTest(AssistantTestCase):
         self.assertEqual(self.client.chat_postMessage.call_args.kwargs["thread_ts"], "300.1")
 
     def test_opt_out_and_rename(self):
-        profiles.CHANNELS_FILE.write_text('[ops]\nprofile="reader"\n')
+        profiles.CHANNELS_FILE.write_text('[ops]\nprofile="research"\n')
         self.check()
         self.sample.assert_not_called()
-        profiles.CHANNELS_FILE.write_text('[ops]\nprofile="reader"\noperations=true\n')
+        profiles.CHANNELS_FILE.write_text('[ops]\nprofile="research"\noperations=true\n')
         self.sample.return_value = ({}, {"Claude Code": "認証失敗"})
         self.client.conversations_info.return_value = {"channel": {"is_member": True, "name": "other"}}
         self.check()

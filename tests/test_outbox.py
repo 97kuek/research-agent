@@ -18,7 +18,7 @@ from research_agent.infrastructure.storage import profiles, workspace
 class OutboxTest(unittest.TestCase):
     def test_every_channel_can_write_its_outbox(self):
         # Write を許していないプロファイルでも、スレッドの outbox にだけは書ける
-        entries = [*profiles.entries(), ("対応づけのないチャンネル", {"profile": profiles.DEFAULT_PROFILE})]
+        entries = [*profiles.entries(), ("自動登録", {"profile": profiles.DEFAULT_PROFILE, "work_dir": "~/research/C1"})]
         for channel, entry in entries:
             with self.subTest(channel=channel):
                 profile = profiles.load(entry["profile"], entry)
@@ -39,9 +39,8 @@ class OwnRepositoryTest(unittest.TestCase):
         self.assertTrue(profile.guard)
         self.assertIn(self.RULE, json.loads(profile.settings)["permissions"]["deny"])
 
-    def test_the_default_profile_can_write_in_its_workspace(self):
-        # 既定の作業場（runtime/workspace）はリポジトリの中にあり、ガードもない
-        profile = profiles.load(profiles.DEFAULT_PROFILE)
+    def test_an_unguarded_custom_profile_keeps_its_own_rules(self):
+        profile = profiles.load("custom")
         self.assertFalse(profile.guard)
         self.assertNotIn(self.RULE, json.loads(profile.settings)["permissions"]["deny"])
 

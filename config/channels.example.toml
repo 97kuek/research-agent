@@ -1,10 +1,9 @@
 # チャンネルごとに設定例を1つコピーし、行頭の「# 」を外す。
-# 運用状況を共有するチャンネルだけ operations = true にする。操作権限は profile で決める。
+# 運用状況を共有するチャンネルだけ operations = true にする。招待時に専用の作業場が作られる。
 # モデルは .agents/models.toml の別名で指定する。例は opus または sol。
 # 利用者が複数の場合は research_owner に本人の Slack member ID を指定する。
 
 # ["example-lab"]
-# profile = "research"
 # work_dir = "~/research/example-lab"
 # model = "opus"
 # effort = "high"
@@ -14,11 +13,6 @@
 # nightly_review = true
 # research_owner = "U0123456789"
 
-# ["example-reader"]
-# profile = "reader"
-# work_dir = "~/research/example-reader"
-
 # ["example-operations"]
-# profile = "reader"
 # work_dir = "~/research/example-operations"
 # operations = true

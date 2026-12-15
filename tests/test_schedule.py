@@ -214,7 +214,7 @@ class ChannelJobTest(AssistantTestCase):
         now = datetime(2026, 12, 17, 10)
         self.enterContext(mock.patch.object(schedule, "defaults", {}))
         self.enterContext(mock.patch.object(schedule, "paused", {}))
-        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\n')
+        profiles.CHANNELS_FILE.write_text("")
         schedule.initialize(self.client, now)
         self.assertEqual(set(schedule.active), {"release_check"})
         self.store.claim("existing", "2026-12-17T09:00")
@@ -225,7 +225,7 @@ class ChannelJobTest(AssistantTestCase):
         schedule.tick(self.client, jobs, now, immediate)
         self.assertEqual(self.store.last_result("existing")[1], "running")
         self.assertEqual(self.store.last_result(key)[1], "baseline")
-        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\n')
+        profiles.CHANNELS_FILE.write_text("")
         self.assertEqual(nightly.run_once(self.client, "2026-12-18", key), Delivery.NO_TARGET)
         schedule.configure(self.client, now)
         self.assertEqual(set(schedule.active), {"release_check"})
@@ -288,8 +288,8 @@ class ChannelJobTest(AssistantTestCase):
         self.assertFalse(self.store.registered())
 
     def test_dashboard_now_in_thread_without_personal_jobs_or_schedule_changes(self):
-        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
-        self.profile = profiles.load("reader", {"work_dir": str(self.profile.work_dir), "operations": True})
+        profiles.CHANNELS_FILE.write_text(f'[lab]\nwork_dir="{self.profile.work_dir}"\noperations=true\n')
+        self.profile = profiles.load("research", {"work_dir": str(self.profile.work_dir), "operations": True})
         self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
         self.store.seed("usage_dashboard", datetime(2026, 12, 14, 8))
         before = self.store.latest()
@@ -333,12 +333,12 @@ class ChannelJobTest(AssistantTestCase):
         }))
         self.store.claim("nightly_review", "2026-12-14T00:00")
         self.store.finish("nightly_review", "2026-12-14T00:00", "private-data")
-        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+        profiles.CHANNELS_FILE.write_text(f'[lab]\nwork_dir="{self.profile.work_dir}"\noperations=true\n')
         self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
-        reader = profiles.load("reader")
+        standard = self.profile
         for i, flag in enumerate((False, "true", True)):
-            self.profile = profiles.load("reader", {"work_dir": str(self.profile.work_dir), "operations": flag})
-            self.assertEqual(self.profile.settings, reader.settings)
+            self.profile = profiles.load("research", {"work_dir": str(self.profile.work_dir), "operations": flag})
+            self.assertEqual(self.profile.settings, standard.settings)
             with mock.patch.object(runner, "run", return_value=ModelResult("回答")) as run:
                 self.assistant.on_mention({"channel": "C1", "ts": f"90{i}.1", "user": "U1", "text": "<@BOT> 運用状況は？"}, self.client)
                 prompt = run.call_args.args[0].profile.prompt
@@ -481,7 +481,7 @@ class ChannelJobTest(AssistantTestCase):
             self.assertEqual(data["Codex"], "未導入")
             self.assertNotIn(str(self.folder), str(data))
             gpu.assert_called_once_with()
-            self.profile = profiles.load("reader", {"work_dir": str(self.profile.work_dir), "operations": True})
+            self.profile = profiles.load("custom", {"work_dir": str(self.profile.work_dir), "operations": True})
             self.mention("ここでは？", "901.1", answer="[[tool]]environment")
             self.assertFalse(interpret.call_args.args[2]["ホストで直接実行"])
 
@@ -562,7 +562,7 @@ class ChannelJobTest(AssistantTestCase):
             records.assert_not_called()
 
         def revoke(*args, **kwargs):
-            profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\n')
+            profiles.CHANNELS_FILE.write_text("")
             return "private"
 
         with mock.patch.object(runner, "interpret", side_effect=revoke):
@@ -587,7 +587,7 @@ class ChannelJobTest(AssistantTestCase):
             self.mention("運用", answer="[[tool]]status")
             interpret.assert_not_called()
             self.profile.operations = True
-            profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+            profiles.CHANNELS_FILE.write_text(f'[lab]\nwork_dir="{self.profile.work_dir}"\noperations=true\n')
             self.mention("運用", "901.1", answer="[[tool]]status")
             interpret.assert_called_once()
             self.assertNotIn("[[job]]", self.posts()[-1])
@@ -598,7 +598,7 @@ class ChannelJobTest(AssistantTestCase):
             self.mention("誰が使用中？", ts="801.1", answer="[[tool]]gpu")
             gpu.assert_not_called()
             self.profile.operations = True
-            profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+            profiles.CHANNELS_FILE.write_text(f'[lab]\nwork_dir="{self.profile.work_dir}"\noperations=true\n')
             self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
             self.mention("GPUの稼働状況", ts="802.1", answer="[[tool]]gpu")
             gpu.assert_called_once_with(owners=True)
@@ -610,7 +610,7 @@ class ChannelJobTest(AssistantTestCase):
         self.mention("予約", ts="800.1", action="create", at="07:30", weekday=None, task="secret-task")
         self.mention("全体", ts="801.1", answer="[[tool]]inventory")
         self.assertNotIn("07:30", self.posts()[-1])
-        profiles.CHANNELS_FILE.write_text('[ops]\nprofile="reader"\noperations=true\n[lab]\nprofile="research"\nnightly_review=false\n')
+        profiles.CHANNELS_FILE.write_text('[ops]\nprofile="research"\noperations=true\n[lab]\nprofile="research"\nnightly_review=false\n')
         self.profile.operations = True
         self.client.conversations_info.return_value = {"channel": {"name": "ops", "is_member": True}}
         self.client.users_conversations.return_value = {"channels": [
@@ -624,7 +624,7 @@ class ChannelJobTest(AssistantTestCase):
         self.assertEqual(self.store.count_registered(), 1)
 
     def test_tools_cannot_write_jobs_or_override_destination(self):
-        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+        profiles.CHANNELS_FILE.write_text(f'[lab]\nwork_dir="{self.profile.work_dir}"\noperations=true\n')
         self.profile.operations = True
         with mock.patch.object(health, "gpu") as gpu:
             self.mention("不正な形式", "770.1", action="gpu")
@@ -807,7 +807,7 @@ class BuiltinTest(AssistantTestCase):
         self.store = schedule.store
         self.profile.operations = True
         self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
-        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+        profiles.CHANNELS_FILE.write_text(f'[lab]\nwork_dir="{self.profile.work_dir}"\noperations=true\n')
         self.enterContext(mock.patch.object(channels, "ALLOWED_USER_IDS", {"U1", "U2"}))
         self.enterContext(mock.patch.object(self.assistant.builtin_jobs, "ADMIN_IDS", {"U1", "U2"}))
         self.enterContext(mock.patch.object(self.assistant.builtin_jobs, "_pending", {}))
@@ -847,9 +847,9 @@ class BuiltinTest(AssistantTestCase):
         self.decide(first, user="U2")
         self.decide(first, thread="199.1")
         self.decide(first, channel="C2")
-        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\n')
+        profiles.CHANNELS_FILE.write_text("")
         self.decide(first)
-        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+        profiles.CHANNELS_FILE.write_text(f'[lab]\nwork_dir="{self.profile.work_dir}"\noperations=true\n')
         self.decide(first, action="builtin_reject")
         self.decide(first)
         expired = self.propose("pause", "201.1")

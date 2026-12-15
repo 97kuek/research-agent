@@ -15,9 +15,11 @@ FOR_CHANNEL = channels.for_channel
 class ChannelTestCase(AssistantTestCase):
     def setUp(self):
         super().setUp()
+        self.client.conversations_replies.return_value = {"messages": []}
+        self.client.chat_getPermalink.return_value = {"permalink": "https://example.test/thread"}
         self.channel_file = self.folder / "channels.toml"
         self.channel_file.write_text('[research]\nprofile = "default"\nmodel = "sol"\neffort = "high"\n')
-        self.client.conversations_info.side_effect = lambda channel: {"channel": {"name": {"C1": "research", "C2": "other"}[channel]}}
+        self.client.conversations_info.side_effect = lambda channel: {"channel": {"is_member": True, "name": {"C1": "research", "C2": "other"}[channel]}}
         for obj, name, value in (
             (channels, "for_channel", FOR_CHANNEL),
             (profiles, "CHANNELS_FILE", self.channel_file),
@@ -48,11 +50,11 @@ class ChannelTestCase(AssistantTestCase):
 class ChannelDefaultsTest(ChannelTestCase):
     def test_research_workspace_templates_at_startup_and_after_configuration_change(self):
         work = self.folder / "new-lab"
-        self.channel_file.write_text(f'[research]\nprofile="reader"\nwork_dir="{work}"\n')
+        self.channel_file.write_text(f'[research]\nprofile="default"\nwork_dir="{work}"\n')
         profiles.prepare_workspaces()
         self.assertFalse(work.exists())
         self.channel_file.write_text(f'[research]\nprofile="research"\nwork_dir="{work}"\n')
-        profiles.find({"research"}, "C1")
+        profiles.find({"research"})
         self.assertEqual((work / "CLAUDE.md").read_text(), "@AGENTS.md\n")
         for name in ("AGENTS.md", "EXPERIMENTS.md", "RESEARCH.md"):
             self.assertTrue((work / name).read_text().startswith("# "))
@@ -84,27 +86,26 @@ class ChannelDefaultsTest(ChannelTestCase):
         (self.folder / "assistant.md").write_text("共通の指示")
         with mock.patch.object(profiles.prompts, "PROMPTS_DIR", self.folder):
             self.assertIn("専用の手順", profiles.load("custom").prompt)
-            self.assertNotIn("専用の手順", profiles.load("reader").prompt)
+            self.assertNotIn("専用の手順", profiles.load("research").prompt)
 
-    def test_missing_reader_permissions_or_research_guard_stops_dispatch(self):
+    def test_missing_research_permissions_or_research_guard_stops_dispatch(self):
         with mock.patch.object(profiles, "ACCESS_DIR", self.folder):
             with self.assertRaises(FileNotFoundError):
-                profiles.load("reader")
+                profiles.load("research")
             (self.folder / "research.toml").write_text("")
             with self.assertRaises(FileNotFoundError):
                 profiles.load("research")
 
     def test_channel_templates_load_with_either_provider(self):
-        import tomllib
-
         example = (profiles.ROOT_DIR / "config/channels.example.toml").read_text()
         tables = example[example.index('# ["example-lab"]'):]
-        entries = tomllib.loads("\n".join(line.removeprefix("# ") for line in tables.splitlines()))
+        self.channel_file.write_text("\n".join(line.removeprefix("# ") for line in tables.splitlines()))
+        self.assertEqual(set(dict(profiles.entries())), {"example-lab", "example-operations"})
         for model in ("opus", "sol"):
-            for entry in entries.values():
+            for _, entry in profiles.entries():
                 profile = profiles.load(entry["profile"], {**entry, "model": model})
                 self.assertEqual(profile.model, model)
-                self.assertEqual(profile.is_research, entry["profile"] == "research")
+                self.assertTrue(profile.is_research)
 
     def test_global_defaults_and_one_turn_overrides(self):
         self.channel_file.write_text('[research]\nprofile = "default"\n')
@@ -193,7 +194,7 @@ class ChannelRegistrationTest(ChannelTestCase):
             '"research" = { profile = "default" }\n'
         )
         names = {"C1": "research", "C2": "new-study", "C4": "日本語"}
-        self.client.conversations_info.side_effect = lambda channel: {"channel": {"name": names[channel]}}
+        self.client.conversations_info.side_effect = lambda channel: {"channel": {"is_member": True, "name": names[channel]}}
 
     def joined(self, channel, inviter="U1", user="BOT"):
         with mock.patch.object(self.assistant.threading, "Thread", side_effect=lambda target, args, **_: mock.Mock(start=lambda: target(*args))):
@@ -206,13 +207,17 @@ class ChannelRegistrationTest(ChannelTestCase):
     def test_invite_registers_the_channel_with_a_workspace(self):
         self.joined("C2")
         entry = self.registered()["new-study"]
-        self.assertEqual(entry, {"profile": "reader", "work_dir": str(self.home / "C2")})
-        self.assertTrue((self.home / "C2").is_dir())
+        self.assertEqual(entry, {"work_dir": str(self.home / "C2")})
+        for name in ("AGENTS.md", "EXPERIMENTS.md", "RESEARCH.md"):
+            self.assertTrue((self.home / "C2" / name).is_file())
+        profile = profiles.find({"new-study"})
+        self.assertTrue(self.assistant.dispatch.toolsets.runs_on_host(profile))
+        self.assertTrue(profile.guard_file.is_file())
         # Claude も Codex と同じく AGENTS.md を読む
         self.assertEqual((self.home / "C2" / "CLAUDE.md").read_text(), "@AGENTS.md\n")
         [text] = self.posts()
         self.assertIn(str(self.home / "C2"), text)
-        self.assertIn("フォルダがなかったので作りました", text)
+        self.assertIn("作成しました", text)
         self.assertIn("AGENTS.md", text)
         # 2 回目は何もしない
         self.joined("C2")
@@ -231,8 +236,30 @@ class ChannelRegistrationTest(ChannelTestCase):
         self.assertEqual(self.posts(), [])
 
     def test_first_mention_registers_an_unregistered_channel(self):
-        with mock.patch.object(self.dispatch, "run_turn"):
+        with mock.patch.object(self.dispatch, "run_turn") as run:
             self.mention("こんにちは", channel="C2")
+        self.assertTrue(self.dispatch.toolsets.runs_on_host(run.call_args.kwargs["profile"]))
         self.assertIn("new-study", self.registered())
         [text] = self.posts()
-        self.assertIn("読み取り中心の設定で登録しました", text)
+        self.assertIn("調査や実験を依頼できます", text)
+
+    def test_no_execution_when_channel_or_workspace_cannot_be_confirmed(self):
+        with mock.patch.object(self.dispatch, "run_turn") as run:
+            self.client.conversations_info.side_effect = None
+            self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": False}}
+            self.mention("実験して", channel="C2")
+            self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
+            with mock.patch.object(profiles, "REGISTER_ROOT", profiles.ROOT_DIR):
+                self.mention("実験して", channel="C2", ts="102.1")
+            run.assert_not_called()
+        self.assertEqual(set(self.registered()), {"research"})
+
+    def test_legacy_reader_never_gains_execution_by_registration(self):
+        work = self.home / "C2"
+        self.channel_file.write_text(f'[new-study]\nprofile="reader"\nwork_dir="{work}"\n')
+        self.joined("C2")
+        with mock.patch.object(self.dispatch, "run_turn") as run:
+            self.mention("実験して", channel="C2")
+            run.assert_not_called()
+        self.assertFalse(work.exists())
+        self.assertEqual(self.registered()["new-study"]["profile"], "reader")

@@ -42,7 +42,7 @@ def builtins(results: dict[str, tuple[str, str]], active: dict[str, Schedule]) -
 
 def _settings(entry: dict) -> str:
     research_mode = entry["profile"] == "research"
-    flags = [entry["profile"] if entry["profile"] in ("reader", "research") else "その他"]
+    flags = [] if research_mode else ["カスタム"]
     if entry.get("operations") is True:
         flags.append("運用")
     if entry.get("research_history") is True:

@@ -215,7 +215,7 @@ class ReviewTest(AssistantTestCase):
         self.request("今の構成がよくわかんないから図示して", profile=self.profile)
         self.request("アーキテクチャ図で示して", profile=self.profile, ts="200.2")
         self.request("結果を数値だけで説明して", profile=self.profile, ts="201.1")
-        self.request("構成図を描いて", profile=profiles.load("reader"), ts="202.1")
+        self.request("構成図を描いて", profile=profiles.load("custom", {"work_dir": str(self.folder / "custom")}), ts="202.1")
         self.assertFalse(any(skill in run["system"] for run in self.runs()))
         self.assertEqual(["seminar-slides/SKILL.md" in run["system"] for run in self.runs()], [True, True, True, False])
 
@@ -382,7 +382,7 @@ class ReviewTest(AssistantTestCase):
         with self.assertRaises(OSError):
             self.notes.context()
         with self.assertRaises(ValueError):
-            research.Notes(profiles.load("reader"), "C1", "U1")
+            research.Notes(profiles.load("custom", {"work_dir": str(self.folder / "custom")}), "C1", "U1")
 
     def test_disabled_review_skips_automatic_runs(self):
         self.profile = replace(self.profile, auto_review=False)

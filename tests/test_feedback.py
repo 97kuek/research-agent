@@ -124,7 +124,7 @@ class FeedbackTest(unittest.TestCase):
         self.store.initialize()
         self._get.return_value = [self.release | {"body": "Fixes #12\r\nFixes #13"}]
         self.client.conversations_members.return_value = {"members": ["U1"]}
-        with (patch.object(feedback.channels, "ALLOWED_USER_IDS", {"U1"}), patch.object(feedback.channels, "current_entry", return_value={"profile": "reader"})):
+        with (patch.object(feedback.channels, "ALLOWED_USER_IDS", {"U1"}), patch.object(feedback.channels, "current_entry", return_value={"profile": "research"})):
             self.assertEqual(feedback.check(self.client, self.store, self.now), Delivery.SILENT)
             self.version.return_value = "0.11.0"
             self.assertEqual(feedback.check(self.client, self.store, self.now), Delivery.DELIVERED)
@@ -140,7 +140,7 @@ class FeedbackTest(unittest.TestCase):
         self.version.return_value = "0.11.0"
         self._get.return_value = [self.release | {"body": "Fixes #12"}]
         with (patch.object(feedback.channels, "ALLOWED_USER_IDS", set()) as allowed,
-              patch.object(feedback.channels, "current_entry", return_value={"profile": "reader"})):
+              patch.object(feedback.channels, "current_entry", return_value={"profile": "research"})):
             self.client.conversations_members.return_value = {"members": ["U1"]}
             feedback.check(self.client, self.store, self.now)
             allowed.add("U1")

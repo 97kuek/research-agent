@@ -51,7 +51,7 @@ class DeliveryTest(AssistantTestCase):
         self.store.initialize()
         self.writer = self.enterContext(mock.patch.object(operations.runner, "write_without_tools", return_value="週の振り返り"))
         self.slot = datetime(2026, 12, 21, 8)
-        profiles.CHANNELS_FILE.write_text('[arbitrary]\nprofile="reader"\noperations=true\n[other]\nprofile="reader"\n')
+        profiles.CHANNELS_FILE.write_text('[arbitrary]\nprofile="research"\noperations=true\n[other]\nprofile="research"\n')
         self.client.users_conversations.return_value = {"channels": [{"id": "C1", "name": "arbitrary"}, {"id": "C2", "name": "other"}]}
 
     def test_only_enabled_channel_once_and_no_baseline_counts(self):
@@ -121,7 +121,7 @@ class DeliveryTest(AssistantTestCase):
     def test_renamed_channel_and_opt_out(self):
         self.client.conversations_info.return_value = {"channel": {"name": "other", "is_member": True}}
         operations.publish(self.client, self.store, self.slot)
-        profiles.CHANNELS_FILE.write_text('[arbitrary]\nprofile="reader"\n')
+        profiles.CHANNELS_FILE.write_text('[arbitrary]\nprofile="research"\n')
         operations.publish(self.client, self.store, self.slot)
         self.client.users_conversations.assert_called_once()
         self.client.files_upload_v2.assert_not_called()
