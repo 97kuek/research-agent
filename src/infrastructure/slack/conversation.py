@@ -89,6 +89,11 @@ class SlackConversation:
             request.add_prompt(thread_brief(self.client, request.channel, request.thread_ts, request.key))
         return outbox / experiments.DIRECTORY / request.channel / (request.experiment_ts or request.ts)
 
+    def restore_history(self, request):
+        # 実行先の切り替え時に渡した差分も含め、同じ履歴から一度だけ組み直す。
+        history = handoff.transcript(self.client, request.channel, request.thread_ts, None, request.ts)
+        request.history = history or request.history
+
     def add_context(self, request, files, history_query):
         """順番が来てから足す文脈。監視していなかった投稿を渡せたかを返す（渡せたら、返信のあとで既読にする）。"""
         key = request.key
@@ -129,7 +134,7 @@ class SlackConversation:
         if needed and (transcript := handoff.transcript(self.client, request.channel, request.thread_ts, since, request.ts)):
             # 履歴を取得できなければ既存のセッションを継続する。
             request.renew_session = renew
-            request.prompt = transcript + "\n\n【今回の依頼】\n" + request.prompt
+            request.history = transcript
         request.prompt += _feature_hints(request)
         return unread_included
 

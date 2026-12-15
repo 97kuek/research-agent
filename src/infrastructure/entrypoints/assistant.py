@@ -46,7 +46,7 @@ from ..settings.config import (
     WORK_DIR,
 )
 from ..settings.models import catalog
-from ..slack import approval_messages, catchup, channels, replies, review, watchdog
+from ..slack import approval_messages, catchup, channels, handoff, replies, review, watchdog
 from ..slack.events import RecentEvents
 from ..slack.messages import strip_user_mentions
 from ..slack.retry import RateLimitRetry
@@ -274,7 +274,7 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
 def catch_up(client: WebClient) -> None:
     """止まっていたあいだに届いた依頼を、届いたときと同じ経路で処理する。同じスレッドの依頼は古い順に 1 件ずつ。"""
     try:
-        assistant_id = client.auth_test()["user_id"]
+        assistant_id, _ = handoff.identity(client)
         found = catchup.missed(client, assistant_id)
         handled = experiments.handled_requests() if found else set()
     except Exception:

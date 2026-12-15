@@ -8,6 +8,7 @@
 
 import logging
 from decimal import Decimal
+from functools import lru_cache
 
 from slack_sdk import WebClient
 
@@ -19,6 +20,12 @@ log = logging.getLogger(__name__)
 
 HEADING = prompts.workflow["handoff"]
 OMITTED = "（これより前は長いので省略）"
+
+
+@lru_cache(maxsize=1)
+def identity(client: WebClient) -> tuple[str, str | None]:
+    auth = client.auth_test()
+    return auth["user_id"], auth.get("bot_id")
 
 
 def transcript(client: WebClient, channel: str, thread_ts: str, after_ts: str | None, before_ts: str) -> str:
@@ -34,12 +41,20 @@ def conversation(client: WebClient, channel: str, thread_ts: str, after_ts: str 
     except Exception as error:
         log.warning("could not read %s:%s for the handoff (%s)", channel, thread_ts, type(error).__name__)
         return ""
+    bot_id = None
+    if any(m.get("bot_id") for m in messages):
+        try:
+            _, bot_id = identity(client)
+        except Exception as error:
+            log.warning("could not identify assistant for handoff (%s)", type(error).__name__)
     lines = []
     for m in messages:
         ts = Decimal(m.get("ts", "0"))
         if (after_ts and ts <= Decimal(after_ts)) or ts >= Decimal(before_ts):
             continue
         if m.get("bot_id"):
+            if m["bot_id"] != bot_id:
+                continue
             speaker = "assistant"
         elif m.get("user") in ALLOWED_USER_IDS:
             speaker = "利用者"

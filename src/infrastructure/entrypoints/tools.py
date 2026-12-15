@@ -79,13 +79,13 @@ class Tools:
         try:
             action = JobAction.parse(text)
         except (TypeError, ValueError, RecursionError):
-            return ModelResult("設定は変更していません。実行する内容と時刻、変更の場合は対象の予定を確認してください。")
+            return ModelResult("設定は変更していません。実行する内容と時刻、変更の場合は対象の予定を確認してください。", failed=True)
         try:
             if action.action == "list":
                 active = self.builtins if self.operator else {}
                 return ModelResult(schedules.listing(self.client, self.store, active, channel=request.channel, owner=request.user))
             before = self.visible.get(action.id or "")
-            return ModelResult(channel_jobs.change(self.client, self.store, request, action, before, self.model, self.effort))
+            return channel_jobs.change(self.client, self.store, request, action, before, self.model, self.effort)
         except PermissionError:
             return ModelResult("参加中のチャンネルと作業場を確認できないため、定期実行を設定できませんでした。", failed=True)
         except Exception as error:

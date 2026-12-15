@@ -22,9 +22,9 @@ class SessionTest(AssistantTestCase):
         (self.profile.work_dir / "RESEARCH.md").write_text("現在の方針")
         self.enterContext(mock.patch.object(research, "RUNTIME_DIR", self.folder))
         self.client.conversations_replies.return_value = [{"messages": [
-            {"ts": "100.1", "bot_id": "B", "text": "前回の結果"},
+            {"ts": "100.1", "bot_id": "B1", "text": "前回の結果"},
             {"ts": "100.2", "user": "U2", "text": "別の人の投稿"},
-            {"ts": WEEK_LATER, "bot_id": "B", "text": "現在の投稿"},
+            {"ts": WEEK_LATER, "bot_id": "B1", "text": "現在の投稿"},
         ]}]
         threadstate.update(KEY, brief={"title": "試験", "url": "url"})
         self.seed()
@@ -88,6 +88,29 @@ class SessionTest(AssistantTestCase):
             self.request()
             self.assertNotIn("現在の方針", cli.call_args_list[0].args[0])
             self.assertIn("現在の方針", cli.call_args_list[1].args[0])
+            self.assertIn("前回の結果", cli.call_args_list[1].args[0])
+
+    def test_missing_session_restores_own_replies_only_and_reuses_thread_read(self):
+        self.client.conversations_replies.return_value[0]["messages"].extend([
+            {"ts": "100.4", "bot_id": "B2", "user": "U1", "text": "他のアプリ"},
+            {"ts": "100.5", "bot_id": "B1", "text": "前回の図", "files": [{"name": "plot.png"}]},
+        ])
+        with mock.patch.object(runner, "run_claude", side_effect=[SessionNotFound(), ModelResult("回答", "new")]) as cli:
+            self.request()
+        prompt = cli.call_args_list[1].args[0]
+        self.assertEqual(prompt.count("前回の結果"), 1)
+        self.assertEqual(prompt.count("元の依頼"), 1)
+        self.assertIn("plot.png", prompt)
+        self.assertNotIn("他のアプリ", prompt)
+        self.assertNotIn("別の人の投稿", prompt)
+        self.client.conversations_replies.assert_called_once()
+
+    def test_unknown_bot_is_excluded_even_when_identity_lookup_fails(self):
+        self.client.auth_test.side_effect = RuntimeError()
+        with mock.patch.object(runner, "run_claude", side_effect=[SessionNotFound(), ModelResult("回答", "new")]) as cli:
+            self.request()
+        self.assertNotIn("前回の結果", cli.call_args_list[1].args[0])
+        self.assertIn("現在の方針", cli.call_args_list[1].args[0])
 
     def test_failure_does_not_hide_a_note_update(self):
         self.request()
