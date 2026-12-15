@@ -2,12 +2,14 @@
 
 ## 概要
 
-Slack から自分の Linux サーバー上の Claude Code や Codex に、調査や実験を依頼できます。
+人間とAIが協働して研究を進めるための研究支援エージェントです。
 
-- 資料を添付して質問し、同じスレッドで続きを相談できます。
-- 実験が終わると、結果と図がスレッドに届きます。
-- 毎朝の進捗報告など、定期実行も会話で設定できます。
-- 使っているスレッドから[改善を提案し、対応版の導入通知を受け取れます](SPEC.md#改善要望とバージョンの確認)。
+Slack から Linux サーバー上の Claude Code や Codex に、調査や実験を依頼できます。
+
+- **研究支援**　文献調査、実験の実行、結果の分析・可視化を依頼できます。
+- **定期実行**　先行研究の調査や実験結果の整理を定期的に実行できます。
+- **研究の振り返り**　実験を横断して知見を整理し、次の研究に活かします。
+- **改善提案**　Slack から改善要望を作成し、GitHub に Issue として提出できます。
 
 ## デモ
 
@@ -16,18 +18,6 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
 ![Slackでモンテカルロ法による円周率の推定と、点の数による精度の比較を依頼する様子](docs/slack-demo-request.png)
 
 ![同じスレッドに届いた実験結果の表とグラフ。各条件で500回試すと、点の数を100倍にしたときの誤差は約10分の1になりました。](docs/slack-demo-response.png)
-
-[添付グラフを原寸で見る](docs/monte-carlo-pi.png)
-
-**毎朝の報告を頼む会話例**
-
-> **あなた**　@research-agent 毎朝、昨日の実験結果をまとめて<br>
-> **アシスタント**　毎朝、何時にまとめますか？<br>
-> **あなた**　朝8時でお願い<br>
-> **アシスタント**　毎日8時（日本時間）に、このチャンネルで昨日の実験結果を報告します。
-
-- 設定を変えるときは「毎朝9時に変えて」と返信します。
-- Codex に頼むときは `@research-agent gpt この図を説明して` のように指定します。
 
 <details>
 <summary>毎週届く利用レポートの例を見る</summary>
@@ -43,7 +33,7 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
 1. Linux に Git、uv、flock、setsid と使う CLI を用意し、次を実行します。
 
    ```sh
-   git clone --branch v0.12.0 https://github.com/97kuek/research-agent.git
+   git clone --branch main https://github.com/97kuek/research-agent.git
    cd research-agent
    uv sync --locked --python 3.12
    (umask 077; cp -n config/.env.example config/.env)
@@ -57,7 +47,7 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
 4. **Install App → Install to …** でインストールを許可します。表示された **Bot User OAuth Token**（`xoxb-`）を `config/.env` の `SLACK_BOT_TOKEN` に保存します。
 
    <details>
-   <summary>インストールと Bot Token の場所を画面で見る</summary>
+   <summary>インストールと Bot Token の場所</summary>
 
    ![左の Install App からワークスペースにインストール](docs/setup/install.png)
 
@@ -69,14 +59,10 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
 
    ![App-Level Tokens の下にある Generate Token and Scopes ボタン](docs/setup/app-token.png)
 
-6. Slack の自分のプロフィールで **… → メンバー ID をコピー** を選び、`ALLOWED_USER_IDS` に保存します。トークンや `config/.env` は共有しないでください。
-7. `.venv/bin/research-agent doctor --online` で設定と Bot 認証を確認します。投稿やモデルの実行はありません。
+6. Slack の自分のプロフィールで **… → メンバー ID をコピー** を選び、`ALLOWED_USER_IDS` に保存します。登録した人は招待先で[サーバー上のコマンドを実行](SPEC.md#設定と権限)できるので、信頼できる人に限定してください。
+7. `.venv/bin/research-agent doctor --online` で設定と Bot 認証を確認します。
 8. `./run.sh` を起動し、Slack で `/invite @research-agent` の後に 「@research-agent こんにちは」と送ります。
 
 画面例は [Slack 公式ガイド](https://docs.slack.dev/tools/bolt-js/tutorials/custom-steps-workflow-builder-new/) より。表示名は環境によって異なります。
-
-- Codex だけならモデル指定は不要です。両方を導入して Codex を優先する場合は `config/.env` に `AGENT_DEFAULT_MODEL=sol` を指定します。
-- 招待直後は閲覧用です。実験を許可するには、[チャンネル設定](config/channels.example.toml)で `profile = "research"` とリポジトリ外の専用の `work_dir` を指定してください。[権限と作業場の設定](SPEC.md#設定と権限)も確認してください。
-- 最初の実験は「@research-agent CPU でモンテカルロ法を使って円周率を推定して。点数を100、1,000、10,000に変え、各100回の誤差を図にして。乱数シードと実験条件も記録して」と頼めます。GPU と Office 変換は任意です。
 
 [技術仕様](SPEC.md) · [開発に参加する](CONTRIBUTING.md) · [脆弱性の報告](SECURITY.md) · [MIT ライセンス](LICENSE)
