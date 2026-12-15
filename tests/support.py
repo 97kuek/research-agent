@@ -69,6 +69,7 @@ class AssistantTestCase(unittest.TestCase):
         logging.disable(logging.CRITICAL)
         self.addCleanup(logging.disable, logging.NOTSET)
         self.client = mock.MagicMock()
+        self.client.auth_test.return_value = {"user_id": "BOT", "bot_id": "B1"}
         self.client.chat_postMessage.return_value = {"ts": "300.1"}
         self.profile = profiles.Profile("default", "指示", "{}", self.folder / "work")
         self.during_claude = init

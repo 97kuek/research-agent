@@ -304,6 +304,22 @@ class ChannelJobTest(AssistantTestCase):
             channel_jobs.execute(self.client,self.store,job,datetime.now())
             execute.assert_not_called()
 
+    def test_rejected_changes_do_not_get_success_reactions(self):
+        self.mention("登録", action="create", weekday=None, at="08:00", task="要約")
+        job, = self.store.registered()
+        self.client.reactions_add.reset_mock()
+        self.mention("不完全", "901.1", action="create", task="要約")
+        self.mention("変更", "902.1", "U2", action="cancel", id=job.id)
+        with mock.patch.object(self.store, "change", return_value=False):
+            self.mention("解除", "903.1", action="cancel", id=job.id)
+        with mock.patch.object(self.store, "register", return_value=False):
+            self.mention("登録", "904.1", action="create", weekday=None, at="08:00", task="要約")
+        self.assertTrue(self.store.current(job))
+        records = self._read("traces.jsonl")
+        self.assertEqual(records[0]["outcome"], "success")
+        self.assertEqual([(r["outcome"], r["failure_stage"]) for r in records[1:]], [("failed", "schedule")] * 4)
+        self.assertNotIn("white_check_mark", [c.kwargs["name"] for c in self.client.reactions_add.call_args_list])
+
     def test_invalid_metadata_and_incomplete_time_do_not_register(self):
         for i, extra in enumerate(({}, {"at":"11:00", "owner":"U2"}, {"at":"08:30", "channel":"C2"}, {"at":"8:10"}, {"at":None})):
             self.mention("設定して", f"{800+i}.1", action="create", weekday=None, task="概要", **extra)

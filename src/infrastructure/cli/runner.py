@@ -32,6 +32,8 @@ def run(request: Request, resume: str | None, on_event: Callable[[dict], None], 
     env = {"AGENT_THREAD": request.key, EXPERIMENT_DIR_ENV: str(job_dir)}
     # 再開に失敗して新規で試す場合にも、この時点で渡す範囲を決め直す。
     prompt = request.prompt
+    if request.history:
+        prompt = request.history + "\n\n" + prompts.workflow["current_request"] + "\n" + prompt
     if request.notes is not None:
         notes = sessions.notes_to_send(request.key, request.target, None if request.resumed else resume, request.notes)
         if notes:

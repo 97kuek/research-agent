@@ -5,6 +5,7 @@ import time
 from dataclasses import replace
 from datetime import datetime
 
+from ...application.ports import ModelResult
 from ...application.request import Request
 from ...domain.models import DEFAULT_MODEL
 from ...domain.profile import Profile
@@ -28,7 +29,7 @@ def _profile(client, channel: str, owner: str) -> Profile:
 
 
 def change(client, store: Jobs, request: Request, action: JobAction, before: ChannelJob | None,
-           model: str | None, effort: str | None) -> str:
+           model: str | None, effort: str | None) -> ModelResult:
     channel, owner = request.channel, request.user
     if not owner:
         raise PermissionError
@@ -41,21 +42,21 @@ def change(client, store: Jobs, request: Request, action: JobAction, before: Cha
         job = ChannelJob(job_id, channel, owner, profile.name, str(profile.work_dir.resolve()), action.schedule,
                          action.task, model, effort, now)
         if not store.register(job):
-            return "この投稿からはすでに登録済みのため、重複して登録しませんでした。"
+            return ModelResult("この投稿からはすでに登録済みのため、重複して登録しませんでした。", failed=True)
     else:
         if not before or before.channel != channel or before.owner != owner:
-            return "対象の予定が見つかりません。どの定期実行を変更しますか？"
-        conflict = "この予定はすでに変更されています。最新の予定を確認してください。"
+            return ModelResult("対象の予定が見つかりません。どの定期実行を変更しますか？", failed=True)
+        conflict = ModelResult("この予定はすでに変更されています。最新の予定を確認してください。", failed=True)
         if action.action == "cancel":
             if not store.change(before, None):
                 return conflict
-            return f"「{before.task[:100]}」の定期実行を解除しました。すでに始まった処理は続きます。"
+            return ModelResult(f"「{before.task[:100]}」の定期実行を解除しました。すでに始まった処理は続きます。")
         _current(client, before)
         job = replace(before, task=action.task or before.task, schedule=action.schedule or before.schedule, created=now)
         if not store.change(before, job):
             return conflict
     next_slot = job.schedule.next_after(now)
-    return f"{schedules.when(job.schedule)}にこのチャンネルで「{job.task[:100]}」を実行します。\n次回は {next_slot:%Y年%m月%d日 %H:%M} です。"
+    return ModelResult(f"{schedules.when(job.schedule)}にこのチャンネルで「{job.task[:100]}」を実行します。\n次回は {next_slot:%Y年%m月%d日 %H:%M} です。")
 
 
 def _current(client, job: ChannelJob) -> Profile:

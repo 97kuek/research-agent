@@ -64,7 +64,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
             plan.clear_completion()
         plan.start()
         request.trace.advance("model")
-        result = _run_model(request, services, job_dir, plan.on_event, received)
+        result = _run_model(request, chat, services, job_dir, plan.on_event, received)
         if result.failed:
             request.trace.failure_stage = "model"
         elif (answer := services.tools.answer(request, result.text.strip())) is not None:
@@ -93,7 +93,7 @@ def _take_turn(key, status, received, stack, *, wait):
     return True
 
 
-def _run_model(request: Request, services: TurnServices, job_dir: Path, listener: Callable[[dict], None], received: float) -> ModelResult:
+def _run_model(request: Request, chat: Conversation, services: TurnServices, job_dir: Path, listener: Callable[[dict], None], received: float) -> ModelResult:
     """スレッドのセッションで CLI を動かし、実行結果を返す。セッション ID は分かったらすぐに残す。"""
     key, model = request.key, request.model
     first_event = True
@@ -142,6 +142,8 @@ def _run_model(request: Request, services: TurnServices, job_dir: Path, listener
             # 作業場を動かすと、前のセッションは見つからなくなる
             log.warning("session %s not found in %s; starting a new one", resume, request.profile.work_dir)
             request.trace.retries += 1
+            if resume:
+                chat.restore_history(request)
             result = execute(None)
         remember(result.session_id)
     except Exception:
