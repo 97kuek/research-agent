@@ -8,9 +8,9 @@ from unittest import mock
 from support import AssistantTestCase
 
 from research_agent.application.ports import ModelResult
-from research_agent.cli import runner as runner_module
-from research_agent.settings.contracts import NEW_THREAD_FILE
-from research_agent.storage import experiments, sessions
+from research_agent.infrastructure.cli import runner as runner_module
+from research_agent.infrastructure.settings.contracts import NEW_THREAD_FILE
+from research_agent.infrastructure.storage import experiments, sessions
 
 OLD_LINK = "https://example.slack.com/archives/C1/p1001"
 NEW_LINK = "https://example.slack.com/archives/C1/p3001"

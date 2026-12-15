@@ -1,0 +1,95 @@
+"""Slack で登録した定期実行と、組み込みを含む全ジョブの実行履歴。"""
+
+import json
+import sqlite3
+from contextlib import closing, contextmanager
+from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
+
+from ...domain.schedule import ChannelJob, Schedule
+
+
+def _encode(job: ChannelJob) -> str:
+    return json.dumps(asdict(job), default=datetime.isoformat, ensure_ascii=False)
+
+
+class Jobs:
+    def __init__(self, path: Path):
+        self.path = path
+
+    @contextmanager
+    def _db(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            yield db
+
+    def initialize(self) -> None:
+        """run.sh の排他ロック取得後、前のプロセスで結果を残せなかった実行を区別する。"""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.touch(mode=0o600, exist_ok=True)
+        with self._db() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS channel_jobs (
+                    id TEXT PRIMARY KEY, channel TEXT NOT NULL, owner TEXT NOT NULL, definition TEXT
+                );
+                CREATE TABLE IF NOT EXISTS job_runs (
+                    job_id TEXT NOT NULL, slot TEXT NOT NULL, status TEXT NOT NULL,
+                    started REAL, finished REAL, error TEXT, PRIMARY KEY(job_id, slot)
+                );
+            """)
+            db.execute("UPDATE job_runs SET status='unknown' WHERE status='running'")
+
+    def seed(self, job_id: str, slot: datetime) -> None:
+        """移行時や初回起動時の基準を一度だけ保存する。"""
+        with self._db() as db:
+            db.execute("""INSERT INTO job_runs(job_id, slot, status)
+                          SELECT ?, ?, 'baseline' WHERE NOT EXISTS (SELECT 1 FROM job_runs WHERE job_id=?)""",
+                       (job_id, slot.isoformat(timespec="minutes"), job_id))
+
+    def latest(self) -> dict[str, str]:
+        with self._db() as db:
+            return dict(db.execute("SELECT job_id, max(slot) FROM job_runs GROUP BY job_id"))
+
+    def claim(self, job_id: str, slot: str) -> bool:
+        # 同じ予定の競合と、前回がまだ動いている間の重複を一つの書き込みで防ぐ。
+        with self._db() as db:
+            return db.execute("""
+                INSERT INTO job_runs(job_id, slot, status, started)
+                SELECT ?, ?, 'running', unixepoch()
+                WHERE NOT EXISTS (SELECT 1 FROM job_runs WHERE job_id=? AND (slot>=? OR status='running'))
+            """, (job_id, slot, job_id, slot)).rowcount == 1
+
+    def finish(self, job_id: str, slot: str, error: str | None) -> None:
+        with self._db() as db:
+            db.execute("UPDATE job_runs SET status=?, finished=unixepoch(), error=? WHERE job_id=? AND slot=?",
+                       ("failed" if error else "success", error, job_id, slot))
+
+    def last_result(self, job_id: str) -> tuple[str, str] | None:
+        with self._db() as db:
+            return db.execute("SELECT slot, status FROM job_runs WHERE job_id=? ORDER BY slot DESC LIMIT 1", (job_id,)).fetchone()
+
+    def register(self, job: ChannelJob) -> bool:
+        data = _encode(job)
+        with self._db() as db:
+            return db.execute("INSERT OR IGNORE INTO channel_jobs VALUES (?, ?, ?, ?)", (job.id, job.channel, job.owner, data)).rowcount == 1
+
+    def change(self, before: ChannelJob, after: ChannelJob | None) -> bool:
+        """会話中にほかのスレッドで更新された予定は上書きしない。解除後も再配送に備えて ID を残す。"""
+        with self._db() as db:
+            return db.execute("UPDATE channel_jobs SET definition=? WHERE id=? AND channel=? AND owner=? AND definition=?",
+                              (_encode(after) if after else None, before.id, before.channel, before.owner, _encode(before))).rowcount == 1
+
+    def current(self, job: ChannelJob) -> bool:
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM channel_jobs WHERE id=? AND definition=?", (job.id, _encode(job))).fetchone() is not None
+
+    def registered(self, channel: str | None = None, owner: str | None = None) -> list[ChannelJob]:
+        jobs = []
+        with self._db() as db:
+            for (definition,) in db.execute("""SELECT definition FROM channel_jobs WHERE definition IS NOT NULL
+                                               AND (? IS NULL OR channel=?) AND (? IS NULL OR owner=?)""", (channel, channel, owner, owner)):
+                data = json.loads(definition)
+                data["created"] = datetime.fromisoformat(data["created"])
+                data["schedule"] = Schedule(**data["schedule"])
+                jobs.append(ChannelJob(**data))
+        return jobs

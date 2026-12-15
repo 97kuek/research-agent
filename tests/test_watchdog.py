@@ -1,7 +1,7 @@
 import logging
 import unittest
 
-from research_agent.slack.watchdog import ConnectionWatchdog
+from research_agent.infrastructure.slack.watchdog import ConnectionWatchdog
 
 
 class FakeClock:

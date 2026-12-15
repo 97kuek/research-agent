@@ -12,9 +12,9 @@ from support import AssistantTestCase
 
 from research_agent.application.ports import ModelResult, SessionNotFound
 from research_agent.application.usage import RunUsage, Tokens
-from research_agent.cli import claude
-from research_agent.slack import replies
-from research_agent.storage import profiles
+from research_agent.infrastructure.cli import claude
+from research_agent.infrastructure.slack import replies
+from research_agent.infrastructure.storage import profiles
 
 
 def event(kind, **fields):
@@ -61,7 +61,7 @@ class ClaudeUsageTest(unittest.TestCase):
         profile = profiles.Profile("default", "指示", "{}", root)
         run = RunUsage("Opus", "high")
         events = []
-        with mock.patch.object(claude, "CLAUDE_BIN", str(executable)), self.assertLogs("research_agent.cli.claude", "INFO") as logs:
+        with mock.patch.object(claude, "CLAUDE_BIN", str(executable)), self.assertLogs("research_agent.infrastructure.cli.claude", "INFO") as logs:
             result = claude.run_claude("依頼", None, "opus", profile, events.append)
         self.assertEqual(events[0], {"type": "progress", "session_id": "s1", "model_name": "claude-opus-5-5"})
         for item in events:

@@ -263,7 +263,7 @@ def strip_experiment_launches(command: str, wrapper: str) -> str:
     return command
 
 
-def match(command: str, rules: list[dict], wrapper: str) -> dict | None:
+def match(command: str, rules: list[dict], wrapper: str | None) -> dict | None:
     """最初に当たった規則を返す（当たらなければ None）。データとして書くだけのヒアドキュメントの本文は調べない。
 
     承認を待つ規則には、読むだけのコマンドの引数も除いたものを当てる。
@@ -271,7 +271,8 @@ def match(command: str, rules: list[dict], wrapper: str) -> dict | None:
     """
     command = strip_data_heredocs(command)
     lenient = strip_read_only_args(command)
-    launches = strip_experiment_launches(lenient, wrapper)
+    # 定期実行には監視スレッドがないため、実験ラッパーによる例外を適用しない。
+    launches = strip_experiment_launches(lenient, wrapper) if wrapper else lenient
 
     def target(rule):
         if rule.get("experiment"):

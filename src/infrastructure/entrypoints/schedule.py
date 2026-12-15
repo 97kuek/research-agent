@@ -1,0 +1,97 @@
+"""常駐プロセスから組み込みと Slack 登録分を同じ定期実行に渡す。"""
+
+import logging
+import threading
+import time
+import tomllib
+from datetime import date, datetime, timedelta
+from functools import partial
+
+from ...application import polling
+from ...application.schedule import Job, run_due
+from ...domain.schedule import Schedule
+from ..settings.config import CONFIG_DIR, RUNTIME_DIR
+from ..storage import research
+from ..storage.jobs import Jobs
+from . import channel_jobs, nightly
+
+log = logging.getLogger(__name__)
+store = Jobs(RUNTIME_DIR / "state" / "jobs.sqlite3")
+JOBS_FILE = CONFIG_DIR / "jobs.toml"
+
+
+def builtins(client) -> list[Job]:
+    def review(slot: datetime) -> None:
+        if nightly.run_once(client, slot.date().isoformat()):
+            raise RuntimeError("棚卸しに失敗した作業場があります")
+
+    actions = {"nightly_review": review}
+    config = tomllib.loads(JOBS_FILE.read_text()) if JOBS_FILE.exists() else {"nightly_review": {"at": "00:00"}}
+    jobs = []
+    for name, item in config.items():
+        if name not in actions or not isinstance(item, dict) or set(item) - {"enabled", "at", "weekday"} or type(item.get("enabled", True)) is not bool:
+            raise ValueError(f"定期実行の設定を確認してください ({name})")
+        if item.get("enabled", True):
+            jobs.append(Job(name, Schedule(item["at"], item.get("weekday")), actions[name]))
+    return jobs
+
+
+def initialize(client, now: datetime) -> list[Job]:
+    store.initialize()
+    try:
+        jobs = builtins(client)
+    except (OSError, ValueError, KeyError) as error:
+        log.error("could not load built-in schedules (%s)", type(error).__name__)
+        return []
+    latest = store.latest()
+    for job in jobs:
+        if job.id in latest:
+            continue
+        # 旧版がすでに確認した日は重ねて実行しない。新設時は直前の予定を遡らない。
+        if job.id == "nightly_review" and (day := research.last_night().strip()):
+            baseline = job.schedule.latest(datetime.combine(date.fromisoformat(day), datetime.max.time()))
+        else:
+            slot = job.schedule.latest(now)
+            first_hour = job.id == "nightly_review" and slot.date() == now.date() and now.hour == 0
+            baseline = slot - timedelta(minutes=1) if first_hour or now - slot < timedelta(minutes=1) else slot
+        store.seed(job.id, baseline)
+    log.info("schedule ready builtins=%s timezone=%s", [job.id for job in jobs], time.strftime("%Z"))
+    return jobs
+
+
+def tick(client, jobs: list[Job], now: datetime, submit) -> None:
+    scheduled = [Job(item.id, item.schedule, partial(channel_jobs.execute, client, store, item), item.created)
+                 for item in store.registered()]
+    run_due([*jobs, *scheduled], now, store, submit)
+
+
+def start(client) -> None:
+    # 実験の監視と会話を塞がず、別のジョブも長い棚卸しを待たずに実行できる。
+    slots = threading.BoundedSemaphore(4)
+
+    def submit(action):
+        if not slots.acquire(blocking=False):
+            return
+
+        def worker():
+            try:
+                action()
+            finally:
+                slots.release()
+
+        threading.Thread(target=worker, name="scheduled-job", daemon=True).start()
+
+    def check():
+        nonlocal initial
+        now = datetime.now()
+        if initial is None:
+            initial = initialize(client, now)
+        tick(client, initial, now, submit)
+
+    # 再起動直後の Slack 再配送より先に登録台帳を開く。失敗時も通常の会話は受け付ける。
+    try:
+        initial = initialize(client, datetime.now())
+    except Exception as error:
+        log.error("could not initialize schedule (%s)", type(error).__name__)
+        initial = None
+    polling.start("schedule", 30, check)

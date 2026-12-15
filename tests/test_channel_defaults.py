@@ -5,9 +5,9 @@ from unittest import mock
 from support import AssistantTestCase
 
 from research_agent.application.ports import ModelResult, SessionNotFound
-from research_agent.cli import runner as runner_module
-from research_agent.slack import channels
-from research_agent.storage import profiles, sessions
+from research_agent.infrastructure.cli import runner as runner_module
+from research_agent.infrastructure.slack import channels
+from research_agent.infrastructure.storage import profiles, sessions
 
 FOR_CHANNEL = channels.for_channel
 
@@ -59,9 +59,21 @@ class ChannelDefaultsTest(ChannelTestCase):
         with mock.patch.object(profiles, "ACCESS_DIR", self.folder):
             with self.assertRaises(FileNotFoundError):
                 profiles.load("reader")
-            (self.folder / "research.json").write_text("{}")
+            (self.folder / "research.toml").write_text("")
             with self.assertRaises(FileNotFoundError):
                 profiles.load("research")
+
+    def test_channel_templates_load_with_either_provider(self):
+        import tomllib
+
+        example = (profiles.ROOT_DIR / "config/channels.example.toml").read_text()
+        tables = example[example.index('# ["example-lab"]'):]
+        entries = tomllib.loads("\n".join(line.removeprefix("# ") for line in tables.splitlines()))
+        for model in ("opus", "sol"):
+            for entry in entries.values():
+                profile = profiles.load(entry["profile"], {**entry, "model": model})
+                self.assertEqual(profile.model, model)
+                self.assertEqual(profile.is_research, entry["profile"] == "research")
 
     def test_global_defaults_and_one_turn_overrides(self):
         self.channel_file.write_text('[research]\nprofile = "default"\n')

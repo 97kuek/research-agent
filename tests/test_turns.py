@@ -23,11 +23,11 @@ for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
 from research_agent.application.ports import ModelResult
-from research_agent.cli import runner as runner_module
-from research_agent.cli.activity import ClaudeProgress
-from research_agent.settings import prompts
-from research_agent.slack import approval_messages, channels, conversation, replies
-from research_agent.storage import approvals, experiments, profiles, sessions, threadstate, traces
+from research_agent.infrastructure.cli import runner as runner_module
+from research_agent.infrastructure.cli.activity import ClaudeProgress
+from research_agent.infrastructure.settings import prompts
+from research_agent.infrastructure.slack import approval_messages, channels, conversation, replies
+from research_agent.infrastructure.storage import approvals, experiments, profiles, sessions, threadstate, traces
 
 
 class StateTestCase(unittest.TestCase):
@@ -40,8 +40,8 @@ class StateTestCase(unittest.TestCase):
         # assistant.py は読み込むときにログの出力先を設定するので、ほかのテストの出力に混ざらないよう止める
         with mock.patch("slack_bolt.App") as app, mock.patch("logging.basicConfig"):
             app.return_value.event.side_effect = lambda name: lambda handler: handler
-            cls.assistant = importlib.import_module("research_agent.entrypoints.assistant")
-            cls.dispatch = importlib.import_module("research_agent.entrypoints.dispatch")
+            cls.assistant = importlib.import_module("research_agent.infrastructure.entrypoints.assistant")
+            cls.dispatch = importlib.import_module("research_agent.infrastructure.entrypoints.dispatch")
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -128,9 +128,7 @@ class TurnsInAThreadTest(StateTestCase):
             *self.update("31", "completed"), *self.update("32", "in_progress"),
             lambda: approvals.request(self.KEY, "tmux new -d train", "tmux での常駐プロセスの起動・停止") and None,
         )
-        text = threadstate.get(self.KEY)["plan"]["text"]
-        self.assertIn("🔐 実験を動かす", text)
-        self.assertTrue(text.endswith("承認待ちです"))
+        self.assertEqual(threadstate.get(self.KEY)["plan"]["title"], "承認待ち")
         first_ts = threadstate.get(self.KEY)["plan"]["ts"]
 
         # 承認のターン。承認の依頼は、答えたときに消している（answer_approval）。実験を動かして、前のターンの手順を完了にする
@@ -139,12 +137,10 @@ class TurnsInAThreadTest(StateTestCase):
         self.client.chat_delete.reset_mock()
         self.take_turn(*self.update("32", "completed"), prompt="【承認】")
         plan = threadstate.get(self.KEY)["plan"]
-        self.assertIn("✅ 実験を動かす", plan["text"])
-        self.assertIn("⬜ 結果を確かめる", plan["text"])
-        self.assertIn("▰▰▱", plan["text"])
-        # 古い位置のメッセージは消して、末尾に出し直している
-        self.client.chat_delete.assert_called_once_with(channel="C1", ts=first_ts)
-        self.assertNotEqual(plan["ts"], first_ts)
+        self.assertEqual(plan["tasks"]["32"]["status"], "completed")
+        self.assertEqual(plan["tasks"]["33"]["status"], "pending")
+        self.client.chat_delete.assert_not_called()
+        self.assertEqual(plan["ts"], first_ts)
         self.assertEqual(self.resumes[-1], "session-1")
         self.assertEqual(self.posted, ["返答"])
 
@@ -157,7 +153,7 @@ class TurnsInAThreadTest(StateTestCase):
     def test_a_question_between_steps_leaves_the_plan_where_it_is(self):
         self.take_turn(*self.create("1", "調べる"), *self.create("2", "まとめる"), *self.update("1", "completed"))
         before = threadstate.get(self.KEY)["plan"]
-        self.assertTrue(before["text"].endswith("返事待ちです"))
+        self.assertTrue(before["title"] == "返事待ち")
         self.client.reset_mock()
         self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": "999.1"}
         self.take_turn(prompt="ちょっと質問")
@@ -174,9 +170,9 @@ class TurnsInAThreadTest(StateTestCase):
         self.take_turn(*self.create("1", "ノートを直す"), *self.update("1", "in_progress"), blocked_then_withdrawn)
         texts = [call.kwargs.get("text", "") for call in self.client.chat_postMessage.call_args_list]
         self.assertFalse([text for text in texts if "承認待ち" in text])
-        plan = threadstate.get(self.KEY)["plan"]["text"]
+        plan = threadstate.get(self.KEY)["plan"]["title"]
         self.assertNotIn("🔐", plan)
-        self.assertTrue(plan.endswith("返事待ちです"))
+        self.assertTrue(plan == "返事待ち")
 
     def test_a_timeout_stops_the_turn_and_keeps_the_session(self):
         self.take_turn(lambda: subprocess.TimeoutExpired("claude", 21600), prompt="長い依頼")
@@ -186,7 +182,7 @@ class TurnsInAThreadTest(StateTestCase):
 
 
 class ApprovalMessagesTest(StateTestCase):
-    """承認の依頼のメッセージ。ボタンか返信で答え、答えが出たら消す。"""
+    """承認の依頼のメッセージ。ボタンで答え、答えが出たら消す。"""
 
     def setUp(self):
         super().setUp()
@@ -226,25 +222,14 @@ class ApprovalMessagesTest(StateTestCase):
         for call in thread.call_args_list:
             call.kwargs["target"](*call.kwargs["args"])
 
-    def test_approving_deletes_the_request_and_runs_the_command(self):
+    def test_text_never_changes_pending_approval(self):
         self.ask()
-        self.reply("承認")
-        self.assertEqual(self.deleted(), ["201.1"])
-        self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
-        self.assertTrue(approvals.consume(self.KEY, "bash train.sh"))
-        self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [])
-
-    def test_rejecting_deletes_the_request(self):
-        self.ask()
-        self.reply("却下")
-        self.assertEqual(self.deleted(), ["201.1"])
-        self.assertTrue(self.handle.call_args.args[2].startswith("【却下】"))
-
-    def test_another_instruction_deletes_the_request_it_withdrew(self):
-        self.ask()
-        self.reply("先にログを見て")
-        self.assertEqual(self.deleted(), ["201.1"])
-        self.assertFalse(approvals.pending(self.KEY))
+        for text in ("承認", "却下", "先にログを見て"):
+            self.reply(text)
+            self.assertEqual(self.deleted(), [])
+            self.assertTrue(approvals.pending(self.KEY))
+            self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
+            self.assertIn(text, self.handle.call_args.args[2])
 
     def test_long_commands_are_shown_verbatim_before_the_button(self):
         command = "echo " + "x" * 6500 + " `end`"
@@ -257,20 +242,20 @@ class ApprovalMessagesTest(StateTestCase):
         self.ask("x" * 40000)
         self.assertEqual(len(self.posted()["blocks"][-1]["elements"]), 1)
         self.reply("承認")
-        self.handle.assert_not_called()
+        self.assertFalse(approvals.consume(self.KEY, "x" * 40000))
         self.assertTrue(approvals.pending(self.KEY))
 
     def test_multiple_pending_requests_require_a_choice(self):
         self.ask("bash a.sh")
         self.ask("bash b.sh")
         self.reply("はい")
-        self.handle.assert_not_called()
+        self.assertIn("未承認", self.handle.call_args.args[2])
         self.assertEqual(len(approvals.pending(self.KEY)), 2)
 
     def test_a_failed_delete_does_not_stop_the_approval(self):
         self.ask()
         self.client.chat_delete.side_effect = RuntimeError("message_not_found")
-        self.reply("承認")
+        self.press(self.assistant.APPROVE_ACTION, "201.1")
         self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
         self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [])
 
@@ -353,7 +338,7 @@ class ApprovalMessagesTest(StateTestCase):
         self.assertGreater(len(calls), 1)
         self.assertEqual([len(call.kwargs["blocks"]) for call in calls], [2] * 4)
 
-    def test_approve_button_works_like_a_reply(self):
+    def test_approve_button_continues_once(self):
         self.ask()
         self.press(self.assistant.APPROVE_ACTION, "201.1")
         self.assertEqual(self.deleted(), ["201.1"])
@@ -378,8 +363,7 @@ class ApprovalMessagesTest(StateTestCase):
         self.assertNotIn("bash b.sh", self.handle.call_args.args[2])
         self.assertEqual([item["command"] for item in approvals.pending(self.KEY)], ["bash b.sh"])
         self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
-        # 残った依頼は、返信の「承認」でも答えられる
-        self.reply("承認")
+        self.press(self.assistant.APPROVE_ACTION, "202.1")
         self.assertEqual(self.deleted(), ["201.1", "202.1"])
         self.assertTrue(approvals.consume(self.KEY, "bash b.sh"))
 

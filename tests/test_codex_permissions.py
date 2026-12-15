@@ -11,8 +11,8 @@ from pathlib import Path
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
-from research_agent.cli import codex
-from research_agent.storage import profiles
+from research_agent.infrastructure.cli import codex
+from research_agent.infrastructure.storage import profiles
 
 
 class CodexPermissionsTest(unittest.TestCase):

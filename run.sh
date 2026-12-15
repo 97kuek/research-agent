@@ -16,7 +16,16 @@ if [[ ! -x .venv/bin/research-agent ]]; then
   exit 78
 fi
 
-LOG=runtime/assistant.log
+[[ ! -L runtime/logs ]] && mkdir -p runtime/logs || exit 1
+for old in runtime/assistant.log runtime/assistant.log.[123].gz; do
+  [ -f "$old" ] || continue
+  if [[ -L "$old" || -e "runtime/logs/${old##*/}" || -L "runtime/logs/${old##*/}" ]]; then
+    echo "ログが新旧両方にあります $old" >&2
+    exit 1
+  fi
+  mv "$old" runtime/logs/ || exit 1
+done
+LOG=runtime/logs/assistant.log
 LOG_MAX_BYTES=$((10 * 1024 * 1024))
 LOG_KEEP=3
 

@@ -5,11 +5,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from research_agent.cli import runner as runner_module
 from research_agent.domain.models import REPORTER_MODEL
-from research_agent.entrypoints import dispatch
-from research_agent.settings import prompts
-from research_agent.settings.contracts import REPORT_MATERIALS_FILE
+from research_agent.infrastructure.cli import runner as runner_module
+from research_agent.infrastructure.entrypoints import dispatch
+from research_agent.infrastructure.settings import prompts
+from research_agent.infrastructure.settings.contracts import REPORT_MATERIALS_FILE
 
 
 class RewriteReportTest(unittest.TestCase):

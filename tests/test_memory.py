@@ -5,8 +5,8 @@ from unittest import mock
 from support import AssistantTestCase
 
 from research_agent.application.ports import ModelResult
-from research_agent.cli import runner as runner_module
-from research_agent.storage import memory
+from research_agent.infrastructure.cli import runner as runner_module
+from research_agent.infrastructure.storage import memory
 
 
 class MemoryTest(AssistantTestCase):
@@ -29,7 +29,9 @@ class MemoryTest(AssistantTestCase):
         self.assertNotIn("図に凡例を付ける", other["system"])
 
     def test_remember_and_forget_use_the_same_tool_for_claude_and_codex(self):
-        from research_agent.cli import codex_hooks, guard
+        from support import dispatch_hook
+
+        from research_agent.infrastructure.cli import guard
 
         file = self.folder / "preferences.json"
         event = {"tool_name": "Bash", "tool_input": {"command": 'agent-memory --remember "日本語で書く"'}}
@@ -37,7 +39,7 @@ class MemoryTest(AssistantTestCase):
         self.assertEqual(claude["hookSpecificOutput"]["permissionDecision"], "allow")
         self.assertIn("日本語で書く", memory.instructions(file))
         event["tool_input"]["command"] = 'agent-memory --forget "日本語で書く"'
-        codex_hooks.dispatch(event, "C1:100.1", None, self.folder / "plan.jsonl", file)
+        dispatch_hook(event, "C1:100.1", None, self.folder / "plan.jsonl", file)
         self.assertNotIn("日本語で書く", memory.instructions(file))
 
     def test_memory_does_not_import_a_symlink(self):

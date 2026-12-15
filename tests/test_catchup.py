@@ -6,8 +6,8 @@ from unittest import mock
 
 from support import AssistantTestCase
 
-from research_agent.slack import catchup
-from research_agent.storage import experiments
+from research_agent.infrastructure.slack import catchup
+from research_agent.infrastructure.storage import experiments
 
 NOW = 1_000_000.0
 DAY = 86400
@@ -71,7 +71,7 @@ class MissedTest(unittest.TestCase):
     def test_a_channel_that_cannot_be_read_is_skipped(self):
         self.client.users_conversations.return_value = {"channels": [{"id": "C1"}, {"id": "C2"}]}
         self.client.conversations_history.side_effect = [RuntimeError("not_in_channel"), {"messages": [message(100)]}]
-        with self.assertLogs("research_agent.slack.catchup", "WARNING"):
+        with self.assertLogs("research_agent.infrastructure.slack.catchup", "WARNING"):
             found = catchup.missed(self.client, "BOT", NOW)
         self.assertEqual([event["channel"] for _, event in found], ["C2"])
 

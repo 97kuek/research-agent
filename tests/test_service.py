@@ -54,7 +54,7 @@ exec sleep 60
                     self.wait_for(root / "result.json")
                     self.assertNotEqual((root / "first").read_text(), (root / "second").read_text())
                     self.assertEqual(json.loads((root / "result.json").read_text()), {"exit_code": 0})
-                    self.assertEqual((root / "runtime/assistant.log").stat().st_mode & 0o077, 0)
+                    self.assertEqual((root / "runtime/logs/assistant.log").stat().st_mode & 0o077, 0)
                 finally:
                     if supervisor.poll() is None:
                         os.killpg(supervisor.pid, signal.SIGTERM)

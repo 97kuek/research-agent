@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -13,9 +14,9 @@ from support import HINT_SUFFIX, KEY, AssistantTestCase, die
 
 from research_agent.application.ports import ModelResult
 from research_agent.application.usage import Tokens
-from research_agent.cli import guard, runner as runner_module
-from research_agent.slack import approval_messages, conversation, handoff
-from research_agent.storage import approvals, profiles, sessions
+from research_agent.infrastructure.cli import guard, runner as runner_module
+from research_agent.infrastructure.slack import approval_messages, conversation, handoff
+from research_agent.infrastructure.storage import approvals, profiles, sessions
 
 
 class CodexTest(AssistantTestCase):
@@ -56,7 +57,7 @@ class CodexTest(AssistantTestCase):
 
     def test_astra_shows_status_before_preparing_attachments(self):
         statuses = []
-        self.client.assistant_threads_setStatus.side_effect = lambda **kwargs: statuses.append(kwargs["status"])
+        self.client.agents_sessions_setStatus.side_effect = lambda **kwargs: statuses.append(kwargs["status"])
 
         def download(_event):
             self.assertTrue(statuses, "添付の準備より前にステータスを出す")
@@ -64,17 +65,6 @@ class CodexTest(AssistantTestCase):
 
         with mock.patch.object(conversation.attachments, "download", side_effect=download):
             self.mention("astra 実験条件を確認して")
-
-    def test_equivalent_cli_events_display_the_same_activity(self):
-        from research_agent.cli.activity import ClaudeProgress, codex_item_status
-
-        for item, tool, inputs in (
-            ({"type": "mcp_tool_call", "server": "notion"}, "mcp__notion__fetch", {}),
-            ({"type": "web_search", "query": "seed"}, "WebSearch", {"query": "seed"}),
-            ({"type": "file_change", "changes": [{"path": "src/run.py"}]}, "Edit", {"file_path": "src/run.py"}),
-        ):
-            event = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": tool, "input": inputs}]}}
-            self.assertEqual(codex_item_status(item), ClaudeProgress().translate(event)["status"])
 
     def test_switching_backends_in_a_thread_hands_over_what_the_other_has_not_seen(self):
         # Claude のスレッドに、Codex で入り、また Claude に戻る
@@ -116,7 +106,7 @@ class CodexTest(AssistantTestCase):
         self.during_codex = lambda _: decisions.append(guard.decide(command, rules, KEY)[0])
         self.mention("astra 実験を回して")
         self.assertEqual(decisions, ["pending"])
-        self.mention("astra 承認", "101.1", thread_ts="100.1")
+        self.assistant.answer_approval(self.client, {"channel":"C1","thread_ts":"100.1","ts":"101.1","user":"U1"}, None, None, True, [approvals.pending(KEY)[0]["id"]])
         self.assertEqual(decisions, ["pending", "approved"])
         self.assertEqual([(r["model"], r["session"]) for r in self._read("codex.jsonl")],
                          [("astra", None), ("astra", "codex-session")])
@@ -158,7 +148,7 @@ class CodexTest(AssistantTestCase):
         self.assertEqual(second["attachment_access"], [str(attachment)])
 
     def test_cli_streams_session_plan_and_final_reply(self):
-        from research_agent.cli import codex
+        from research_agent.infrastructure.cli import codex
 
         executable = self.folder / "codex-fixture"
         executable.write_text(f"#!{sys.executable}\n" + """\
@@ -189,42 +179,83 @@ print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 100, 'cach
             mock.patch.object(codex, "CODEX_BIN", str(executable)),
             mock.patch.object(codex, "CODEX_STATE_DIR", self.folder / "codex-state"),
             mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test"}),
-            self.assertLogs("research_agent.cli.codex", "INFO") as logs,
+            self.assertLogs("research_agent.infrastructure.cli.codex", "INFO") as logs,
         ):
             result = codex.run_codex("-本文", "existing-session", "astra", self.profile, events.append)
         self.assertEqual(result, ModelResult("最終回答", "existing-session"))
         self.assertIn("turn usage model=astra input=100 cached=40 output=5", "\n".join(logs.output))
         self.assertEqual(events[-1], {"type": "usage", "tokens": Tokens(60, 5, 40)})
         self.assertEqual(events[0]["session_id"], "existing-session")
-        self.assertEqual(events[1].get("status"), "考え中...")
+        self.assertNotIn("status", events[1])
         self.assertEqual(events[2]["tasks"]["1"]["subject"], "要約")
 
     def test_hook_uses_the_shared_rules_and_exports_the_native_plan_status(self):
-        from research_agent.cli import codex_hooks
+        from support import dispatch_hook
 
         rules = profiles.ACCESS_DIR / "research.guard.toml"
         journal = self.folder / "plan.jsonl"
         bash = {"tool_name": "Bash", "tool_input": {"command": "CUDA_VISIBLE_DEVICES=0 python train.py"}}
-        denied = codex_hooks.dispatch(bash, KEY, rules, journal)
+        denied = dispatch_hook(bash, KEY, rules, journal)
         self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIn("【承認が必要】", denied["hookSpecificOutput"]["permissionDecisionReason"])
         approvals.approve(KEY)
-        self.assertIsNone(codex_hooks.dispatch(bash, KEY, rules, journal))
-        denied = codex_hooks.dispatch(bash, KEY, rules, journal)
+        self.assertIsNone(dispatch_hook(bash, KEY, rules, journal))
+        denied = dispatch_hook(bash, KEY, rules, journal)
         request_id = approvals.pending(KEY)[0]["id"]
         withdraw = {"tool_name": "Bash", "tool_input": {"command": f"agent-approval --withdraw {request_id}"}}
-        codex_hooks.dispatch(withdraw, KEY, rules, journal)
+        dispatch_hook(withdraw, KEY, rules, journal)
         self.assertEqual(approvals.pending(KEY), [])
         plan = {"tool_name": "update_plan", "tool_input": {"plan": [{"step": "実験", "status": "in_progress"}]}}
-        codex_hooks.dispatch(plan, KEY, rules, journal)
+        dispatch_hook(plan, KEY, rules, journal)
         self.assertEqual(json.loads(journal.read_text())["tasks"]["1"], {"subject": "実験", "status": "in_progress"})
 
-    def test_guarded_research_can_write_its_own_workspace_with_network_access(self):
+    def test_host_execution_uses_the_same_hook_and_environment_on_both_providers(self):
         import tomllib
 
-        from research_agent.cli import codex
+        from research_agent.infrastructure.cli import claude, codex, toolsets
+        from research_agent.infrastructure.settings import config
 
-        profile = profiles.load("research", {"work_dir": str(self.profile.work_dir)})
+        profile = profiles.load("research", {"work_dir": str(self.profile.work_dir / "lab.v2")})
+        settings = json.loads(claude.claude_settings(profile))
+        self.assertFalse(settings["sandbox"]["enabled"])
+        hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertIn(".agents/hooks/pre_tool_use.py", hook)
+        env = {"AGENT_THREAD": KEY, "AGENT_EXPERIMENT_DIR": "/tmp/test-job"}
+        for session in (None, "previous"):
+            args = codex._command(profile, "sol", env, session, self.folder / "journal", self.folder / "reply")
+            opts = tomllib.loads("\n".join(args[i+1] for i, arg in enumerate(args) if arg == "-c"))
+            self.assertEqual(opts["sandbox_mode"], "danger-full-access")
+            self.assertEqual(opts["approval_policy"], "never")
+            self.assertEqual(opts["shell_environment_policy"], {"inherit": "all"})
+            self.assertNotIn("default_permissions", opts)
+            self.assertIn(str(profile.work_dir.resolve()), opts["projects"])
+            self.assertIn(".agents/hooks/pre_tool_use.py", opts["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+        actual = codex.cli_environment(env, host=True)
+        for k in ("HOME", "PATH", "TZ"):
+            self.assertEqual(actual[k], config.CLAUDE_ENV[k])
+        self.assertEqual(actual["AGENT_EXPERIMENT_DIR"], env["AGENT_EXPERIMENT_DIR"])
+        self.assertNotIn("SLACK_BOT_TOKEN", actual)
+        for restricted in (replace(profile, guard=False), replace(profile, guard_file=None), replace(profile, builtin_tools=()),
+                           replace(profile, work_dir=profiles.ROOT_DIR), replace(profile, work_dir=profiles.ROOT_DIR.parent)):
+            self.assertFalse(toolsets.runs_on_host(restricted))
+
+    def test_hook_restricts_patch_paths_to_the_current_work(self):
+        from support import dispatch_hook
+
+        def patch(path):
+            data = {"command": f"*** Begin Patch\n*** Update File: ok\n*** Move to: {path}\n*** End Patch"}
+            return dispatch_hook({"tool_name": "apply_patch", "tool_input": data}, KEY, None, None, work=self.profile.work_dir)
+        self.assertIsNone(patch("analysis.py"))
+        (self.profile.work_dir / "link").symlink_to(self.folder)
+        for path in ("../other", ".env", ".agents/test", "link/other"):
+            self.assertEqual(patch(path)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_custom_guard_can_write_its_own_workspace_with_network_access(self):
+        import tomllib
+
+        from research_agent.infrastructure.cli import codex
+
+        profile = replace(profiles.load("research", {"work_dir": str(self.profile.work_dir)}), name="custom")
         overrides = codex._config_overrides(profile)
         settings = tomllib.loads("\n".join(overrides))
         permissions = settings["permissions"]["slack"]
@@ -238,13 +269,13 @@ print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 100, 'cach
         import tomllib
         from pathlib import Path
 
-        from research_agent.cli import codex
+        from research_agent.infrastructure.cli import codex
 
         ssh = self.folder / ".ssh"
         ssh.mkdir()
         for name in ("config", "known_hosts", "id_test"):
             (ssh / name).touch()
-        profile = profiles.load("research", {"work_dir": str(self.profile.work_dir)})
+        profile = replace(profiles.load("research", {"work_dir": str(self.profile.work_dir)}), name="custom")
         sock = self.folder / "agent.sock"
         with mock.patch.object(Path, "home", return_value=self.folder), mock.patch.object(Path, "is_socket", lambda path: path == sock):
             config = tomllib.loads("\n".join(codex._config_overrides(profile, ssh_socket=str(sock))))
@@ -254,13 +285,13 @@ print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 100, 'cach
         self.assertNotIn(str((ssh / "id_test").resolve()), files)
 
     def test_plan_command_works_even_when_the_model_has_no_native_plan_tool(self):
-        from research_agent.cli import codex_hooks
+        from support import dispatch_hook
 
         journal = self.folder / "plan.jsonl"
         event = {"tool_name": "Bash", "tool_input": {
             "command": """agent-plan '[{"step":"実験","status":"in_progress"}]'""",
         }}
-        result = codex_hooks.dispatch(event, KEY, None, journal)
+        result = dispatch_hook(event, KEY, None, journal)
         self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "allow")
         self.assertEqual(json.loads(journal.read_text())["tasks"]["1"]["status"], "in_progress")
 
@@ -283,7 +314,7 @@ class BwrapRulesTest(unittest.TestCase):
                 path.touch()
 
     def test_deny_inside_deny_is_dropped_and_reads_under_root_deny_stay(self):
-        from research_agent.cli import codex
+        from research_agent.infrastructure.cli import codex
 
         self.make("assistant/config/.env", "ssh/known_hosts", "ssh/id_test")
         rules = codex._for_bwrap({
@@ -294,7 +325,7 @@ class BwrapRulesTest(unittest.TestCase):
         self.assertEqual(rules, {":root": "deny", ":minimal": "read", str(self.root / "ssh/known_hosts"): "read"})
 
     def test_deny_with_allowed_descendants_lists_only_and_hides_the_rest(self):
-        from research_agent.cli import codex
+        from research_agent.infrastructure.cli import codex
 
         self.make("work/notes.md", "work/outbox/other/secret.txt", "work/outbox/mine/", "work/outbox/deep/keep/", "work/outbox/deep/drop.txt")
         work, outbox = self.root / "work", self.root / "work/outbox"
@@ -313,7 +344,7 @@ class BwrapRulesTest(unittest.TestCase):
     def test_missing_denies_are_dropped_but_globs_stay(self):
         import tomllib
 
-        from research_agent.cli import codex
+        from research_agent.infrastructure.cli import codex
 
         self.make("work/.agents/", "work/.env")
         work = self.root / "work"

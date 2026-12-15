@@ -1,3 +1,3 @@
-from .entrypoints.assistant import main
+from .infrastructure.entrypoints.assistant import main
 
 main()

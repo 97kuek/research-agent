@@ -9,9 +9,9 @@ from unittest import mock
 from support import KEY, AssistantTestCase, die
 
 from research_agent.application.ports import ModelResult
-from research_agent.cli import discovery, runner
-from research_agent.settings.models import MODEL_FILE, ModelCatalog
-from research_agent.storage import sessions
+from research_agent.infrastructure.cli import discovery, runner
+from research_agent.infrastructure.settings.models import MODEL_FILE, ModelCatalog
+from research_agent.infrastructure.storage import sessions
 
 
 class CatalogTest(unittest.TestCase):
@@ -47,7 +47,7 @@ class CatalogTest(unittest.TestCase):
     def test_invalid_update_preserves_the_last_valid_configuration(self):
         active = self.catalog.current()
         self.path.write_text("broken = [")
-        with self.assertLogs("research_agent.settings.models", "WARNING"):
+        with self.assertLogs("research_agent.infrastructure.settings.models", "WARNING"):
             self.assertIs(self.catalog.current(), active)
         with self.assertRaises(ValueError):
             ModelCatalog(self.path).current()

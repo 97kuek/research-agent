@@ -33,6 +33,8 @@ def reflect(notes: ResearchNotes, thread: str, ask: Callable[[str], str], focus:
             return None, {}
         if focus:
             result = result.for_experiment()
+        elif nightly:
+            result = result.for_night(previous[1])
         if notes.experiments(focus, nightly=nightly) != entries:
             raise ValueError("振り返り中に台帳が更新されました")
         return result, notes.save(previous, result, thread)

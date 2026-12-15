@@ -13,13 +13,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from research_agent.cli import guard
 from research_agent.domain import commands
-from research_agent.settings.contracts import EXPERIMENT_WRAPPER
-from research_agent.storage import approvals
+from research_agent.infrastructure.cli import guard
+from research_agent.infrastructure.settings.contracts import EXPERIMENT_WRAPPER
+from research_agent.infrastructure.storage import approvals
 
 ROOT = Path(__file__).resolve().parents[1]
-RULES = guard.load_rules(ROOT / "config/access/research.guard.toml")
+RULES = guard.load_rules(ROOT / ".agents/access/research.guard.toml")
 DELETE = "recursive-delete"
 
 
@@ -440,8 +440,8 @@ class WithdrawTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        for attr, path in (("RUNTIME_DIR", self.folder), ("STATE_FILE", self.folder / "approvals.json"),
-                           ("LOCK_FILE", self.folder / "approvals.lock"), ("LOG_FILE", self.folder / "guard.log")):
+        for attr, path in (("RUNTIME_DIR", self.folder), ("STATE_FILE", self.folder / "state" / "approvals.json"),
+                           ("LOCK_FILE", self.folder / "state" / "approvals.lock"), ("LOG_FILE", self.folder / "logs" / "guard.log")):
             patcher = mock.patch.object(approvals, attr, path)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -461,19 +461,19 @@ class WithdrawTest(unittest.TestCase):
         command = "systemctl --user restart research-agent"
         request_id, _ = self.block(command)
         approvals.approve(self.THREAD, [request_id])
-        rules = str(ROOT / "config/access/research.guard.toml")
+        rules = str(ROOT / ".agents/access/research.guard.toml")
         event = {"tool_name": "Bash", "tool_input": {"command": command}}
         env = {"AGENT_THREAD": self.THREAD, "AGENT_RUNTIME": str(self.folder)}
 
         def invoke(args):
-            result = subprocess.run([sys.executable, "-I", "-m", *args], input=json.dumps(event), env=env,
+            result = subprocess.run([sys.executable, "-I", ROOT / ".agents/hooks/pre_tool_use.py", rules, "", str(self.folder), *args], input=json.dumps(event), env=env,
                                     capture_output=True, text=True, timeout=15, check=True)
             return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] if result.stdout else "approved"
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             decisions = list(pool.map(invoke, [
-                ["research_agent.cli.guard", rules, ""],
-                ["research_agent.cli.codex_hooks", self.THREAD, rules, str(self.folder / "journal"), ""],
+                ["", ""],
+                [self.THREAD, str(self.folder / "journal")],
             ]))
         self.assertCountEqual(decisions, ["approved", "deny"])
         [pending] = approvals.pending(self.THREAD)
@@ -492,7 +492,7 @@ class WithdrawTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(f"取り下げた: {request_id}", done.stdout)
         self.assertEqual([item["id"] for item in approvals.pending(self.THREAD)], [kept])
-        record = json.loads((self.folder / "guard.log").read_text().splitlines()[-1])
+        record = json.loads((self.folder / "logs" / "guard.log").read_text().splitlines()[-1])
         self.assertEqual((record["verdict"], record["id"]), ("withdrawn", request_id))
 
     def test_unknown_ids_and_other_threads_fail(self):
@@ -523,6 +523,15 @@ class ExperimentLaunchTest(unittest.TestCase):
     """assistant の実験ラッパーで包んだ起動は、裏での実行と GPU の規則では止めない。ほかの規則は中身も調べる。"""
 
     W = EXPERIMENT_WRAPPER
+
+    def test_instructed_launch_is_recognized_without_relaxing_compound_commands(self):
+        from research_agent.infrastructure.settings import prompts
+
+        line = next(line for line in prompts.EXPERIMENT_INSTRUCTIONS.splitlines() if line.startswith("`nohup "))
+        command = line.strip("`").replace("実験コマンド", "python train.py")
+        self.assertIn('"$AGENT_EXPERIMENT_DIR/result.json"', command)
+        self.assertIsNone(rule_name(command))
+        self.assertEqual(rule_name(command + "\nfor i in 1 2; do sleep 1; done"), "background")
 
     def test_wrapped_launches_pass(self):
         for command in (

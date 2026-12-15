@@ -25,7 +25,7 @@ def imports(file, package):
             yield from (item.name for item in node.names)
         elif isinstance(node, ast.ImportFrom):
             name = resolve_name("." * node.level + (node.module or ""), package)
-            if name == "research_agent":
+            if name in {"research_agent", "research_agent.infrastructure"}:
                 yield from (f"{name}.{item.name}" for item in node.names)
             else:
                 yield name
@@ -37,7 +37,13 @@ class DependencyTest(unittest.TestCase):
         self.assertTrue((root / "__init__.py").is_file())
         for file in root.rglob("*.py"):
             path = file.relative_to(root)
-            layer = path.parts[0] if len(path.parts) > 1 else None
+            if path.parts[0] == "infrastructure":
+                if path.name == "__init__.py" and len(path.parts) == 2:
+                    continue
+                layer = path.parts[1]
+            else:
+                layer = path.parts[0] if len(path.parts) > 1 else None
+                self.assertIn(layer, {None, "domain", "application"})
             package = ".".join(("research_agent", *path.parent.parts))
             with self.subTest(file=str(path)):
                 if layer:
@@ -46,6 +52,8 @@ class DependencyTest(unittest.TestCase):
                 for name in imports(file, package):
                     module, _, child = name.partition(".")
                     if module == "research_agent":
+                        if child.startswith("infrastructure."):
+                            child = child.removeprefix("infrastructure.")
                         self.assertIn(child.split(".")[0], allowed, name)
                     else:
                         self.assertIn(module, sys.stdlib_module_names | EXTERNAL.get(layer, set()), name)

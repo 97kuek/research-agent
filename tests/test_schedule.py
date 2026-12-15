@@ -1,0 +1,233 @@
+"""実際の時間や Slack に依存せず、定期実行の競合・停止・移行と登録経路を確認する。"""
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from support import AssistantTestCase
+
+from research_agent.application.ports import ModelResult
+from research_agent.application.schedule import Job, run_due
+from research_agent.domain.schedule import Schedule
+from research_agent.infrastructure.cli import guard, runner
+from research_agent.infrastructure.entrypoints import channel_jobs, nightly, schedule
+from research_agent.infrastructure.settings.contracts import EXPERIMENT_WRAPPER
+from research_agent.infrastructure.storage import profiles, research, sessions
+from research_agent.infrastructure.storage.jobs import Jobs
+
+
+def immediate(action):
+    action()
+
+
+class ScheduleTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "jobs.sqlite3"
+        self.store = Jobs(self.path)
+        self.store.initialize()
+
+    def history(self):
+        with sqlite3.connect(self.path) as db:
+            return db.execute("SELECT job_id, slot, status, error FROM job_runs ORDER BY rowid").fetchall()
+
+    def test_daily_weekly_and_clock_changes(self):
+        monday = datetime(2026, 12, 14, 8)
+        self.assertEqual(Schedule("08:00").latest(monday), monday)
+        self.assertEqual(Schedule("08:00", "月").latest(monday - timedelta(minutes=1)), monday - timedelta(days=7))
+        self.assertEqual(Schedule("08:00", "月").latest(monday + timedelta(days=6)), monday)
+        for at, weekday in [("24:00", None), ("08:60", None), ("08:00", "X")]:
+            with self.assertRaises(ValueError):
+                Schedule(at, weekday)
+        seen = []
+        jobs = [Job("daily", Schedule("08:00"), seen.append), Job("weekly", Schedule("08:00", "月"), seen.append)]
+        for now in [monday, monday, monday - timedelta(days=1), monday + timedelta(days=3), monday + timedelta(days=15)]:
+            run_due(jobs, now, self.store, immediate)
+        self.assertEqual(seen, [monday, monday, monday + timedelta(days=3), monday + timedelta(days=15), monday + timedelta(days=14)])
+
+    def test_concurrent_claims_and_uncertain_outcome_after_restart(self):
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            claimed = list(pool.map(lambda _: self.store.claim("job", "2026-12-14T08:00"), range(12)))
+        self.assertEqual(sum(claimed), 1)
+        self.assertFalse(self.store.claim("job", "2026-12-15T08:00"))
+        recovery = Jobs(self.path)
+        recovery.initialize()
+        self.assertFalse(recovery.claim("job", "2026-12-14T08:00"))
+        self.assertEqual(self.history()[0][2], "unknown")
+        self.assertTrue(recovery.claim("job", "2026-12-15T08:00"))
+
+    def test_failures_do_not_block_other_jobs_or_repeat(self):
+        now = datetime(2026, 12, 14, 8)
+        ok, failure = mock.Mock(return_value=None), mock.Mock(side_effect=TimeoutError("not for logs"))
+        jobs = [Job("fail", Schedule("08:00"), failure), Job("ok", Schedule("08:00"), ok)]
+        with self.assertLogs("research_agent.application.schedule", "WARNING") as logs:
+            for _ in range(2):
+                run_due(jobs, now, self.store, immediate)
+        ok.assert_called_once_with(now)
+        failure.assert_called_once_with(now)
+        self.assertNotIn("not for logs", str(logs.output))
+        self.assertEqual(self.history(), [("fail", "2026-12-14T08:00", "failed", "TimeoutError"), ("ok", "2026-12-14T08:00", "success", None)])
+
+    def test_migration_keeps_previous_day_and_only_catches_up_latest(self):
+        now = datetime(2026, 12, 15, 12)
+        with (mock.patch.object(schedule, "store", self.store), mock.patch.object(research, "last_night", return_value="2026-12-15"),
+              mock.patch.object(nightly, "run_once", return_value=0) as review):
+            jobs = schedule.initialize(None, now)
+            schedule.tick(None, jobs, now, immediate)
+            review.assert_not_called()
+            later = now + timedelta(days=4)
+            jobs = schedule.initialize(None, later)
+            schedule.tick(None, jobs, later, immediate)
+            schedule.tick(None, jobs, later, immediate)
+            review.assert_called_once_with(None, "2026-12-19")
+
+    def test_builtin_can_be_moved_or_disabled(self):
+        config = self.path.with_suffix(".toml")
+        config.write_text('[nightly_review]\nat="10:30"\nweekday="月"\n')
+        now = datetime(2026, 12, 14, 10, 29)
+        with (mock.patch.object(schedule, "store", self.store), mock.patch.object(schedule, "JOBS_FILE", config),
+              mock.patch.object(research, "last_night", return_value=""), mock.patch.object(nightly, "run_once", return_value=0) as review):
+            jobs = schedule.initialize(None, now)
+            schedule.tick(None, jobs, now, immediate)
+            review.assert_not_called()
+            schedule.tick(None, jobs, now + timedelta(minutes=1), immediate)
+            review.assert_called_once_with(None, "2026-12-14")
+            config.write_text("[nightly_review]\nenabled=false\n")
+            self.assertEqual(schedule.initialize(None, now), [])
+
+
+class ChannelJobTest(AssistantTestCase):
+    def setUp(self):
+        super().setUp()
+        self.store = Jobs(self.folder / "jobs.sqlite3")
+        self.store.initialize()
+        self.profile.work_dir.mkdir()
+        profiles.CHANNELS_FILE.write_text(f'[lab]\nprofile="research"\nmodel="sol"\nwork_dir="{self.profile.work_dir}"\n')
+        self.client.conversations_info.return_value = {"channel": {"name": "lab"}}
+        self.profile = profiles.load("research", dict(profiles.entries())["lab"])
+        self.client.chat_getPermalink.return_value = {"permalink": "https://example.org/thread"}
+        for module, attr, value in ((schedule, "store", self.store), (research, "RUNTIME_DIR", self.folder),
+                                    (channel_jobs, "ALLOWED_USER_IDS", {"U1", "U2"}), (self.assistant, "ALLOWED_USER_IDS", {"U1", "U2"}),
+                                    (self.assistant, "seen_events", self.assistant.RecentEvents(ttl=86400))):
+            patch = mock.patch.object(module, attr, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def mention(self, text, ts="900.1", user="U1", slack_channel="C1", *, answer=None, **action):
+        response = ModelResult(answer or "[[job]]" + json.dumps(action, ensure_ascii=False))
+        with mock.patch.object(runner, "run", return_value=response) as run:
+            self.assistant.on_mention({"channel": slack_channel, "ts": ts, "user": user, "text": f"<@BOT> {text}"}, self.client)
+            if run.called:
+                self.assertIn("毎朝、何時にまとめますか？", run.call_args.args[0].profile.prompt)
+
+    def test_ask_for_time_and_ignore_examples(self):
+        self.mention("毎朝まとめて", answer="毎朝、何時にまとめますか？")
+        self.mention("定期登録 毎日 08:00 は書き方の例です", "901.1", answer="分かりました。")
+        self.assertEqual(self.posts(), ["毎朝、何時にまとめますか？", "分かりました。"])
+        self.assertFalse(self.store.registered())
+
+    def test_update_scoped_to_owner_and_reject_stale_writes(self):
+        self.mention("毎朝8時にまとめて", action="create", weekday=None, at="08:00", task="要約")
+        job, = self.store.registered()
+        self.mention("9時に変更して", "901.1", "U2", action="update", id=job.id, at="09:00", weekday=None)
+        self.assertTrue(self.store.current(job))
+        self.mention("9時に変更して", "902.1", action="update", id=job.id, at="09:00", weekday=None)
+        new, = self.store.registered()
+        self.assertEqual((new.schedule.at, new.task, new.id), ("09:00", "要約", job.id))
+        self.assertFalse(self.store.change(job, None))
+        with mock.patch.object(runner, "run_scheduled") as execute:
+            channel_jobs.execute(self.client,self.store,job,datetime.now())
+            execute.assert_not_called()
+
+    def test_invalid_metadata_and_incomplete_time_do_not_register(self):
+        for i, extra in enumerate(({}, {"at":"11:00", "owner":"U2"}, {"at":"08:30", "channel":"C2"}, {"at":"8:10"}, {"at":None})):
+            self.mention("設定して", f"{800+i}.1", action="create", weekday=None, task="概要", **extra)
+        self.assertFalse(self.store.registered())
+
+    def test_registration_scopes_cancel_and_prevents_replayed_events(self):
+        self.mention("毎週月曜の朝8時に進捗を教えて", action="create", weekday="月", at="08:00", task="進捗を教えて")
+        job, = self.store.registered()
+        self.assertEqual(job.schedule, Schedule("08:00", "月"))
+        self.assertIsNone(job.model)
+        self.assertIsNone(job.effort)
+        self.assertIn("次回", self.posts()[0])
+        self.mention("予定を見せて", "901.1", action="list")
+        self.assertIn("進捗を教えて", self.posts()[-1])
+        self.assertTrue(self.store.claim(job.id, "2026-12-14T08:00"))
+        self.store.finish(job.id, "2026-12-14T08:00", "TimeoutError")
+        self.mention("予定は？", "901.2", action="list")
+        self.assertIn("前回 2026-12-14 08:00 失敗", self.posts()[-1])
+        self.mention("予定は？", "902.1", "U2", action="list")
+        self.assertNotIn("進捗", self.posts()[-1])
+        for i, (user, channel) in enumerate([("U2", "C1"), ("U1", "C2"), ("U9", "C1")]):
+            self.mention("月曜の分を止めて", f"91{i}.1", user, channel, action="cancel", id=job.id)
+            self.assertTrue(self.store.current(job))
+        self.mention("月曜の分を止めて", "920.1", action="cancel", id=job.id)
+        self.assertFalse(self.store.register(job))
+        self.assertEqual(self.store.registered(), [])
+        self.assertFalse(self.runs())
+
+    def test_new_context_on_both_providers_no_backfill_and_no_reply(self):
+        self.mention("毎朝8時に進捗をまとめて", action="create", weekday=None, at="08:00", task="進捗をまとめて")
+        self.mention("opus 毎朝8時に新着があれば教えて", "901.1", action="create", weekday=None, at="08:00", task="新着があれば教えて")
+        now = datetime.now()
+        tomorrow = (now + timedelta(days=1)).replace(hour=8, minute=0)
+        with (mock.patch.object(runner, "run_codex", return_value=ModelResult("進捗です")) as sol,
+              mock.patch.object(runner, "run_claude", return_value=ModelResult("%%NO_REPLY%%")) as opus,
+              mock.patch.object(channel_jobs.replies, "reply") as reply):
+            schedule.tick(self.client, [], now, immediate)
+            sol.assert_not_called()
+            opus.assert_not_called()
+            for _ in range(2):
+                schedule.tick(self.client, [], tomorrow, immediate)
+            for cli in (sol, opus):
+                cli.assert_called_once()
+                _, session, _, profile, _, env = cli.call_args.args
+                self.assertIsNone(session)
+                self.assertEqual(env, {"AGENT_THREAD": ""})
+                self.assertEqual(profile.guard_file, profiles.ACCESS_DIR / "research.guard.toml")
+                self.assertIn("%%NO_REPLY%%", profile.prompt)
+                self.assertIn("U1", profile.prompt)
+            reply.assert_called_once_with(self.client, "C1", None, "進捗です")
+        self.assertTrue(sessions.is_registered("C1:900.1"))
+
+    def test_check_identity_workspace_and_cancellation_before_delivery(self):
+        self.mention("毎日8時に概要をまとめて", action="create", weekday=None, at="08:00", task="概要")
+        job, = self.store.registered()
+        now = datetime.now()
+        with mock.patch.object(runner, "run_scheduled") as execute:
+            with mock.patch.object(channel_jobs, "ALLOWED_USER_IDS", set()), self.assertRaises(PermissionError):
+                channel_jobs.execute(self.client, self.store, job, now)
+            self.client.conversations_info.return_value = {"channel": {"name": "other"}}
+            with self.assertRaises(PermissionError):
+                channel_jobs.execute(self.client, self.store, job, now)
+            self.client.conversations_info.return_value = {"channel": {"name": "lab"}}
+            original = profiles.CHANNELS_FILE.read_text()
+            profiles.CHANNELS_FILE.write_text(original.replace(str(self.profile.work_dir), str(self.folder / "other")))
+            with self.assertRaises(PermissionError):
+                channel_jobs.execute(self.client, self.store, job, now)
+            profiles.CHANNELS_FILE.write_text(original)
+            execute.assert_not_called()
+
+            def cancel(*args):
+                self.store.change(job, None)
+                return ModelResult("解除後には投稿しない")
+
+            execute.side_effect = cancel
+            channel_jobs.execute(self.client, self.store, job, now)
+            self.assertEqual(len(self.posts()), 1)
+
+    def test_invalid_time_is_rejected_and_no_approval_is_borrowed(self):
+        self.mention("毎日25時30分にテスト", action="create", at="25:30", weekday=None, task="テスト")
+        self.assertFalse(self.store.registered())
+        self.assertFalse(self.runs())
+        rules = guard.load_rules(profiles.ACCESS_DIR / "research.guard.toml")
+        self.assertEqual(guard.decide("cat runtime/state/jobs.sqlite3", rules, "C1:100.1")[0], "deny")
+        for command in ("git push", f"nohup setsid -f /bin/sh {EXPERIMENT_WRAPPER} /tmp/result.json -- python train.py"):
+            self.assertEqual(guard.decide(command, rules, "")[0], "deny")

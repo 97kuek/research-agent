@@ -6,7 +6,7 @@ from unittest import mock
 from support import KEY, SESSION, AssistantTestCase
 
 from research_agent.domain.sessions import renewal_due
-from research_agent.storage import approvals, experiments, profiles, research, sessions, threadstate
+from research_agent.infrastructure.storage import approvals, experiments, profiles, research, sessions, threadstate
 
 WEEK_LATER = "604900.1"
 

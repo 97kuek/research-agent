@@ -8,13 +8,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from research_agent.cli import experiment_commands, guard
 from research_agent.domain import commands
-from research_agent.settings.contracts import EXPERIMENT_WRAPPER
-from research_agent.storage import approvals
+from research_agent.infrastructure.cli import experiment_commands, guard
+from research_agent.infrastructure.settings.contracts import EXPERIMENT_WRAPPER
+from research_agent.infrastructure.storage import approvals
 
 ROOT = Path(__file__).resolve().parents[1]
-GUARD_FILE = ROOT / "config/access/research.guard.toml"
+GUARD_FILE = ROOT / ".agents/access/research.guard.toml"
 RULES = guard.load_rules(GUARD_FILE)
 THREAD = "C1:100.1"
 DELETE = "recursive-delete"
