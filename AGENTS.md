@@ -53,7 +53,7 @@ research-agent-for-slack/
 ## Critical Rules
 
 - `config/.env` の値は読まない・表示しない
-- **README は短く保つ**: 概要 / 呼び出し方 / 権限 / 初回セットアップの 4 節だけ。機能を足しても README には書かず、全体の仕組みと運用はルートの `SPEC.md` に、個々のモジュールの仕組みはその docstring に書く
+- **README は短く保つ**: 概要 / デモ / 初回セットアップの 3 節だけ。機能を足しても README には書かず、全体の仕組みと運用はルートの `SPEC.md` に、個々のモジュールの仕組みはその docstring に書く
 - Slack assistant の共通指示は `.agents/prompts/assistant.md`、研究の共通原則は `.agents/prompts/executor.toml` の `[research]` にある `instructions` に書く。この開発指示は通常の Slack 依頼には読み込ませない
 - assistant がコードからモデルに渡す文（機能の案内・依頼・ガードの返事）は `.agents/prompts/` の用途別 TOML に集める。利用者に見せる Slack の文は、それを出すモジュールに置く
 - `.agents/prompts/*.toml`・`.agents/hooks/`・`config/jobs.toml`・`src/`・`run.sh`・`pyproject.toml`・`uv.lock`・`config/.env` を変えたら再起動する。パッケージの配置や依存関係を変えたときは、本番の作業ツリーで先に `uv sync --locked` を実行する。`.agents/prompts/` の Markdown とほかの `config/` は依頼ごとに読み直すので不要
