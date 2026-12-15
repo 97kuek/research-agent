@@ -33,6 +33,14 @@ class DoctorTest(unittest.TestCase):
         self.output = self.enterContext(redirect_stdout(io.StringIO()))
         self.which = self.enterContext(mock.patch.object(cli.shutil, "which"))
 
+    def test_admin_requires_existing_user_permission(self):
+        with mock.patch.object(config, "ADMIN_IDS", {"U1"}):
+            self.assertTrue(cli.check(doctor=True))
+        with mock.patch.object(config, "ADMIN_IDS", {"U2"}):
+            self.assertFalse(cli.check(doctor=True))
+        self.assertIn("AGENT_ADMIN_IDS", self.output.getvalue())
+        self.assertNotIn("U2", self.output.getvalue())
+
     def test_provider_selection_and_reporter(self):
         for binaries, alias in (({config.CLAUDE_BIN}, "opus"), ({config.CODEX_BIN}, "sol"),
                                 ({config.CLAUDE_BIN, config.CODEX_BIN}, "opus")):

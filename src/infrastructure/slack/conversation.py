@@ -39,7 +39,10 @@ class SlackConversation:
             dashboard.send(self.client, request.channel, request.thread_ts, f"{text}\n\n{footer}", request.reply_file)
             return
         blocks = ()
-        if request.review and not request.review.progress:
+        if request.schedule_approval:
+            blocks = (approval_messages.buttons(request.schedule_approval, can_approve=True, approve="builtin_approve",
+                                                reject_action="builtin_reject", description="全体の定期実行の設定を変更します"),)
+        elif request.review and not request.review.progress:
             blocks = review.choices(request.review, request.proposals)
         if request.report_key:
             if request.trace.failure_stage == "model" or not text.strip():

@@ -36,6 +36,8 @@ def check(*, doctor: bool, online: bool = False) -> bool:
         note("Slack の接続は未確認です。doctor --online で Bot 認証を確認できます。")
     if not config.ALLOWED_USER_IDS or not all(re.fullmatch(r"[UW][A-Z0-9]+", u) for u in config.ALLOWED_USER_IDS):
         errors.append("config/.env の ALLOWED_USER_IDS に Slack のメンバー ID を指定してください。")
+    if config.ADMIN_IDS - config.ALLOWED_USER_IDS:
+        errors.append("AGENT_ADMIN_IDS は ALLOWED_USER_IDS の中から指定してください。")
     try:
         ZoneInfo(os.environ["TZ"])
         if config.TIMEOUT_SEC < 1:

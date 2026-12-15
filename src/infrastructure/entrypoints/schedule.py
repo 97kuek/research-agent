@@ -13,19 +13,33 @@ from ...domain.schedule import Delivery, Schedule
 from ..settings.config import CONFIG_DIR, RUNTIME_DIR
 from ..storage import research
 from ..storage.jobs import Jobs
-from . import channel_jobs, nightly, operations
+from . import channel_jobs, feedback, nightly, operations
 
 log = logging.getLogger(__name__)
 store = Jobs(RUNTIME_DIR / "state" / "jobs.sqlite3")
 JOBS_FILE = CONFIG_DIR / "jobs.toml"
 active: dict[str, Schedule] = {}
+defaults: dict[str, Schedule] = {}
+paused: dict[str, Schedule] = {}
+
+
+def refresh() -> None:
+    """ファイルで有効な組み込みだけ、Slack で承認された変更を反映する。"""
+    global active, paused
+    enabled, stopped = {}, {}
+    overrides = store.overrides()
+    for name, default in defaults.items():
+        timing, disabled = overrides.get(name, (None, False))
+        (stopped if disabled else enabled)[name] = timing or default
+    active, paused = enabled, stopped
 
 
 def builtins(client) -> list[Job]:
     def review(slot: datetime) -> Delivery:
         return nightly.run_once(client, slot.date().isoformat())
 
-    actions = {"nightly_review": review, "usage_dashboard": partial(operations.publish, client, store)}
+    actions = {"nightly_review": review, "usage_dashboard": partial(operations.publish, client, store),
+               "release_check": partial(feedback.check, client, store)}
     config = tomllib.loads(JOBS_FILE.read_text()) if JOBS_FILE.exists() else {"nightly_review": {"at": "00:00"}}
     jobs = []
     for name, item in config.items():
@@ -37,12 +51,12 @@ def builtins(client) -> list[Job]:
 
 
 def initialize(client, now: datetime) -> list[Job]:
-    global active
+    global active, defaults, paused
     store.initialize()
     try:
         jobs = builtins(client)
     except (OSError, ValueError, KeyError) as error:
-        active = {}
+        active, defaults, paused = {}, {}, {}
         log.error("could not load built-in schedules (%s)", type(error).__name__)
         return []
     latest = store.latest()
@@ -57,7 +71,8 @@ def initialize(client, now: datetime) -> list[Job]:
             first_hour = job.id == "nightly_review" and slot.date() == now.date() and now.hour == 0
             baseline = slot - timedelta(minutes=1) if first_hour or now - slot < timedelta(minutes=1) else slot
         store.seed(job.id, baseline)
-    active = {job.id: job.schedule for job in jobs}
+    defaults = {job.id: job.schedule for job in jobs}
+    refresh()
     log.info("schedule ready builtins=%s timezone=%s", list(active), time.strftime("%Z"))
     return jobs
 
@@ -65,7 +80,9 @@ def initialize(client, now: datetime) -> list[Job]:
 def tick(client, jobs: list[Job], now: datetime, submit) -> None:
     scheduled = [Job(item.id, item.schedule, partial(channel_jobs.execute, client, store, item, builtins=active), item.created)
                  for item in store.registered()]
-    run_due([*jobs, *scheduled], now, store, submit)
+    current = active
+    enabled = [Job(job.id, current.get(job.id, job.schedule), job.execute, job.created) for job in jobs if job.id not in paused]
+    run_due([*enabled, *scheduled], now, store, submit)
 
 
 def start(client) -> None:

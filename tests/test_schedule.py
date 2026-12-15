@@ -159,11 +159,23 @@ class ChannelJobTest(AssistantTestCase):
             if run.called:
                 self.assertIn("毎朝、何時にまとめますか？", run.call_args.args[0].profile.prompt)
 
+    def test_feedback_is_available_outside_operations(self):
+        self.mention("要望を出したい", answer='[[tool]]feedback {"kind":"feature","title":"表示","body":"見やすくしたい"}')
+        self.client.chat_postEphemeral.assert_called_once()
+        self.assertIn("まだ公開されていません", self.posts()[-1])
+
     def test_explanation_with_literal_markers_is_not_an_action(self):
         text = "例は `[[job]]` と `[[tool]]gpu` です。"
         self.mention("使い方は？", answer=text)
         self.assertEqual(self.posts(), [text])
         self.assertFalse(self.store.registered())
+
+    def test_issue_status_and_watch_from_research_thread(self):
+        with (mock.patch.object(schedule, "active", {"release_check": Schedule("09:00")}),
+              mock.patch.object(self.assistant.feedback, "_get", side_effect=[{"number": 12, "state": "open"}, []])):
+            self.mention("#12 の導入通知を希望", answer="[[tool]]issue watch 12")
+        self.assertEqual(self.store.watches(), [(12, "C1", "900.1", "U1")])
+        self.assertIn("このスレッド", self.posts()[-1])
 
     def test_ask_for_time_and_ignore_examples(self):
         self.mention("毎朝まとめて", answer="毎朝、何時にまとめますか？")
@@ -683,3 +695,108 @@ class ChannelJobTest(AssistantTestCase):
         self.assertEqual(guard.decide("cat runtime/state/jobs.sqlite3", rules, "C1:100.1")[0], "deny")
         for command in ("git push", f"nohup setsid -f /bin/sh {EXPERIMENT_WRAPPER} /tmp/result.json -- python train.py"):
             self.assertEqual(guard.decide(command, rules, "")[0], "deny")
+
+
+class BuiltinTest(AssistantTestCase):
+    def setUp(self):
+        super().setUp()
+        self.store = schedule.store
+        self.profile.operations = True
+        self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
+        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+        self.enterContext(mock.patch.object(channels, "ALLOWED_USER_IDS", {"U1", "U2"}))
+        self.enterContext(mock.patch.object(self.assistant.builtin_jobs, "ADMIN_IDS", {"U1", "U2"}))
+        self.enterContext(mock.patch.object(self.assistant.builtin_jobs, "_pending", {}))
+        self.enterContext(mock.patch.object(schedule, "defaults", {"usage_dashboard": Schedule("08:00", "月")}))
+        self.enterContext(mock.patch.object(schedule, "paused", {}))
+        schedule.refresh()
+
+    def ask(self, ts):
+        event = {"channel": "C1", "ts": ts, "thread_ts": "100.1", "user": "U1", "reaction_ts": ts}
+        self.dispatch.run_turn(self.client, event, "週報の予定", "opus")
+
+    def propose(self, action, ts="200.1", **fields):
+        text = "[[tool]]builtin " + json.dumps({"id": "usage_dashboard", "action": action, **fields})
+        with mock.patch.object(runner, "run", return_value=ModelResult(text)):
+            self.ask(ts)
+        if self.blocks:
+            return self.blocks[0]["elements"][0]["value"]
+
+    def decide(self, key, user="U1", channel="C1", thread="100.1", action="builtin_approve"):
+        body = {"channel": {"id": channel}, "user": {"id": user}, "message": {"ts": "300.1", "thread_ts": thread},
+                "actions": [{"action_id": action, "value": key}]}
+        self.assistant.on_builtin_button(mock.Mock(), body, self.client)
+
+    def test_only_operations_admin_can_request_changes(self):
+        self.profile.operations = False
+        self.assertIsNone(self.propose("pause"))
+        self.profile.operations = True
+        with mock.patch.object(self.assistant.builtin_jobs, "ADMIN_IDS", set()):
+            self.assertIsNone(self.propose("pause", "201.1"))
+        self.assertIsNone(self.propose("update", "202.1", at="25:00"))
+        self.assertIsNone(self.propose("pause", "203.1", channel="C2"))
+        self.assertFalse(self.store.overrides())
+
+    def test_authorization_expiry_rejection_and_consumption(self):
+        first = self.propose("pause")
+        self.assertIsNotNone(first)
+        self.decide(first, user="U2")
+        self.decide(first, thread="199.1")
+        self.decide(first, channel="C2")
+        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\n')
+        self.decide(first)
+        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+        self.decide(first, action="builtin_reject")
+        self.decide(first)
+        expired = self.propose("pause", "201.1")
+        with mock.patch.object(time, "monotonic", return_value=time.monotonic() + 605):
+            self.decide(expired)
+        self.assertFalse(self.store.overrides())
+
+    def test_approval_preserves_weekday_and_supersedes_other_buttons(self):
+        old = self.propose("pause")
+        key = self.propose("update", "201.1", at="12:30")
+        self.assertIn("毎週月曜 12:30", self.posts()[-1])
+        with mock.patch.object(self.store, "set_builtin", wraps=self.store.set_builtin) as write:
+            self.decide(key)
+            self.decide(key)
+            self.decide(old)
+            write.assert_called_once()
+        self.assertEqual(schedule.active["usage_dashboard"], Schedule("12:30", "月"))
+        self.decide(self.propose("pause", "202.1"))
+        self.assertFalse(schedule.active)
+        self.store.initialize()
+        schedule.refresh()
+        self.assertIn("usage_dashboard", schedule.paused)
+        self.decide(self.propose("resume", "203.1"))
+        self.assertEqual(schedule.active["usage_dashboard"], Schedule("12:30", "月"))
+        self.decide(self.propose("reset", "204.1"))
+        self.assertEqual(schedule.active, schedule.defaults)
+
+    def test_paused_or_moved_slots_cannot_run_from_queue(self):
+        now = datetime(2026, 12, 14, 8)
+        run = mock.Mock(return_value=Delivery.SILENT)
+        job = Job("usage_dashboard", Schedule("08:00", "月"), run)
+        queue = []
+        schedule.tick(None, [job], now, queue.append)
+        self.store.set_builtin(job.id, None, True, now)
+        schedule.refresh()
+        queue.pop()()
+        run.assert_not_called()
+        self.store.set_builtin(job.id, Schedule("07:00", "月"), False, now)
+        schedule.refresh()
+        schedule.tick(None, [job], now, immediate)
+        run.assert_not_called()
+        later = now + timedelta(days=7)
+        for _ in range(2):
+            schedule.tick(None, [job], later, immediate)
+        run.assert_called_once_with(later.replace(hour=7))
+
+    def test_research_listing_excludes_operational_outcomes(self):
+        self.profile.operations = False
+        self.store.claim("usage_dashboard", "2026-12-14T08:00")
+        self.store.finish("usage_dashboard", "2026-12-14T08:00", "failed")
+        with mock.patch.object(runner, "run", return_value=ModelResult('[[job]]{"action":"list"}')):
+            self.ask("200.1")
+        self.assertIn("利用ダッシュボード", self.posts()[-1])
+        self.assertNotIn("失敗", self.posts()[-1])

@@ -206,8 +206,8 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
     try:
         # 返信より先に、承認を待っていることを段取りに添える
         approval_ids = tuple(item["id"] for item in services.pending(key))
-        request.trace.pending = len(approval_ids)
-        approval_pending = bool(approval_ids)
+        request.trace.pending = len(approval_ids) + int(request.schedule_approval is not None)
+        approval_pending = bool(request.trace.pending)
         plan.finish(approval_pending)
     except Exception:
         log.exception("failed to finish the plan")

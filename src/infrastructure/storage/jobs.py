@@ -36,6 +36,16 @@ class Jobs:
                     job_id TEXT NOT NULL, slot TEXT NOT NULL, status TEXT NOT NULL,
                     started REAL, finished REAL, error TEXT, PRIMARY KEY(job_id, slot)
                 );
+                CREATE TABLE IF NOT EXISTS builtin_overrides (
+                    job_id TEXT PRIMARY KEY, at TEXT, weekday TEXT, paused INTEGER NOT NULL, changed TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS issue_watches (
+                    number INTEGER, channel TEXT, thread TEXT, owner TEXT,
+                    PRIMARY KEY(number, channel, thread, owner)
+                );
+                CREATE TABLE IF NOT EXISTS release_notices (
+                    channel TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY(channel, tag)
+                );
                 CREATE TABLE IF NOT EXISTS operations (
                     id INTEGER PRIMARY KEY CHECK (id=1), snapshot TEXT NOT NULL
                 );
@@ -44,6 +54,34 @@ class Jobs:
             if "delivery" not in {row[1] for row in db.execute("PRAGMA table_info(job_runs)")}:
                 db.execute("ALTER TABLE job_runs ADD COLUMN delivery TEXT")
             db.execute("UPDATE job_runs SET status='unknown' WHERE status='running'")
+
+    def overrides(self) -> dict[str, tuple[Schedule | None, bool]]:
+        with self._db() as db:
+            return {name: (Schedule(at, day) if at else None, bool(paused))
+                    for name, at, day, paused in db.execute("SELECT job_id,at,weekday,paused FROM builtin_overrides")}
+
+    def set_builtin(self, name: str, timing: Schedule | None, paused: bool, now: datetime) -> None:
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO builtin_overrides VALUES (?,?,?,?,?)",
+                       (name, timing.at if timing else None, timing.weekday if timing else None, paused, now.isoformat(timespec="minutes")))
+
+    def watch(self, number: int, channel: str, thread: str, owner: str) -> None:
+        with self._db() as db:
+            db.execute("INSERT OR IGNORE INTO issue_watches VALUES (?,?,?,?)", (number, channel, thread, owner))
+
+    def watches(self) -> list[tuple[int, str, str, str]]:
+        with self._db() as db:
+            return db.execute("SELECT number,channel,thread,owner FROM issue_watches").fetchall()
+
+    def unwatch(self, number: int, channel: str, thread: str, owner: str) -> bool:
+        with self._db() as db:
+            return db.execute("DELETE FROM issue_watches WHERE number=? AND channel=? AND thread=? AND owner=?",
+                              (number, channel, thread, owner)).rowcount == 1
+
+    def reserve_release(self, channel: str, tag: str) -> bool:
+        """送信前に確保し、到達不明でも同じ版を再投稿しない。"""
+        with self._db() as db:
+            return db.execute("INSERT OR IGNORE INTO release_notices VALUES (?, ?)", (channel, tag)).rowcount == 1
 
     def monitor_state(self) -> dict:
         with self._db() as db:
@@ -75,7 +113,14 @@ class Jobs:
             return {job: (slot, status) for job, slot, status in rows}
 
     def latest(self) -> dict[str, str]:
-        return {job: slot for job, (slot, _) in self.last_results().items()}
+        # 変更や再開より前の枠を、確認のたびに起動待ちへ戻さない。
+        with self._db() as db:
+            return dict(db.execute("""
+                SELECT job_id, max(slot) FROM (
+                    SELECT job_id, max(slot) AS slot FROM job_runs GROUP BY job_id
+                    UNION ALL SELECT job_id, changed FROM builtin_overrides
+                ) GROUP BY job_id
+            """))
 
     def claim(self, job_id: str, slot: str) -> bool:
         # 同じ予定の競合と、前回がまだ動いている間の重複を一つの書き込みで防ぐ。
@@ -84,7 +129,8 @@ class Jobs:
                 INSERT INTO job_runs(job_id, slot, status, started)
                 SELECT ?, ?, 'running', unixepoch()
                 WHERE NOT EXISTS (SELECT 1 FROM job_runs WHERE job_id=? AND (slot>=? OR status='running'))
-            """, (job_id, slot, job_id, slot)).rowcount == 1
+                  AND NOT EXISTS (SELECT 1 FROM builtin_overrides WHERE job_id=? AND (paused OR changed>=?))
+            """, (job_id, slot, job_id, slot, job_id, slot)).rowcount == 1
 
     def finish(self, job_id: str, slot: str, error: str | None, delivery: Delivery | None = None) -> None:
         with self._db() as db:

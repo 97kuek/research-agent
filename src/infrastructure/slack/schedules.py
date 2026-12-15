@@ -14,7 +14,7 @@ RESULTS = {
     "running": "実行中", "unknown": "結果不明", "failed": "失敗", "success": "処理完了・配信未確認",
     "no_target": "配信先なし", "silent": "投稿なし", "delivered": "配信済み", "partial": "一部未配信",
 }
-NAMES = {"nightly_review": "研究メモの棚卸し", "usage_dashboard": "利用ダッシュボード"}
+NAMES = {"nightly_review": "研究メモの棚卸し", "usage_dashboard": "利用ダッシュボード", "release_check": "新バージョンの確認"}
 
 
 def when(schedule: Schedule) -> str:
@@ -65,7 +65,8 @@ def _channels(client) -> tuple[list[str], dict[str, str]]:
     return lines, labels
 
 
-def listing(client, store: Jobs, active: dict[str, Schedule], *, channel: str | None = None, owner: str | None = None) -> str:
+def listing(client, store: Jobs, active: dict[str, Schedule], *, channel: str | None = None, owner: str | None = None,
+            paused: dict[str, Schedule] | None = None, show_results: bool = True) -> str:
     if (channel is None) != (owner is None):
         raise PermissionError
     jobs = store.registered(channel, owner)
@@ -79,6 +80,11 @@ def listing(client, store: Jobs, active: dict[str, Schedule], *, channel: str | 
             lines.append(f"{labels.get(job.channel, '照合できない予定')}　{when(job.schedule)}　{timing}")
         else:
             lines.append(f"`{job.id}` {when(job.schedule)}　{job.task[:100]}\n{timing}")
-    if active:
-        lines += ["組み込みの定期実行", *builtins(results, active)]
+    if active or paused:
+        lines.append("サーバー全体の組み込みの定期実行")
+        if show_results:
+            lines.extend(builtins(results, active))
+        else:
+            lines.extend(f"{NAMES[key]}　{when(timing)}" for key, timing in active.items())
+        lines.extend(f"{NAMES[key]}　停止中（{when(timing)}）" for key, timing in (paused or {}).items())
     return "\n".join(lines) if lines else "このチャンネルであなたが登録した定期実行はありません。"
