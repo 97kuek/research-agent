@@ -1,4 +1,4 @@
-"""運用チャンネルに、全体の件数と棚卸しの実行状態だけを渡す。"""
+"""会話と定期実行が共用する、運用チャンネルの読み取り専用ツールと週報。"""
 
 import json
 import logging
@@ -9,14 +9,40 @@ from datetime import date, datetime, timedelta
 
 from ...application.dashboard import Week, compare
 from ...domain.experiments import Status
-from ...domain.profile import normalize, select_entry
-from ..cli import runner
+from ...domain.profile import select_entry
+from ...domain.schedule import Schedule
+from ..cli import health, runner
 from ..settings import prompts
-from ..slack import channels, dashboard, replies
+from ..slack import channels, dashboard, replies, schedules
 from ..storage import experiments, profiles, research, traces
 from ..storage.jobs import Jobs
 
 log = logging.getLogger(__name__)
+DIRECTIVE = "[[tool]]"
+
+
+def instructions(store: Jobs, active: dict[str, Schedule]) -> str:
+    parts = [summary(store), prompts.workflow["tools"],
+             prompts.workflow["builtins"] + json.dumps(schedules.builtins(store, active), ensure_ascii=False)]
+    if "usage_dashboard" in active:
+        parts.append(prompts.workflow["dashboard_now"])
+    return "\n\n".join(parts)
+
+
+def read(client, store: Jobs, channel: str, active: dict[str, Schedule], text: str, *, scheduled: bool = False) -> tuple[str, tuple[str, str] | None]:
+    attachment = None
+    if text == DIRECTIVE + "gpu":
+        result = health.gpu(owners=not scheduled)
+        result = f"{datetime.now():%H:%M:%S} 時点のGPU使用状況\n{result}"
+    elif text == DIRECTIVE + "inventory":
+        result = schedules.listing(client, store, active)
+    elif text == DIRECTIVE + "usage_dashboard" and "usage_dashboard" in active:
+        result, attachment, _ = report(store, datetime.now(), live=True)
+    else:
+        raise PermissionError
+    if not can_deliver(client, channel):
+        raise PermissionError
+    return result, attachment
 
 
 def _last_review(store: Jobs) -> str:
@@ -30,7 +56,7 @@ def _last_review(store: Jobs) -> str:
 
 def _health(store: Jobs, now: float) -> str:
     try:
-        data = json.loads(store.path.with_name("operations.json").read_text())
+        data = store.monitor_state()
         if 0 <= now - data["checked"] <= 900:
             return json.dumps({"確認時刻": time.strftime("%m/%d %H:%M", time.localtime(data["checked"])),
                                **data["values"], "警告": data["issues"]}, ensure_ascii=False)
@@ -62,15 +88,12 @@ def summary(store: Jobs) -> str:
         return prompts.workflow["operations_unavailable"]
 
 
-def _enabled(channel: dict) -> bool:
-    names = {normalize(channel[k]) for k in ("name", "name_normalized") if channel.get(k)}
-    entry = select_entry(names, profiles.entries())
+def _enabled(entry: dict | None) -> bool:
     return bool(entry and entry.get("operations") is True)
 
 
 def can_deliver(client, channel: str) -> bool:
-    info = client.conversations_info(channel=channel)["channel"]
-    return not info.get("is_archived") and info.get("is_member") is True and _enabled(info)
+    return _enabled(channels.current_entry(client, channel))
 
 
 def _week(week: Week, jobs: dict) -> dict:
@@ -98,9 +121,10 @@ def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, tup
 
 
 def destinations(client) -> set[str]:
-    if not any(entry.get("operations") is True for _, entry in profiles.entries()):
+    entries = list(profiles.entries())
+    if not any(_enabled(entry) for _, entry in entries):
         return set()
-    return {c["id"] for c in channels.joined(client) if _enabled(c)}
+    return {c["id"] for c in channels.joined(client) if _enabled(select_entry(channels.names(c), entries))}
 
 
 def publish(client, store: Jobs, slot: datetime) -> None:

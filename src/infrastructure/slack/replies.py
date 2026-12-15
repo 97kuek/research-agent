@@ -20,7 +20,10 @@ def post(client: WebClient, channel: str, thread_ts: str | None, text: str, bloc
     blocks は最後のメッセージに足すブロック（ボタンなど）。
     """
     posted = []
-    chunks = [text[i : i + SLACK_CHUNK] for i in range(0, len(text), SLACK_CHUNK)] or [""]
+    # Slack が閲覧者ごとにチャンネル名を解決するリンクは mrkdwn で渡す。
+    links = "<#" in text
+    limit = min(SLACK_CHUNK, 3000) if links else SLACK_CHUNK
+    chunks = [text[i : i + limit] for i in range(0, len(text), limit)] or [""]
     for index, chunk in enumerate(chunks):
         last = index == len(chunks) - 1
         extra = list(blocks) if last else []
@@ -30,7 +33,8 @@ def post(client: WebClient, channel: str, thread_ts: str | None, text: str, bloc
             fallback = f"{chunk}\n\n{footer}"
         try:
             # markdown ブロックなら、モデルの Markdown をそのまま表示できる
-            res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback, blocks=[{"type": "markdown", "text": chunk}, *extra])
+            body = {"type": "section", "text": {"type": "mrkdwn", "text": chunk}} if links else {"type": "markdown", "text": chunk}
+            res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback, blocks=[body, *extra])
         except SlackApiError as error:
             # 応答が途切れた投稿は既に届いた可能性がある。承認ボタンなども本文だけにはできない。
             if error.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"} or (last and blocks):

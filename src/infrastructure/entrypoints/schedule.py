@@ -64,7 +64,7 @@ def initialize(client, now: datetime) -> list[Job]:
 
 
 def tick(client, jobs: list[Job], now: datetime, submit) -> None:
-    scheduled = [Job(item.id, item.schedule, partial(channel_jobs.execute, client, store, item), item.created)
+    scheduled = [Job(item.id, item.schedule, partial(channel_jobs.execute, client, store, item, builtins=active), item.created)
                  for item in store.registered()]
     run_due([*jobs, *scheduled], now, store, submit)
 

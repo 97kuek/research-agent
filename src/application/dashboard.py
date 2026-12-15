@@ -64,7 +64,7 @@ class Week:
         self.outcomes[record["outcome"]] += 1
         if record["outcome"] == "failed":
             stage = record.get("failure_stage")
-            self.failures[stage if stage in ("prepare", "context", "model", "schedule", "review", "reporter", "delivery") else "other"] += 1
+            self.failures[stage if stage in ("prepare", "context", "model", "tool", "schedule", "review", "reporter", "delivery") else "other"] += 1
         self.reports += int(record.get("report") is True)
         if record["outcome"] == "success" and type(duration := record.get("duration_ms")) is int and duration >= 0:
             self.durations.append(duration)

@@ -5,7 +5,9 @@ import pwd
 import re
 import shutil
 import subprocess
+import time
 from collections import Counter
+from functools import lru_cache
 from importlib.metadata import version
 from pathlib import Path
 
@@ -70,6 +72,16 @@ def gpu(*, owners: bool = False) -> str:
         return "測定不能"
 
 
+@lru_cache(maxsize=1)
+def _logins(hour: int) -> dict:
+    """両 CLI の起動は毎時最初の確認だけにする。"""
+    return {
+        "ログイン確認時刻": time.strftime("%m/%d %H:%M"),
+        "Claude Code": _login([CLAUDE_BIN, "auth", "status"], CLAUDE_ENV),
+        "Codex": _login([CODEX_BIN, "login", "status"], cli_environment(None, host=True)),
+    }
+
+
 def sample() -> tuple[dict, dict]:
     disk = shutil.disk_usage(RUNTIME_DIR)
     values = {
@@ -77,8 +89,7 @@ def sample() -> tuple[dict, dict]:
         "CPU": f"{os.cpu_count()}論理CPU・1分平均負荷 {os.getloadavg()[0]:.2f}",
         "ディスク": f"空き {disk.free / 2**30:.1f} GiB（{disk.free / disk.total:.1%}）",
         "GPU": gpu(),
-        "Claude Code": _login([CLAUDE_BIN, "auth", "status"], CLAUDE_ENV),
-        "Codex": _login([CODEX_BIN, "login", "status"], cli_environment(None, host=True)),
+        **_logins(int(time.time() // 3600)),
     }
     issues = {}
     try:

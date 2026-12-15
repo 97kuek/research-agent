@@ -77,6 +77,7 @@ class AssistantTestCase(unittest.TestCase):
         store.initialize()
         patches = (
             (self.assistant.schedule, "store", store),
+            (self.assistant.schedule, "active", {}),
             (approvals, "RUNTIME_DIR", self.folder),
             (approvals, "STATE_FILE", self.folder / "approvals.json"),
             (approvals, "LOCK_FILE", self.folder / "approvals.lock"),

@@ -91,6 +91,11 @@ class ReplyFooterTest(AssistantTestCase):
         self.assertEqual(last["blocks"], [{"type": "markdown", "text": "ef"}, {"type": "context", "elements": [{"type": "plain_text", "text": footer}]}])
         self.assertEqual(last["text"], "ef\n\n" + footer)
 
+    def test_channel_links_use_slacks_viewer_permissions(self):
+        replies.post(self.client, "C1", "1.1", "<#C2>　研究用")
+        block, = self.client.chat_postMessage.call_args.kwargs["blocks"]
+        self.assertEqual(block["text"], {"type": "mrkdwn", "text": "<#C2>　研究用"})
+
     def test_unknown_and_zero_usage_and_additional_reporter_are_distinct(self):
         self.assertEqual(replies.usage_footer(65, [RunUsage("Sol", "high"), RunUsage("Opus", None, Tokens(0, 0, 0))]),
                          "1m 05s / Sol (high)\nOpus / 0 tokens")

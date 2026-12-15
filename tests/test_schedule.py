@@ -15,9 +15,10 @@ from support import AssistantTestCase
 from research_agent.application.ports import ModelResult
 from research_agent.application.schedule import Job, run_due
 from research_agent.domain.schedule import Schedule
-from research_agent.infrastructure.cli import guard, runner
+from research_agent.infrastructure.cli import guard, health, runner
 from research_agent.infrastructure.entrypoints import channel_jobs, nightly, schedule
 from research_agent.infrastructure.settings.contracts import EXPERIMENT_WRAPPER
+from research_agent.infrastructure.slack import channels
 from research_agent.infrastructure.storage import experiments, profiles, research, sessions
 from research_agent.infrastructure.storage.jobs import Jobs
 
@@ -118,11 +119,11 @@ class ChannelJobTest(AssistantTestCase):
         self.store.initialize()
         self.profile.work_dir.mkdir()
         profiles.CHANNELS_FILE.write_text(f'[lab]\nprofile="research"\nmodel="sol"\nwork_dir="{self.profile.work_dir}"\n')
-        self.client.conversations_info.return_value = {"channel": {"name": "lab"}}
+        self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
         self.profile = profiles.load("research", dict(profiles.entries())["lab"])
         self.client.chat_getPermalink.return_value = {"permalink": "https://example.org/thread"}
         for module, attr, value in ((schedule, "store", self.store), (research, "RUNTIME_DIR", self.folder),
-                                    (channel_jobs, "ALLOWED_USER_IDS", {"U1", "U2"}), (self.assistant, "ALLOWED_USER_IDS", {"U1", "U2"}),
+                                    (channels, "ALLOWED_USER_IDS", {"U1", "U2"}), (self.assistant, "ALLOWED_USER_IDS", {"U1", "U2"}),
                                     (self.assistant, "seen_events", self.assistant.RecentEvents(ttl=86400))):
             patch = mock.patch.object(module, attr, value)
             patch.start()
@@ -149,7 +150,7 @@ class ChannelJobTest(AssistantTestCase):
         before = self.store.latest()
         event = {"channel": "C1", "ts": "901.1", "thread_ts": "900.1", "user": "U1",
                  "text": "<@BOT> いつもの毎週月曜に定期実行するダッシュボードを今お願いします"}
-        directive = '[[job]]{"action":"run","id":"usage_dashboard"}'
+        directive = '[[tool]]usage_dashboard'
         with mock.patch.object(schedule, "active", {"usage_dashboard": Schedule("08:00", "月")}), \
                 mock.patch.object(runner, "run", return_value=ModelResult(directive)) as run:
             self.assistant.on_mention(event, self.client)
@@ -169,10 +170,10 @@ class ChannelJobTest(AssistantTestCase):
 
     def test_dashboard_now_rejects_wrong_scope_or_extra_parameters(self):
         with mock.patch.object(schedule, "active", {"usage_dashboard": Schedule("08:00", "月")}):
-            self.mention("今すぐ", action="run", id="usage_dashboard")
+            self.mention("今すぐ", answer="[[tool]]usage_dashboard")
             self.profile.operations = True
-            self.mention("取り消し済み", "901.1", action="run", id="usage_dashboard")
-            self.mention("送信先指定不可", "902.1", action="run", id="usage_dashboard", channel="C2")
+            self.mention("取り消し済み", "901.1", answer="[[tool]]usage_dashboard")
+            self.mention("送信先指定不可", "902.1", answer="[[tool]]usage_dashboard C2")
             self.mention("棚卸し不可", "903.1", action="run", id="nightly_review")
         self.client.files_upload_v2.assert_not_called()
         self.assertFalse(self.store.registered())
@@ -201,34 +202,78 @@ class ChannelJobTest(AssistantTestCase):
                     self.assertEqual(text in prompt, flag is True)
 
     def test_gpu_status_includes_owners_in_operations_channel(self):
-        with mock.patch.object(channel_jobs.health, "gpu", return_value="example GPU") as gpu:
-            self.mention("誰が使用中？", ts="801.1", action="gpu")
+        with mock.patch.object(health, "gpu", return_value="example GPU") as gpu:
+            self.mention("誰が使用中？", ts="801.1", answer="[[tool]]gpu")
             gpu.assert_not_called()
             self.profile.operations = True
             profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
             self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
-            self.mention("GPUの稼働状況", ts="802.1", action="gpu")
+            self.mention("GPUの稼働状況", ts="802.1", answer="[[tool]]gpu")
             gpu.assert_called_once_with(owners=True)
             self.assertIn("example GPU", self.posts()[-1])
-            self.mention("GPU", ts="804.1", action="gpu", pid="1")
+            self.mention("GPU", ts="804.1", answer="[[tool]]gpu 1")
             self.assertEqual(gpu.call_count, 1)
 
-    def test_inventory_is_read_only_and_hides_other_channels_tasks(self):
+    def test_inventory_uses_slack_channel_links_and_hides_other_channels_tasks(self):
         self.mention("予約", ts="800.1", action="create", at="07:30", weekday=None, task="secret-task")
-        self.mention("全体", ts="801.1", action="inventory")
+        self.mention("全体", ts="801.1", answer="[[tool]]inventory")
         self.assertNotIn("07:30", self.posts()[-1])
         profiles.CHANNELS_FILE.write_text('[ops]\nprofile="reader"\noperations=true\n[lab]\nprofile="research"\nnightly_review=false\n')
         self.profile.operations = True
         self.client.conversations_info.return_value = {"channel": {"name": "ops", "is_member": True}}
         self.client.users_conversations.return_value = {"channels": [
             {"id": "C1", "name": "lab", "is_private": True}, {"id": "C2", "name": "ops", "is_private": False}]}
-        self.mention("全体", ts="802.1", slack_channel="C2", user="U2", action="inventory")
+        self.mention("全体", ts="802.1", slack_channel="C2", user="U2", answer="[[tool]]inventory")
         text = self.posts()[-1]
-        for value in ("07:30", "次回", "棚卸し 無効", "<#C2>"):
+        for value in ("07:30", "次回", "棚卸し 無効", "<#C2>", "<#C1>"):
             self.assertIn(value, text)
-        for value in ("secret-task", "U1", "lab", "C1", str(self.folder)):
+        for value in ("secret-task", "U1", "lab", str(self.folder)):
             self.assertNotIn(value, text)
         self.assertEqual(self.store.count_registered(), 1)
+
+    def test_tools_cannot_write_jobs_or_override_destination(self):
+        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+        self.profile.operations = True
+        with mock.patch.object(health, "gpu") as gpu:
+            self.mention("不正な形式", "770.1", action="gpu")
+            self.mention("確認", "771.1", answer='[[tool]]gpu\n[[job]]{"action":"create","at":"07:30","weekday":null,"task":"test"}')
+            self.mention("確認", "772.1", answer="[[tool]]inventory C2")
+            self.mention("確認", "773.1", answer="[[tool]]usage_dashboard")
+            gpu.assert_not_called()
+        self.client.users_conversations.assert_not_called()
+        self.client.files_upload_v2.assert_not_called()
+        self.assertEqual(self.store.count_registered(), 0)
+
+    def test_scheduled_cli_uses_same_read_tool_without_account_names(self):
+        profiles.CHANNELS_FILE.write_text(profiles.CHANNELS_FILE.read_text() + "operations=true\n")
+        self.profile.operations = True
+        self.mention("毎朝GPUを確認", action="create", at="08:00", weekday=None, task="GPUの負荷は？")
+        job, = self.store.registered()
+        with (mock.patch.object(runner, "run_scheduled", return_value=ModelResult("[[tool]]gpu")) as run,
+              mock.patch.object(health, "gpu", return_value="GPU 0 85%") as gpu):
+            channel_jobs.execute(self.client, self.store, job, datetime.now())
+            self.assertIn("[[tool]]gpu", run.call_args.args[2].prompt)
+            self.assertIn("GPU 0 85%", self.posts()[-1])
+            gpu.assert_called_once_with(owners=False)
+            run.return_value = ModelResult('[[job]]{"action":"list"}')
+            with self.assertRaises(ValueError):
+                channel_jobs.execute(self.client, self.store, job, datetime.now())
+
+    def test_both_cli_use_the_same_tool_and_permission_check(self):
+        profiles.CHANNELS_FILE.write_text(profiles.CHANNELS_FILE.read_text() + "operations=true\n")
+        self.profile.operations = True
+        with (mock.patch.object(runner, "run_codex", return_value=ModelResult("[[tool]]gpu")) as codex,
+              mock.patch.object(runner, "run_claude", return_value=ModelResult("[[tool]]gpu")) as claude,
+              mock.patch.object(health, "gpu", return_value="GPU 0 85%") as gpu):
+            for ts, model in (("701.1", "sol"), ("702.1", "opus")):
+                self.assistant.on_mention({"channel": "C1", "ts": ts, "user": "U1", "text": f"<@BOT> {model} GPUは？"}, self.client)
+                self.assertIn("GPU 0 85%", self.posts()[-1])
+            for invocation in (claude, codex):
+                self.assertIn("[[tool]]gpu", invocation.call_args.args[3].prompt)
+            self.assertEqual(gpu.call_count, 2)
+            self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": False}}
+            self.mention("GPUは？", "703.1", answer="[[tool]]gpu")
+            self.assertEqual(gpu.call_count, 2)
 
     def test_scheduled_operations_rechecks_flag_before_delivery(self):
         settings = profiles.CHANNELS_FILE.read_text()
@@ -316,12 +361,12 @@ class ChannelJobTest(AssistantTestCase):
         job, = self.store.registered()
         now = datetime.now()
         with mock.patch.object(runner, "run_scheduled") as execute:
-            with mock.patch.object(channel_jobs, "ALLOWED_USER_IDS", set()), self.assertRaises(PermissionError):
+            with mock.patch.object(channels, "ALLOWED_USER_IDS", set()), self.assertRaises(PermissionError):
                 channel_jobs.execute(self.client, self.store, job, now)
-            self.client.conversations_info.return_value = {"channel": {"name": "other"}}
+            self.client.conversations_info.return_value = {"channel": {"name": "other", "is_member": True}}
             with self.assertRaises(PermissionError):
                 channel_jobs.execute(self.client, self.store, job, now)
-            self.client.conversations_info.return_value = {"channel": {"name": "lab"}}
+            self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
             original = profiles.CHANNELS_FILE.read_text()
             profiles.CHANNELS_FILE.write_text(original.replace(str(self.profile.work_dir), str(self.folder / "other")))
             with self.assertRaises(PermissionError):

@@ -31,11 +31,16 @@ class HealthTest(unittest.TestCase):
             self.assertEqual(health._login(["cli"], {}), "確認不能")
 
     def test_gpu_and_disk_are_independent_of_login(self):
-        with (mock.patch.object(health, "_login", side_effect=["未導入", "ログイン確認失敗"]),
+        health._logins.cache_clear()
+        self.addCleanup(health._logins.cache_clear)
+        with (mock.patch.object(health, "_login", side_effect=["未導入", "ログイン確認失敗"]) as login,
+              mock.patch.object(health.time, "time", return_value=7200),
               mock.patch.object(health.shutil, "disk_usage", return_value=mock.Mock(free=1, total=100)),
               mock.patch.object(health.shutil, "which", return_value="/mock"),
               mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout="devA, 0, A, 4, 12, 120\ndevB, 1, B, 75, 500, 1000\n"))):
             values, issues = health.sample()
+            health.sample()
+            self.assertEqual(login.call_count, 2)
         self.assertIn("75%・VRAM 500/1000", values["GPU"])
         self.assertIn("ディスク", issues)
         self.assertIn("Codex", issues)
@@ -102,6 +107,22 @@ class MonitorTest(AssistantTestCase):
     def check(self):
         monitor.check(self.client, self.store, mock.Mock())
 
+    def test_existing_alert_migrates_to_sqlite_without_resending(self):
+        old = self.folder / "operations.json"
+        old.write_text(json.dumps({"since": 1, "threads": {"C1": {"GPU": "old.thread"}}}))
+        self.sample.return_value = ({}, {"GPU": "測定不能"})
+        self.check()
+        self.client.chat_postMessage.assert_not_called()
+        old.write_text("{}")
+        self.store = Jobs(self.store.path)
+        self.store.initialize()
+        self.sample.return_value = ({}, {})
+        self.check()
+        self.check()
+        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["thread_ts"], "old.thread")
+        self.assertEqual(self.store.monitor_state()["threads"], {})
+
     def test_persistent_alert_and_recovery_in_original_thread(self):
         self.check()
         self.client.users_conversations.assert_not_called()
@@ -132,10 +153,11 @@ class MonitorTest(AssistantTestCase):
         self.writer.assert_not_called()
         self.client.chat_postMessage.assert_not_called()
 
-    def test_analysis_failure_preserves_alert_and_weekly_html(self):
+    def test_simple_alert_needs_no_model_and_weekly_fallback_keeps_html(self):
         self.writer.return_value = None
         self.sample.return_value = ({}, {"ディスク": "空きが不足"})
         self.check()
+        self.writer.assert_not_called()
         self.assertIn("空きが不足", self.client.chat_postMessage.call_args.kwargs["text"])
         traces.append({"schema": 1, "finished_at": datetime.now().isoformat(), "outcome": "success", "private": "secret"})
         experiments.STATE_FILE.write_text(json.dumps({"secret": {"name": "secret", "status": "failed", "finished": time.time()}}))
@@ -145,4 +167,4 @@ class MonitorTest(AssistantTestCase):
         self.assertIn("中断 1 件", args["content"])
         self.assertNotIn("secret", self.writer.call_args.args[0])
         operations.report(self.store, datetime.now(), live=True)
-        self.assertEqual(self.writer.call_count, 2)
+        self.writer.assert_called_once()
