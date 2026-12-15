@@ -420,6 +420,59 @@ class ExperimentTest(AssistantTestCase):
         self.assertIn("前半の照合", self.ledger())
         self.assertIn("前半の照合", self.reported()[0])
 
+    def test_a_failed_registration_never_restarts_the_model(self):
+        def launch(on_event):
+            self.job_dir.mkdir(parents=True)
+            (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+            (self.job_dir / "started.json").write_text('{"started":1234}')
+
+        self.during_claude = launch
+        with mock.patch.object(experiments, "_save", side_effect=OSError(28, "full")):
+            with self.assertRaises(OSError):
+                self.request()
+            self.assertIn("200.1", threadstate.get("C1:100.1")["turns"])
+            self.start_assistant()
+            self.assertIn("200.1", threadstate.get("C1:100.1")["turns"])
+            self.assertEqual(len(self.runs()), 1)
+        self.start_assistant()
+        self.assertFalse(threadstate.get("C1:100.1").get("turns"))
+        self.assertEqual(experiments.load()["C1:100.1:200.1"]["status"], "running")
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_a_broken_watch_does_not_hide_the_start_record(self):
+        def launch(on_event):
+            self.job_dir.mkdir(parents=True)
+            (self.job_dir / "watch.json").write_text('{')
+            (self.job_dir / "started.json").write_text('{"started":1234}')
+            die()
+
+        self.during_claude = launch
+        self.killed_in(self.request)
+        self.during_claude = lambda _: None
+        self.start_assistant()
+        self.assertEqual(len(self.runs()), 1)
+        self.assertEqual(experiments.load()["C1:100.1:200.1"]["status"], "running")
+        (self.job_dir / "result.json").write_text('{"exit_code":0}')
+        self.notify()
+        self.notify()
+        self.assertEqual(len(self.reports), 1)
+
+    def test_corrupt_start_is_held_until_repaired(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        (self.job_dir / "started.json").write_text('{')
+        threadstate.update("C1:100.1", turns={"200.1": {
+            "job_dir": str(self.job_dir), "user": "U1", "prompt": "再実行しない", "model": "opus",
+            "profile": self.profile.name, "workspace": str(self.profile.work_dir.resolve())}})
+        self.start_assistant()
+        self.assertIn("200.1", threadstate.get("C1:100.1").get("turns", {}))
+        self.assertEqual(self.runs(), [])
+        (self.job_dir / "result.json").write_text('{"exit_code":0}')
+        self.start_assistant()
+        self.notify()
+        self.assertEqual(len(self.reports), 1)
+        self.assertEqual(self.runs(), [])
+
     def test_restart_only_monitors_a_started_experiment(self):
         def launch(on_event):
             self.job_dir.mkdir(parents=True)

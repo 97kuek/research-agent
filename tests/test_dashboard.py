@@ -74,6 +74,20 @@ class DeliveryTest(AssistantTestCase):
         self.assertNotIn("private", self.writer.call_args.args[0])
         self.assertNotIn("private", json.dumps(args))
 
+    def test_a_crash_after_the_weekly_post_never_repeats_the_delivery(self):
+        self.client.conversations_info.return_value = {"channel": {"name": "arbitrary", "is_member": True}}
+        self.client.files_upload_v2.side_effect = SystemExit
+        with mock.patch.object(schedule, "store", self.store):
+            jobs = schedule.initialize(self.client, self.slot - timedelta(minutes=1))
+            with self.assertRaises(SystemExit):
+                schedule.tick(self.client, jobs, self.slot, lambda action: action())
+            jobs = schedule.initialize(self.client, self.slot)
+            schedule.tick(self.client, jobs, self.slot, lambda action: action())
+        self.assertEqual(self.client.chat_postMessage.call_count, 1)
+        self.client.files_upload_v2.assert_called_once()
+        self.assertEqual(self.store.last_result("usage_dashboard"), ("2026-12-21T08:00", "unknown"))
+        self.assertEqual(self.store.outcomes(self.slot.date(), (self.slot + timedelta(days=1)).date()), {"unknown": 1})
+
     def test_default_schedule_survives_restarts_at_both_deadlines(self):
         self.client.conversations_info.return_value = {"channel": {"name": "arbitrary", "is_member": True}}
         midnight = self.slot.replace(hour=0)

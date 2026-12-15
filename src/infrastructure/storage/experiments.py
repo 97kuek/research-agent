@@ -53,16 +53,24 @@ def _recipient(user):
     return re.fullmatch(r"[UW][A-Z0-9]+", user or "") is not None
 
 
+class RegistrationError(OSError):
+    """実験を照合できるまで元の依頼を保持する。"""
+
+
 def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Path, approval_ids: tuple[str, ...] | None = None) -> None:
     """この依頼が作った watch.json があれば、依頼者と紐づけて記録する。"""
     if not _recipient(user):
         return
     request = marker(folder, "watch.json") or {}
     name = request.get("name")
-    if not isinstance(name, str) or not (name := " ".join(name.split())[:120]):
-        return
     key = f"{channel}:{thread_ts}:{ts}"
     try:
+        # ラッパーが開始記録を公開した後は、名前が読めなくても再実行しない。
+        launched = (folder / "started.json").exists() or (folder / "result.json").exists()
+        if not isinstance(name, str) or not (name := " ".join(name.split())[:120]):
+            if not launched:
+                return
+            name = "名前なし"
         with _lock:
             records = load()
             previous = records.get(key)
@@ -85,8 +93,8 @@ def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Pa
             if record != previous:
                 records[key] = record
                 _save(records)
-    except (OSError, ValueError):
-        log.exception("could not register experiment %s", key)
+    except (OSError, ValueError) as error:
+        raise RegistrationError("実験の監視記録を保存できません") from error
 
 
 def refresh(key: str, record: dict) -> dict:
@@ -172,8 +180,18 @@ def recover(unfinished: dict[str, dict[str, dict]]) -> None:
         for ts, turn in turns.items():
             if folder := turn.get("job_dir"):
                 origin = turn.get("experiment_ts") or ts
-                watch(channel=channel, thread_ts=thread_ts, ts=origin, user=turn.get("user"), folder=Path(folder))
-                record = load().get(f"{key}:{origin}", {})
+                path = Path(folder)
+                try:
+                    watch(channel=channel, thread_ts=thread_ts, ts=origin, user=turn.get("user"), folder=path)
+                    record = load().get(f"{key}:{origin}", {})
+                    if not record.get("notified") and record.get("status", Status.PENDING) == Status.PENDING:
+                        if (path / "started.json").exists() or (path / "result.json").exists():
+                            raise RegistrationError("実験の開始または終了記録を確認できません")
+                except (OSError, ValueError) as error:
+                    log.warning("experiment recovery deferred for %s (%s)", key, type(error).__name__)
+                    turn["registration_pending"] = True
+                    continue
+                turn.pop("registration_pending", None)
                 if record.get("notified") or record.get("status") in (Status.RUNNING, Status.COMPLETED, Status.FAILED, Status.STOPPED):
                     turn["monitor_only"] = True
                     if origin != ts:
