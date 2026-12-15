@@ -10,7 +10,7 @@ from ...application.trace import fingerprint
 from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, EFFORT_PATTERN, RUNTIME_DIR
 from ..storage import approvals, experiments, memory, profiles, research, sessions, threadstate, watching, workspace
-from . import approval_messages, attachments, handoff, replies, research_history, review
+from . import approval_messages, attachments, dashboard, handoff, replies, research_history, review
 from .messages import strip_user_mentions
 from .plan import PlanReporter
 from .status import StatusReporter
@@ -33,6 +33,9 @@ class SlackConversation:
 
     def reply(self, request, text, seconds):
         footer = replies.usage_footer(seconds, request.runs)
+        if request.reply_file:
+            dashboard.send(self.client, request.channel, request.thread_ts, f"{text}\n\n{footer}", request.reply_file)
+            return
         blocks = ()
         if request.review and not request.review.progress:
             blocks = review.choices(request.review, request.proposals)

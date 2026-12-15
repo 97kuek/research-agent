@@ -6,7 +6,7 @@
 - メンション。モデルとエフォートを指定できるのはここだけ
 - 一度メンションされたスレッドへの返信。次にメンションされるまで反応しないよう、モデルが監視を止められる（watching.py）
 - 承認・却下のボタン。承認したコマンドは 1 回だけ通る（approvals.py）
-- 招待。許可したユーザーに招待されたチャンネルを、研究用に登録する（channels.register）
+- 招待。許可したユーザーに招待されたチャンネルを、閲覧用に登録する（channels.register）
 
 起動したとき：
 - 再起動で止まったターンは、スレッドに知らせて、同じセッションで 1 回だけ続けさせる（resume_thread）
@@ -50,7 +50,7 @@ from ..slack import approval_messages, catchup, channels, replies, review, watch
 from ..slack.events import RecentEvents
 from ..slack.messages import strip_user_mentions
 from ..slack.retry import RateLimitRetry
-from ..storage import approvals, experiments, layout, sessions, threadstate, watching
+from ..storage import approvals, experiments, layout, profiles, sessions, threadstate, watching
 from . import dispatch, notifications, schedule
 
 # Bolt は App を作った時点のログレベルを引き継ぐので、App より先に設定する
@@ -97,7 +97,7 @@ def register_channel(client: WebClient, channel: str, thread_ts: str | None = No
         lines = [
             f"このチャンネルを読み取り中心の設定で登録しました。作業場は `{work_dir}` です。",
             "作業場のフォルダがなかったので作りました。" if created else "",
-            "研究の前提や方針は作業場の AGENTS.md に書くと、Claude と Codex の両方が読みます。",
+            "研究用に設定すると、作業場に AGENTS.md（原則）、EXPERIMENTS.md（実験記録）、RESEARCH.md（方針）を用意します。",
             f"作業場やモデルを変えるときは、`{CHANNELS_FILE.name}` の `{name}` の行を書き換えてください。",
         ]
         replies.reply(client, channel, thread_ts, "\n".join(line for line in lines if line))
@@ -307,6 +307,7 @@ def catch_up(client: WebClient) -> None:
 def main() -> None:
     layout.prepare(RUNTIME_DIR)
     catalog.current()
+    profiles.prepare_workspaces()
     discovery.start()
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)

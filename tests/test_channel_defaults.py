@@ -46,6 +46,37 @@ class ChannelTestCase(AssistantTestCase):
 
 
 class ChannelDefaultsTest(ChannelTestCase):
+    def test_research_workspace_templates_at_startup_and_after_configuration_change(self):
+        work = self.folder / "new-lab"
+        self.channel_file.write_text(f'[research]\nprofile="reader"\nwork_dir="{work}"\n')
+        profiles.prepare_workspaces()
+        self.assertFalse(work.exists())
+        self.channel_file.write_text(f'[research]\nprofile="research"\nwork_dir="{work}"\n')
+        profiles.find({"research"}, "C1")
+        self.assertEqual((work / "CLAUDE.md").read_text(), "@AGENTS.md\n")
+        for name in ("AGENTS.md", "EXPERIMENTS.md", "RESEARCH.md"):
+            self.assertTrue((work / name).read_text().startswith("# "))
+        (work / "AGENTS.md").write_text("既存の原則")
+        (work / "CLAUDE.md").write_text("既存の指示")
+        (work / "EXPERIMENTS.md").write_text("")
+        (work / "RESEARCH.md").unlink()
+        profiles.prepare_workspaces()
+        self.assertEqual((work / "AGENTS.md").read_text(), "既存の原則")
+        self.assertEqual((work / "CLAUDE.md").read_text(), "既存の指示")
+        self.assertEqual((work / "EXPERIMENTS.md").read_text(), "")
+        self.assertIn("今の問い", (work / "RESEARCH.md").read_text())
+
+    def test_research_workspace_skips_links_and_repository(self):
+        work = self.folder / "linked"
+        work.mkdir()
+        target = self.folder / "other"
+        (work / "AGENTS.md").symlink_to(target)
+        profiles.research.initialize(work)
+        self.assertFalse(target.exists())
+        self.assertTrue((work / "AGENTS.md").is_symlink())
+        with self.assertRaises(ValueError):
+            profiles.research.initialize(profiles.ROOT_DIR)
+
     def test_custom_executor_instructions_are_scoped_to_the_channel_profile(self):
         folder = self.folder / "custom"
         folder.mkdir()

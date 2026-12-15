@@ -9,6 +9,7 @@ allow = [
     "mcp__claude_ai_Slack__slack_search_channels",
 ]
 deny = [
+    "mcp__claude_ai_Slack__slack_search_public_and_private",
     "Edit(~/.ssh/**)",
     "Edit(~/.claude/settings.json)",
     "Edit(~/.claude/settings.local.json)",

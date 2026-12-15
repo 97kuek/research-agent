@@ -51,6 +51,8 @@ class ToolsetTest(AssistantTestCase):
         sol = toolsets.for_turn(profile, targets["sol"], report=False)
         self.assertEqual(toolsets.claude_tools(toolsets.builtins(opus)), [])
         allow = set(json.loads(opus.settings)["permissions"]["allow"])
+        self.assertIn("mcp__claude_ai_Slack__slack_search_public_and_private", json.loads(opus.settings)["permissions"]["deny"])
+        self.assertIn("slack_search_public", opus.prompt)
         self.assertTrue({"WebSearch", "WebFetch"} <= allow)
         slack = {"slack_read_channel", "slack_read_thread", "slack_search_public", "slack_search_channels"}
         self.assertTrue({codex.SLACK_TOOL_PREFIX + tool for tool in slack} <= allow)

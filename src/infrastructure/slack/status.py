@@ -2,10 +2,13 @@
 
 import logging
 import time
+from weakref import WeakKeyDictionary
 
 from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
 
 log = logging.getLogger(__name__)
+_thread_channels: WeakKeyDictionary[WebClient, set[str]] = WeakKeyDictionary()
 
 
 class StatusReporter:
@@ -26,8 +29,22 @@ class StatusReporter:
 
     def _send(self, status: str) -> bool:
         try:
-            self.client.agents_sessions_setStatus(channel_id=self.channel, thread_ts=self.thread_ts, status=status)
+            channels = _thread_channels.setdefault(self.client, set())
+            if self.channel not in channels:
+                try:
+                    self.client.agents_sessions_setStatus(channel_id=self.channel, thread_ts=self.thread_ts, status=status)
+                    return True
+                except SlackApiError as error:
+                    if error.response.get("error") not in {"not_authorized", "unknown_method", "method_not_supported_for_channel_type"}:
+                        raise
+            # セッションを使えないチャンネルではスレッドの標準表示を使う。
+            # 承認待ちはボタンが残るので、処理中の表示はここで消す。
+            self.client.assistant_threads_setStatus(channel_id=self.channel, thread_ts=self.thread_ts,
+                                                    status="処理中です…" if status == "processing" else "")
+            if self.channel not in channels:
+                channels.add(self.channel)
+                log.info("using Slack thread status for %s", self.channel)
             return True
         except Exception as error:
-            log.warning("Slack session status failed (%s)", getattr(error, "response", {}).get("error") or type(error).__name__)
+            log.warning("Slack status failed (%s)", getattr(error, "response", {}).get("error") or type(error).__name__)
             return False

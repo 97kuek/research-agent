@@ -1,6 +1,7 @@
 """モデル一覧の更新、ファイルでの固定、進行中・復旧中のターンのモデルを確かめる。"""
 
 import json
+import tomllib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +22,18 @@ class CatalogTest(unittest.TestCase):
         self.path = Path(folder.name) / "models.toml"
         self.path.write_bytes(MODEL_FILE.read_bytes())
         self.catalog = ModelCatalog(self.path)
+
+    def test_shared_template_and_display_order(self):
+        entries = tomllib.loads(self.path.read_text())
+        self.assertEqual(list(entries), ["sonnet", "opus", "luna", "terra", "sol", "astra"])
+        for spec in entries.values():
+            self.assertEqual(list(spec), ["backend", "id", "label"])
+
+    def test_pinning_does_not_change_the_alias(self):
+        self.path.write_text(self.path.read_text().replace("[sol]", "[sol]\npinned = true"))
+        self.catalog.update_available({"gpt-7-sol": "Sol 7", "gpt-7-astra": "Astra 7"})
+        self.assertEqual(self.catalog.current()["sol"].id, "gpt-6.2-sol")
+        self.assertEqual(self.catalog.current()["astra"].id, "gpt-7-astra")
 
     def test_all_configured_families_use_the_highest_visible_numeric_version(self):
         before = self.catalog.current()

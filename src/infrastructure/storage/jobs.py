@@ -4,7 +4,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import asdict
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from ...domain.schedule import ChannelJob, Schedule
@@ -67,6 +67,16 @@ class Jobs:
     def last_result(self, job_id: str) -> tuple[str, str] | None:
         with self._db() as db:
             return db.execute("SELECT slot, status FROM job_runs WHERE job_id=? ORDER BY slot DESC LIMIT 1", (job_id,)).fetchone()
+
+    def count_registered(self) -> int:
+        with self._db() as db:
+            return db.execute("SELECT count(*) FROM channel_jobs WHERE definition IS NOT NULL").fetchone()[0]
+
+    def outcomes(self, start: date, end: date) -> dict[str, int]:
+        with self._db() as db:
+            return dict(db.execute("""SELECT status, count(*) FROM job_runs
+                                      WHERE slot>=? AND slot<? AND status!='baseline' GROUP BY status""",
+                                   (start.isoformat(), end.isoformat())))
 
     def register(self, job: ChannelJob) -> bool:
         data = _encode(job)

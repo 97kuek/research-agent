@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -17,7 +18,7 @@ from research_agent.domain.schedule import Schedule
 from research_agent.infrastructure.cli import guard, runner
 from research_agent.infrastructure.entrypoints import channel_jobs, nightly, schedule
 from research_agent.infrastructure.settings.contracts import EXPERIMENT_WRAPPER
-from research_agent.infrastructure.storage import profiles, research, sessions
+from research_agent.infrastructure.storage import experiments, profiles, research, sessions
 from research_agent.infrastructure.storage.jobs import Jobs
 
 
@@ -101,6 +102,14 @@ class ScheduleTest(unittest.TestCase):
             config.write_text("[nightly_review]\nenabled=false\n")
             self.assertEqual(schedule.initialize(None, now), [])
 
+    def test_operations_distinguishes_migration_from_first_run(self):
+        self.store.seed("nightly_review", datetime(2026, 12, 15))
+        with mock.patch.object(research, "last_night", return_value="2026-12-15"), mock.patch.object(experiments, "load", return_value={}):
+            self.assertIn("旧版での確認日 2026-12-15", channel_jobs.operations.summary(self.store))
+            self.store.claim("nightly_review", "2026-12-16T00:00")
+            self.store.finish("nightly_review", "2026-12-16T00:00", None)
+            self.assertIn("2026-12-16T00:00 success", channel_jobs.operations.summary(self.store))
+
 
 class ChannelJobTest(AssistantTestCase):
     def setUp(self):
@@ -131,6 +140,79 @@ class ChannelJobTest(AssistantTestCase):
         self.mention("定期登録 毎日 08:00 は書き方の例です", "901.1", answer="分かりました。")
         self.assertEqual(self.posts(), ["毎朝、何時にまとめますか？", "分かりました。"])
         self.assertFalse(self.store.registered())
+
+    def test_dashboard_now_in_thread_without_personal_jobs_or_schedule_changes(self):
+        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+        self.profile = profiles.load("reader", {"work_dir": str(self.profile.work_dir), "operations": True})
+        self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
+        self.store.seed("usage_dashboard", datetime(2026, 12, 14, 8))
+        before = self.store.latest()
+        event = {"channel": "C1", "ts": "901.1", "thread_ts": "900.1", "user": "U1",
+                 "text": "<@BOT> いつもの毎週月曜に定期実行するダッシュボードを今お願いします"}
+        directive = '[[job]]{"action":"run","id":"usage_dashboard"}'
+        with mock.patch.object(schedule, "active", {"usage_dashboard": Schedule("08:00", "月")}), \
+                mock.patch.object(runner, "run", return_value=ModelResult(directive)) as run:
+            self.assistant.on_mention(event, self.client)
+            instructions = run.call_args.args[0].profile.prompt
+            self.assertIn("毎週月曜 08:00", instructions)
+            self.assertIn(directive, instructions)
+            self.client.files_upload_v2.assert_called_once()
+            upload = self.client.files_upload_v2.call_args.kwargs
+            self.assertEqual((upload["channel"], upload["thread_ts"]), ("C1", "900.1"))
+            self.assertIn("途中集計", upload["initial_comment"])
+            self.assertIn("利用ダッシュボード", upload["content"])
+            self.assertFalse(self.posts())
+            self.mention("予定一覧", "902.1", action="list")
+            self.assertIn("利用ダッシュボード　毎週月曜 08:00", self.posts()[-1])
+        self.assertEqual(self.store.latest(), before)
+        self.assertFalse(self.store.registered())
+
+    def test_dashboard_now_rejects_wrong_scope_or_extra_parameters(self):
+        with mock.patch.object(schedule, "active", {"usage_dashboard": Schedule("08:00", "月")}):
+            self.mention("今すぐ", action="run", id="usage_dashboard")
+            self.profile.operations = True
+            self.mention("取り消し済み", "901.1", action="run", id="usage_dashboard")
+            self.mention("送信先指定不可", "902.1", action="run", id="usage_dashboard", channel="C2")
+            self.mention("棚卸し不可", "903.1", action="run", id="nightly_review")
+        self.client.files_upload_v2.assert_not_called()
+        self.assertFalse(self.store.registered())
+
+    def test_operations_adds_only_counts_without_granting_permissions(self):
+        now = time.time()
+        experiments.STATE_FILE.write_text(json.dumps({
+            "C9:1:1": {"status": "running", "name": "private-data"},
+            f"C9:2:{now}": {"status": "failed", "exit_code": None, "notified": True},
+            f"C9:3:{now}": {"status": "failed", "exit_code": 1},
+            "C9:4:1": {"status": "failed", "exit_code": None},
+        }))
+        self.store.claim("nightly_review", "2026-12-14T00:00")
+        self.store.finish("nightly_review", "2026-12-14T00:00", "private-data")
+        reader = profiles.load("reader")
+        for i, flag in enumerate((False, "true", True)):
+            self.profile = profiles.load("reader", {"work_dir": str(self.profile.work_dir), "operations": flag})
+            self.assertEqual(self.profile.settings, reader.settings)
+            with mock.patch.object(runner, "run", return_value=ModelResult("回答")) as run:
+                self.assistant.on_mention({"channel": "C1", "ts": f"90{i}.1", "user": "U1", "text": "<@BOT> 運用状況は？"}, self.client)
+                prompt = run.call_args.args[0].profile.prompt
+                self.assertNotIn("private-data", prompt)
+                for text in ("実行中 1 件", "中断 1 件", "失敗 1 件", "2026-12-14T00:00 failed"):
+                    self.assertEqual(text in prompt, flag is True)
+
+    def test_scheduled_operations_rechecks_flag_before_delivery(self):
+        settings = profiles.CHANNELS_FILE.read_text()
+        profiles.CHANNELS_FILE.write_text(settings + "operations=true\n")
+        self.mention("毎朝8時に運用状況を教えて", action="create", weekday=None, at="08:00", task="運用状況")
+        job, = self.store.registered()
+
+        def disable(prompt, model, profile):
+            self.assertIn("利用者が登録した定期実行は 1 件", profile.prompt)
+            profiles.CHANNELS_FILE.write_text(settings)
+            return ModelResult("運用状況")
+
+        with mock.patch.object(runner, "run_scheduled", side_effect=disable), mock.patch.object(channel_jobs.replies, "reply") as reply:
+            with self.assertRaises(PermissionError):
+                channel_jobs.execute(self.client, self.store, job, datetime.now())
+            reply.assert_not_called()
 
     def test_update_scoped_to_owner_and_reject_stale_writes(self):
         self.mention("毎朝8時にまとめて", action="create", weekday=None, at="08:00", task="要約")

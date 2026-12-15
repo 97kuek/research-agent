@@ -1,0 +1,94 @@
+"""週次の期間、公開する情報、送信先と多重配送の防止を確認する。"""
+
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from support import AssistantTestCase
+
+from research_agent.application.dashboard import compare
+from research_agent.infrastructure.entrypoints import operations, schedule
+from research_agent.infrastructure.slack import dashboard
+from research_agent.infrastructure.storage import profiles, traces
+from research_agent.infrastructure.storage.jobs import Jobs
+
+
+class UsageTest(unittest.TestCase):
+    def test_local_weeks_and_model_totals(self):
+        end = datetime(2026, 12, 21)
+        records = [{"finished_at": (end - timedelta(days=days)).astimezone().isoformat(),
+                    "outcome": "success", "duration_ms": days * 1000, "report": days == 1}
+                   for days in [0, 1, 7, 14, 15]]
+        records[1]["runs"] = [{"model": "opus", "tools": {"Bash": 2, "sensitive": 4}, "tokens": {"input": 1, "output": 2, "cache": 3}},
+                              {"model": "sensitive", "tools": {}, "tokens": None}]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(traces, "TRACE_FILE", Path(folder) / "usage"):
+            for row in records:
+                traces.append({"schema": 1, "private": "sensitive", **row})
+            with traces.TRACE_FILE.open("ab") as file:
+                file.write(b'{"broken":')
+            week, previous = compare(end.date(), traces.records())
+        self.assertEqual(week.days.total(), 2)
+        self.assertEqual(week.reports, 1)
+        self.assertEqual(week.response_time, "4.0 秒")
+        self.assertEqual(previous.days.total(), 1)
+        self.assertEqual(week.measured_runs, 1)
+        self.assertEqual(week.tokens.total(), 6)
+        self.assertEqual(week.tools.total(), 6)
+        self.assertEqual(week.models.total(), 2)
+        text, html = dashboard.render(week, previous, {})
+        self.assertNotIn("sensitive", text + html)
+        self.assertIn("前週比 +1 件", text)
+        self.assertIn("Bash", html)
+
+
+class DeliveryTest(AssistantTestCase):
+    def setUp(self):
+        super().setUp()
+        self.store = Jobs(self.folder / "jobs.sqlite3")
+        self.store.initialize()
+        self.slot = datetime(2026, 12, 21, 8)
+        profiles.CHANNELS_FILE.write_text('[arbitrary]\nprofile="reader"\noperations=true\n[other]\nprofile="reader"\n')
+        self.client.users_conversations.return_value = {"channels": [{"id": "C1", "name": "arbitrary"}, {"id": "C2", "name": "other"}]}
+
+    def test_only_enabled_channel_once_and_no_baseline_counts(self):
+        self.client.conversations_info.return_value = {"channel": {"name": "arbitrary", "is_member": True}}
+        self.store.seed("nightly_review", self.slot - timedelta(days=6))
+        self.store.claim("example", "2026-12-14T00:00")
+        self.store.finish("example", "2026-12-14T00:00", "private")
+        self.assertEqual(self.store.outcomes((self.slot - timedelta(days=7)).date(), self.slot.date()), {"failed": 1})
+        with mock.patch.object(schedule, "store", self.store):
+            jobs = [job for job in schedule.initialize(self.client, self.slot - timedelta(minutes=1)) if job.id == "usage_dashboard"]
+            for _ in range(2):
+                schedule.tick(self.client, jobs, self.slot, lambda action: action())
+        self.client.files_upload_v2.assert_called_once()
+        args = self.client.files_upload_v2.call_args.kwargs
+        self.assertEqual(args["channel"], "C1")
+        self.assertIn("定期実行 1 件・失敗 1 件", args["initial_comment"])
+        self.assertNotIn("private", json.dumps(args))
+
+    def test_default_schedule_survives_restarts_at_both_deadlines(self):
+        self.client.conversations_info.return_value = {"channel": {"name": "arbitrary", "is_member": True}}
+        midnight = self.slot.replace(hour=0)
+        self.store.seed("nightly_review", midnight - timedelta(days=1))
+        with (mock.patch.object(schedule, "store", self.store),
+              mock.patch.object(schedule.nightly, "run_once", return_value=0) as review):
+            for due in (midnight, self.slot):
+                for offset in (-1, 0, 1):
+                    now = due + timedelta(seconds=offset)
+                    jobs = schedule.initialize(self.client, now)
+                    schedule.tick(self.client, jobs, now, lambda action: action())
+                    self.assertEqual(review.call_count, int(now >= midnight))
+                    self.assertEqual(self.client.files_upload_v2.call_count, int(now >= self.slot))
+        review.assert_called_once_with(self.client, "2026-12-21")
+        self.assertIn("2026-12-14", self.client.files_upload_v2.call_args.kwargs["filename"])
+
+    def test_renamed_channel_and_opt_out(self):
+        self.client.conversations_info.return_value = {"channel": {"name": "other", "is_member": True}}
+        operations.publish(self.client, self.store, self.slot)
+        profiles.CHANNELS_FILE.write_text('[arbitrary]\nprofile="reader"\n')
+        operations.publish(self.client, self.store, self.slot)
+        self.client.users_conversations.assert_called_once()
+        self.client.files_upload_v2.assert_not_called()
