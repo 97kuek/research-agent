@@ -6,7 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 from ...application.review import reflect
-from ...domain.models import DEFAULT_MODEL, REPORTER_MODEL
+from ...domain.models import DEFAULT_MODEL
 from ...domain.profile import Profile, normalize
 from ..cli import runner
 from ..settings.models import catalog
@@ -67,9 +67,8 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
     result, tokens = reflect(notes, thread, ask, nightly_entries=entries)
     state = {"day": day, "digest": digest}
     if result and (tokens or result.advice):
-        reporter = models[REPORTER_MODEL]
-        with runner.measure(reporter, "reporter") as report_usage:
-            text = runner.write_review(result, reporter.id, report_usage.observe)
+        with runner.measure(target, "reporter") as report_usage:
+            text = runner.write_review(result, target, report_usage.observe)
         blocks = review.choices(result, tokens)
         log.info("nightly report model=%s failed=%s tokens=%s", report_usage.model, report_usage.failed, report_usage.tokens)
         state["pending"] = {"text": text, "blocks": blocks, "thread": thread, "at": time.time()}

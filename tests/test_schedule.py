@@ -18,7 +18,7 @@ from research_agent.domain.schedule import Schedule
 from research_agent.infrastructure.cli import guard, health, runner
 from research_agent.infrastructure.entrypoints import channel_jobs, nightly, schedule
 from research_agent.infrastructure.settings.contracts import EXPERIMENT_WRAPPER
-from research_agent.infrastructure.slack import channels, handoff
+from research_agent.infrastructure.slack import channels, handoff, schedules
 from research_agent.infrastructure.storage import experiments, profiles, research, sessions
 from research_agent.infrastructure.storage.jobs import Jobs
 
@@ -226,6 +226,19 @@ class ChannelJobTest(AssistantTestCase):
             self.mention("毎朝8時にお願い", "902.1", action="create", weekday=None, at="08:00", task="要約")
             for call in (jobs, summary, builtins, interpret):
                 call.assert_not_called()
+
+    def test_listing_reads_latest_results_once_including_builtins(self):
+        for index in range(3):
+            self.mention("予約", ts=f"80{index}.1", action="create", at=f"07:3{index}", weekday=None, task="要約")
+        job = self.store.registered()[0]
+        self.store.seed(job.id, datetime(2026, 12, 13, 8))
+        self.assertTrue(self.store.claim(job.id, "2026-12-14T08:00"))
+        self.store.finish(job.id, "2026-12-14T08:00", "error")
+        with mock.patch.object(self.store, "_db", wraps=self.store._db) as db:
+            text = schedules.listing(self.client, self.store, {"usage_dashboard": Schedule("08:00", "月")}, channel="C1", owner="U1")
+            self.assertEqual(db.call_count, 2)
+        self.assertIn("前回 2026-12-14 08:00 失敗", text)
+        self.assertEqual(text.count("まだ実行していません"), 3)
 
     def test_explicit_job_id_skips_selection_without_trusting_inferred_ids(self):
         self.mention("登録", action="create", weekday=None, at="08:00", task="要約")

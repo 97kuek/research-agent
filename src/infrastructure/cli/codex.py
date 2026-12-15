@@ -354,7 +354,7 @@ def run_codex(prompt: str, session_id: str | None, model: str, profile: Profile,
             events.drain_plan()
         if code == 0 and events.completed and not events.failed:
             reply = output.read_text(encoding="utf-8").strip() if output.exists() else ""
-            return ModelResult(reply or events.last_message or "(返答なし)", events.session_id)
+            return ModelResult(reply or events.last_message or ("" if ephemeral else "(返答なし)"), events.session_id)
     detail = f"{events.error} {stderr}".lower()
     if session_id and any(message in detail for message in SESSION_MISSING):
         raise SessionNotFound(session_id)

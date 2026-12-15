@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from research_agent.domain.models import REPORTER_MODEL
+from research_agent.domain.models import REPORTER_MODEL, Model
 from research_agent.infrastructure.cli import runner as runner_module
 from research_agent.infrastructure.entrypoints import dispatch
 from research_agent.infrastructure.settings import prompts
@@ -28,6 +28,21 @@ class RewriteReportTest(unittest.TestCase):
         self.assertIn("## 報告役", system_prompt)
         self.assertIn(prompts.common_instructions(), system_prompt)
         self.assertEqual(model, REPORTER_MODEL)
+
+    def test_codex_uses_an_isolated_session_and_does_not_switch_on_failure(self):
+        target = Model("codex", "gpt-6.2-sol", "Sol")
+        self.write_materials("材料")
+        with mock.patch.object(runner_module, "run_codex") as codex, mock.patch.object(runner_module, "write_without_tools") as claude:
+            codex.return_value = runner_module.ModelResult("報告")
+            self.assertEqual(runner_module.write_report(self.job_dir, "完了", target), "報告")
+            _, session, model, profile, _ = codex.call_args.args
+            self.assertIsNone(session)
+            self.assertEqual((model, profile.target, profile.builtin_tools), (target.id, target, ()))
+            self.assertTrue(codex.call_args.kwargs["ephemeral"])
+            self.assertNotEqual(profile.work_dir, self.job_dir)
+            codex.return_value = runner_module.ModelResult("エラー", failed=True)
+            self.assertEqual(runner_module.write_report(self.job_dir, "完了", target), "材料")
+            claude.assert_not_called()
 
     def test_the_materials_are_posted_when_the_reporter_fails(self):
         self.write_materials("## 結果\nRecall@10 は 75.2%")

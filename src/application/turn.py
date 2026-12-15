@@ -42,7 +42,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
     record = services.threads.record_turn(
         key, request.ts, user=request.user, prompt=request.prompt, model=request.model, effort=request.profile.effort,
         resumed=request.resumed, attachments=[(str(path), mime) for path, mime in files], reaction_ts=request.reaction_ts,
-        job_dir=str(job_dir), experiment_ts=request.experiment_ts, target=asdict(request.target), reporter=asdict(request.reporter),
+        job_dir=str(job_dir), experiment_ts=request.experiment_ts, target=asdict(request.target),
         thread_reply=request.thread_reply, report=request.report, report_key=request.report_key,
     )
     with record, ExitStack() as stack:
@@ -188,13 +188,13 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
             services.watching.pause(key, request.ts)
     if not is_error and (request.report or request.review):
         request.trace.advance("reporter")
-        reporter = RunUsage(request.reporter.label, None, role="reporter")
+        reporter = RunUsage(request.target.label, None, role="reporter")
         started = time.monotonic()
         try:
             if request.report:
-                result = services.write_report(job_dir, result, request.reporter.id, reporter.observe)
+                result = services.write_report(job_dir, result, request.target, reporter.observe)
             else:
-                result = services.write_review(request.review, request.reporter.id, reporter.observe)
+                result = services.write_review(request.review, request.target, reporter.observe)
         finally:
             if reporter.started:
                 reporter.duration_ms = round((time.monotonic() - started) * 1000)

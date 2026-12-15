@@ -60,7 +60,7 @@ class Trace:
     def finish(self, *, key, resumed, approval, slack_retries, request) -> dict:
         failure = (self.failure_stage or self.stage) if self.outcome == "failed" else None
         self.advance("done")
-        runs = [run_record(run, request.reporter if run.role == "reporter" else request.target) for run in request.runs] if request else []
+        runs = [run_record(run, request.target) for run in request.runs] if request else []
         return {
             "schema": 1, "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "request_id": fingerprint(key), "resumed": resumed, "report": bool(request and request.report),
