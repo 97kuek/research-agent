@@ -221,6 +221,19 @@ class ChannelJobTest(AssistantTestCase):
             for call in (jobs, summary, builtins, interpret):
                 call.assert_not_called()
 
+    def test_explicit_job_id_skips_selection_without_trusting_inferred_ids(self):
+        self.mention("登録", action="create", weekday=None, at="08:00", task="要約")
+        job, = self.store.registered()
+        with mock.patch.object(runner, "interpret") as select:
+            for i, question in enumerate(("解除", f"{job.id}a を解除", f"{job.id} と 0123456789ab を解除")):
+                self.mention(question, f"91{i}.1", action="cancel", id=job.id)
+                self.assertTrue(self.store.current(job))
+            self.mention(f"予定 {job.id} を月曜9時に", "920.1", action="update", id=job.id, at="09:00", weekday="月")
+            self.assertEqual(self.store.registered()[0].schedule, Schedule("09:00", "月"))
+            self.mention(f"{job.id}を解除", "921.1", action="cancel", id=job.id)
+            self.assertFalse(self.store.registered())
+            select.assert_not_called()
+
     def test_on_demand_job_selection_is_scoped_and_rechecks_the_snapshot(self):
         self.mention("登録", action="create", weekday=None, at="08:00", task="対象")
         job, = self.store.registered()
@@ -382,9 +395,9 @@ class ChannelJobTest(AssistantTestCase):
     def test_update_scoped_to_owner_and_reject_stale_writes(self):
         self.mention("毎朝8時にまとめて", action="create", weekday=None, at="08:00", task="要約")
         job, = self.store.registered()
-        self.mention("9時に変更して", "901.1", "U2", action="update", id=job.id, at="09:00", weekday=None)
+        self.mention(f"{job.id} を毎日9時に変更して", "901.1", "U2", action="update", id=job.id, at="09:00", weekday=None)
         self.assertTrue(self.store.current(job))
-        self.mention("9時に変更して", "902.1", action="update", id=job.id, at="09:00", weekday=None)
+        self.mention(f"{job.id} を毎日9時に変更して", "902.1", action="update", id=job.id, at="09:00", weekday=None)
         new, = self.store.registered()
         self.assertEqual((new.schedule.at, new.task, new.id), ("09:00", "要約", job.id))
         self.assertFalse(self.store.change(job, None))
@@ -397,9 +410,9 @@ class ChannelJobTest(AssistantTestCase):
         job, = self.store.registered()
         self.client.reactions_add.reset_mock()
         self.mention("不完全", "901.1", action="create", task="要約")
-        self.mention("変更", "902.1", "U2", action="cancel", id=job.id)
+        self.mention(f"{job.id} を解除", "902.1", "U2", action="cancel", id=job.id)
         with mock.patch.object(self.store, "change", return_value=False):
-            self.mention("解除", "903.1", action="cancel", id=job.id)
+            self.mention(f"{job.id} を解除", "903.1", action="cancel", id=job.id)
         with mock.patch.object(self.store, "register", return_value=False):
             self.mention("登録", "904.1", action="create", weekday=None, at="08:00", task="要約")
         self.assertTrue(self.store.current(job))
@@ -429,9 +442,9 @@ class ChannelJobTest(AssistantTestCase):
         self.mention("予定は？", "902.1", "U2", action="list")
         self.assertNotIn("進捗", self.posts()[-1])
         for i, (user, channel) in enumerate([("U2", "C1"), ("U1", "C2"), ("U9", "C1")]):
-            self.mention("月曜の分を止めて", f"91{i}.1", user, channel, action="cancel", id=job.id)
+            self.mention(f"{job.id} を止めて", f"91{i}.1", user, channel, action="cancel", id=job.id)
             self.assertTrue(self.store.current(job))
-        self.mention("月曜の分を止めて", "920.1", action="cancel", id=job.id)
+        self.mention(f"{job.id} を止めて", "920.1", action="cancel", id=job.id)
         self.assertFalse(self.store.register(job))
         self.assertEqual(self.store.registered(), [])
         self.assertFalse(self.runs())

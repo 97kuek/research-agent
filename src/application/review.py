@@ -21,9 +21,11 @@ class ResearchNotes(Protocol):
     def save(self, previous: tuple[str, str], review: Review, thread: str) -> dict[str, str]: ...
 
 
-def reflect(notes: ResearchNotes, thread: str, ask: Callable[[str], str], focus: str | None = None, question: str = "", *, nightly: bool = False) -> tuple[Review | None, dict[str, str]]:
+def reflect(notes: ResearchNotes, thread: str, ask: Callable[[str], str], focus: str | None = None, question: str = "",
+            *, nightly_entries: dict[str, str] | None = None) -> tuple[Review | None, dict[str, str]]:
     with _locks[notes.work]:
-        entries = notes.experiments(focus, nightly=nightly)
+        nightly = nightly_entries is not None
+        entries = nightly_entries if nightly_entries is not None else notes.experiments(focus)
         if not entries:
             return None, {}
         previous = notes.snapshot()

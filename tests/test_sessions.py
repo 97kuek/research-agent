@@ -160,7 +160,7 @@ class SessionTest(AssistantTestCase):
         self.check_continuation()
 
     def test_preserves_session_without_notes_or_history(self):
-        with mock.patch.object(research.Notes, "request_context", return_value={}):
+        with mock.patch.object(research.Notes, "context", return_value={}):
             self.check_continuation()
         self.client.conversations_replies.side_effect = RuntimeError()
         self.check_continuation()

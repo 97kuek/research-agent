@@ -48,6 +48,7 @@ class ChannelJob:
 
 
 DIRECTIVE = "[[job]]"
+JOB_ID = re.compile(r"\b[a-f0-9]{12}\b", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -72,7 +73,7 @@ class JobAction:
         job_id = None
         if action in ("cancel", "update"):
             job_id = data.pop("id", None)
-            if not isinstance(job_id, str) or not re.fullmatch("[a-f0-9]{12}", job_id):
+            if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
                 raise ValueError
             if action == "cancel" and not data:
                 return cls(action, job_id)

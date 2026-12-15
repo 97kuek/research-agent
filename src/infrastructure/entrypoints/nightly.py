@@ -27,18 +27,21 @@ def _deliver(client, notes: research.Notes, state: dict) -> None:
 def _review(client, name: str, profile: Profile, records: dict, day: str) -> None:
     if not profile.is_research or not profile.research_owner:
         return
-    key = research.last_experiment(profile.work_dir.resolve())
-    if not key or not records.get(key, {}).get("notified"):
+    entries = research.nightly_entries(profile.work_dir.resolve())
+    if not entries:
+        return
+    key = next(reversed(entries))
+    if not records.get(key, {}).get("notified"):
         return
     channel, thread, _ = key.split(":")
     notes = research.Notes(profile, channel, profile.research_owner)
     with notes.night_lock():
-        _review_once(client, name, profile, notes, thread, day)
+        _review_once(client, name, profile, notes, thread, day, entries)
 
 
-def _review_once(client, name: str, profile: Profile, notes: research.Notes, thread: str, day: str) -> None:
+def _review_once(client, name: str, profile: Profile, notes: research.Notes, thread: str, day: str, entries: dict[str, str]) -> None:
     state = notes.read_night()
-    digest = notes.digest()
+    digest = notes.digest(entries)
     due = state.get("day", "") < day and state.get("digest") != digest
     if not due and not state.get("pending"):
         return
@@ -61,7 +64,7 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
 
     # モデルを呼んだ直後に停止しても、同じ日の分は重ねて実行しない。
     notes.save_night({**state, "day": day, "running": True})
-    result, tokens = reflect(notes, thread, ask, nightly=True)
+    result, tokens = reflect(notes, thread, ask, nightly_entries=entries)
     state = {"day": day, "digest": digest}
     if result and (tokens or result.advice):
         reporter = models[REPORTER_MODEL]

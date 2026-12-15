@@ -121,7 +121,7 @@ def route(client: WebClient, event: dict, prompt: str, model: str | None, effort
     profile = channels.for_channel(client, channel)
     requested_model = model
     model = sessions.select_model(key, model, profile.model, models=models)
-    dispatch.run_turn(client, {**event, "search_history": True, "requested_model": requested_model}, prompt, model, effort, profile=profile, models=models)
+    dispatch.run_turn(client, {**event, "requested_model": requested_model}, prompt, model, effort, profile=profile, models=models)
 
 
 def answer_approval(client: WebClient, event: dict, model: str | None, effort: str | None, approve: bool, ids: list[str] | None = None, *, models=None) -> None:

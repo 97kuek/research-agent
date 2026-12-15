@@ -95,7 +95,7 @@ class ReviewTest(AssistantTestCase):
             self.writer.assert_called_once()
             self.assertEqual(len(self.blocks), 1)
             self.assertEqual(self.blocks[0]["text"]["text"], LESSON)
-            self.assertIn(RULE, self.notes.request_context()["research"])
+            self.assertIn(RULE, self.notes.context()["research"])
             self.assertNotIn(RULE, self.notes.rules.read_text())
             self.assertFalse(self.notes.shared.exists())
             self.ledger.write_text(self.ledger.read_text() + "追試結果\n")
@@ -107,6 +107,31 @@ class ReviewTest(AssistantTestCase):
         reflect(self.notes, "100.1", lambda data: result(finding="次の実験"), LAST)
         for phrase in ("次の実験", "手法A", "速度を優先"):
             self.assertIn(phrase, self.notes.research.read_text())
+
+    def test_nightly_reads_ledger_once_plus_a_final_check_before_saving(self):
+        self.configure_night()
+        with (mock.patch.object(research, "_read", wraps=research._read) as read,
+              mock.patch.object(runner, "review", return_value=result()) as ask):
+            for day, reads in (("2026-12-15", 2), ("2026-12-16", 1)):
+                read.reset_mock()
+                self.assertEqual(nightly.run_once(self.client, day), 0)
+                self.assertEqual(sum(c.args[0] == self.ledger for c in read.call_args_list), reads)
+            ask.assert_called_once()
+
+    def test_nightly_rejects_a_mixed_ledger_even_if_changed_during_review(self):
+        self.configure_night()
+        original = self.notes.snapshot()
+
+        def append_other_channel(*args):
+            self.ledger.write_text(self.ledger.read_text() + "<!-- research-agent:C2:1.1:2.1 -->\n別テーマ\n")
+            return result()
+
+        with mock.patch.object(runner, "review", side_effect=append_other_channel) as ask:
+            self.assertEqual(nightly.run_once(self.client, "2026-12-15"), 1)
+            self.assertEqual(nightly.run_once(self.client, "2026-12-16"), 0)
+            ask.assert_called_once()
+        self.assertEqual(self.notes.snapshot(), original)
+        self.assertFalse(self.posts())
 
     def test_nightly_claim_survives_an_interruption_and_concurrent_starts(self):
         self.configure_night()
@@ -166,13 +191,15 @@ class ReviewTest(AssistantTestCase):
         self.assertIn("C1:1.1:49.1", entries)
         self.assertEqual(list(entries)[-20:], list(evidence(ledger, "C1", None)))
 
-    def test_new_request_receives_recent_titles_without_the_whole_ledger(self):
+    def test_normal_request_does_not_load_experiment_ledger(self):
         self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n## 初回の比較\n実験の詳細\n<!-- research-agent:C2:1.1:2.1 -->\n## 別のテーマ\n")
-        self.request(profile=self.profile)
+        with mock.patch.object(research.Notes, "experiments") as read:
+            self.request(profile=self.profile)
+            read.assert_not_called()
         prompt = self.runs()[-1]["prompt"]
-        for text in ("試行のルール", "速度を優先", "初回の比較"):
+        for text in ("試行のルール", "速度を優先"):
             self.assertIn(text, prompt)
-        for text in ("別のテーマ", "実験の詳細"):
+        for text in ("初回の比較", "別のテーマ", "実験の詳細"):
             self.assertNotIn(text, prompt)
 
     def test_overlapping_review_fields_are_never_replaced(self):
@@ -303,7 +330,7 @@ class ReviewTest(AssistantTestCase):
         self.assertNotIn(RULE, self.notes.context()["rules"])
         self.assertFalse(self.notes.shared.exists())
         other = replace(self.profile, work_dir=self.folder / "other")
-        self.assertNotIn(RULE, str(research.Notes(other, "C2", "U1").request_context()))
+        self.assertNotIn(RULE, str(research.Notes(other, "C2", "U1").context()))
 
     def test_review_cannot_replace_decisions_or_overwrite_a_concurrent_edit(self):
         self.notes.research.write_text("F1を主指標とする")

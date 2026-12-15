@@ -59,11 +59,13 @@ def _read(path: Path, limit: int = 128_000) -> str:
         return raw.decode()
 
 
-def last_experiment(work: Path) -> str | None:
-    keys = MARKER.findall(_read(work / LEDGER_FILE, 16_000_000))
-    if len({key.partition(":")[0] for key in keys}) != 1:
-        return None
-    return keys[-1]
+def nightly_entries(work: Path) -> dict[str, str]:
+    """宛先の確認と振り返りに同じ台帳を使い、別チャンネルの記録が混ざっていれば見送る。"""
+    ledger = _read(work / LEDGER_FILE, 16_000_000)
+    channels = {key.partition(":")[0] for key in MARKER.findall(ledger)}
+    if len(channels) != 1:
+        return {}
+    return evidence(ledger, channels.pop(), None, nightly=True)
 
 
 def last_night() -> str:
@@ -107,11 +109,11 @@ class Notes:
     def save_night(self, state: dict) -> None:
         write_atomic(self.nightly_file(), json.dumps(state, ensure_ascii=False))
 
-    def digest(self) -> str:
+    def digest(self, entries: dict[str, str]) -> str:
         research, rules = self.snapshot()
         # 夜間に自分で更新した欄だけでは翌日の再実行を引き起こさない。
         body = re.sub(re.escape(START) + ".*?" + re.escape(END), "", research, flags=re.DOTALL)
-        inputs = [body.strip() or "# 研究の現在地", rules, self.experiments(None, nightly=True)]
+        inputs = [body.strip() or "# 研究の現在地", rules, entries]
         return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
 
     def context(self) -> dict[str, str]:
@@ -125,18 +127,10 @@ class Notes:
         sentences = re.findall(r"^- \[[a-f0-9]{12}\] (.+)$", lessons, re.MULTILINE)
         return {"rules": rules, "research": research, "lessons": "\n".join(sentences[-20:])}
 
-    def request_context(self) -> dict[str, str]:
-        data = self.context()
-        try:
-            entries = self.experiments(None)
-            data["recent"] = "\n".join(body.splitlines()[0][:140] for body in list(entries.values())[-5:] if body.startswith("## "))
-        except (OSError, ValueError):
-            # 台帳が大きすぎても、原則・研究方針・承認済みの教訓は渡す。
-            data["recent"] = ""
-        return data
-
     def experiments(self, focus: str | None, *, nightly: bool = False) -> dict[str, str]:
-        return evidence(_read(self.work / LEDGER_FILE, 16_000_000), self.channel, focus, nightly=nightly)
+        if nightly:
+            return nightly_entries(self.work)
+        return evidence(_read(self.work / LEDGER_FILE, 16_000_000), self.channel, focus)
 
     def snapshot(self) -> tuple[str, str]:
         return _read(self.research), _read(self.rules)
