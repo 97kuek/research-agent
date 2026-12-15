@@ -1,11 +1,10 @@
-"""実験や段取りの完了を、元の Slack スレッドに通知する。
+"""実験の完了を、元の Slack スレッドに通知する。
 
 CLI は依頼に割り当てられたディレクトリに watch.json を置く。実験の実行環境は同じ場所に
 started.json と result.json を書く。assistant は実験のコマンドや PID を受け取らず、開始・終了の記録を読む。
 通知先は依頼イベントから取得し、監視と通知の状態を runtime/state/experiments.json に保存する。
 実験が終わったら、定型の通知は出さず、同じスレッドでターンを動かす（on_finish）。
 モデルは結果を確かめて、結果・考察・次のアクションを返す（prompts.REPORT_PROMPT）。
-段取りが終わったときも、同じ仕組みで通知する。実験が登録されていれば、その終了結果の通知に任せる。
 agent-stop-experiment で止めた実験（監視フォルダに stopped.json がある）は、報告を頼まずに監視を終える。
 止めたターンのモデルが、そのことを伝えているため。
 
@@ -21,7 +20,6 @@ import logging
 import re
 import threading
 import time
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from ...domain.experiments import Status
@@ -153,30 +151,6 @@ def new_thread_request(folder: Path) -> tuple[str, str] | None:
     title = re.sub(r"<[@!#][^>]*>", "", title).strip() or "名前なし"
     brief = re.sub(r"<[@!#][^>]*>", "", brief if isinstance(brief, str) else "").strip()[:BRIEF_LEN]
     return title, brief
-
-
-def plan_complete(channel: str, thread_ts: str, owner: dict) -> bool:
-    """完了通知を予約する。実験の監視が担当する場合や、予約済みの場合も True を返す。"""
-    if not _recipient(owner["user"]):
-        return True
-    origin = owner["ts"]
-    job_prefix = f"{channel}:{thread_ts}:"
-    key = f"plan:{job_prefix}{origin}"
-    try:
-        origin_ts = Decimal(origin)
-        with _lock:
-            records = load()
-            if key in records or any(
-                record_key.startswith(job_prefix) and Decimal(record_key[len(job_prefix):]) >= origin_ts
-                for record_key in records
-            ):
-                return True
-            records[key] = {"channel": channel, "thread_ts": thread_ts, "user": owner["user"]}
-            _save(records)
-    except (OSError, ValueError, InvalidOperation):
-        log.exception("could not register plan completion %s", key)
-        return False
-    return True
 
 
 def handled_requests() -> set[str]:

@@ -322,9 +322,19 @@ class ReviewTest(AssistantTestCase):
             reflect(self.notes, "100.1", change)
         self.assertEqual(self.notes.research.read_text(), "新しい方針")
 
+    def test_optional_fields_do_not_prevent_saving_the_finding(self):
+        finding = "結果" * 210
+        raw = result(finding=finding, rule="規" * 301, lesson="line\nline", next=None)
+        review, tokens = reflect(self.notes, "100.1", lambda data: raw)
+        self.assertIn(finding, self.notes.research.read_text())
+        self.assertEqual((review.rule, review.lesson, review.next_step), ("", "", ""))
+        self.assertEqual(tokens, {})
+        review, tokens = reflect(self.notes, "100.1", lambda data: result(rule="規" * 300, lesson="<@U1>"))
+        self.assertEqual(set(tokens), {"rule"})
+
     def test_bad_evidence_unchanged_and_expired_proposals(self):
         original = self.notes.snapshot()
-        for raw in (result(sources=["C2:102.1:201.1"]), result(sources=[FIRST]), "garbage", result(lesson="line\nline")):
+        for raw in (result(sources=["C2:102.1:201.1"]), result(sources=[FIRST]), "garbage", result(finding="<@U1>"), result(finding="")):
             with self.assertRaises(ValueError):
                 reflect(self.notes, "100.1", lambda data, raw=raw: raw, LAST)
         self.assertEqual(reflect(self.notes, "100.1", lambda data: '{"unchanged":true}'), (None, {}))

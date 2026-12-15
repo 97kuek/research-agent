@@ -145,7 +145,7 @@ def answer_approval(client: WebClient, event: dict, model: str | None, effort: s
     if not approve:
         if withdrawn := approvals.withdraw(key, ids):
             experiments.withdraw_pending(key, {item["id"] for item in withdrawn})
-            dispatch.run_turn(client, {**event, "cancel_plan_completion": True}, prompts.REJECTED, model, effort, profile=profile, models=models, approval="rejected")
+            dispatch.run_turn(client, event, prompts.REJECTED, model, effort, profile=profile, models=models, approval="rejected")
         return
     if not (items := approvals.approve(key, ids)):
         return
@@ -260,7 +260,7 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
     for ts, record in fresh.items():
         event = {
             "channel": channel, "ts": ts, "thread_ts": thread_ts, "user": record.get("user"),
-            "reaction_ts": record.get("reaction_ts"), "cancel_plan_completion": record.get("cancel_plan_completion", False),
+            "reaction_ts": record.get("reaction_ts"),
             "thread_reply": record.get("thread_reply", False), "report": record.get("report", False),
         }
         prompt = prompts.RESTART_PROMPT.format(now=time.strftime("%m/%d %H:%M"), prompt=record["prompt"])

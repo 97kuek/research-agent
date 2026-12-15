@@ -28,7 +28,7 @@ class Notifications:
         if store.mark_notified(key):
             self._posted.discard(key)
 
-    def notify_ready(self, store: ExperimentStore, permalink, report, complete_plan, redeliver) -> None:
+    def notify_ready(self, store: ExperimentStore, permalink, report, redeliver) -> None:
         self._running = {key: worker for key, worker in self._running.items() if worker.is_alive()}
         for key, record in store.load().items():
             if record.get("notified") or key in self._running:
@@ -37,16 +37,15 @@ class Notifications:
                 try:
                     if "report" in record:
                         redeliver(record)
-                    elif not self._notify(key, record, store, permalink, report, complete_plan):
+                    elif not self._notify(key, record, store, permalink, report):
                         continue
                 except Exception:
                     log.exception("failed to notify experiment %s", key)
                     continue
             self.confirm(store, key)
 
-    def _notify(self, key, record, store, permalink, report, complete_plan):
-        if not record.get("folder"):
-            complete_plan(record)
+    def _notify(self, key, record, store, permalink, report):
+        if key.startswith("plan:"):  # 旧版の未送信の完了通知は投稿せずに処理済みにする。
             return True
         record = store.refresh(key, record)
         if record.get("notified") or record["status"] in (Status.PENDING, Status.RUNNING):

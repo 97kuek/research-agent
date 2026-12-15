@@ -1,4 +1,4 @@
-# Research Agent for Slack
+# Research Agent
 
 ## 概要
 

@@ -85,7 +85,7 @@ def _logins(hour: int) -> dict:
 def sample() -> tuple[dict, dict]:
     disk = shutil.disk_usage(RUNTIME_DIR)
     values = {
-        "バージョン": version("research-agent-for-slack"),
+        "バージョン": version("research-agent"),
         "CPU": f"{os.cpu_count()}論理CPU・1分平均負荷 {os.getloadavg()[0]:.2f}",
         "ディスク": f"空き {disk.free / 2**30:.1f} GiB（{disk.free / disk.total:.1%}）",
         "GPU": gpu(),

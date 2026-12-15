@@ -25,7 +25,7 @@ def notify_ready(client, on_finish):
             return on_finish(client, record, prompts.experiments["interrupted"].format(name=name))
         return on_finish(client, record, prompts.REPORT_PROMPT.format(name=name, code=code))
 
-    notifications.notify_ready(experiments, partial(replies.permalink, client), report, partial(_post_plan_complete, client), partial(_redeliver, client))
+    notifications.notify_ready(experiments, partial(replies.permalink, client), report, partial(_redeliver, client))
 
 
 def _redeliver(client, record):
@@ -38,11 +38,6 @@ def _redeliver(client, record):
             replies.upload_outbox(client, channel, thread_ts, folder.parents[2])
         except Exception:
             log.exception("could not attach files to the delivered report")
-
-
-def _post_plan_complete(client, record):
-    client.chat_postMessage(channel=record["channel"], thread_ts=record["thread_ts"],
-                            text=f"<@{record['user']}> 段取りの手順がすべて終わりました。", mrkdwn=True)
 
 
 def start(client, on_finish) -> None:

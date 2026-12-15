@@ -60,24 +60,30 @@ class Review:
         if not isinstance(data, dict):
             raise TypeError("振り返りの形式が不正です")
 
-        def field(name: str, limit: int, *, optional: bool = False) -> str:
+        def field(name: str) -> str:
             value = data.get(name)
-            if not isinstance(value, str) or not value.replace("　", " ").isprintable() or len(value) > limit or any(c in value for c in "<>"):
-                raise ValueError(name)
-            if not optional and not value.strip():
-                raise ValueError(name)
+            if not isinstance(value, str) or not value.replace("　", " ").isprintable() or any(c in value for c in "<>"):
+                return ""
             return value.strip()
 
+        def proposal(name: str) -> str:
+            # Slack の確認画面で本人が全文を読める候補だけを出す。
+            text = field(name)
+            return text if len(text) <= 300 else ""
+
+        finding = field("finding")
+        if not finding:
+            raise ValueError("finding")
         sources = data.get("sources")
         if not isinstance(sources, list) or not 1 <= len(sources) <= len(entries) or not all(isinstance(k, str) and k in entries for k in sources):
             raise ValueError("台帳にない実験です")
         if focus and focus not in sources:
             raise ValueError("対象の実験が抜けています")
-        rule = field("rule", 160, optional=True)
-        lesson = field("lesson", 160, optional=True)
+        rule = proposal("rule")
+        lesson = proposal("lesson")
         if len(set(sources)) < 2 or re.search(r"[/@#0-9０-９]|https?:|www\.", lesson, re.IGNORECASE):
             lesson = ""
-        return cls(field("finding", 400), field("caveat", 300, optional=True), field("next", 300, optional=True), tuple(dict.fromkeys(sources)), rule, lesson)
+        return cls(finding, field("caveat"), field("next"), tuple(dict.fromkeys(sources)), rule, lesson)
 
     def for_experiment(self) -> "Review":
         return replace(self, rule="", lesson="", progress=True)

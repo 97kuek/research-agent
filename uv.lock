@@ -12,8 +12,8 @@ wheels = [
 ]
 
 [[package]]
-name = "research-agent-for-slack"
-version = "0.5.0"
+name = "research-agent"
+version = "0.5.1"
 source = { editable = "." }
 dependencies = [
     { name = "python-dotenv" },
