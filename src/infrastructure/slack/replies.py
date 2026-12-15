@@ -9,12 +9,12 @@ from slack_sdk.errors import SlackApiError
 
 from ...application.usage import RunUsage
 from ..settings.config import MAX_ATTACHMENT_BYTES, MAX_UPLOADS, SLACK_CHUNK
-from ..storage import workspace
+from ..storage import experiments, workspace
 
 log = logging.getLogger(__name__)
 
 
-def post(client: WebClient, channel: str, thread_ts: str | None, text: str, blocks: Sequence[dict] = (), *, footer: str = "") -> list[str]:
+def post(client: WebClient, channel: str, thread_ts: str | None, text: str, blocks: Sequence[dict] = (), *, footer: str = "", report_key: str | None = None) -> list[str]:
     """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
 
     blocks は最後のメッセージに足すブロック（ボタンなど）。
@@ -24,6 +24,8 @@ def post(client: WebClient, channel: str, thread_ts: str | None, text: str, bloc
     links = "<#" in text
     limit = min(SLACK_CHUNK, 3000) if links else SLACK_CHUNK
     chunks = [text[i : i + limit] for i in range(0, len(text), limit)] or [""]
+    if report_key:
+        experiments.delivery(report_key, "unknown")
     for index, chunk in enumerate(chunks):
         last = index == len(chunks) - 1
         extra = list(blocks) if last else []
@@ -42,6 +44,8 @@ def post(client: WebClient, channel: str, thread_ts: str | None, text: str, bloc
             log.warning("Slack rejected the reply blocks, sending plain text")
             res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback)
         posted.append(res["ts"])
+        if report_key:
+            experiments.delivery(report_key, "attachments" if last else "partial")
     return posted
 
 
@@ -65,8 +69,9 @@ def usage_footer(seconds: int, runs: Sequence[RunUsage]) -> str:
     return f"{minutes}m {seconds:02d}s / " + "\n".join(lines)
 
 
-def reply(client: WebClient, channel: str, thread_ts: str | None, text: str, *, footer: str = "", blocks: Sequence[dict] = ()) -> None:
-    post(client, channel, thread_ts, text, blocks, footer=footer)
+def reply(client: WebClient, channel: str, thread_ts: str | None, text: str, *, footer: str = "", blocks: Sequence[dict] = (),
+          report_key: str | None = None) -> None:
+    post(client, channel, thread_ts, text, blocks, footer=footer, report_key=report_key)
 
 
 def react(method: Callable[..., object], channel: str, timestamp: str | None, name: str, ignored_error: str) -> None:
@@ -90,18 +95,40 @@ def permalink(client: WebClient, channel: str, ts: str) -> str:
         return ""
 
 
-def upload_outbox(client: WebClient, channel: str, thread_ts: str, outbox: Path) -> None:
-    """モデルが outbox に置いたファイルをスレッドに添付し、sent/ に移す。"""
+def upload_outbox(client: WebClient, channel: str, thread_ts: str, outbox: Path, *, report_key: str | None = None) -> None:
+    """未送信・結果不明を区別し、送信途中で落ちても自動で同じファイルを再送しない。"""
     files = workspace.unsent(outbox)
+    sent = rejected = unknown = 0
     for path in files[:MAX_UPLOADS]:
+        if path.stat().st_size > MAX_ATTACHMENT_BYTES:
+            workspace.hold(path, "unsent")
+            rejected += 1
+            continue
+        held = workspace.hold(path, "unknown")
         try:
-            size = path.stat().st_size
-            if size > MAX_ATTACHMENT_BYTES:
-                reply(client, channel, thread_ts, f"{path.name} は {size / 1e6:.0f} MB あるので添付しませんでした。")
-            else:
-                client.files_upload_v2(channel=channel, thread_ts=thread_ts, file=str(path), filename=path.name, title=path.name)
-            workspace.mark_sent(path)
-        except Exception:
-            log.exception("failed to upload %s", path)
+            client.files_upload_v2(channel=channel, thread_ts=thread_ts, file=str(held), filename=path.name, title=path.name)
+        except SlackApiError as error:
+            if getattr(error.response, "status_code", 0) >= 500:
+                unknown += 1
+                continue
+            workspace.finish_upload(held, outbox, "unsent")
+            rejected += 1
+        except Exception as error:
+            log.warning("attachment delivery unconfirmed (%s)", type(error).__name__)
+            unknown += 1
+        else:
+            workspace.finish_upload(held, outbox, "sent")
+            sent += 1
+    if sent == len(files):
+        return
+    if report_key:
+        experiments.delivery(report_key, "partial")
+    lines = [f"添付 {len(files)} 件のうち、{sent} 件を送信しました。"]
+    if unknown:
+        lines.append(f"{unknown} 件は到達を確認できません。重複を避けるため自動で再送しません。")
+    if rejected:
+        lines.append(f"{rejected} 件は容量上限または Slack の拒否で未送信です。")
     if len(files) > MAX_UPLOADS:
-        reply(client, channel, thread_ts, f"添付は 1 回 {MAX_UPLOADS} 件までなので、残り {len(files) - MAX_UPLOADS} 件は次の返信で送ります。")
+        lines.append(f"1 回の上限を超えた {len(files) - MAX_UPLOADS} 件は次の返信で送ります。")
+    reply(client, channel, thread_ts, "\n".join(lines))
+    raise RuntimeError("添付の配送が完了していません")

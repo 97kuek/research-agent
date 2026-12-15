@@ -217,10 +217,10 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         if result or not unwatch or request.report_key:
             seconds = int(time.monotonic() - received)
             chat.reply(request, result, seconds)
-        if request.report_key:
-            services.confirm_report(request.report_key)
         log.info("turn latency model=%s reply_posted_ms=%d", request.model, (time.monotonic() - received) * 1000)
         chat.deliver_files_and_approvals(request)
+        if request.report_key:
+            services.confirm_report(request.report_key)
         if not is_error and (new_thread := services.experiments.new_thread_request(job_dir)):
             chat.open_thread(request, *new_thread)
         # 返信までのやりとりは、この実行先のセッションに入っている

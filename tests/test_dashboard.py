@@ -90,6 +90,19 @@ class DeliveryTest(AssistantTestCase):
         review.assert_called_once_with(self.client, "2026-12-21")
         self.assertIn("2026-12-14", self.client.files_upload_v2.call_args.kwargs["filename"])
 
+    def test_partial_delivery_and_lost_receipt_have_distinct_results(self):
+        self.client.conversations_info.return_value = {"channel": {"name": "arbitrary", "is_member": True}}
+        for failure, expected in ((ValueError(), "partial"), (TimeoutError(), "unknown")):
+            self.client.files_upload_v2.side_effect = failure
+            self.assertEqual(operations.publish(self.client, self.store, self.slot), expected)
+
+    def test_no_destination_is_not_a_delivery(self):
+        with mock.patch.object(operations, "destinations", return_value=set()), mock.patch.object(schedule, "store", self.store):
+            jobs = [job for job in schedule.builtins(self.client) if job.id == "usage_dashboard"]
+            schedule.tick(self.client, jobs, self.slot, lambda fn: fn())
+        self.assertEqual(self.store.last_result("usage_dashboard")[1], "no_target")
+        self.client.chat_postMessage.assert_not_called()
+
     def test_renamed_channel_and_opt_out(self):
         self.client.conversations_info.return_value = {"channel": {"name": "other", "is_member": True}}
         operations.publish(self.client, self.store, self.slot)

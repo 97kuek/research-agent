@@ -18,6 +18,7 @@ from research_agent.infrastructure.cli.activity import ClaudeProgress
 from research_agent.infrastructure.entrypoints import notifications
 from research_agent.infrastructure.settings import prompts
 from research_agent.infrastructure.settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LEDGER_FILE
+from research_agent.infrastructure.slack import replies
 from research_agent.infrastructure.storage import approvals, experiments, profiles, sessions, threadstate
 
 
@@ -187,6 +188,61 @@ class ExperimentTest(AssistantTestCase):
         self.notify()
         self.assertEqual(self.posts(), ["返答"])
         self.assertTrue(experiments.load()[key]["notified"])
+
+    def test_failed_attachment_does_not_repeat_report_or_claim_delivery(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        (self.job_dir / "result.json").write_text('{"exit_code":0}')
+        for name in ("a.txt", "b.txt", "c.txt"):
+            (self.job_dir.parents[2] / name).write_text("test")
+        experiments.watch(**self.event, folder=self.job_dir)
+        self.client.files_upload_v2.side_effect = [None, TimeoutError(), None]
+        key = "C1:100.1:200.1"
+        notifications.notify_ready(self.client, self.dispatch.report_experiment)
+        notifications.notifications._running[key].join(5)
+        with mock.patch.object(notifications, "notifications", notifications.Notifications()):
+            self.notify()
+        self.assertEqual(self._read("traces.jsonl")[-1]["failure_stage"], "delivery")
+        self.assertEqual(experiments.load()[key]["delivery"], "partial")
+        self.assertFalse(experiments.load()[key].get("notified"))
+        self.assertEqual(self.posts().count("返答"), 1)
+        self.assertIn("確認できません", self.posts()[-1])
+        self.assertEqual(self.client.files_upload_v2.call_count, 3)
+        self.assertEqual(len(self.runs()), 1)
+        self.assertEqual(len(list((self.job_dir.parents[2] / "sent").iterdir())), 2)
+        self.assertEqual(len(list((self.job_dir.parents[2] / "unknown").rglob("b.txt"))), 1)
+
+    def test_split_report_does_not_resend_the_first_part_after_timeout(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        (self.job_dir / "result.json").write_text('{"exit_code":0}')
+        experiments.watch(**self.event, folder=self.job_dir)
+        key = "C1:100.1:200.1"
+        experiments.stage_report(key, "abcdef", "")
+        self.client.chat_postMessage.side_effect = [{"ts": "1"}, TimeoutError()]
+        with mock.patch.object(replies, "SLACK_CHUNK", 3), self.assertRaises(TimeoutError):
+            replies.post(self.client, "C1", "100.1", "abcdef", report_key=key)
+        self.notify()
+        self.assertEqual(experiments.load()[key]["delivery"], "partial")
+        self.assertFalse(self.posts())
+
+    def test_size_limit_and_pending_files_are_not_reported_as_sent(self):
+        outbox = self.folder / "files"
+        outbox.mkdir()
+        (outbox / "a.txt").write_text("123")
+        (outbox / "b.txt").write_text("1")
+        with mock.patch.object(replies, "MAX_ATTACHMENT_BYTES", 2), self.assertRaises(RuntimeError):
+            replies.upload_outbox(self.client, "C1", "100.1", outbox)
+        self.assertTrue((outbox / "sent/b.txt").exists())
+        self.assertTrue(list((outbox / "unsent").rglob("a.txt")))
+        replies.upload_outbox(self.client, "C1", "100.1", outbox)
+        self.client.files_upload_v2.assert_called_once()
+
+    def test_corrupt_thread_state_is_preserved(self):
+        threadstate.THREADS_FILE.write_text('{"unreadable":')
+        with self.assertRaises(ValueError):
+            threadstate.update("C1:100.1", brief="new")
+        self.assertEqual(threadstate.THREADS_FILE.read_text(), '{"unreadable":')
 
     def test_failed_delivery_reuses_the_saved_report_after_restart(self):
         self.job_dir.mkdir(parents=True)

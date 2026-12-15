@@ -45,11 +45,11 @@ class SlackConversation:
                 outcome = "終了コードを確認できません" if code is None else f"終了コード {code}"
                 text = f"実験の終了を検知しました（{outcome}）。結果の分析は完了していません。\n{text}".strip()
             experiments.stage_report(request.report_key, text, footer, blocks=blocks)
-        replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer, blocks=blocks)
+        replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer, blocks=blocks, report_key=request.report_key)
 
     def deliver_files_and_approvals(self, request):
         approval_messages.post_new(self.client, request.channel, request.thread_ts, request.key, model=request.model, effort=request.profile.effort)
-        replies.upload_outbox(self.client, request.channel, request.thread_ts, request.profile.outbox)
+        replies.upload_outbox(self.client, request.channel, request.thread_ts, request.profile.outbox, report_key=request.report_key)
 
     def open_thread(self, request, title, brief):
         self.start_experiment_thread(self.client, request.channel, request.thread_ts, request.user, request.model, title, brief)

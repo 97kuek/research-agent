@@ -9,7 +9,7 @@ from functools import partial
 
 from ...application import polling
 from ...application.schedule import Job, run_due
-from ...domain.schedule import Schedule
+from ...domain.schedule import Delivery, Schedule
 from ..settings.config import CONFIG_DIR, RUNTIME_DIR
 from ..storage import research
 from ..storage.jobs import Jobs
@@ -22,9 +22,8 @@ active: dict[str, Schedule] = {}
 
 
 def builtins(client) -> list[Job]:
-    def review(slot: datetime) -> None:
-        if nightly.run_once(client, slot.date().isoformat()):
-            raise RuntimeError("棚卸しに失敗した作業場があります")
+    def review(slot: datetime) -> Delivery:
+        return nightly.run_once(client, slot.date().isoformat())
 
     actions = {"nightly_review": review, "usage_dashboard": partial(operations.publish, client, store)}
     config = tomllib.loads(JOBS_FILE.read_text()) if JOBS_FILE.exists() else {"nightly_review": {"at": "00:00"}}

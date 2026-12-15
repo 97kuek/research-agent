@@ -88,7 +88,7 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
     tokens = week.tokens
     period, response = _period(week), week.response_time
     completed = _experiments(week)
-    job_failures = jobs.get("failed", 0)
+    job_failures = jobs.get("failed", 0) + jobs.get("partial", 0)
     stamp = f"　{as_of.astimezone():%m/%d %H:%M %Z} 時点（本日は途中集計）" if as_of else ""
     title = f"Research Agent 利用レポート　{period}{stamp}"
     text = (f"*{title}*\n会話と自動報告 {total:,} 件（{comparison}）・失敗 {failed:,} 件・応答時間の中央値 {response}\n"
@@ -119,8 +119,9 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
 </div></section>
 <section><h2>自動処理</h2><div class="grid">
 <div>実験の自動報告<strong>{week.reports:,} 件</strong><small>会話と自動報告の内数</small></div>
-<div>定期実行の成功<strong>{jobs.get('success', 0):,} 件</strong></div>
-<div>定期実行の失敗<strong>{job_failures:,} 件</strong></div>
+<div>定期実行の配信済み<strong>{jobs.get('delivered', 0):,} 件</strong>
+<small>投稿なし {jobs.get('silent', 0)} 件・配信先なし {jobs.get('no_target', 0)} 件・配信未確認 {jobs.get('success', 0)} 件</small></div>
+<div>定期実行の失敗<strong>{job_failures:,} 件</strong><small>うち一部未配信 {jobs.get('partial', 0)} 件</small></div>
 <div>結果不明・実行中<strong>{jobs.get('unknown', 0) + jobs.get('running', 0):,} 件</strong></div>
 </div></section>
 <footer>全チャンネルの実行記録を集計しています。会話と自動報告は終了日、定期実行は予定日で数えます。

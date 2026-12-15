@@ -117,7 +117,7 @@ class AssistantTestCase(unittest.TestCase):
         self.during_claude(on_event)
         return ModelResult(REPLY, SESSION)
 
-    def fake_post(self, client, channel, thread_ts, text, *, footer="", blocks=()):
+    def fake_post(self, client, channel, thread_ts, text, *, footer="", blocks=(), report_key=None):
         self.blocks = blocks
         self._append("posts.jsonl", text)
         return "300.1"

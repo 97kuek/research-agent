@@ -4,8 +4,17 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import StrEnum
 
 DAYS = "月火水木金土日"
+
+
+class Delivery(StrEnum):
+    DELIVERED = "delivered"
+    NO_TARGET = "no_target"
+    SILENT = "silent"
+    PARTIAL = "partial"
+    UNKNOWN = "unknown"
 
 
 @dataclass(frozen=True)

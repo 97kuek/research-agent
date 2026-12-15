@@ -5,7 +5,7 @@ Write を許していないプロファイルでも、そのスレッドの outb
 """
 
 import logging
-import shutil
+import tempfile
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -33,9 +33,23 @@ def unsent(outbox: Path) -> list[Path]:
     return sorted(p for p in outbox.iterdir() if not p.is_symlink() and p.is_file())
 
 
-def mark_sent(path: Path) -> None:
-    sent = path.parent / SENT
-    if sent.is_symlink():
-        raise ValueError("outbox の sent にシンボリックリンクがあります。")
-    sent.mkdir(exist_ok=True)
-    shutil.move(path, sent / path.name)
+def hold(path: Path, category: str) -> Path:
+    """送信中のファイルを次回の自動添付から外す。同名の古い成果物も残す。"""
+    directory = path.parent / category
+    if directory.is_symlink():
+        raise ValueError("添付先にシンボリックリンクがあります。")
+    directory.mkdir(mode=0o700, exist_ok=True)
+    target = Path(tempfile.mkdtemp(dir=directory)) / path.name
+    return path.rename(target)
+
+
+def finish_upload(path: Path, outbox: Path, category: str) -> None:
+    directory = outbox / category
+    if directory.is_symlink():
+        raise ValueError("添付先にシンボリックリンクがあります。")
+    directory.mkdir(mode=0o700, exist_ok=True)
+    target = directory / path.name
+    if target.exists() or target.is_symlink():
+        target = Path(tempfile.mkdtemp(dir=directory)) / path.name
+    path.rename(target)
+    path.parent.rmdir()

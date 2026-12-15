@@ -14,7 +14,7 @@ from support import AssistantTestCase
 
 from research_agent.application.ports import ModelResult
 from research_agent.application.schedule import Job, run_due
-from research_agent.domain.schedule import Schedule
+from research_agent.domain.schedule import Delivery, Schedule
 from research_agent.infrastructure.cli import guard, health, runner
 from research_agent.infrastructure.entrypoints import channel_jobs, nightly, schedule
 from research_agent.infrastructure.settings.contracts import EXPERIMENT_WRAPPER
@@ -63,6 +63,21 @@ class ScheduleTest(unittest.TestCase):
         self.assertFalse(recovery.claim("job", "2026-12-14T08:00"))
         self.assertEqual(self.history()[0][2], "unknown")
         self.assertTrue(recovery.claim("job", "2026-12-15T08:00"))
+
+    def test_migrate_without_claiming_delivery_of_legacy_success(self):
+        path = self.path.with_suffix(".legacy")
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE job_runs(job_id TEXT,slot TEXT,status TEXT,started REAL,finished REAL,error TEXT,PRIMARY KEY(job_id,slot))")
+            db.execute("INSERT INTO job_runs VALUES('old','2026-12-14T08:00','success',0,0,NULL)")
+        store = Jobs(path)
+        store.initialize()
+        store.initialize()
+        self.assertEqual(store.last_result("old")[1], "success")
+        for kind in Delivery:
+            self.assertTrue(store.claim(kind, "2026-12-15T08:00"))
+            store.finish(kind, "2026-12-15T08:00", None, kind)
+            self.assertEqual(store.last_results()[kind][1], kind)
+        self.assertEqual(store.unresolved(0), {"failed": 1, "unknown": 1})
 
     def test_failures_do_not_block_other_jobs_or_repeat(self):
         now = datetime(2026, 12, 14, 8)
@@ -409,7 +424,7 @@ class ChannelJobTest(AssistantTestCase):
               mock.patch.object(runner, "interpret", return_value="確認しました。") as interpret):
             self.mention("先週のダッシュボードは？", answer="[[tool]]job_history")
             rows, = interpret.call_args.args[2].values()
-            self.assertCountEqual(rows, [("利用ダッシュボード", slot, "success"), (mine.id, slot, "failed")])
+            self.assertCountEqual(rows, [("利用ダッシュボード", slot, "処理完了・配信未確認"), (mine.id, slot, "失敗")])
 
     def test_personal_tools_cannot_be_scheduled_or_delivered_after_revocation(self):
         self.enable_operations()

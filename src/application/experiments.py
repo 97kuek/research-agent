@@ -35,8 +35,10 @@ class Notifications:
                 continue
             if key not in self._posted:
                 try:
+                    if record.get("delivery") in ("unknown", "partial", "attachments"):
+                        continue
                     if "report" in record:
-                        redeliver(record)
+                        redeliver({**record, "key": key})
                     elif not self._notify(key, record, store, permalink, report):
                         continue
                 except Exception:
