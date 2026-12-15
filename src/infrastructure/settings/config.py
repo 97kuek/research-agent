@@ -22,6 +22,7 @@ SLACK_BOT_TOKEN = os.environ.get("SLACK_BOT_TOKEN", "")
 SLACK_APP_TOKEN = os.environ.get("SLACK_APP_TOKEN", "")
 ALLOWED_USER_IDS = {u.strip() for u in os.environ.get("ALLOWED_USER_IDS", "").split(",") if u.strip()}
 
+ADMIN_IDS = {u.strip() for u in os.environ.get("AGENT_ADMIN_IDS", "").split(",") if u.strip()}
 PREFERRED_MODEL = os.environ.get("AGENT_DEFAULT_MODEL")
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
@@ -36,7 +37,7 @@ if not SETTINGS_FILE.exists() and SETTINGS_FILE.resolve() == CONFIG_DIR / "claud
 # Claude Code は親ディレクトリの CLAUDE.md も読むので、assistant として動かす claude には読ませない（claudeMdExcludes で渡す）
 CLAUDE_MD_EXCLUDES = [str(ROOT_DIR / "CLAUDE.md"), str(ROOT_DIR / ".claude" / "CLAUDE.md")]
 # assistant の認証や設定はどちらの CLI にも渡さない。
-_assistant_env = set(dotenv_values(ENV_FILE)) | {"SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS", "GITHUB_TOKEN", "NOTION_TOKEN"}
+_assistant_env = set(dotenv_values(ENV_FILE)) | {"SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS", "AGENT_ADMIN_IDS", "GITHUB_TOKEN", "NOTION_TOKEN"}
 # 利用者は日本時間で生活している。assistant がプロンプトに書く時刻も、CLI のコマンド（date やログ）も日本時間にそろえる
 os.environ["TZ"] = os.environ.get("AGENT_TIMEZONE", "Asia/Tokyo")
 time.tzset()

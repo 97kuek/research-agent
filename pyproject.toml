@@ -1,6 +1,6 @@
 [project]
 name = "research-agent"
-version = "0.10.0"
+version = "0.11.0"
 description = "Slack のメンションをサーバー上の Claude Code または Codex に渡し、結果をスレッドに返す assistant"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE"]
