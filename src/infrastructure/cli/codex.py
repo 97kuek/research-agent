@@ -304,7 +304,7 @@ class _Events:
 
 
 def cli_environment(env, *, host=False):
-    """研究用の実行環境と、モデル一覧取得・閲覧用の最小環境を分ける。"""
+    """研究用の実行環境と、モデル一覧取得・報告などの最小環境を分ける。"""
     cli_env = SERVER_ENV.copy() if host else {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ") if key in os.environ}
     cli_env["CODEX_HOME"] = str(CODEX_STATE_DIR)
     for key in ("AGENT_THREAD", "AGENT_USER", "AGENT_APPROVAL_DIR", EXPERIMENT_DIR_ENV):

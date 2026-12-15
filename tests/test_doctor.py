@@ -82,3 +82,14 @@ class DoctorTest(unittest.TestCase):
         profiles.CHANNELS_FILE.write_text('[test]\nprofile="research"')
         self.assertFalse(cli.check(doctor=True))
         self.assertIn("work_dir", self.output.getvalue())
+
+    def test_default_workspace_and_old_permissions_are_checked_before_startup(self):
+        with mock.patch.object(profiles, "REGISTER_ROOT", profiles.ROOT_DIR / "runtime"):
+            self.assertFalse(cli.check(doctor=False))
+        self.assertIn("AGENT_WORKSPACE_ROOT", self.output.getvalue())
+        profiles.CHANNELS_FILE.write_text(f'[test]\nprofile="reader"\nwork_dir="{self.folder}/work"')
+        self.assertFalse(cli.check(doctor=True))
+        self.assertIn("reader", self.output.getvalue())
+        profiles.CHANNELS_FILE.write_text(f'[test]\nwork_dir="{self.folder}/work"')
+        self.assertTrue(cli.check(doctor=True))
+        self.assertFalse((self.folder / "work").exists())

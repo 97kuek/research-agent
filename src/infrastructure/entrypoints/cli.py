@@ -53,8 +53,15 @@ def check(*, doctor: bool, online: bool = False) -> bool:
     needed = {models[alias].backend}
     note(f"既定モデルは {alias} です。")
     try:
-        profiles.load("reader")
+        default = profiles.load("research", {"work_dir": str(profiles.REGISTER_ROOT)})
+        if not toolsets.runs_on_host(default):
+            errors.append("AGENT_WORKSPACE_ROOT はリポジトリ外に指定し、研究用の権限とガードを確認してください。")
+        if default.guard_file:
+            guard.load_rules(default.guard_file)
         for _, entry in profiles.entries():
+            if entry["profile"] == "reader":
+                errors.append("旧 reader 設定があります。実行を許可するチャンネルはリポジトリ外の専用 work_dir を指定し、profile を削除してください。")
+                continue
             if entry.get("model", alias) not in models or entry.get("effort", "high") not in config.EFFORTS:
                 raise ValueError
             profile = profiles.load(entry["profile"], entry)
@@ -77,7 +84,7 @@ def check(*, doctor: bool, online: bool = False) -> bool:
         logins = health.logins()
         for backend, name in (("claude", "Claude Code"), ("codex", "Codex")):
             if backend == "codex" and backend in needed and not shutil.which("bwrap"):
-                errors.append("Codex の閲覧用環境に bubblewrap を導入してください。")
+                errors.append("Codex の振り返りや報告に使う制限環境に bubblewrap を導入してください。")
             if backend in needed and logins[name] != "ログイン確認済み":
                 errors.append(f"{name} を導入して実行ユーザーでログインしてください。")
             else:

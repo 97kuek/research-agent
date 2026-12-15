@@ -6,7 +6,7 @@
 - メンション。モデルとエフォートを指定できるのはここだけ
 - 一度メンションされたスレッドへの返信。次にメンションされるまで反応しないよう、モデルが監視を止められる（watching.py）
 - 承認・却下のボタン。承認したコマンドは 1 回だけ通る（approvals.py）
-- 招待。許可したユーザーに招待されたチャンネルを、閲覧用に登録する（channels.register）
+- 招待。許可したユーザーに招待されたチャンネルに専用の作業場を用意する（channels.register）
 
 起動したとき：
 - 再起動で止まったターンは、スレッドに知らせて、同じセッションで 1 回だけ続けさせる（resume_thread）
@@ -76,14 +76,11 @@ def register_channel(client: WebClient, channel: str, thread_ts: str | None = No
         if not (registered := channels.register(client, channel)):
             return
         name, work_dir, created = registered
-        lines = [
-            f"このチャンネルを読み取り中心の設定で登録しました。作業場は `{work_dir}` です。",
-            "作業場のフォルダがなかったので作りました。" if created else "",
-            "サーバーで実験するには、管理者がリポジトリの外に専用の作業場を指定し、研究用に設定します。運用レポートの受け取りだけでは実行権限は増えません。",
-            "研究用に設定すると、作業場に AGENTS.md（原則）、EXPERIMENTS.md（実験記録）、RESEARCH.md（方針）を用意します。",
-            f"作業場やモデルを変えるときは、`{CHANNELS_FILE.name}` の `{name}` の行を書き換えてください。",
-        ]
-        replies.reply(client, channel, thread_ts, "\n".join(line for line in lines if line))
+        status = "作成しました" if created else "登録しました"
+        replies.reply(client, channel, thread_ts,
+                      f"このチャンネルの作業場 `{work_dir}` を{status}。許可された利用者は調査や実験を依頼できます。\n"
+                      "AGENTS.md（原則）、EXPERIMENTS.md（実験記録）、RESEARCH.md（方針）を用意しました。\n"
+                      f"作業場やモデルは `{CHANNELS_FILE.name}` の `{name}` で変更できます。")
     except Exception:
         log.exception("failed to register channel %s", channel)
 
@@ -101,7 +98,12 @@ def route(client: WebClient, event: dict, prompt: str, model: str | None, effort
         # 本文では許可も取り下げもしない。配送に失敗したボタンがあれば再掲する。
         approval_messages.post_new(client, channel, thread_ts, key)
         prompt = prompts.UNANSWERED_APPROVAL.format(prompt=prompt)
-    profile = channels.for_channel(client, channel)
+    try:
+        profile = channels.for_channel(client, channel)
+    except (ValueError, OSError):
+        log.exception("could not load workspace for %s", channel)
+        replies.reply(client, channel, thread_ts, "作業場を確認できません。管理者に research-agent doctor での確認を依頼してください。")
+        return
     if model and model not in models:
         replies.reply(client, channel, thread_ts, "指定されたモデルは設定されていません。利用できるモデルは " + "、".join(models) + " です。")
         return

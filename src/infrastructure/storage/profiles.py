@@ -1,6 +1,6 @@
 """チャンネルの作業場、実行役の指示、ツール権限を依頼ごとに組み合わせる。
 
-未登録のチャンネルには専用の作業場を作り、閲覧権限を割り当てる。
+招待時にチャンネルごとの研究用作業場を用意する。
 .agents/access のガード規則は CLI の PreToolUse フックに渡す。
 """
 
@@ -24,9 +24,8 @@ from .files import write_atomic
 
 log = logging.getLogger(__name__)
 
-DEFAULT_PROFILE = "default"
-REGISTER_ROOT = Path(os.environ.get("AGENT_WORKSPACE_ROOT") or RUNTIME_DIR / "workspaces").expanduser().resolve()
-READER_PROFILE = "reader"
+DEFAULT_PROFILE = "research"
+REGISTER_ROOT = Path(os.environ.get("AGENT_WORKSPACE_ROOT") or "~/research").expanduser().resolve()
 _register_lock = threading.Lock()
 
 def _mapping():
@@ -36,20 +35,19 @@ def _mapping():
 def entries() -> Iterator[tuple[str, dict]]:
     """channels.toml のチャンネルの対応づけを、(チャンネル名, 表) で返す。"""
     for channel, entry in _mapping().items():
-        # "チャンネル" = "プロファイル" と、"チャンネル" = { profile = …, work_dir = … } の 2 通りの書き方がある
+        # 旧設定の明示的なプロファイル名は維持する。
         if isinstance(entry, str):
             entry = {"profile": entry}
-        if "profile" in entry:
+        if isinstance(entry, dict) and ("work_dir" in entry or "profile" in entry):
+            entry.setdefault("profile", DEFAULT_PROFILE)
             yield channel, entry
 
 
-def find(names: set[str], channel_id: str) -> Profile:
+def find(names: set[str]) -> Profile:
     if entry := select_entry(names, entries()):
         _prepare_workspace(entry)
         return load(entry["profile"], entry)
-    work_dir = _channel_workspace(channel_id)
-    work_dir.mkdir(parents=True, exist_ok=True)
-    return load(READER_PROFILE, {"work_dir": str(work_dir)})
+    raise ValueError("チャンネルの作業場を確認できません")
 
 
 def _prepare_workspace(entry: dict) -> None:
@@ -81,18 +79,16 @@ def register(channel_id: str, names: set[str]) -> tuple[str, Path, bool] | None:
     with _register_lock:
         if not names:
             return None
-        if entry := select_entry(names, entries()):
-            _prepare_workspace(entry)
+        if select_entry(names, entries()):
             return None
         name = min(names)
         work_dir = _channel_workspace(channel_id)
+        if work_dir.is_symlink():
+            raise ValueError("自動登録する作業場にシンボリックリンクは使えません")
         created = not work_dir.exists()
-        work_dir.mkdir(parents=True, exist_ok=True)
-        # Claude は CLAUDE.md しか読まないので、Codex と同じく AGENTS.md を読むようにする
-        if not (claude_md := work_dir / "CLAUDE.md").exists():
-            claude_md.write_text("@AGENTS.md\n")
+        research.initialize(work_dir)
         text = CHANNELS_FILE.read_text() if CHANNELS_FILE.exists() else ""
-        table = f'[{json.dumps(name, ensure_ascii=False)}]\nprofile = "{READER_PROFILE}"\nwork_dir = {json.dumps(str(work_dir), ensure_ascii=False)}\n'
+        table = f'[{json.dumps(name, ensure_ascii=False)}]\nwork_dir = {json.dumps(str(work_dir), ensure_ascii=False)}\n'
         updated = text.rstrip() + "\n\n" + table if text.strip() else table
         tomllib.loads(updated)
         write_atomic(CHANNELS_FILE, updated)
@@ -120,6 +116,8 @@ def base_settings() -> dict:
 def load(name: str, channel: dict | None = None) -> Profile:
     """権限プロファイルと channels.toml のチャンネル設定を組み合わせる。"""
     channel = channel or {}
+    if name == "reader":
+        raise ValueError("旧 reader 設定では実行できません。専用の work_dir を設定し、profile を削除してください。")
     settings = base_settings()
     if not name or Path(name).name != name or name == "..":
         raise ValueError("プロファイル名にパスは指定できません")
@@ -128,10 +126,10 @@ def load(name: str, channel: dict | None = None) -> Profile:
         prompt.append(instructions)
     access = ACCESS_DIR / f"{name}.toml"
     guard_file = ACCESS_DIR / f"{name}.guard.toml"
-    if name not in ("reader", "research") and not access.exists() and not guard_file.exists():
+    if name != "research" and not access.exists() and not guard_file.exists():
         legacy = ROOT_DIR / "config" / "access"
         access, guard_file = legacy / f"{name}.json", legacy / f"{name}.guard.toml"
-    if name in ("reader", "research") and not access.is_file():
+    if name == "research" and not access.is_file():
         raise FileNotFoundError(access)
     if name == "research" and not guard_file.is_file():
         raise FileNotFoundError(guard_file)

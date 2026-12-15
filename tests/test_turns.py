@@ -94,7 +94,7 @@ class TurnsInAThreadTest(StateTestCase):
                     on_event(progress.translate(step))
             return ModelResult(result, "session-1")
 
-        profile = profiles.load(profiles.DEFAULT_PROFILE, {"work_dir": str(self.folder)})
+        profile = profiles.load("custom", {"work_dir": str(self.folder)})
         with (
             mock.patch.object(runner_module, "run_claude", side_effect=claude),
             mock.patch.object(replies, "reply") as post,
@@ -189,7 +189,8 @@ class ApprovalMessagesTest(StateTestCase):
         self.client = mock.MagicMock()
         self.client.conversations_info.return_value = {"channel": {"name": "test", "is_member": True}}
         self.enterContext(mock.patch.object(self.assistant, "ALLOWED_USER_IDS", {"test"}))
-        work = profiles.find({"test"}, "C1").work_dir.resolve()
+        profiles.register("C1", {"test"})
+        work = profiles.find({"test"}).work_dir.resolve()
         self.enterContext(mock.patch.dict(os.environ, AGENT_USER="test", AGENT_APPROVAL_DIR=str(work)))
         self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": f"{200 + self.client.chat_postMessage.call_count}.1"}
         patcher = mock.patch.object(self.dispatch, "run_turn")
@@ -357,7 +358,7 @@ class ApprovalMessagesTest(StateTestCase):
 
     def test_a_changed_workspace_invalidates_the_request(self):
         self.ask()
-        profiles.CHANNELS_FILE.write_text(f'[test]\nprofile="reader"\nwork_dir="{self.folder}/different"\n')
+        profiles.CHANNELS_FILE.write_text(f'[test]\nwork_dir="{self.folder}/different"\n')
         with mock.patch.object(replies, "reply"):
             self.press(self.assistant.APPROVE_ACTION, "201.1")
         self.handle.assert_not_called()

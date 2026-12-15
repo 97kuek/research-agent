@@ -71,17 +71,17 @@ class ToolsetTest(AssistantTestCase):
     def test_research_instructions_come_from_the_executor_only_for_research(self):
         heading = prompts.executor["research"]["instructions"].splitlines()[0]
         self.assertIn(heading, self.profile_for("research").prompt)
-        self.assertNotIn(heading, self.profile_for("reader").prompt)
+        self.assertNotIn(heading, self.profile_for("custom").prompt)
 
     def test_skill_index_is_research_only_and_omits_the_file_contents(self):
         self.assertEqual(len(prompts.skill_files()), 3)
-        for name in ("reader", "research"):
+        for name in ("custom", "research"):
             profile = self.profile_for(name)
             config = tomllib.loads("\n".join(codex._config_overrides(profile)))
             for path, description in prompts.skill_files().items():
                 self.assertEqual(description in profile.prompt, name == "research")
                 self.assertEqual(str(path) in profile.prompt, name == "research")
-                if name == "reader":
+                if name == "custom":
                     self.assertNotIn(str(path), config["permissions"]["slack"]["filesystem"])
                 self.assertNotIn(path.read_text().strip(), profile.prompt)
 
@@ -91,7 +91,7 @@ class ToolsetTest(AssistantTestCase):
         self.assertIn('class="slide cover"', html)
         self.assertIn('class="slide"', html)
         self.assertNotRegex(html, r"(?i)@import|url\(|<link\b|<script\b|\bsrc=")
-        for name in ("research", "reader"):
+        for name in ("research", "custom"):
             profile = self.profile_for(name)
             config = tomllib.loads("\n".join(codex._config_overrides(profile)))
             if name == "research":
@@ -127,11 +127,7 @@ class ToolsetTest(AssistantTestCase):
         self.assertFalse(config["features"]["apps"])
         self.assertEqual([r["toolset"] for r in self._read("traces.jsonl")], ["local", "local"])
 
-    def test_reader_never_gains_research_tools(self):
-        profile = self.profile_for("reader", mode="local")
-        selected = toolsets.for_turn(profile, catalog.current()["opus"], report=True)
-        self.assertEqual(selected.toolset, "current")
-        self.assertEqual(toolsets.builtins(selected), ("Read", "Grep", "Glob", "WebSearch", "WebFetch"))
+    def test_unknown_toolset_is_rejected(self):
         with self.assertRaises(ValueError):
             self.profile_for(mode="unexpected")
 
