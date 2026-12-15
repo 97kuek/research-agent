@@ -21,6 +21,7 @@ class ModelResult:
     text: str
     session_id: str | None = None
     failed: bool = False
+    failure_kind: str | None = None
 
 
 class Sessions(Protocol):

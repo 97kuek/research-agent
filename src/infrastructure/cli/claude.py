@@ -13,7 +13,7 @@ from ..settings.config import CLAUDE_BIN, CLAUDE_ENV, PLAN_ENV, TIMEOUT_SEC
 from ..settings.models import catalog
 from . import guard
 from .activity import ClaudeProgress
-from .process import error_excerpt, stream_json
+from .process import error_excerpt, failure_kind, stream_json
 from .toolsets import builtins, claude_tools, hook_command, runs_on_host
 
 log = logging.getLogger(__name__)
@@ -91,7 +91,7 @@ def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile
         if resume and "No conversation found" in f"{detail} {stderr}":
             raise SessionNotFound(resume)
         log.warning("claude failed (model=%s, exit=%s): %s", model, code, error_excerpt(detail, stderr))
-        return ModelResult(f"Claude が回答を返せませんでした（終了コード {code}）。理由はサーバーのログに残しました。", session_id, failed=True)
+        return ModelResult(f"Claude が回答を返せませんでした（終了コード {code}）。理由はサーバーのログに残しました。", session_id, failed=True, failure_kind=failure_kind(f"{detail} {stderr}"))
     return ModelResult(result.get("result") or "(返答なし)", session_id)
 
 

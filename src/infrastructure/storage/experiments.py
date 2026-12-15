@@ -225,7 +225,7 @@ def mark_notified(key: str) -> bool:
             records = load()
             record = records[key]
             # 名前は残す（スレッドにどの実験があったかを thread_experiments が見る）
-            records[key] = {"notified": True, **{field: record[field] for field in ("name", "status", "exit_code", "approval_ts") if field in record}}
+            records[key] = {"notified": True, **{field: record[field] for field in ("name", "status", "exit_code", "finished", "approval_ts") if field in record}}
             _save(records)
     except OSError:
         log.exception("could not save experiment notification %s", key)

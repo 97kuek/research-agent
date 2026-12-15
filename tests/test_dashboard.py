@@ -49,6 +49,7 @@ class DeliveryTest(AssistantTestCase):
         super().setUp()
         self.store = Jobs(self.folder / "jobs.sqlite3")
         self.store.initialize()
+        self.writer = self.enterContext(mock.patch.object(operations.runner, "write_without_tools", return_value="週の振り返り"))
         self.slot = datetime(2026, 12, 21, 8)
         profiles.CHANNELS_FILE.write_text('[arbitrary]\nprofile="reader"\noperations=true\n[other]\nprofile="reader"\n')
         self.client.users_conversations.return_value = {"channels": [{"id": "C1", "name": "arbitrary"}, {"id": "C2", "name": "other"}]}
@@ -66,7 +67,11 @@ class DeliveryTest(AssistantTestCase):
         self.client.files_upload_v2.assert_called_once()
         args = self.client.files_upload_v2.call_args.kwargs
         self.assertEqual(args["channel"], "C1")
-        self.assertIn("定期実行 1 件・失敗 1 件", args["initial_comment"])
+        self.assertIn("定期実行 1 件・失敗 1 件", self.client.chat_postMessage.call_args.kwargs["text"])
+        self.assertEqual(args["initial_comment"], "週の振り返り")
+        self.assertEqual(args["thread_ts"], "300.1")
+        self.writer.assert_called_once()
+        self.assertNotIn("private", self.writer.call_args.args[0])
         self.assertNotIn("private", json.dumps(args))
 
     def test_default_schedule_survives_restarts_at_both_deadlines(self):

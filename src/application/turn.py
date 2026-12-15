@@ -130,6 +130,7 @@ def _run_model(request: Request, services: TurnServices, job_dir: Path, listener
         try:
             output = services.run_model(request, session_id, collect, job_dir)
             usage.failed = output.failed
+            usage.failure_kind = output.failure_kind
             return output
         finally:
             usage.duration_ms = round((time.monotonic() - started) * 1000)

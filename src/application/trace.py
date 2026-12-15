@@ -30,7 +30,7 @@ def _run(usage: RunUsage, model: Model) -> dict:
         "role": usage.role, "backend": model.backend, "model": actual or model_id(model.id),
         "model_source": "cli" if actual else "configured", "effort": usage.effort,
         "tokens": counts, "duration_ms": usage.duration_ms,
-        "tools": dict(usage.tools), "tool_calls": usage.tools.total(), "failed": usage.failed,
+        "tools": dict(usage.tools), "tool_calls": usage.tools.total(), "failed": usage.failed, "failure_kind": usage.failure_kind,
     }
 
 

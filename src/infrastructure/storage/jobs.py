@@ -72,6 +72,21 @@ class Jobs:
         with self._db() as db:
             return db.execute("SELECT count(*) FROM channel_jobs WHERE definition IS NOT NULL").fetchone()[0]
 
+    def unresolved(self, since: float) -> dict[str, int]:
+        """予定ごとの直近の終了結果だけを数える。解除済みの予定は除く。"""
+        with self._db() as db:
+            return dict(db.execute("""
+                WITH last AS (
+                    SELECT job_id, max(slot) AS slot FROM job_runs
+                    WHERE status NOT IN ('baseline', 'running') GROUP BY job_id
+                )
+                SELECT status, count(*) FROM job_runs JOIN last USING(job_id, slot)
+                LEFT JOIN channel_jobs ON channel_jobs.id=job_runs.job_id
+                WHERE status IN ('failed', 'unknown') AND started>=?
+                  AND (channel_jobs.id IS NULL OR definition IS NOT NULL)
+                GROUP BY status
+            """, (since,)))
+
     def outcomes(self, start: date, end: date) -> dict[str, int]:
         with self._db() as db:
             return dict(db.execute("""SELECT status, count(*) FROM job_runs

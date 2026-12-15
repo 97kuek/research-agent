@@ -1,21 +1,25 @@
-# secrets
-config/.env
+# 認証情報と環境ごとの設定。配布する設定例は残す。
+.env
+.env.*
+!.env.example
+/.aws/
+/.codex/auth.json
+/config/channels.toml*
+/.agents/prompts/assistant.local.md*
 
-# 実行時に生成されるもの（スレッドとセッションの対応表・ログ・Claude の作業場所）
-runtime/
+# 会話・実験・定期実行の状態、ログ、作業場
+/runtime/
 
-# python
-.venv/
+# Python と開発ツール
+/.venv/
 __pycache__/
-*.pyc
+*.py[co]
+.ruff_cache/
+.pytest_cache/
+.coverage
+/htmlcov/
 
-# 運用環境ごとのチャンネル登録
-config/channels.toml
-.agents/prompts/assistant.local.md
-
-# 公開用の成果物
-/dist/
-
-# Python のパッケージビルド
+# パッケージのビルド結果
 *.egg-info/
 /build/
+/dist/

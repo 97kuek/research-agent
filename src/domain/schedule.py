@@ -67,7 +67,7 @@ class JobAction:
         if not isinstance(data, dict):
             raise TypeError
         action = data.pop("action", None)
-        if action == "list" and not data:
+        if action in ("list", "inventory", "gpu") and not data:
             return cls(action)
         if action == "run" and data == {"id": "usage_dashboard"}:
             return cls(action, "usage_dashboard")

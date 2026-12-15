@@ -53,6 +53,12 @@ class ConnectionWatchdog:
 
 def _exit_process():
     # handler.start() が main スレッドを塞いでいるので、ここ（受信スレッド）からはプロセスごと終わらせる
+    from ..settings.config import RUNTIME_DIR
+
+    try:
+        (RUNTIME_DIR / "state" / "connection-lost").touch(mode=0o600)
+    except OSError:
+        log.warning("could not record connection failure")
     logging.shutdown()
     os._exit(1)
 

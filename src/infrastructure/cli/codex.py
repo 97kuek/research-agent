@@ -19,7 +19,7 @@ from ..settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LAB_SEM
 from ..settings.models import catalog
 from ..settings.prompts import skill_files
 from ..storage import memory, workspace
-from .process import error_excerpt, stream_json
+from .process import error_excerpt, failure_kind, stream_json
 from .toolsets import CODEX_LOCAL, codex_web, hook_command, runs_on_host
 
 log = logging.getLogger(__name__)
@@ -200,12 +200,12 @@ def _hook_settings(profile, thread, journal):
 
 
 # 失敗の理由に含まれる語と、Slack に返す文。CLI の診断文には依頼本文や認証情報が含まれうるので、そのままは返さない
-FAILURES = (
-    (("context_length_exceeded", "context window", "context length"), "会話が長くなりました。要点を新しいスレッドに移して続けてください。"),
-    (("rate_limit", "rate limit", "too many requests", "usage limit", "quota"), "Codex の利用上限に達しました。利用枠を確認してから、もう一度依頼してください。"),
-    (("unauthorized", "invalid_api_key", "authentication token", "not logged in"), "Codex の認証に失敗しました。サーバーの CLI のログインを確認してください。"),
-    (("model_not_found", "model is not supported", "unsupported model"), "指定したモデルを利用できませんでした。モデルの利用設定を確認してください。"),
-)
+FAILURES = {
+    "context": "会話が長くなりました。要点を新しいスレッドに移して続けてください。",
+    "limit": "Codex の利用上限に達しました。利用枠を確認してから、もう一度依頼してください。",
+    "auth": "Codex の認証に失敗しました。サーバーの CLI のログインを確認してください。",
+    "model": "指定したモデルを利用できませんでした。モデルの利用設定を確認してください。",
+}
 SESSION_MISSING = ("no rollout found for thread id", "no saved session found", "no conversation found")
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
 
@@ -343,7 +343,6 @@ def run_codex(prompt: str, session_id: str | None, model: str, profile: Profile,
     if session_id and any(message in detail for message in SESSION_MISSING):
         raise SessionNotFound(session_id)
     log.warning("codex exec failed (model=%s, exit=%s): %s", model, code, error_excerpt(events.error, stderr))
-    for markers, message in FAILURES:
-        if any(marker in detail for marker in markers):
-            return ModelResult(message, events.session_id, failed=True)
+    if kind := failure_kind(detail):
+        return ModelResult(FAILURES[kind], events.session_id, failed=True, failure_kind=kind)
     return ModelResult(f"Codex が回答を返さずに終了しました（終了コード {code}）。理由はサーバーのログに残しました。", events.session_id, failed=True)

@@ -187,6 +187,8 @@ class ChannelJobTest(AssistantTestCase):
         }))
         self.store.claim("nightly_review", "2026-12-14T00:00")
         self.store.finish("nightly_review", "2026-12-14T00:00", "private-data")
+        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+        self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
         reader = profiles.load("reader")
         for i, flag in enumerate((False, "true", True)):
             self.profile = profiles.load("reader", {"work_dir": str(self.profile.work_dir), "operations": flag})
@@ -197,6 +199,36 @@ class ChannelJobTest(AssistantTestCase):
                 self.assertNotIn("private-data", prompt)
                 for text in ("実行中 1 件", "中断 1 件", "失敗 1 件", "2026-12-14T00:00 failed"):
                     self.assertEqual(text in prompt, flag is True)
+
+    def test_gpu_status_includes_owners_in_operations_channel(self):
+        with mock.patch.object(channel_jobs.health, "gpu", return_value="example GPU") as gpu:
+            self.mention("誰が使用中？", ts="801.1", action="gpu")
+            gpu.assert_not_called()
+            self.profile.operations = True
+            profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+            self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
+            self.mention("GPUの稼働状況", ts="802.1", action="gpu")
+            gpu.assert_called_once_with(owners=True)
+            self.assertIn("example GPU", self.posts()[-1])
+            self.mention("GPU", ts="804.1", action="gpu", pid="1")
+            self.assertEqual(gpu.call_count, 1)
+
+    def test_inventory_is_read_only_and_hides_other_channels_tasks(self):
+        self.mention("予約", ts="800.1", action="create", at="07:30", weekday=None, task="secret-task")
+        self.mention("全体", ts="801.1", action="inventory")
+        self.assertNotIn("07:30", self.posts()[-1])
+        profiles.CHANNELS_FILE.write_text('[ops]\nprofile="reader"\noperations=true\n[lab]\nprofile="research"\nnightly_review=false\n')
+        self.profile.operations = True
+        self.client.conversations_info.return_value = {"channel": {"name": "ops", "is_member": True}}
+        self.client.users_conversations.return_value = {"channels": [
+            {"id": "C1", "name": "lab", "is_private": True}, {"id": "C2", "name": "ops", "is_private": False}]}
+        self.mention("全体", ts="802.1", slack_channel="C2", user="U2", action="inventory")
+        text = self.posts()[-1]
+        for value in ("07:30", "次回", "棚卸し 無効", "<#C2>"):
+            self.assertIn(value, text)
+        for value in ("secret-task", "U1", "lab", "C1", str(self.folder)):
+            self.assertNotIn(value, text)
+        self.assertEqual(self.store.count_registered(), 1)
 
     def test_scheduled_operations_rechecks_flag_before_delivery(self):
         settings = profiles.CHANNELS_FILE.read_text()

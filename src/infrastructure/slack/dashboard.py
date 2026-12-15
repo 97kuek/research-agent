@@ -24,6 +24,8 @@ i{display:block;height:9px;background:#5837c9;border-radius:2px}
 .day i+i{margin-top:2px;background:#c8baf7}
 .row{display:grid;align-items:center;grid-template-columns:minmax(120px,2fr) 2fr 65px;gap:10px;margin:7px 0}
 .row span{overflow-wrap:anywhere}.row b{text-align:right}
+table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums}
+td,th{padding:8px;border-bottom:1px solid #e0dafa}td:first-child,th:first-child{text-align:left}
 footer{border-top:1px solid #c8baf7;padding:12px 0;font-size:12px}
 @media(max-width:720px){body{padding:18px}.grid{grid-template-columns:repeat(2,1fr)}.pair{grid-template-columns:1fr;gap:0}}
 @media print{body{padding:0;font-size:12px}*{print-color-adjust:exact}section{break-inside:avoid}}
@@ -52,6 +54,22 @@ def _ranking(counts: Counter) -> str:
                    for name, count in counts.most_common()) or "<p>記録なし</p>"
 
 
+def _experiments(week: Week) -> str:
+    if not week.experiments:
+        return "終了記録なし"
+    return "・".join(f"{label} {week.experiments[label]} 件" for label in ("完了", "中断", "失敗"))
+
+
+def _models(week: Week) -> str:
+    rows = []
+    for name, count in week.models.most_common():
+        stats = week.performance[name].summary()
+        rows.append(f"<tr><td>{escape(name)}</td><td>{count}</td><td>{stats['中央値（秒）']}</td>"
+                    f"<td>{stats['失敗率']}（{stats['失敗数']}/{stats['成否記録']}）</td>"
+                    f"<td>{stats['トークン']}（{stats['使用量記録']}回分）</td></tr>")
+    return "".join(rows) or '<tr><td colspan="5">記録なし</td></tr>'
+
+
 def send(client, channel: str, thread_ts: str | None, text: str, attachment: tuple[str, str]) -> None:
     filename, html = attachment
     client.files_upload_v2(channel=channel, thread_ts=thread_ts, initial_comment=text, content=html,
@@ -66,7 +84,7 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
     stamp = f"　{as_of.astimezone():%m/%d %H:%M %Z} 時点（本日は途中集計）" if as_of else ""
     title = f"Research Agent 利用レポート　{_period(week)}{stamp}"
     text = (f"*{title}*\n会話と自動報告 {total:,} 件（{comparison}）・失敗 {failed:,} 件・応答時間の中央値 {week.response_time}\n"
-            f"定期実行 {sum(jobs.values()):,} 件・失敗 {jobs.get('failed', 0):,} 件")
+            f"実験　{_experiments(week)}\n定期実行 {sum(jobs.values()):,} 件・失敗 {jobs.get('failed', 0):,} 件")
     html = f"""<!doctype html>
 <html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title><style>{STYLE}</style>
@@ -82,6 +100,11 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
 </section>
 <div class="pair"><section><h2>モデル別の実行回数</h2>{_ranking(week.models)}</section>
 <section><h2>ツール別の呼び出し回数</h2>{_ranking(week.tools)}</section></div>
+<section style="overflow-x:auto"><h2>モデルごとの処理結果</h2>
+<table><thead><tr><th>モデル</th><th>回数</th><th>成功時の中央値（秒）</th><th>失敗率（失敗/計測）</th><th>トークン</th></tr></thead>
+<tbody>{_models(week)}</tbody></table><small>再試行と報告役も1回ずつ計測。トークンはキャッシュを含みます。</small></section>
+<section><h2>実験の終了結果</h2><p>対象週　{_experiments(week)}</p><p>前週　{_experiments(previous)}</p>
+<small>終了を検知した日で集計。手動停止と終了日時のない旧記録は含みません。</small></section>
 <section><h2>トークン使用量</h2><div class="grid">
 <div>入力<strong>{tokens['input']:,}</strong></div><div>出力<strong>{tokens['output']:,}</strong></div>
 <div>キャッシュ<strong>{tokens['cache']:,}</strong></div><div>計測できた実行<strong>{week.measured_runs:,} / {week.models.total():,}</strong></div>

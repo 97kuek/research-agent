@@ -89,6 +89,7 @@ class AssistantTestCase(unittest.TestCase):
             (notifications, "start", lambda client, on_finish=None: None),
             (self.assistant.discovery, "start", lambda: None),
             (self.assistant.schedule, "start", lambda client: None),
+            (self.assistant.monitor, "start", lambda *args: None),
             (channels, "for_channel", lambda client, channel: self.profile),
             # 招待されたチャンネルの登録（channels.register）が、本物の設定とホームに書かないようにする
             (profiles, "CHANNELS_FILE", self.folder / "channels.toml"),
