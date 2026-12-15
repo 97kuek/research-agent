@@ -174,6 +174,8 @@ print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 100, 'cach
         image.touch()
         self.profile.attachments = ((image, "image/png"),)
         events = []
+        sessions.save(KEY, "existing-session", "sol")
+        sessions.exchange_codex_usage(KEY, "existing-session", [65, 25, 2])
         logging.disable(logging.NOTSET)  # 使用量のログを見る
         with (
             mock.patch.object(codex, "CODEX_BIN", str(executable)),
@@ -181,13 +183,36 @@ print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 100, 'cach
             mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test"}),
             self.assertLogs("research_agent.infrastructure.cli.codex", "INFO") as logs,
         ):
-            result = codex.run_codex("-本文", "existing-session", "astra", self.profile, events.append)
+            result = codex.run_codex("-本文", "existing-session", "astra", self.profile, events.append, {"AGENT_THREAD": KEY})
         self.assertEqual(result, ModelResult("最終回答", "existing-session"))
-        self.assertIn("turn usage model=astra input=100 cached=40 output=5", "\n".join(logs.output))
-        self.assertEqual(events[-1], {"type": "usage", "tokens": Tokens(60, 5, 40)})
+        self.assertIn("turn usage model=astra input=35 cached=15 output=3", "\n".join(logs.output))
+        self.assertEqual(events[-1], {"type": "usage", "tokens": Tokens(20, 3, 15)})
         self.assertEqual(events[0]["session_id"], "existing-session")
         self.assertNotIn("status", events[1])
         self.assertEqual(events[2]["tasks"]["1"]["subject"], "要約")
+
+    def test_usage_follows_session_across_models_and_skips_unknown_deltas(self):
+        from research_agent.infrastructure.cli import codex
+
+        def run(resume, session, total=None, model="sol"):
+            seen = []
+            events = codex._Events(model, resume, seen.append, KEY)
+            sessions.save(KEY, session, model)
+            events.read({"type": "thread.started", "thread_id": session})
+            if total:
+                inputs, cache, output = total
+                events.read({"type": "turn.completed", "usage": {
+                    "input_tokens": inputs, "cached_input_tokens": cache, "output_tokens": output}})
+            return [e["tokens"] for e in seen if e.get("type") == "usage"]
+
+        self.assertEqual(run(None, "a", (100, 60, 5)), [Tokens(40, 5, 60)])
+        self.assertEqual(run("a", "a", (150, 80, 8), "astra"), [Tokens(30, 3, 20)])
+        self.assertEqual(run("a", "a"), [])
+        self.assertEqual(run("a", "a", (200, 90, 9)), [])
+        self.assertEqual(run("a", "a", (30, 20, 3)), [])
+        self.assertEqual(run("a", "a", (50, 30, 4)), [Tokens(10, 1, 10)])
+        self.assertEqual(run("a", "b", (12, 4, 2)), [Tokens(8, 2, 4)])
+        self.assertEqual(run(None, "c", (10, 11, 1)), [])
 
     def test_hook_uses_the_shared_rules_and_exports_the_native_plan_status(self):
         from support import dispatch_hook

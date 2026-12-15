@@ -6,7 +6,6 @@ from collections import Counter
 from pathlib import Path
 
 from ...application.review import reflect
-from ...application.usage import RunUsage
 from ...domain.models import DEFAULT_MODEL, REPORTER_MODEL
 from ...domain.profile import Profile, normalize
 from ..cli import runner
@@ -53,21 +52,27 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
         return
     models = catalog.current()
     target = models[profile.model or DEFAULT_MODEL]
-    usage = RunUsage(target.label, None, role="reviewer")
+
+    def ask(data):
+        with runner.background(target, "reviewer") as usage:
+            answer = runner.review(data, target, usage.observe)
+            usage.failed = not answer
+            return answer
+
     # モデルを呼んだ直後に停止しても、同じ日の分は重ねて実行しない。
     notes.save_night({**state, "day": day, "running": True})
-    result, tokens = reflect(notes, thread, lambda data: runner.review(data, target, usage.observe), nightly=True)
+    result, tokens = reflect(notes, thread, ask, nightly=True)
     state = {"day": day, "digest": digest}
     if result and (tokens or result.advice):
         reporter = models[REPORTER_MODEL]
-        report_usage = RunUsage(reporter.label, None, role="reporter")
-        text = runner.write_review(result, reporter.id, report_usage.observe)
+        with runner.background(reporter, "reporter") as report_usage:
+            text = runner.write_review(result, reporter.id, report_usage.observe)
         blocks = review.choices(result, tokens)
         log.info("nightly report model=%s failed=%s tokens=%s", report_usage.model, report_usage.failed, report_usage.tokens)
         state["pending"] = {"text": text, "blocks": blocks, "thread": thread, "at": time.time()}
     notes.save_night(state)
     _deliver(client, notes, state)
-    log.info("nightly review completed model=%s updated=%s proposals=%d tokens=%s", usage.model, bool(result), len(tokens), usage.tokens)
+    log.info("nightly review completed model=%s updated=%s proposals=%d", target.label, bool(result), len(tokens))
 
 
 def run_once(client, day: str) -> int:

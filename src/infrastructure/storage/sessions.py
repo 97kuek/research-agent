@@ -70,9 +70,26 @@ def save(key: str, session_id: str, model: str | Model = DEFAULT_MODEL) -> None:
         name = backend(model)
         if entry.get(name) != session_id:
             entry.setdefault("replies", {})[name] = 0
+            if name == "codex":
+                entry.pop("codex_usage", None)
         entry[name] = session_id
         sessions[key] = entry
         _write(sessions)
+
+
+def exchange_codex_usage(key: str, session: str, totals: list[int] | None = None) -> list[int] | None:
+    """再開前に前回値を取り出し、完了時に新しい累計を残す。中断した回の前後で差を取らない。"""
+    with _lock:
+        sessions = load()
+        entry = sessions.get(key)
+        if not entry or entry.get("codex") != session:
+            return None
+        previous = entry.pop("codex_usage", None)
+        if totals is not None:
+            entry["codex_usage"] = totals
+        if previous is not None or totals is not None:
+            _write(sessions)
+        return previous
 
 
 def select_model(key: str, model: str | None, channel_default: str | None = None, *, models=None) -> str:

@@ -60,6 +60,9 @@ class Week:
         return f"{median(self.durations) / 1000:,.1f} 秒" if self.durations else "—"
 
     def add(self, day: date, record: dict) -> None:
+        self._add_runs(record)
+        if record.get("background"):
+            return
         self.days[day] += 1
         self.outcomes[record["outcome"]] += 1
         if record["outcome"] == "failed":
@@ -68,6 +71,8 @@ class Week:
         self.reports += int(record.get("report") is True)
         if record["outcome"] == "success" and type(duration := record.get("duration_ms")) is int and duration >= 0:
             self.durations.append(duration)
+
+    def _add_runs(self, record: dict) -> None:
         for run in record.get("runs") or ():
             if not isinstance(run, dict):
                 continue

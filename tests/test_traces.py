@@ -9,10 +9,13 @@ from unittest import mock
 from support import AssistantTestCase
 from test_research_history import hit
 
+from research_agent.application.dashboard import compare
+from research_agent.application.health import assess
 from research_agent.application.ports import ModelResult, SessionNotFound
 from research_agent.application.usage import Tokens
 from research_agent.infrastructure.cli import codex, runner
 from research_agent.infrastructure.cli.activity import ClaudeProgress
+from research_agent.infrastructure.settings.models import catalog
 from research_agent.infrastructure.slack import conversation, replies, retry
 from research_agent.infrastructure.storage import approvals, traces
 
@@ -52,6 +55,19 @@ class TraceTest(AssistantTestCase):
         self.assertEqual(run["tokens"], {"input": 31, "output": 4, "cache": 12})
         self.assertEqual(run["tools"], {"Bash": 1, "mcp": 1, "other": 1, "slack_read_thread": 1})
         self.assertEqual(run["tool_calls"], 4)
+
+    def test_background_usage_does_not_count_as_reply_or_clear_delivery_failure(self):
+        from datetime import date, timedelta
+
+        with runner.background(catalog.current()["opus"], "reviewer") as usage:
+            usage.observe({"type": "usage", "tokens": Tokens(11, 7, 3)})
+        records = self.records()
+        week, _ = compare(date.today() + timedelta(days=1), records)
+        self.assertEqual(week.tokens.total(), 21)
+        self.assertEqual(week.models.total(), 1)
+        self.assertFalse(week.days or week.outcomes or week.durations)
+        failure = {"finished_at": records[0]["finished_at"], "failure_stage": "delivery"}
+        self.assertIn("Slack返信", assess([failure, *records], [], 0)[1])
 
     def test_versions_are_independent_of_user_text_and_thread(self):
         self.request("最初")
