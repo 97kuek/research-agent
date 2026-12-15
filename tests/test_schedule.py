@@ -136,6 +136,12 @@ class ChannelJobTest(AssistantTestCase):
             if run.called:
                 self.assertIn("毎朝、何時にまとめますか？", run.call_args.args[0].profile.prompt)
 
+    def test_explanation_with_literal_markers_is_not_an_action(self):
+        text = "例は `[[job]]` と `[[tool]]gpu` です。"
+        self.mention("使い方は？", answer=text)
+        self.assertEqual(self.posts(), [text])
+        self.assertFalse(self.store.registered())
+
     def test_ask_for_time_and_ignore_examples(self):
         self.mention("毎朝まとめて", answer="毎朝、何時にまとめますか？")
         self.mention("定期登録 毎日 08:00 は書き方の例です", "901.1", answer="分かりました。")

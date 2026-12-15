@@ -87,10 +87,10 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     if result.failed:
         raise RuntimeError("定期実行のモデル呼び出しに失敗しました")
     text = result.text.strip()
-    if DIRECTIVE in text:
+    if text.startswith(DIRECTIVE):
         raise ValueError("定期実行からの登録はできません")
     attachment = None
-    if operations.DIRECTIVE in text:
+    if text.startswith(operations.DIRECTIVE):
         if not profile.operations or not store.current(job):
             raise PermissionError
         text, attachment = operations.read(client, store, job.channel, builtins or {}, text, target=target, question=job.task)

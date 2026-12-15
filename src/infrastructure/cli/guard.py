@@ -58,7 +58,7 @@ def decide(command: str, rules: list[dict], thread: str) -> tuple[str, dict | No
 def _decide_and_log(command, guard_file, thread):
     verdict, rule, reason = decide(command, load_rules(guard_file), thread)
     if rule is not None:
-        approvals.log_decision({"thread": thread, "verdict": verdict, "rule": rule.get("name", ""), "command": command[:2000]})
+        approvals.log_decision(thread, verdict, rule=rule.get("name", ""))
     return reason
 
 

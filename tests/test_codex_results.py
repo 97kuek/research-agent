@@ -40,13 +40,13 @@ class CodexResultsTest(AssistantTestCase):
         self.assertIn("利用上限", result.text)
         self.assertNotIn("private test detail", result.text)
 
-    def test_unknown_failure_keeps_the_reason_in_the_log_but_not_in_slack(self):
+    def test_unknown_failure_logs_only_exit_and_category(self):
         events = [{"type": "error", "message": "sandbox setup failed: bwrap: No permissions to create new namespace"}]
-        with mock.patch.object(codex, "log") as log:
+        with mock.patch("research_agent.infrastructure.cli.process.log") as log:
             result = self.run_events(events, code=1, stderr="token sk-abcdefghijklmnop leaked")
         self.assertTrue(result.failed)
         self.assertNotIn("bwrap", result.text)
-        logged = log.warning.call_args.args[-1]
-        self.assertIn("No permissions to create new namespace", logged)
+        logged = str(log.warning.call_args)
+        self.assertNotIn("No permissions to create new namespace", logged)
         self.assertNotIn("sk-abcdefghijklmnop", logged)
-        self.assertIn("***", logged)
+        self.assertEqual(log.warning.call_args.args[-2:], (1, "unknown"))

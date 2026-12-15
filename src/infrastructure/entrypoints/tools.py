@@ -42,7 +42,7 @@ class Tools:
         request.add_instructions(prompts.workflow["jobs"].replace("$timezone", time.strftime("%Z")))
 
     def answer(self, request: Request, text: str, question: str) -> ModelResult | None:
-        if operations.DIRECTIVE not in text and DIRECTIVE not in text:
+        if not text.startswith((operations.DIRECTIVE, DIRECTIVE)):
             return None
         if not self.started or not request.user or not channels.authorized(request.channel, request.user):
             request.trace.failure_stage = "tool"
@@ -86,7 +86,7 @@ class Tools:
         if not posts:
             return ModelResult("このチャンネルのほかのスレッドに、該当する投稿は見つかりませんでした。")
         answer = runner.interpret(request.target, question, posts, prompts.workflow["history_answer"], request=request)
-        if DIRECTIVE in answer or operations.DIRECTIVE in answer:
+        if answer.startswith((DIRECTIVE, operations.DIRECTIVE)):
             return ModelResult("検索結果から別の操作は実行できません。", failed=True)
         return ModelResult(answer)
 
@@ -100,7 +100,7 @@ class Tools:
         if history:
             question = history + "\n\n" + prompts.workflow["current_request"] + "\n" + question
         answer = runner.interpret(request.target, question, entries, instructions, request=request)
-        if DIRECTIVE not in answer and operations.DIRECTIVE not in answer:
+        if not answer.startswith((DIRECTIVE, operations.DIRECTIVE)):
             return ModelResult(answer)
         # 予定の本文を読んだ後で、別の操作に切り替えることはできない。
         action = JobAction.parse(answer)
