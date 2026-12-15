@@ -7,9 +7,10 @@ from pathlib import Path
 from slack_sdk import WebClient
 
 from ...application.trace import fingerprint
+from ...domain import watching
 from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, RUNTIME_DIR
-from ..storage import approvals, experiments, memory, profiles, research, threadstate, watching, workspace
+from ..storage import approvals, experiments, memory, profiles, research, threadstate, workspace
 from . import approval_messages, attachments, dashboard, handoff, replies, review
 from .messages import parse_mention, strip_user_mentions, thread_root
 from .plan import PlanReporter
@@ -113,7 +114,7 @@ class SlackConversation:
             except (OSError, ValueError):
                 log.warning("could not read research notes")
         unread_included = False
-        if unread_from := watching.unread_from(key, request.ts):
+        if unread_from := watching.unread_from(state, request.ts):
             try:
                 if unread := attachments.unread(self.client, request.channel, request.thread_ts, unread_from, request.ts):
                     request.add_prompt(unread)

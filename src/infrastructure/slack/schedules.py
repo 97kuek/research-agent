@@ -19,17 +19,17 @@ def when(schedule: Schedule) -> str:
     return f"{days} {schedule.at}（{time.strftime('%Z')}）"
 
 
-def _timing(store: Jobs, job_id: str, schedule: Schedule) -> str:
+def _timing(record: tuple[str, str] | None, schedule: Schedule) -> str:
     last = "まだ実行していません"
-    if (record := store.last_result(job_id)) and record[1] != "baseline":
+    if record and record[1] != "baseline":
         slot, status = record
         label = {"running": "実行中", "unknown": "結果不明", "failed": "失敗", "success": "完了"}[status]
         last = f"前回 {slot.replace('T', ' ')} {label}"
     return f"次回 {schedule.next_after(datetime.now()):%m月%d日 %H:%M}　{last}"
 
 
-def builtins(store: Jobs, active: dict[str, Schedule]) -> list[str]:
-    return [f"{NAMES[key]}　{when(schedule)}　{_timing(store, key, schedule)}" for key, schedule in active.items() if key in NAMES]
+def builtins(results: dict[str, tuple[str, str]], active: dict[str, Schedule]) -> list[str]:
+    return [f"{NAMES[key]}　{when(schedule)}　{_timing(results.get(key), schedule)}" for key, schedule in active.items() if key in NAMES]
 
 
 def _settings(entry: dict) -> str:
@@ -69,12 +69,13 @@ def listing(client, store: Jobs, active: dict[str, Schedule], *, channel: str | 
     lines, labels = _channels(client) if channel is None else ([], {})
     if channel is None:
         lines.append(f"全チャンネルの登録予定 {len(jobs)} 件")
+    results = store.last_results() if jobs or active else {}
     for job in jobs:
-        timing = _timing(store, job.id, job.schedule)
+        timing = _timing(results.get(job.id), job.schedule)
         if channel is None:
             lines.append(f"{labels.get(job.channel, '照合できない予定')}　{when(job.schedule)}　{timing}")
         else:
             lines.append(f"`{job.id}` {when(job.schedule)}　{job.task[:100]}\n{timing}")
     if active:
-        lines += ["組み込みの定期実行", *builtins(store, active)]
+        lines += ["組み込みの定期実行", *builtins(results, active)]
     return "\n".join(lines) if lines else "このチャンネルであなたが登録した定期実行はありません。"

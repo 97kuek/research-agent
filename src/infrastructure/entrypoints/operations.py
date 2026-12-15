@@ -36,7 +36,7 @@ def read(client, store: Jobs, channel: str, active: dict[str, Schedule], text: s
         raise PermissionError
     attachment = None
     if text == DIRECTIVE + "status":
-        data = {"summary": summary(store), "builtins": schedules.builtins(store, active)}
+        data = {"summary": summary(store), "builtins": schedules.builtins(store.last_results(), active)}
         result = runner.interpret(target, question, data, prompts.workflow["status_answer"], request=request)
         if result.startswith((DIRECTIVE, JOB_DIRECTIVE)):
             raise ValueError("運用状況の確認から別の操作はできません")

@@ -13,7 +13,7 @@ from ...application import review, turn
 from ...application.ports import TurnServices
 from ...application.request import Request
 from ...application.trace import Trace, fingerprint
-from ...domain.models import REPORTER_MODEL, Model
+from ...domain.models import Model
 from ...domain.profile import Attachment, Profile
 from ..cli import runner, toolsets
 from ..settings import prompts
@@ -48,13 +48,12 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
             models = models or catalog.current()
             restored = restored or {}
             target = Model(**restored["target"]) if restored.get("target") else models[model]
-            reporter = Model(**restored["reporter"]) if restored.get("reporter") else models[REPORTER_MODEL]
             profile = toolsets.for_turn(profile, target, report=event.get("report", False))
             # スレッド固有の outbox 権限を足す前に比較用の版を決める。
             trace.toolset_version = fingerprint(toolsets.version_input(profile, target.backend))
             request = Request(
                 channel=channel, ts=event["ts"], thread_ts=event.get("thread_ts") or event["ts"], user=event.get("user"),
-                prompt=prompt, model=model, target=target, reporter=reporter, profile=profile,
+                prompt=prompt, model=model, target=target, profile=profile,
                 experiment_ts=restored.get("experiment_ts") or event.get("experiment_ts"),
                 trace=trace, resumed=resumed, approval=approval, received_at=trace.received_at, reaction_ts=reaction_ts,
                 thread_reply=event.get("thread_reply", False), report=event.get("report", False), report_key=event.get("report_key"),

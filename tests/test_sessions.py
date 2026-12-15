@@ -35,6 +35,13 @@ class SessionTest(AssistantTestCase):
     def seed(self):
         sessions.SESSIONS_FILE.write_text(json.dumps({KEY: {"backend": "claude", "claude": "old", "seen": {"claude": "100.1"}}}))
 
+    def test_turn_start_and_end_each_read_state_once(self):
+        with mock.patch.object(threadstate, "_load", wraps=threadstate._load) as read:
+            with threadstate.record_turn(KEY, "202.1", user="U1"):
+                self.assertEqual(read.call_count, 1)
+            self.assertEqual(read.call_count, 2)
+        self.assertEqual(threadstate.get(KEY)["turns"], {})
+
     def test_week_old_legacy_session_hands_off_only_previous_messages_and_notes(self):
         self.assertFalse(renewal_due(sessions.load()[KEY], "claude", "604900.0999"))
         self.request(ts=WEEK_LATER)

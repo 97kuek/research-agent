@@ -49,8 +49,8 @@ def post_new(client: WebClient, channel: str, thread_ts: str, key: str, *, model
             continue
         text, blocks, full = _review_message(item)
         result = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text, mrkdwn=False, blocks=blocks)
-        messages = threadstate.get(key).get("approval_messages", [])
-        threadstate.update(key, approval_messages=[*messages, {"ts": [result["ts"]], "ids": [request_id], "full": full, "model": model, "effort": effort}])
+        message = {"ts": [result["ts"]], "ids": [request_id], "full": full, "model": model, "effort": effort}
+        threadstate.change(key, lambda state, new=message: {"approval_messages": [*state.get("approval_messages", []), new]})
 
 
 def _review_message(item):
@@ -82,4 +82,5 @@ def clear(client: WebClient, channel: str, key: str, ids: Collection[str] | None
                 client.chat_delete(channel=channel, ts=ts)
             except Exception as e:
                 log.warning("could not delete the approval request %s: %s", ts, e)
-    threadstate.update(key, approval_messages=[message for message in shown if message not in answered])
+    if answered:
+        threadstate.change(key, lambda state: {"approval_messages": [m for m in state.get("approval_messages", []) if m not in answered]})

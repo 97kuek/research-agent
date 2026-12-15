@@ -20,23 +20,17 @@ def paused(key: str, ts: str) -> bool:
 
 def mention(key: str, ts: str) -> None:
     """メンションを受けたら記録する。止める判断より先に届いたメンションでも、順番どおりに再開できる。"""
-    threadstate.keep_latest(key, "mentioned_at", ts)
+    threadstate.change(key, lambda state: {"mentioned_at": ts} if watching.after(ts, state.get("mentioned_at")) else {})
 
 
 def pause(key: str, ts: str) -> None:
     """投稿 ts で頼まれたとおりに止める。すでに止めているあいだの依頼では、位置を動かさない。"""
-    if paused(key, ts):
-        return
-    threadstate.keep_latest(key, "unwatched_at", ts)
-    # まだ渡せていない投稿が前から残っていれば、そこから渡す
-    if threadstate.get(key).get("unread_from") is None:
-        threadstate.update(key, unread_from=ts)
+    def stop(state):
+        if watching.paused(state, ts) or not watching.after(ts, state.get("unwatched_at")):
+            return {}
+        return {"unwatched_at": ts, "unread_from": state.get("unread_from") or ts}
 
-
-def unread_from(key: str, ts: str) -> str | None:
-    """投稿 ts の依頼に、止めていたあいだの投稿を渡すなら、その始まりを返す。"""
-    start = threadstate.get(key).get("unread_from")
-    return start if start is not None and watching.after(ts, start) and not paused(key, ts) else None
+    threadstate.change(key, stop)
 
 
 def mark_read(key: str) -> None:

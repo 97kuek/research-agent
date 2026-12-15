@@ -19,7 +19,6 @@ class Request:
     prompt: str
     model: str
     target: Model
-    reporter: Model
     profile: Profile
     resumed: bool
     received_at: float

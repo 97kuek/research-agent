@@ -6,7 +6,7 @@ from unittest import mock
 from support import KEY, REPLY, SESSION, AssistantTestCase, init
 
 from research_agent.application.ports import ModelResult
-from research_agent.domain.watching import UNWATCH_DIRECTIVE, split_directive
+from research_agent.domain.watching import UNWATCH_DIRECTIVE, split_directive, unread_from
 from research_agent.infrastructure.settings import prompts
 from research_agent.infrastructure.slack import attachments
 from research_agent.infrastructure.storage import threadstate, watching
@@ -157,7 +157,7 @@ class WatchingTest(AssistantTestCase):
         watching.pause(KEY, "110.1")
         self.assertTrue(watching.paused(KEY, "111.1"))
         self.assertFalse(watching.paused(KEY, "113.1"))
-        self.assertEqual(watching.unread_from(KEY, "112.1"), "110.1")
+        self.assertEqual(unread_from(threadstate.get(KEY), "112.1"), "110.1")
 
     def test_requests_before_the_stop_and_approval_buttons_still_run(self):
         self.stop_watching()

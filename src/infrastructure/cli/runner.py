@@ -94,7 +94,7 @@ def _execute(target: Model, prompt: str, resume: str | None, model: str, profile
         return ModelResult(TIMEOUT_MESSAGE.format(hours=TIMEOUT_SEC // 3600), failed=True)
 
 
-def write_report(job_dir, result, model_id=None, on_event=None):
+def write_report(job_dir, result, target: Model | None = None, on_event=None):
     """作業役が材料を書いていれば、コードを見ない報告役に Slack の報告文を書かせる。
 
     作業役はコードの細部を知っているせいで、実装の言葉や造語が混ざり、考察も増えやすい。結果だけを見る報告役に書かせて読みやすくする。
@@ -107,15 +107,15 @@ def write_report(job_dir, result, model_id=None, on_event=None):
         return result
     if not materials:
         return result
-    return _write(prompts.REPORTER_PROMPT.format(materials=materials), materials, model_id, on_event)
+    return _write(prompts.REPORTER_PROMPT.format(materials=materials), materials, target or catalog.current()[REPORTER_MODEL], on_event)
 
 
-def write_review(result: Review, model_id: str, on_event: Callable[[dict], None]) -> str:
+def write_review(result: Review, target: Model, on_event: Callable[[dict], None]) -> str:
     """報告役に台帳や保存候補を渡さず、Slack の本文だけを書かせる。"""
     materials = {"finding": result.finding, "caveat": result.caveat, "next": result.next_step}
     prompt = prompts.reporter["review"].format(materials=json.dumps(materials, ensure_ascii=False))
     fallback = "\n".join(line for line in (result.finding, result.caveat) if line)
-    return _write(prompt, fallback, model_id, on_event)
+    return _write(prompt, fallback, target, on_event)
 
 
 def write_operations(purpose: str, evidence: dict, fallback: str) -> str:
@@ -123,15 +123,15 @@ def write_operations(purpose: str, evidence: dict, fallback: str) -> str:
     prompt = prompts.reporter[purpose].format(materials=json.dumps(evidence, ensure_ascii=False))
     target = catalog.current()[REPORTER_MODEL]
     with measure(target, "reporter") as usage:
-        return _write(prompt, fallback, target.id, usage.observe)
+        return _write(prompt, fallback, target, usage.observe)
 
 
-def _write(prompt, fallback, model_id, on_event):
+def _write(prompt, fallback, target, on_event):
     try:
         system_prompt = prompts.common_instructions() + "\n\n" + prompts.REPORTER_INSTRUCTIONS
-        written = write_without_tools(prompt, system_prompt, model_id or catalog.current()[REPORTER_MODEL].id, on_event=on_event)
-    except Exception:
-        log.exception("the reporter failed")
+        written = _read_only(prompt, system_prompt, target, on_event or (lambda _: None))
+    except Exception as error:
+        log.warning("the reporter failed (%s)", type(error).__name__)
         written = None
     if not written and on_event:
         on_event({"type": "report_failed"})
@@ -160,4 +160,4 @@ def _read_only(prompt: str, instructions: str, target: Model, on_event: Callable
         profile = Profile("review", instructions, '{"permissions":{"deny":["Edit","Write","Bash"]}}',
                           Path(folder), target=target, builtin_tools=(), toolset="local")
         result = run_codex(prompt, None, target.id, profile, on_event, timeout=600, ephemeral=True)
-        return "" if result.failed else result.text
+        return "" if result.failed else result.text.strip()

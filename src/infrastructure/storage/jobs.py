@@ -62,9 +62,17 @@ class Jobs:
                           SELECT ?, ?, 'baseline' WHERE NOT EXISTS (SELECT 1 FROM job_runs WHERE job_id=?)""",
                        (job_id, slot.isoformat(timespec="minutes"), job_id))
 
-    def latest(self) -> dict[str, str]:
+    def last_results(self) -> dict[str, tuple[str, str]]:
+        """各予定で時刻が最新の行を一括取得する。時刻と予定 ID の組は一意。"""
         with self._db() as db:
-            return dict(db.execute("SELECT job_id, max(slot) FROM job_runs GROUP BY job_id"))
+            rows = db.execute("""
+                SELECT job_id, slot, status FROM job_runs
+                JOIN (SELECT job_id, max(slot) AS slot FROM job_runs GROUP BY job_id) USING(job_id, slot)
+            """)
+            return {job: (slot, status) for job, slot, status in rows}
+
+    def latest(self) -> dict[str, str]:
+        return {job: slot for job, (slot, _) in self.last_results().items()}
 
     def claim(self, job_id: str, slot: str) -> bool:
         # 同じ予定の競合と、前回がまだ動いている間の重複を一つの書き込みで防ぐ。

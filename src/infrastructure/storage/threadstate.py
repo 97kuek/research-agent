@@ -1,6 +1,6 @@
-"""スレッドごとの状態（runtime/state/threads.json）。Claude のセッションの外で、assistant がスレッドについて覚えておくこと。
+"""スレッドごとの状態（runtime/state/threads.json）。CLI のセッションの外で、assistant がスレッドについて覚えておくこと。
 
-1 つのスレッドで研究を進めると、ターン（claude -p の 1 回の実行）がいくつも続く。ターンをまたいで要るものをここに置く。
+1 つのスレッドで研究を進めると、ターンがいくつも続く。ターンをまたいで要るものをここに置く。
 - plan: 段取りのメッセージ（plan.py）
 - brief: スレッドの題と URL（conversation.thread_brief）
 - attachment_paths: Codex が後のターンで読み返せる、このスレッドの添付
@@ -14,7 +14,6 @@ import logging
 import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from decimal import Decimal
 
 from ..settings.config import THREADS_FILE
 from .files import write_atomic
@@ -43,18 +42,18 @@ def get(key: str) -> dict:
         return _load().get(key, {})
 
 
-def update(key: str, **fields: object) -> None:
+def change(key: str, fields: Callable[[dict], dict]) -> None:
+    """同じロック内で最新の記録を一度読み、指定された項目だけを書き戻す。"""
     with _lock:
         state = _load()
-        state.setdefault(key, {}).update(fields)
-        _write(state)
+        entry = state.setdefault(key, {})
+        if changes := fields(entry):
+            entry.update(changes)
+            _write(state)
 
 
-def keep_latest(key: str, field: str, ts: str) -> None:
-    """ts を記録する。前の記録のほうが新しければ、そのままにする。"""
-    with _lock:
-        if Decimal(get(key).get(field) or 0) < Decimal(ts):
-            update(key, **{field: ts})
+def update(key: str, **fields: object) -> None:
+    change(key, lambda _: fields)
 
 
 @contextmanager
@@ -63,8 +62,7 @@ def record_turn(key: str, ts: str, **record: object) -> Generator[None, None, No
 
     例外で抜けても消す。assistant のプロセスが死んだときだけ、記録が残る（シグナルで死ぬと finally は走らない）。
     """
-    with _lock:
-        update(key, turns={**get(key).get("turns", {}), ts: record})
+    change(key, lambda entry: {"turns": {**entry.get("turns", {}), ts: record}})
     try:
         yield
     finally:
@@ -73,11 +71,14 @@ def record_turn(key: str, ts: str, **record: object) -> Generator[None, None, No
 
 def end_turn(key: str, ts: str) -> None:
     """依頼の記録を消す（もう消えていれば何もしない）。"""
-    with _lock:
-        turns = get(key).get("turns", {})
-        if ts in turns:
-            del turns[ts]
-            update(key, turns=turns)
+    def remove(entry):
+        turns = entry.get("turns", {})
+        if ts not in turns:
+            return {}
+        del turns[ts]
+        return {"turns": turns}
+
+    change(key, remove)
 
 
 def take_unfinished_turns(before_clear: Callable[[dict], None] | None = None) -> dict[str, dict[str, dict]]:

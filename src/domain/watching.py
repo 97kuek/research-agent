@@ -25,3 +25,9 @@ def paused(state: dict, ts: str) -> bool:
         return False
     resumed = mentioned is not None and after(mentioned, stopped) and not after(mentioned, ts)
     return not resumed
+
+
+def unread_from(state: dict, ts: str) -> str | None:
+    """再開時に渡す未読の範囲を同じ時点の監視状態で決める。"""
+    start = state.get("unread_from")
+    return start if start is not None and after(ts, start) and not paused(state, ts) else None
