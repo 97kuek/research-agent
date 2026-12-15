@@ -14,7 +14,7 @@ from ..cli import runner
 from ..settings import prompts
 from ..slack import channels, handoff, research_history, schedules
 from ..storage.jobs import Jobs
-from . import channel_jobs, operations
+from . import channel_jobs, feedback, operations
 
 log = logging.getLogger(__name__)
 HISTORY = operations.DIRECTIVE + "history "
@@ -35,6 +35,7 @@ class Tools:
         if not channels.authorized(request.channel, request.user):
             return
         self.started = datetime.now()
+        request.add_instructions(prompts.workflow["feedback"])
         if request.profile.research_history and self.action_token:
             request.add_instructions(prompts.HISTORY_HINT)
         if request.profile.operations:
@@ -60,6 +61,8 @@ class Tools:
 
     def _read(self, request: Request, text: str, question: str) -> ModelResult:
         try:
+            if text.startswith(operations.DIRECTIVE + "feedback "):
+                return feedback.draft(self.client, request, text.removeprefix(operations.DIRECTIVE + "feedback "))
             if text.startswith(HISTORY):
                 return self._history(request, text.removeprefix(HISTORY), question)
             if not request.profile.operations:
@@ -71,6 +74,8 @@ class Tools:
             return ModelResult("運用チャンネルの指定とアプリの参加、利用できる機能を確認してください。", failed=True)
         except Exception as error:
             log.warning("could not read tool data (%s)", type(error).__name__)
+            if text.startswith(operations.DIRECTIVE + "feedback "):
+                return ModelResult("下書きの表示を確認できませんでした。GitHub には投稿していません。", failed=True)
             if text.startswith(HISTORY):
                 return ModelResult("Slack の検索結果を確認できませんでした。", failed=True)
             return ModelResult("運用情報を取得できませんでした。定期実行の設定は変更していません。", failed=True)

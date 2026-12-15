@@ -159,6 +159,11 @@ class ChannelJobTest(AssistantTestCase):
             if run.called:
                 self.assertIn("毎朝、何時にまとめますか？", run.call_args.args[0].profile.prompt)
 
+    def test_feedback_is_available_outside_operations(self):
+        self.mention("要望を出したい", answer='[[tool]]feedback {"kind":"feature","title":"表示","body":"見やすくしたい"}')
+        self.client.chat_postEphemeral.assert_called_once()
+        self.assertIn("まだ公開されていません", self.posts()[-1])
+
     def test_explanation_with_literal_markers_is_not_an_action(self):
         text = "例は `[[job]]` と `[[tool]]gpu` です。"
         self.mention("使い方は？", answer=text)

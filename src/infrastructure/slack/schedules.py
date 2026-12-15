@@ -14,7 +14,7 @@ RESULTS = {
     "running": "実行中", "unknown": "結果不明", "failed": "失敗", "success": "処理完了・配信未確認",
     "no_target": "配信先なし", "silent": "投稿なし", "delivered": "配信済み", "partial": "一部未配信",
 }
-NAMES = {"nightly_review": "研究メモの棚卸し", "usage_dashboard": "利用ダッシュボード"}
+NAMES = {"nightly_review": "研究メモの棚卸し", "usage_dashboard": "利用ダッシュボード", "release_check": "新バージョンの確認"}
 
 
 def when(schedule: Schedule) -> str:

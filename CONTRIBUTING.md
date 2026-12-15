@@ -1,5 +1,9 @@
 # 開発に参加する
 
+## 改善の提案
+
+どのチャンネルでも「この改善を開発者に提案したい」と頼めます。本人用の下書きから GitHub を開き、[既存の提案](https://github.com/97kuek/research-agent/issues)を確認して送信します。公開前に個人名や研究内容を取り除いてください。
+
 ## 不具合の報告
 
 - [GitHub Issues](https://github.com/97kuek/research-agent/issues) に再現手順、期待した結果、実際の結果、OS と CLI のバージョンを書いてください。
