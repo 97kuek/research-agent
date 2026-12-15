@@ -85,16 +85,14 @@ def active_count(channel: str, user: str, exclude_ts: str) -> int:
 
 
 def take_unfinished_turns(before_clear: Callable[[dict], None] | None = None) -> dict[str, dict[str, dict]]:
-    """記録が残っている依頼を {スレッド: {ts: 記録}} で取り出して消す。
-
-    before_clear があれば、消す前に取り出した記録を渡す。
-    続きを動かす前に消すので、続きの途中で落ちるのを繰り返しても、同じ記録から何度も動くことはない。
-    """
+    """監視を復元してから再開権を確保する。再開前の再停止でも記録を失わない。"""
     with _lock:
         state = _load()
-        unfinished = {key: thread.pop("turns") for key, thread in state.items() if thread.get("turns")}
+        unfinished = {key: thread["turns"] for key, thread in state.items() if thread.get("turns")}
         if unfinished:
             if before_clear:
                 before_clear(unfinished)
+            for key, turns in unfinished.items():
+                state[key]["turns"] = {ts: {**turn, "resumed": True} for ts, turn in turns.items()}
             _write(state)
         return unfinished

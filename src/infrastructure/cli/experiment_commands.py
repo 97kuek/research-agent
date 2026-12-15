@@ -75,27 +75,34 @@ def describe_running(channel: str, now: float | None = None) -> str:
 
 
 def stop_experiment(channel: str, folder: str) -> str:
-    """同じチャンネルの、終わっていない実験を止めて、結果の文を返す。"""
+    """同じチャンネルで本人が開始した実験に停止を要求する。"""
     try:
         records = json.loads(EXPERIMENTS_FILE.read_text())
     except (OSError, ValueError):
         records = {}
     folder = os.path.normpath(folder.rstrip("/")) if folder.startswith("/") else ""
-    if not any(record.get("channel") == channel and not record.get("notified") and record.get("folder") == folder
+    owner = os.environ.get("AGENT_USER")
+    if not owner or not any(record.get("channel") == channel and record.get("user") == owner
+                            and not record.get("notified") and record.get("folder") == folder
                for record in records.values()):
-        return "このチャンネルで監視している実験の監視フォルダではない。`agent-experiments` で確かめる。"
+        return "このチャンネルで依頼者本人が開始した実験の監視フォルダではない。`agent-experiments` で確かめる。"
     path = Path(folder)
     if (path / "result.json").exists():
         return "この実験はもう終わっている。"
     if not (pids := experiment_processes(str(path / "result.json"))):
-        return "この実験のプロセスが見つからない（目印を渡す前のラッパーで始めた実験か、別のマシンの実験）。ps で確かめて kill で止める。"
+        return "この実験のプロセスが見つからない（目印を渡す前のラッパーで始めた実験か、別のマシンの実験）。管理者に終了状況の確認を依頼する。"
     (path / STOPPED_FILE).write_text(json.dumps({"stopped": time.time()}) + "\n")
+    signaled = 0
     for pid in pids:
         try:
             os.kill(pid, signal.SIGTERM)
+            signaled += 1
         except (ProcessLookupError, PermissionError):
             pass
-    return f"実験を止めた（{len(pids)} 個のプロセスに SIGTERM）。assistant はこの実験の終了を報告しない。止めたことは、この返信で伝える。"
+    if not signaled:
+        (path / STOPPED_FILE).unlink(missing_ok=True)
+        return "停止要求を送れませんでした。終了状況を確認してください。"
+    return f"{signaled} 個のプロセスに停止を要求しました。終了は未確認です。agent-experiments で確認できます。"
 
 
 def experiment_processes(result: str | Path, proc: Path = Path("/proc")) -> list[int]:

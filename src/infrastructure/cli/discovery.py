@@ -1,6 +1,7 @@
 """Codex の専用アカウントで公開モデルを取得し、次のターンの選択に反映する。"""
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -36,6 +37,8 @@ def refresh() -> None:
 
 
 def start() -> None:
+    if not shutil.which(CODEX_BIN) or not any(m.backend == "codex" for m in catalog.current().values()):
+        return
     # 初回の問い合わせを待つ間も、前回の CLI が取得した一覧で依頼を受けられる。
     try:
         catalog.update_available(visible_models((CODEX_STATE_DIR / "models_cache.json").read_bytes()))

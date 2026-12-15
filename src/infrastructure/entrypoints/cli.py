@@ -1,0 +1,113 @@
+"""Slack 接続の前に、初回導入と起動時に共通の設定を点検する。"""
+
+import argparse
+import logging
+import os
+import re
+import shutil
+from zoneinfo import ZoneInfo
+
+from slack_sdk import WebClient
+
+
+def check(*, doctor: bool, online: bool = False) -> bool:
+    from ..cli import guard, health, toolsets
+    from ..settings import config
+    from ..settings.models import catalog
+    from ..storage import profiles
+    from . import schedule
+
+    errors = []
+
+    def note(message: str) -> None:
+        if doctor:
+            print(message)
+
+    if not config.SLACK_BOT_TOKEN.startswith("xoxb-") or not config.SLACK_APP_TOKEN.startswith("xapp-"):
+        errors.append("config/.env の SLACK_BOT_TOKEN と SLACK_APP_TOKEN を確認してください。")
+    elif online:
+        try:
+            WebClient(token=config.SLACK_BOT_TOKEN, timeout=8).auth_test()
+            note("Slack の Bot 認証を確認しました。Socket Mode と投稿は未確認です。")
+        except Exception:
+            errors.append("Slack の Bot 認証に失敗しました。通信とインストール先を確認してください。")
+    else:
+        note("Slack の接続は未確認です。doctor --online で Bot 認証を確認できます。")
+    if not config.ALLOWED_USER_IDS or not all(re.fullmatch(r"[UW][A-Z0-9]+", u) for u in config.ALLOWED_USER_IDS):
+        errors.append("config/.env の ALLOWED_USER_IDS に Slack のメンバー ID を指定してください。")
+    try:
+        ZoneInfo(os.environ["TZ"])
+        if config.TIMEOUT_SEC < 1:
+            raise ValueError
+    except (KeyError, ValueError):
+        errors.append("config/.env の AGENT_TIMEZONE と AGENT_TIMEOUT_SEC を確認してください。")
+    try:
+        schedule.builtins(None)
+    except (OSError, ValueError, TypeError, KeyError):
+        errors.append("config/jobs.toml の時刻・曜日・項目名を確認してください。")
+    models = catalog.current()
+    alias = catalog.default(models)
+    needed = {models[alias].backend}
+    note(f"既定モデルは {alias} です。")
+    try:
+        profiles.load("reader")
+        for _, entry in profiles.entries():
+            if entry.get("model", alias) not in models or entry.get("effort", "high") not in config.EFFORTS:
+                raise ValueError
+            profile = profiles.load(entry["profile"], entry)
+            needed.add(models[profile.model or alias].backend)
+            if profile.guard_file:
+                guard.load_rules(profile.guard_file)
+            if profile.is_research:
+                if not toolsets.runs_on_host(profile) or not profile.work_dir.is_absolute():
+                    errors.append("研究用の work_dir はリポジトリ外の専用ディレクトリを絶対パスで指定し、実行権限を確認してください。")
+                if not profile.research_owner:
+                    note("制限あり　research_owner が未確定の作業場は夜間の棚卸しを行いません。")
+            path = profile.work_dir.resolve()
+            while not path.exists():
+                path = path.parent
+            if not path.is_dir() or not os.access(path, os.W_OK | os.X_OK):
+                errors.append("作業場または作成先に書き込めません。")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, re.error):
+        errors.append("channels.toml、.agents/access のプロファイルと権限設定を確認してください。")
+    if doctor:
+        logins = health.logins()
+        for backend, name in (("claude", "Claude Code"), ("codex", "Codex")):
+            if backend == "codex" and backend in needed and not shutil.which("bwrap"):
+                errors.append("Codex の閲覧用環境に bubblewrap を導入してください。")
+            if backend in needed and logins[name] != "ログイン確認済み":
+                errors.append(f"{name} を導入して実行ユーザーでログインしてください。")
+            else:
+                note(f"{name}　{logins[name]}")
+        for binary, feature in (("nvidia-smi", "GPU 状況"), ("soffice", "Office 変換")):
+            if not shutil.which(binary):
+                note(f"任意機能　{feature} は利用できません。")
+        note("Slack の履歴検索権限とモデルの利用枠は未確認です。")
+    for message in dict.fromkeys(errors):
+        print("要確認　" + message)
+    if errors:
+        print("修正後に research-agent doctor を実行してください。")
+    elif doctor:
+        print("必須項目の確認が完了しました。")
+    return not errors
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Research Agent を起動する")
+    sub = parser.add_subparsers(dest="command")
+    doctor = sub.add_parser("doctor", help="投稿や推論をせずに導入状態を確認する")
+    doctor.add_argument("--online", action="store_true", help="Slack の Bot 認証も確認する")
+    args = parser.parse_args()
+    if args.command:
+        logging.disable(logging.CRITICAL)
+    try:
+        valid = check(doctor=bool(args.command), online=getattr(args, "online", False))
+    except (ValueError, OSError, KeyError, TypeError, RuntimeError, ImportError, AttributeError):
+        parser.exit(1, "設定を読めません。config/.env と .agents のモデル・指示ファイルを確認してください。\n")
+    if not valid:
+        raise SystemExit(1)
+    if args.command:
+        return
+    from . import assistant
+
+    assistant.main()

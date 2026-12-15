@@ -1,6 +1,7 @@
 """無害なコマンドでは承認を求めないことと、実験の一覧・停止を、ガードのフックの入口で確かめる。"""
 
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -121,7 +122,7 @@ class StopExperimentTest(HookTestCase):
         folder = self.folder / "exp"
         folder.mkdir()
         (self.folder / "experiments.json").write_text(json.dumps({
-            "C1:100.1:101.1": {"channel": "C1", "thread_ts": "100.1", "name": "学習", "folder": str(folder)},
+            "C1:100.1:101.1": {"channel": "C1", "user": "U1", "thread_ts": "100.1", "name": "学習", "folder": str(folder)},
         }))
         process = subprocess.Popen(["/bin/sh", str(EXPERIMENT_WRAPPER), str(folder / "result.json"), "--",
                                     "/bin/sh", "-c", "sleep 60 & wait"])
@@ -130,7 +131,10 @@ class StopExperimentTest(HookTestCase):
         while len(experiment_commands.experiment_processes(str(folder / "result.json"))) < 2 and time.time() < deadline:
             time.sleep(0.05)
         self.assertIn("監視フォルダではない", self.hook(f"agent-stop-experiment {folder}", thread="C2:100.1"))
-        self.assertIn("実験を止めた", self.hook(f"agent-stop-experiment {folder}/"))
+        with mock.patch.dict(os.environ, AGENT_USER="U2"):
+            self.assertIn("監視フォルダではない", self.hook(f"agent-stop-experiment {folder}"))
+        self.enterContext(mock.patch.dict(os.environ, AGENT_USER="U1"))
+        self.assertIn("停止を要求", self.hook(f"agent-stop-experiment {folder}/"))
         process.wait(timeout=10)
         self.assertEqual(json.loads((folder / "result.json").read_text()), {"exit_code": 143})
         self.assertTrue((folder / experiment_commands.STOPPED_FILE).exists())

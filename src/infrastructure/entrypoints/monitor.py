@@ -7,6 +7,7 @@ from ...application import polling
 from ...application.health import assess
 from ..cli import health, runner
 from ..settings.config import RUNTIME_DIR
+from ..settings.models import catalog
 from ..slack import replies
 from ..storage import experiments, profiles, traces
 from ..storage.jobs import Jobs
@@ -22,7 +23,8 @@ def _notify(client, store: Jobs, state: dict, reconnected: bool) -> None:
         return
     channels = operations.destinations(client)
     analysis = {}
-    reporter_down = any(key.startswith("Claude Code") for key in issues)
+    reporter = "Codex" if catalog.reporter().backend == "codex" else "Claude Code"
+    reporter_down = any(key.startswith(reporter) for key in issues)
     for channel in channels:
         opened = threads.setdefault(channel, {})
         try:

@@ -102,7 +102,9 @@ def select_model(key: str, model: str | None, channel_default: str | None = None
         sessions = load()
         entry = _entry(sessions.get(key))
         models = models or catalog.current()
-        selected = select_alias(models, entry.get("backend"), model, channel_default)
+        selected = select_alias(models, entry.get("backend"), model, channel_default, catalog.default(models))
+        if selected not in models:
+            raise ValueError("このスレッドのモデルは未設定です。モデル名を指定して再開してください。")
         if entry.get("backend") != models[selected].backend:
             sessions[key] = {**entry, "backend": models[selected].backend}
             _write(sessions)

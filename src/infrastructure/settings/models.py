@@ -3,13 +3,15 @@
 import argparse
 import logging
 import re
+import shutil
 import threading
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
-from ...domain.models import DEFAULT_CODEX_MODEL, DEFAULT_MODEL, REPORTER_MODEL, Model, latest_in_family
+from ...domain.models import DEFAULT_CODEX_MODEL, DEFAULT_MODEL, Model, latest_in_family
+from .config import CLAUDE_BIN, CODEX_BIN, PREFERRED_MODEL
 from .contracts import AGENTS_DIR
 
 MODEL_FILE = AGENTS_DIR / "models.toml"
@@ -42,8 +44,11 @@ def parse(data: bytes, available: Mapping[str, str] | None = None) -> Mapping[st
         if match and not pinned and (family or alias) == match[1]:
             model = latest_in_family(match[1], model, available or {})
         models[alias] = model
-    for alias, backend in {DEFAULT_MODEL: "claude", REPORTER_MODEL: "claude", DEFAULT_CODEX_MODEL: "codex"}.items():
-        if alias not in models or models[alias].backend != backend:
+    if not models:
+        raise ValueError("モデルを1つ以上指定してください")
+    for alias, backend in {DEFAULT_MODEL: "claude", DEFAULT_CODEX_MODEL: "codex"}.items():
+        required = any(m.backend == backend for m in models.values())
+        if (alias in models and models[alias].backend != backend) or (required and alias not in models):
             raise ValueError(f"{alias} には {backend} のモデルが必要")
     return MappingProxyType(models)
 
@@ -55,6 +60,20 @@ class ModelCatalog:
         self._active = None
         self._previous = None
         self._available = {}
+
+    def default(self, models=None) -> str:
+        models = models or self.current()
+        alias = PREFERRED_MODEL
+        if not alias:
+            codex_only = not shutil.which(CLAUDE_BIN) and shutil.which(CODEX_BIN)
+            alias = DEFAULT_CODEX_MODEL if DEFAULT_MODEL not in models or (codex_only and DEFAULT_CODEX_MODEL in models) else DEFAULT_MODEL
+        if alias not in models:
+            raise ValueError("AGENT_DEFAULT_MODEL を .agents/models.toml の別名に合わせてください")
+        return alias
+
+    def reporter(self) -> Model:
+        models = self.current()
+        return models[self.default(models)]
 
     def current(self) -> Mapping[str, Model]:
         # 読み取りから入れ替えまでを直列化し、並行する依頼が古い版を後から有効にするのを防ぐ。

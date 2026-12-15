@@ -72,11 +72,13 @@ class AssistantTestCase(unittest.TestCase):
         self.client.auth_test.return_value = {"user_id": "BOT", "bot_id": "B1"}
         self.client.chat_postMessage.return_value = {"ts": "300.1"}
         self.profile = profiles.Profile("default", "指示", "{}", self.folder / "work")
+        self.enterContext(mock.patch.dict(os.environ, AGENT_USER="U1", AGENT_APPROVAL_DIR=str(self.profile.work_dir)))
         self.during_claude = init
         self.mocks = {name: mock.Mock() for name in ("stop_leftovers", "socket")}
         store = self.assistant.schedule.Jobs(self.folder / "jobs.sqlite3")
         store.initialize()
         patches = (
+            (self.assistant, "ALLOWED_USER_IDS", {"U1", "test"}),
             (self.assistant.schedule, "store", store),
             (self.assistant.schedule, "active", {}),
             (approvals, "RUNTIME_DIR", self.folder),
@@ -92,6 +94,7 @@ class AssistantTestCase(unittest.TestCase):
             (self.assistant.discovery, "start", lambda: None),
             (self.assistant.schedule, "start", lambda client: None),
             (self.assistant.monitor, "start", lambda *args: None),
+            (channels, "refresh", lambda client, channel: self.profile),
             (channels, "for_channel", lambda client, channel: self.profile),
             # 招待されたチャンネルの登録（channels.register）が、本物の設定とホームに書かないようにする
             (profiles, "CHANNELS_FILE", self.folder / "channels.toml"),

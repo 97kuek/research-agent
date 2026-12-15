@@ -187,7 +187,10 @@ class ApprovalMessagesTest(StateTestCase):
     def setUp(self):
         super().setUp()
         self.client = mock.MagicMock()
-        self.client.conversations_info.return_value = {"channel": {"name": "test"}}
+        self.client.conversations_info.return_value = {"channel": {"name": "test", "is_member": True}}
+        self.enterContext(mock.patch.object(self.assistant, "ALLOWED_USER_IDS", {"test"}))
+        work = profiles.find({"test"}, "C1").work_dir.resolve()
+        self.enterContext(mock.patch.dict(os.environ, AGENT_USER="test", AGENT_APPROVAL_DIR=str(work)))
         self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": f"{200 + self.client.chat_postMessage.call_count}.1"}
         patcher = mock.patch.object(self.dispatch, "run_turn")
         self.handle = patcher.start()
@@ -337,6 +340,28 @@ class ApprovalMessagesTest(StateTestCase):
         calls = self.client.chat_postMessage.call_args_list
         self.assertGreater(len(calls), 1)
         self.assertEqual([len(call.kwargs["blocks"]) for call in calls], [2] * 4)
+
+    def test_another_allowed_user_cannot_answer_or_consume_an_approval(self):
+        self.ask()
+        with mock.patch.object(self.assistant, "ALLOWED_USER_IDS", {"test", "U2"}):
+            self.press(self.assistant.APPROVE_ACTION, "201.1", user="U2")
+        self.handle.assert_not_called()
+        self.assertTrue(approvals.pending(self.KEY))
+        self.press(self.assistant.APPROVE_ACTION, "201.1")
+        with mock.patch.dict(os.environ, AGENT_USER="U2"):
+            self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
+        with mock.patch.dict(os.environ, AGENT_APPROVAL_DIR="/different"):
+            self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
+        self.assertTrue(approvals.consume(self.KEY, "bash train.sh"))
+        self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
+
+    def test_a_changed_workspace_invalidates_the_request(self):
+        self.ask()
+        profiles.CHANNELS_FILE.write_text(f'[test]\nprofile="reader"\nwork_dir="{self.folder}/different"\n')
+        with mock.patch.object(replies, "reply"):
+            self.press(self.assistant.APPROVE_ACTION, "201.1")
+        self.handle.assert_not_called()
+        self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
 
     def test_approve_button_continues_once(self):
         self.ask()

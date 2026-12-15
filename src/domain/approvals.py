@@ -15,20 +15,20 @@ def entry_for(state, thread, now):
     return entry
 
 
-def request(entry, command, reason, now, new_id):
+def request(entry, command, reason, now, new_id, *, owner="", workspace=""):
     digest = _digest(command)
     for item in entry["pending"]:
-        if item["hash"] == digest:
+        if item["hash"] == digest and item.get("owner") == owner and item.get("workspace") == workspace:
             return item["id"]
-    item = {"id": new_id(), "hash": digest, "command": command, "reason": reason, "at": now}
+    item = {"id": new_id(), "hash": digest, "command": command, "reason": reason, "at": now, "owner": owner, "workspace": workspace}
     entry["pending"].append(item)
     return item["id"]
 
 
-def consume(entry, command):
+def consume(entry, command, *, owner="", workspace=""):
     digest = _digest(command)
     for grant in entry["granted"]:
-        if grant["hash"] == digest:
+        if grant["hash"] == digest and grant.get("owner") == owner and grant.get("workspace") == workspace:
             entry["granted"].remove(grant)
             return True
     return False
@@ -43,5 +43,5 @@ def split(pending, ids):
 
 def grant(entry, ids, now):
     items, entry["pending"] = split(entry["pending"], ids)
-    entry["granted"] += [{"hash": item["hash"], "until": now + GRANT_TTL_SEC} for item in items]
+    entry["granted"] += [{**{k: item.get(k) for k in ("hash", "owner", "workspace")}, "until": now + GRANT_TTL_SEC} for item in items]
     return items

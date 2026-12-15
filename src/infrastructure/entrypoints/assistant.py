@@ -79,6 +79,7 @@ def register_channel(client: WebClient, channel: str, thread_ts: str | None = No
         lines = [
             f"このチャンネルを読み取り中心の設定で登録しました。作業場は `{work_dir}` です。",
             "作業場のフォルダがなかったので作りました。" if created else "",
+            "サーバーで実験するには、管理者がリポジトリの外に専用の作業場を指定し、研究用に設定します。運用レポートの受け取りだけでは実行権限は増えません。",
             "研究用に設定すると、作業場に AGENTS.md（原則）、EXPERIMENTS.md（実験記録）、RESEARCH.md（方針）を用意します。",
             f"作業場やモデルを変えるときは、`{CHANNELS_FILE.name}` の `{name}` の行を書き換えてください。",
         ]
@@ -101,8 +102,15 @@ def route(client: WebClient, event: dict, prompt: str, model: str | None, effort
         approval_messages.post_new(client, channel, thread_ts, key)
         prompt = prompts.UNANSWERED_APPROVAL.format(prompt=prompt)
     profile = channels.for_channel(client, channel)
+    if model and model not in models:
+        replies.reply(client, channel, thread_ts, "指定されたモデルは設定されていません。利用できるモデルは " + "、".join(models) + " です。")
+        return
     requested_model = model
-    model = sessions.select_model(key, model, profile.model, models=models)
+    try:
+        model = sessions.select_model(key, model, profile.model, models=models)
+    except ValueError:
+        replies.reply(client, channel, thread_ts, "モデル設定を確認できません。管理者に research-agent doctor での確認を依頼してください。")
+        return
     dispatch.run_turn(client, {**event, "requested_model": requested_model}, prompt, model, effort, profile=profile, models=models)
 
 
@@ -116,11 +124,26 @@ def answer_approval(client: WebClient, event: dict, model: str | None, effort: s
     if not ids or len(ids) != 1 or not approval_messages.displayed(key, ids[0], require_full=approve):
         return
     shown = next((item for item in threadstate.get(key).get("approval_messages", []) if item["ids"] == ids), None)
-    if not shown:
+    item = next((p for p in approvals.pending(key) if p["id"] in ids), None)
+    if not shown or not item or event.get("user") not in ALLOWED_USER_IDS:
+        return
+    if not item.get("owner") or not item.get("workspace"):
+        approvals.withdraw(key, ids)
+        experiments.withdraw_pending(key, set(ids))
+        approval_messages.clear(client, event["channel"], key, ids)
+        replies.reply(client, event["channel"], event["thread_ts"], "旧版の承認依頼は本人を確認できません。操作をもう一度依頼してください。")
+        return
+    if item["owner"] != event["user"]:
         return
     model = shown.get("model") or model
     effort = shown.get("effort") or effort
-    profile = channels.for_channel(client, event["channel"])
+    profile = channels.refresh(client, event["channel"])
+    if item["workspace"] != str(profile.work_dir.resolve()):
+        approvals.withdraw(key, ids)
+        experiments.withdraw_pending(key, set(ids))
+        approval_messages.clear(client, event["channel"], key, ids)
+        replies.reply(client, event["channel"], event["thread_ts"], "作業場が変わったため、操作を取り消しました。改めて依頼してください。")
+        return
     models = models or catalog.current()
     model = sessions.select_model(key, model, profile.model, models=models)
     approval_messages.clear(client, event["channel"], key, ids)
@@ -226,6 +249,15 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
     """
     channel, thread_ts = key.split(":", 1)
     client = app.client
+    profile = channels.refresh(client, channel)
+    for ts, record in list(turns.items()):
+        if (record.get("user") not in ALLOWED_USER_IDS or record.get("workspace") != str(profile.work_dir.resolve())
+                or record.get("profile") != profile.name or record.get("approval")):
+            threadstate.end_turn(key, ts)
+            del turns[ts]
+    if not turns:
+        log.warning("skipped resuming a turn after authorization check")
+        return
     fresh = {ts: record for ts, record in turns.items() if not record.get("resumed")}
     log.info("resuming %d of %d unfinished turns in %s", len(fresh), len(turns), key)
     lines = ([RESTART_GIVE_UP] if len(fresh) < len(turns) else []) + ([RESTART_NOTICE] if fresh else [])
@@ -236,8 +268,9 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
     if not fresh:
         # 続けないので、進行中のままの段取りを「返事を待ってる」に戻す
         dispatch.refresh_plan(client, key)
-    for record in turns.values():
+    for ts, record in turns.items():
         if record.get("resumed"):
+            threadstate.end_turn(key, ts)
             replies.react(client.reactions_remove, channel, record.get("reaction_ts"), "eyes", "no_reaction")
     for ts, record in fresh.items():
         event = {
@@ -248,7 +281,7 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
         prompt = prompts.RESTART_PROMPT.format(now=time.strftime("%m/%d %H:%M"), prompt=record["prompt"])
         try:
             files = tuple((Path(path), mime) for path, mime in record.get("attachments", ()))
-            dispatch.run_turn(client, event, prompt, record["model"], record.get("effort"), resumed=True, saved_attachments=files, restored=record)
+            dispatch.run_turn(client, event, prompt, record["model"], record.get("effort"), resumed=True, saved_attachments=files, restored=record, profile=profile)
         except Exception:
             log.exception("failed to resume the turn %s in %s", ts, key)
 
@@ -304,6 +337,8 @@ def main() -> None:
         channel = key.split(":", 1)[0]
         for ts, record in turns.items():
             seen_events.accept(f"{channel}:{ts}")
+            if record.get("monitor_only") or record.get("report_key"):
+                threadstate.end_turn(key, ts)
             if record.get("monitor_only"):
                 replies.react(app.client.reactions_remove, channel, record.get("reaction_ts"), "eyes", "no_reaction")
         turns = {ts: record for ts, record in turns.items() if not record.get("report_key") and not record.get("monitor_only")}

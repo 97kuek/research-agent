@@ -23,6 +23,24 @@ from research_agent.infrastructure.storage import sessions, threadstate
 
 
 class ResumeTest(AssistantTestCase):
+    def test_restart_keeps_a_claim_until_the_worker_runs(self):
+        self.during_claude = init_and_die
+        self.killed_in(self.request)
+        claimed = threadstate.take_unfinished_turns()
+        self.assertFalse(claimed[KEY]["200.1"]["resumed"])
+        self.assertTrue(threadstate.get(KEY)["turns"]["200.1"]["resumed"])
+        self.start_assistant()
+        self.assertEqual(len(self.runs()), 1)
+        self.assertFalse(threadstate.get(KEY).get("turns"))
+
+    def test_revoked_user_is_not_resumed(self):
+        self.during_claude = init_and_die
+        self.killed_in(self.request)
+        with mock.patch.object(self.assistant, "ALLOWED_USER_IDS", set()):
+            self.start_assistant()
+        self.assertEqual(len(self.runs()), 1)
+        self.assertFalse(self.posts())
+
     def test_finished_turn_is_not_resumed(self):
         self.request()
         self.start_assistant()

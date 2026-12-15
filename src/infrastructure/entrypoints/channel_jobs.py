@@ -7,7 +7,6 @@ from datetime import datetime
 
 from ...application.ports import ModelResult
 from ...application.request import Request
-from ...domain.models import DEFAULT_MODEL
 from ...domain.profile import Profile
 from ...domain.schedule import DIRECTIVE, ChannelJob, Delivery, JobAction, Schedule
 from ..cli import runner, toolsets
@@ -70,7 +69,7 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     if not store.current(job):
         return Delivery.NO_TARGET
     profile = _current(client, job)
-    model = job.model or profile.model or DEFAULT_MODEL
+    model = job.model or profile.model or catalog.default()
     target = catalog.current()[model]
     profile = toolsets.for_turn(profile, target, report=False)
     context = prompts.executor["scheduled_job"]["instructions"].format(

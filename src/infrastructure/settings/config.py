@@ -18,10 +18,11 @@ ENV_FILE = CONFIG_DIR / ".env"
 load_dotenv(ENV_FILE)
 CHANNELS_FILE = ROOT_DIR / Path(os.environ.get("AGENT_CHANNELS_FILE", CONFIG_DIR / "channels.toml")).expanduser()
 
-SLACK_BOT_TOKEN = os.environ["SLACK_BOT_TOKEN"]
-SLACK_APP_TOKEN = os.environ["SLACK_APP_TOKEN"]
-ALLOWED_USER_IDS = {u.strip() for u in os.environ["ALLOWED_USER_IDS"].split(",") if u.strip()}
+SLACK_BOT_TOKEN = os.environ.get("SLACK_BOT_TOKEN", "")
+SLACK_APP_TOKEN = os.environ.get("SLACK_APP_TOKEN", "")
+ALLOWED_USER_IDS = {u.strip() for u in os.environ.get("ALLOWED_USER_IDS", "").split(",") if u.strip()}
 
+PREFERRED_MODEL = os.environ.get("AGENT_DEFAULT_MODEL")
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
 CODEX_STATE_DIR = ROOT_DIR / Path(os.environ.get("RESEARCH_AGENT_CODEX_HOME", RUNTIME_DIR / "codex")).expanduser()
