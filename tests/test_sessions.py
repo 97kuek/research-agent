@@ -65,6 +65,12 @@ class SessionTest(AssistantTestCase):
         rules.write_text("")
         self.request()
         initial, same, changed, removed = [r["prompt"] for r in self.runs()]
+        first, second, third, _ = [r["context"] for r in self._read("traces.jsonl")]
+        self.assertEqual(first["notes_sent_chars"], first["notes_full_chars"])
+        self.assertEqual(second["session"], "continued")
+        self.assertEqual(second["notes_sent_chars"], 0)
+        self.assertGreater(third["notes_sent_chars"], 0)
+        self.assertLess(third["notes_sent_chars"], third["notes_full_chars"])
         self.assertIn("引き継ぐ原則", initial)
         self.assertNotIn("引き継ぐ原則", same)
         self.assertNotIn("現在の方針", same)

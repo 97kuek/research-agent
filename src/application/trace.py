@@ -45,6 +45,9 @@ class Trace:
     retries: int = 0
     pending: int | None = None
     history: str = "skipped"
+    session: str | None = None
+    notes_full_chars: int = 0
+    notes_sent_chars: int = 0
     hits: int = 0
     kept: int = 0
     durations: dict[str, int] = field(default_factory=dict)
@@ -66,5 +69,6 @@ class Trace:
             "duration_ms": sum(self.durations.values()), "stages_ms": self.durations,
             "runs": runs, "model_retries": self.retries, "slack_retries": slack_retries,
             "approval": approval, "pending_approvals": self.pending,
+            "context": {"session": self.session, "notes_full_chars": self.notes_full_chars, "notes_sent_chars": self.notes_sent_chars},
             "history": {"status": self.history, "hits": self.hits, "kept": self.kept},
         }

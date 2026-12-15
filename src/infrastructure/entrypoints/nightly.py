@@ -54,7 +54,7 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
     target = models[profile.model or DEFAULT_MODEL]
 
     def ask(data):
-        with runner.background(target, "reviewer") as usage:
+        with runner.measure(target, "reviewer") as usage:
             answer = runner.review(data, target, usage.observe)
             usage.failed = not answer
             return answer
@@ -65,7 +65,7 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
     state = {"day": day, "digest": digest}
     if result and (tokens or result.advice):
         reporter = models[REPORTER_MODEL]
-        with runner.background(reporter, "reporter") as report_usage:
+        with runner.measure(reporter, "reporter") as report_usage:
             text = runner.write_review(result, reporter.id, report_usage.observe)
         blocks = review.choices(result, tokens)
         log.info("nightly report model=%s failed=%s tokens=%s", report_usage.model, report_usage.failed, report_usage.tokens)

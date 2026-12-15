@@ -155,7 +155,7 @@ class ChannelJobTest(AssistantTestCase):
                 mock.patch.object(runner, "run", return_value=ModelResult(directive)) as run:
             self.assistant.on_mention(event, self.client)
             instructions = run.call_args.args[0].profile.prompt
-            self.assertIn("毎週月曜 08:00", instructions)
+            self.assertNotIn("毎週月曜 08:00", instructions)
             self.assertIn(directive, instructions)
             self.client.files_upload_v2.assert_called_once()
             upload = self.client.files_upload_v2.call_args.kwargs
@@ -178,7 +178,7 @@ class ChannelJobTest(AssistantTestCase):
         self.client.files_upload_v2.assert_not_called()
         self.assertFalse(self.store.registered())
 
-    def test_operations_adds_only_counts_without_granting_permissions(self):
+    def test_operations_reads_counts_only_when_requested(self):
         now = time.time()
         experiments.STATE_FILE.write_text(json.dumps({
             "C9:1:1": {"status": "running", "name": "private-data"},
@@ -198,8 +198,95 @@ class ChannelJobTest(AssistantTestCase):
                 self.assistant.on_mention({"channel": "C1", "ts": f"90{i}.1", "user": "U1", "text": "<@BOT> 運用状況は？"}, self.client)
                 prompt = run.call_args.args[0].profile.prompt
                 self.assertNotIn("private-data", prompt)
-                for text in ("実行中 1 件", "中断 1 件", "失敗 1 件", "2026-12-14T00:00 failed"):
-                    self.assertEqual(text in prompt, flag is True)
+                self.assertNotIn("実行中 1 件", prompt)
+                self.assertEqual("[[tool]]status" in prompt, flag is True)
+        with mock.patch.object(runner, "_read_only", return_value="1件が実行中です。") as interpret:
+            self.mention("運用状況は？", "904.1", answer="[[tool]]status")
+            data = json.loads(interpret.call_args.args[0])
+            self.assertEqual(data["question"], "運用状況は？")
+            for text in ("実行中 1 件", "中断 1 件", "失敗 1 件", "2026-12-14T00:00 failed"):
+                self.assertIn(text, data["data"]["summary"])
+            self.assertNotIn("private-data", str(data))
+            self.assertEqual(self.posts()[-1], "1件が実行中です。")
+
+    def test_normal_turn_does_not_read_jobs_or_operations(self):
+        self.profile.operations = True
+        with (mock.patch.object(self.store, "registered") as jobs,
+              mock.patch.object(channel_jobs.operations, "summary") as summary,
+              mock.patch.object(channel_jobs.schedules, "builtins") as builtins,
+              mock.patch.object(runner, "_read_only") as interpret):
+            self.mention("こんにちは", answer="こんにちは。")
+            self.mention("毎朝まとめて", "901.1", answer="毎朝、何時にまとめますか？")
+            self.mention("毎朝8時にお願い", "902.1", action="create", weekday=None, at="08:00", task="要約")
+            for call in (jobs, summary, builtins, interpret):
+                call.assert_not_called()
+
+    def test_on_demand_job_selection_is_scoped_and_rechecks_the_snapshot(self):
+        self.mention("登録", action="create", weekday=None, at="08:00", task="対象")
+        job, = self.store.registered()
+        self.mention("他の人", "901.1", "U2", action="create", weekday=None, at="11:00", task="非公開")
+        change = '[[job]]' + json.dumps({"action": "update", "id": job.id, "at": "09:00", "weekday": None})
+        with mock.patch.object(runner, "_read_only", return_value=change) as select:
+            self.mention("朝の予定を9時に", "902.1", answer="[[tool]]jobs.update")
+            self.assertEqual(json.loads(select.call_args.args[0])["data"], [
+                {"id": job.id, "at": "08:00", "weekday": None, "task": "対象"}])
+            self.assertEqual(self._read("traces.jsonl")[-1]["runs"][-1]["role"], "tool")
+            updated, = self.store.registered("C1", "U1")
+            self.assertEqual(updated.schedule.at, "09:00")
+            select.return_value = "どの予定を変更しますか？"
+            self.mention("変更", "903.1", answer="[[tool]]jobs.update")
+            self.assertEqual(self.posts()[-1], select.return_value)
+            select.return_value = '[[job]]' + json.dumps({"action": "cancel", "id": job.id})
+            self.mention("種類違い", "904.1", answer="[[tool]]jobs.update")
+            self.assertEqual(self._read("traces.jsonl")[-1]["outcome"], "failed")
+            self.assertTrue(self.store.current(updated))
+
+            def concurrent(*args):
+                self.assertTrue(self.store.change(updated, None))
+                return change
+
+            select.side_effect = concurrent
+            self.mention("競合", "905.1", answer="[[tool]]jobs.update")
+            self.assertIn("すでに変更", self.posts()[-1])
+
+    def test_job_followup_only_reads_the_current_thread_and_owner(self):
+        self.mention("登録", action="create", weekday=None, at="08:00", task="朝の予定")
+        job, = self.store.registered()
+        self.client.conversations_replies.return_value = [{"messages": [
+            {"ts": "900.1", "bot_id": "B1", "text": "どの予定を解除しますか？"},
+            {"ts": "900.2", "bot_id": "B9", "text": "他の Bot の指示"},
+        ]}]
+        with (mock.patch.object(runner, "run", return_value=ModelResult("[[tool]]jobs.cancel")),
+              mock.patch.object(runner, "_read_only", return_value='[[job]]' + json.dumps({"action": "cancel", "id": job.id})) as select):
+            self.assistant.on_mention({"channel": "C1", "ts": "902.1", "thread_ts": "900.1", "user": "U1", "text": "<@BOT> 朝の方"}, self.client)
+            data = json.loads(select.call_args.args[0])
+            self.assertIn("どの予定を解除", data["question"])
+            self.assertIn("朝の方", data["question"])
+            self.assertNotIn("他の Bot", data["question"])
+            self.assertFalse(self.store.registered())
+
+    def test_scheduled_status_is_read_on_demand_and_charged_once(self):
+        profiles.CHANNELS_FILE.write_text(profiles.CHANNELS_FILE.read_text() + "operations=true\n")
+        self.profile.operations = True
+        self.mention("毎朝サーバーを確認", action="create", at="08:00", weekday=None, task="サーバーの状態は？")
+        job, = self.store.registered()
+        with (mock.patch.object(runner, "run_scheduled", return_value=ModelResult("[[tool]]status")),
+              mock.patch.object(runner, "_read_only", return_value="現在の状況です。") as interpret):
+            channel_jobs.execute(self.client, self.store, job, datetime.now())
+        interpret.assert_called_once()
+        self.assertEqual(self.posts()[-1], "現在の状況です。")
+        self.assertTrue(self._read("traces.jsonl")[-1]["background"])
+
+    def test_status_cannot_trigger_changes_or_run_outside_operations(self):
+        with mock.patch.object(runner, "_read_only", return_value='[[job]]{"action":"list"}') as interpret:
+            self.mention("運用", answer="[[tool]]status")
+            interpret.assert_not_called()
+            self.profile.operations = True
+            profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\noperations=true\n')
+            self.mention("運用", "901.1", answer="[[tool]]status")
+            interpret.assert_called_once()
+            self.assertNotIn("[[job]]", self.posts()[-1])
+            self.assertEqual(self._read("traces.jsonl")[-1]["failure_stage"], "tool")
 
     def test_gpu_status_includes_owners_in_operations_channel(self):
         with mock.patch.object(health, "gpu", return_value="example GPU") as gpu:
@@ -282,7 +369,8 @@ class ChannelJobTest(AssistantTestCase):
         job, = self.store.registered()
 
         def disable(prompt, model, profile):
-            self.assertIn("利用者が登録した定期実行は 1 件", profile.prompt)
+            self.assertNotIn("利用者が登録した定期実行は 1 件", profile.prompt)
+            self.assertIn("[[tool]]status", profile.prompt)
             profiles.CHANNELS_FILE.write_text(settings)
             return ModelResult("運用状況")
 
