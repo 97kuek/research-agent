@@ -14,7 +14,7 @@ from support import AssistantTestCase
 
 from research_agent.application.ports import ModelResult
 from research_agent.application.schedule import Job, run_due
-from research_agent.domain.schedule import Delivery, Schedule
+from research_agent.domain.schedule import Delivery, Schedule, review_id
 from research_agent.infrastructure.cli import guard, health, runner
 from research_agent.infrastructure.entrypoints import channel_jobs, nightly, schedule
 from research_agent.infrastructure.settings.contracts import EXPERIMENT_WRAPPER
@@ -99,7 +99,8 @@ class ScheduleTest(unittest.TestCase):
             Jobs(path).initialize()
         self.assertEqual(path.read_bytes(), original)
 
-    def test_migration_keeps_previous_day_and_only_catches_up_latest(self):
+    @mock.patch.object(nightly, "targets", return_value={"nightly_review:test": None})
+    def test_migration_keeps_previous_day_and_only_catches_up_latest(self, targets):
         now = datetime(2026, 12, 15, 12)
         with (mock.patch.object(schedule, "store", self.store), mock.patch.object(research, "last_night", return_value="2026-12-15"),
               mock.patch.object(nightly, "run_once", return_value=0) as review):
@@ -110,9 +111,10 @@ class ScheduleTest(unittest.TestCase):
             jobs = schedule.initialize(None, later)
             schedule.tick(None, jobs, later, immediate)
             schedule.tick(None, jobs, later, immediate)
-            review.assert_called_once_with(None, "2026-12-19")
+            review.assert_called_once_with(None, "2026-12-19", "nightly_review:test")
 
-    def test_builtin_can_be_moved_or_disabled(self):
+    @mock.patch.object(nightly, "targets", return_value={"nightly_review:test": None})
+    def test_builtin_can_be_moved_or_disabled(self, targets):
         config = self.path.with_suffix(".toml")
         config.write_text('[nightly_review]\nat="10:30"\nweekday="月"\n')
         now = datetime(2026, 12, 14, 10, 29)
@@ -122,9 +124,33 @@ class ScheduleTest(unittest.TestCase):
             schedule.tick(None, jobs, now, immediate)
             review.assert_not_called()
             schedule.tick(None, jobs, now + timedelta(minutes=1), immediate)
-            review.assert_called_once_with(None, "2026-12-14")
+            review.assert_called_once_with(None, "2026-12-14", "nightly_review:test")
             config.write_text("[nightly_review]\nenabled=false\n")
             self.assertEqual(schedule.initialize(None, now), [])
+
+    def test_scoped_migration_preserves_override_and_never_replays_unknown_slot(self):
+        now = datetime(2026, 12, 15, 3)
+        ids = ("nightly_review:a", "nightly_review:b")
+        config = self.path.with_suffix(".toml")
+        config.write_text('[nightly_review]\nat="00:00"\n')
+        self.enterContext(mock.patch.object(schedule, "JOBS_FILE", config))
+        self.store.set_builtin("nightly_review", Schedule("02:00"), False, now - timedelta(days=1))
+        self.store.claim("nightly_review", "2026-12-15T02:00")
+        with (mock.patch.object(schedule, "store", self.store), mock.patch.object(nightly, "targets", return_value=dict.fromkeys(ids)),
+              mock.patch.object(nightly, "run_once", return_value=Delivery.SILENT) as run):
+            jobs = schedule.initialize(None, now)
+            self.assertEqual(self.store.last_result("nightly_review")[1], "unknown")
+            for k in ids:
+                self.assertEqual(schedule.active[k], Schedule("02:00"))
+                self.assertEqual(self.store.last_result(k), ("2026-12-15T02:00", "baseline"))
+            schedule.tick(None, jobs, now, immediate)
+            run.assert_not_called()
+            self.store.set_builtin(ids[0], Schedule("05:00"), True, now)
+            jobs = schedule.initialize(None, now)
+            schedule.tick(None, jobs, now + timedelta(days=1), immediate)
+            run.assert_called_once_with(None, "2026-12-16", ids[1])
+            self.assertEqual(schedule.paused[ids[0]], Schedule("05:00"))
+            self.assertEqual(self.store.outcomes(now.date(), (now + timedelta(days=2)).date()), {"unknown": 1, "silent": 1})
 
     def test_operations_distinguishes_migration_from_first_run(self):
         self.store.seed("nightly_review", datetime(2026, 12, 15))
@@ -158,6 +184,84 @@ class ChannelJobTest(AssistantTestCase):
             self.assistant.on_mention({"channel": slack_channel, "ts": ts, "user": user, "text": f"<@BOT> {text}"}, self.client)
             if run.called:
                 self.assertIn("毎朝、何時にまとめますか？", run.call_args.args[0].profile.prompt)
+
+    def test_personal_schedule_pauses_and_resumes_without_backfill(self):
+        self.mention("登録", action="create", weekday="月", at="08:00", task="要約")
+        job, = self.store.registered()
+        self.mention(f"{job.id} 停止", "901.1", action="pause", id=job.id)
+        self.mention("予定", "902.1", action="list")
+        self.assertIn("停止中", self.posts()[-1])
+        self.store.initialize()
+        paused, = self.store.registered()
+        self.assertTrue(paused.paused)
+        with mock.patch.object(channel_jobs, "execute", return_value=Delivery.SILENT) as run:
+            schedule.tick(self.client, [], datetime.now() + timedelta(days=10), immediate)
+            run.assert_not_called()
+            self.mention(f"{job.id} 変更", "903.1", action="update", id=job.id, at="09:00")
+            self.assertTrue(self.store.registered()[0].paused)
+            self.mention(f"{job.id} 再開", "904.1", user="U2", action="resume", id=job.id)
+            self.assertTrue(self.store.registered()[0].paused)
+            self.mention(f"{job.id} 再開", "905.1", action="resume", id=job.id)
+            resumed, = self.store.registered()
+            self.assertFalse(resumed.paused)
+            self.assertEqual(resumed.schedule, Schedule("09:00", "月"))
+            schedule.tick(self.client, [], resumed.created, immediate)
+            run.assert_not_called()
+            schedule.tick(self.client, [], resumed.schedule.next_after(resumed.created), immediate)
+            run.assert_called_once()
+
+    def test_new_settings_register_review_and_dashboard_without_resetting_running_jobs(self):
+        now = datetime(2026, 12, 17, 10)
+        self.enterContext(mock.patch.object(schedule, "defaults", {}))
+        self.enterContext(mock.patch.object(schedule, "paused", {}))
+        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\n')
+        schedule.initialize(self.client, now)
+        self.assertEqual(set(schedule.active), {"release_check"})
+        self.store.claim("existing", "2026-12-17T09:00")
+        profiles.CHANNELS_FILE.write_text(f'[lab]\nprofile="research"\nwork_dir="{self.profile.work_dir}"\noperations=true\n')
+        jobs = schedule.configure(self.client, now)
+        key = review_id(str(self.profile.work_dir.resolve()))
+        self.assertEqual(set(schedule.active), {key, "usage_dashboard", "release_check"})
+        schedule.tick(self.client, jobs, now, immediate)
+        self.assertEqual(self.store.last_result("existing")[1], "running")
+        self.assertEqual(self.store.last_result(key)[1], "baseline")
+        profiles.CHANNELS_FILE.write_text('[lab]\nprofile="reader"\n')
+        self.assertEqual(nightly.run_once(self.client, "2026-12-18", key), Delivery.NO_TARGET)
+        schedule.configure(self.client, now)
+        self.assertEqual(set(schedule.active), {"release_check"})
+
+    def test_research_schedule_is_bound_to_current_owner_and_workspace(self):
+        self.enterContext(mock.patch.object(profiles, "ALLOWED_USER_IDS", {"U1", "U2"}))
+        self.enterContext(mock.patch.object(schedule, "defaults", {}))
+        self.enterContext(mock.patch.object(schedule, "paused", {}))
+        self.enterContext(mock.patch.object(self.assistant.builtin_jobs, "ADMIN_IDS", set()))
+        first = review_id(str(self.profile.work_dir.resolve()))
+        other = review_id(str(self.folder / "elsewhere"))
+        config = profiles.CHANNELS_FILE.read_text() + 'research_owner="U1"\n'
+        config += f'[second]\nprofile="research"\nwork_dir="{self.folder}/elsewhere"\nresearch_owner="U2"\n'
+        profiles.CHANNELS_FILE.write_text(config)
+        schedule.configure(self.client, datetime.now())
+        self.mention("2時に", action="update", id="nightly_review", at="02:00")
+        key = self.blocks[0]["elements"][0]["value"]
+        self.assertIn("この研究", self.posts()[-1])
+        body = {"channel": {"id": "C1"}, "user": {"id": "U1"}, "message": {"ts": "300.1", "thread_ts": "900.1"},
+                "actions": [{"action_id": "builtin_approve", "value": key}]}
+        profiles.CHANNELS_FILE.write_text(config.replace('research_owner="U1"', 'research_owner="U2"'))
+        self.assistant.on_builtin_button(mock.Mock(), body, self.client)
+        self.assertFalse(self.store.overrides())
+        profiles.CHANNELS_FILE.write_text(config)
+        self.assistant.on_builtin_button(mock.Mock(), body, self.client)
+        self.assertEqual(schedule.active[first], Schedule("02:00"))
+        self.assertEqual(schedule.active[other], Schedule("00:00"))
+        self.mention("一覧", "901.1", action="list")
+        self.assertEqual(self.posts()[-1].count("研究メモの棚卸し"), 1)
+        self.assertIn("02:00", self.posts()[-1])
+        self.mention("棚卸しを止めて", "902.1", user="U2", action="pause", id="nightly_review")
+        self.assertFalse(self.blocks)
+        self.assertIn(first, schedule.active)
+        self.mention("他の研究を止めて", "903.1", action="pause", id=other)
+        self.assertFalse(self.blocks)
+        self.assertIn(other, schedule.active)
 
     def test_feedback_is_available_outside_operations(self):
         self.mention("要望を出したい", answer='[[tool]]feedback {"kind":"feature","title":"表示","body":"見やすくしたい"}')
@@ -296,7 +400,7 @@ class ChannelJobTest(AssistantTestCase):
         with mock.patch.object(runner, "_read_only", return_value=change) as select:
             self.mention("朝の予定を9時に", "902.1", answer="[[tool]]jobs.update")
             self.assertEqual(json.loads(select.call_args.args[0])["data"], [
-                {"id": job.id, "at": "08:00", "weekday": None, "task": "対象"}])
+                {"id": job.id, "at": "08:00", "weekday": None, "paused": False, "task": "対象"}])
             self.assertEqual(self._read("traces.jsonl")[-1]["runs"][-1]["role"], "tool")
             updated, = self.store.registered("C1", "U1")
             self.assertEqual(updated.schedule.at, "09:00")

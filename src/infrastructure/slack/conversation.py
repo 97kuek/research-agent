@@ -41,7 +41,7 @@ class SlackConversation:
         blocks = ()
         if request.schedule_approval:
             blocks = (approval_messages.buttons(request.schedule_approval, can_approve=True, approve="builtin_approve",
-                                                reject_action="builtin_reject", description="全体の定期実行の設定を変更します"),)
+                                                reject_action="builtin_reject", description="表示された予定の設定を変更します"),)
         elif request.review and not request.review.progress:
             blocks = review.choices(request.review, request.proposals)
         if request.report_key:
