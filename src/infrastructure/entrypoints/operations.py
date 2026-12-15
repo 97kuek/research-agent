@@ -38,7 +38,7 @@ def read(client, store: Jobs, channel: str, active: dict[str, Schedule], text: s
     if text == DIRECTIVE + "status":
         data = {"summary": summary(store), "builtins": schedules.builtins(store, active)}
         result = runner.interpret(target, question, data, prompts.workflow["status_answer"], request=request)
-        if DIRECTIVE in result or JOB_DIRECTIVE in result:
+        if result.startswith((DIRECTIVE, JOB_DIRECTIVE)):
             raise ValueError("運用状況の確認から別の操作はできません")
     elif text == DIRECTIVE + "gpu":
         result = health.gpu(owners=request is not None)

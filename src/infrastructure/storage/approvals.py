@@ -9,6 +9,7 @@
 フックから assistant の設定（.env）を読まずに使えるよう、標準ライブラリだけで書く。
 """
 
+import hashlib
 import json
 import os
 import secrets
@@ -20,13 +21,13 @@ from pathlib import Path
 from ...domain import approvals as policy
 from ..settings.contracts import EXPERIMENT_DIR_ENV, ROOT_DIR
 from .experiment_state import marker
-from .files import exclusive, write_atomic
+from .files import append_json, exclusive, write_atomic
 
 # 既定は assistant の runtime/（config.RUNTIME_DIR と同じ場所）。試すときは AGENT_RUNTIME で差し替える
 RUNTIME_DIR = Path(os.environ.get("AGENT_RUNTIME") or ROOT_DIR / "runtime")
 STATE_FILE = RUNTIME_DIR / "state" / "approvals.json"
 LOCK_FILE = RUNTIME_DIR / "state" / "approvals.lock"
-# ガードが止めたコマンドの記録。毎回承認しているものを許可に移すときの材料にする
+# ガードの判定と規則名だけを記録する。
 LOG_FILE = RUNTIME_DIR / "logs" / "guard.log"
 
 
@@ -86,18 +87,18 @@ def withdraw(thread: str, ids: Collection[str] | None = None) -> list[dict]:
         return items
 
 
-def log_decision(record: dict) -> None:
-    """ガードの判定を guard.log に 1 行 1 件の JSON で残す。"""
-    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(LOG_FILE, "a") as f:
-        f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), **record}, ensure_ascii=False) + "\n")
+def log_decision(thread: str, verdict: str, *, rule: str = "", request_id: str = "") -> None:
+    append_json(LOG_FILE, {
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"), "verdict": verdict, "rule": rule, "id": request_id,
+        "thread": hashlib.sha256(thread.encode()).hexdigest()[:16] if thread else "",
+    })
 
 
 def withdraw_requests(thread: str, ids: Collection[str]) -> list[str]:
     """エージェントが、自分のスレッドの承認依頼を取り下げる。"""
     items = withdraw(thread, ids)
     for item in items:
-        log_decision({"thread": thread, "verdict": "withdrawn", "id": item["id"], "command": item["command"][:2000]})
+        log_decision(thread, "withdrawn", request_id=item["id"])
     # 同じターンで起動し直せるよう、停止の判断はターン終了時まで待つ。
     if items and (directory := os.environ.get(EXPERIMENT_DIR_ENV)):
         folder = Path(directory)

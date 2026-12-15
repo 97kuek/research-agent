@@ -1,10 +1,23 @@
 """状態ファイルを、書きかけの内容を見せずに置き換える。"""
 
 import fcntl
+import json
 import os
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+
+
+def append_json(path: Path, record: dict) -> None:
+    line = json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags, 0o600), "a", encoding="utf-8") as output:
+        if not stat.S_ISREG(os.fstat(output.fileno()).st_mode):
+            raise OSError("invalid log file")
+        os.fchmod(output.fileno(), 0o600)
+        output.write(line)
 
 
 def write_atomic(path: Path, text: str) -> None:

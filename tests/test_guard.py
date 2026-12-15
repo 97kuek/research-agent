@@ -493,6 +493,9 @@ class WithdrawTest(unittest.TestCase):
         self.assertIn(f"取り下げた: {request_id}", done.stdout)
         self.assertEqual([item["id"] for item in approvals.pending(self.THREAD)], [kept])
         record = json.loads((self.folder / "logs" / "guard.log").read_text().splitlines()[-1])
+        self.assertNotIn("command", record)
+        self.assertNotIn(self.THREAD, str(record))
+        self.assertEqual(approvals.LOG_FILE.stat().st_mode & 0o777, 0o600)
         self.assertEqual((record["verdict"], record["id"]), ("withdrawn", request_id))
 
     def test_unknown_ids_and_other_threads_fail(self):

@@ -4,7 +4,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import signal
 import subprocess
 import tempfile
@@ -13,6 +12,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from ...application.ports import ModelResult
 from ..settings.config import CLAUDE_BIN, CODEX_BIN, ROOT_DIR, STOP_WAIT_SEC
 
 log = logging.getLogger(__name__)
@@ -25,16 +25,11 @@ INSTANCE_ID = hashlib.sha256(os.fsencode(ROOT_DIR)).hexdigest()
 FINISH_GRACE_SEC = 60
 
 
-# ログに残す失敗の理由の長さと、伏せる文字列（鍵やトークンらしいもの）
-ERROR_EXCERPT_LEN = 600
-_SECRET = re.compile(r"(sk-[\w-]{8,}|Bearer\s+\S+|eyJ[\w-]{10,}\.[\w-]+\.[\w-]+|[A-Za-z0-9_-]{40,})")
-
-
 FAILURES = {
-    "context": ("context_length_exceeded", "context window", "context length"),
+    "context": ("context_length_exceeded", "context window", "context length", "prompt is too long"),
     "limit": ("rate_limit", "rate limit", "too many requests", "usage limit", "quota", "hit your limit", "usage_limit"),
-    "auth": ("unauthorized", "authentication_failed", "invalid bearer token", "invalid_api_key", "authentication token", "not logged in"),
-    "model": ("model_not_found", "model is not supported", "unsupported model"),
+    "auth": ("unauthorized", "authentication_failed", "invalid bearer token", "invalid_api_key", "authentication token", "not logged in", "authentication_error", "invalid api key"),
+    "model": ("model_not_found", "model is not supported", "unsupported model", "selected model may not exist", "issue with the selected model"),
 }
 
 
@@ -43,14 +38,18 @@ def failure_kind(detail: str) -> str | None:
     return next((kind for kind, markers in FAILURES.items() if any(marker in text for marker in markers)), None)
 
 
-def error_excerpt(stream_error: str | None, stderr: str | None) -> str:
-    """失敗の理由を、ログに残せる形にする。Slack には出さない（依頼の本文が混じりうる）。鍵らしい文字列は伏せる。
-
-    CLI の診断文は最後に理由が来るので、末尾を残す。
-    """
-    text = " | ".join(part.strip() for part in (stream_error or "", stderr or "") if part and part.strip())
-    text = _SECRET.sub("***", " ".join(text.split()))
-    return (text[-ERROR_EXCERPT_LEN:] if text else "（理由の出力なし）")
+def cli_failure(provider: str, model: str, code: int, detail: str, session: str | None = None) -> ModelResult:
+    """診断文には依頼本文が混ざるので、分類だけをログと Slack に渡す。"""
+    kind = failure_kind(detail)
+    log.warning("%s failed (model=%s, exit=%s, cause=%s)", provider, model, code, kind or "unknown")
+    messages = {
+        "context": "会話が長くなりました。要点を新しいスレッドに移して続けてください。",
+        "limit": f"{provider} の利用上限に達しました。利用枠を確認してから、もう一度依頼してください。",
+        "auth": f"{provider} の認証に失敗しました。サーバーの CLI のログインを確認してください。",
+        "model": "指定したモデルを利用できませんでした。モデルの利用設定を確認してください。",
+    }
+    text = messages[kind] if kind else f"{provider} が回答を返せませんでした（終了コード {code}）。原因を特定できませんでした。"
+    return ModelResult(text, session, failed=True, failure_kind=kind)
 
 
 def stream_json(command: list[str], prompt: str, cwd: Path, env: dict[str, str], on_event: Callable[[dict], None], timeout: int,

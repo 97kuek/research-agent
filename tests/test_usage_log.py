@@ -31,10 +31,20 @@ class ClaudeUsageTest(unittest.TestCase):
 
     def test_diagnostic_details_are_not_sent_to_slack(self):
         profile = profiles.Profile("default", "指示", "{}", Path.cwd())
-        with mock.patch.object(claude, "stream_json", return_value=(1, "private detail")), self.assertLogs(claude.log, "WARNING"):
+        with mock.patch.object(claude, "stream_json", return_value=(1, "private detail")), self.assertLogs("research_agent.infrastructure.cli.process", "WARNING") as logs:
             result = claude.run_claude("依頼", None, "opus", profile, lambda event: None)
         self.assertTrue(result.failed)
         self.assertNotIn("private detail", result.text)
+        self.assertNotIn("private detail", str(logs.output))
+
+    def test_cli_failures_give_actionable_guidance(self):
+        profile = profiles.Profile("default", "指示", "{}", Path.cwd())
+        for error, kind, guidance in (("Invalid API key", "auth", "ログイン"), ("rate limit", "limit", "利用枠"),
+                                      ("prompt is too long", "context", "スレッド"), ("unsupported model", "model", "モデル")):
+            with self.subTest(kind=kind), mock.patch.object(claude, "stream_json", return_value=(1, error)):
+                result = claude.run_claude("依頼", None, "opus", profile, lambda event: None)
+                self.assertEqual(result.failure_kind, kind)
+                self.assertIn(guidance, result.text)
 
     def test_reporter_reads_the_final_result(self):
         def stream(command, prompt, cwd, env, collect, timeout, **kwargs):

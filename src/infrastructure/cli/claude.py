@@ -13,7 +13,7 @@ from ..settings.config import CLAUDE_BIN, CLAUDE_ENV, PLAN_ENV, TIMEOUT_SEC
 from ..settings.models import catalog
 from . import guard
 from .activity import ClaudeProgress
-from .process import error_excerpt, failure_kind, stream_json
+from .process import cli_failure, stream_json
 from .toolsets import builtins, claude_tools, hook_command, runs_on_host
 
 log = logging.getLogger(__name__)
@@ -90,8 +90,7 @@ def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile
         detail = str((result or {}).get("result") or "")
         if resume and "No conversation found" in f"{detail} {stderr}":
             raise SessionNotFound(resume)
-        log.warning("claude failed (model=%s, exit=%s): %s", model, code, error_excerpt(detail, stderr))
-        return ModelResult(f"Claude が回答を返せませんでした（終了コード {code}）。理由はサーバーのログに残しました。", session_id, failed=True, failure_kind=failure_kind(f"{detail} {stderr}"))
+        return cli_failure("Claude", model, code, f"{detail} {stderr}", session_id)
     return ModelResult(result.get("result") or "(返答なし)", session_id)
 
 
@@ -131,6 +130,6 @@ def write_without_tools(prompt: str, system_prompt: str, model: str, *, on_event
         code, stderr = stream_json(cmd, prompt, Path(cwd), CLAUDE_ENV, collect, REPORTER_TIMEOUT_SEC,
                                    finished=lambda event: event.get("type") == "result")
     if result is None or result.get("is_error") or not (text := (result.get("result") or "").strip()):
-        log.warning("claude without tools returned no result (exit %s): %s", code, error_excerpt(None, stderr))
+        cli_failure("Claude", model, code, f"{(result or {}).get('result', '')} {stderr}")
         return None
     return text
