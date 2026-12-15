@@ -13,7 +13,7 @@ from ...domain.schedule import Delivery, Schedule
 from ..settings.config import CONFIG_DIR, RUNTIME_DIR
 from ..storage import research
 from ..storage.jobs import Jobs
-from . import channel_jobs, nightly, operations
+from . import channel_jobs, feedback, nightly, operations
 
 log = logging.getLogger(__name__)
 store = Jobs(RUNTIME_DIR / "state" / "jobs.sqlite3")
@@ -25,7 +25,8 @@ def builtins(client) -> list[Job]:
     def review(slot: datetime) -> Delivery:
         return nightly.run_once(client, slot.date().isoformat())
 
-    actions = {"nightly_review": review, "usage_dashboard": partial(operations.publish, client, store)}
+    actions = {"nightly_review": review, "usage_dashboard": partial(operations.publish, client, store),
+               "release_check": partial(feedback.check, client, store)}
     config = tomllib.loads(JOBS_FILE.read_text()) if JOBS_FILE.exists() else {"nightly_review": {"at": "00:00"}}
     jobs = []
     for name, item in config.items():

@@ -36,6 +36,9 @@ class Jobs:
                     job_id TEXT NOT NULL, slot TEXT NOT NULL, status TEXT NOT NULL,
                     started REAL, finished REAL, error TEXT, PRIMARY KEY(job_id, slot)
                 );
+                CREATE TABLE IF NOT EXISTS release_notices (
+                    channel TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY(channel, tag)
+                );
                 CREATE TABLE IF NOT EXISTS operations (
                     id INTEGER PRIMARY KEY CHECK (id=1), snapshot TEXT NOT NULL
                 );
@@ -44,6 +47,11 @@ class Jobs:
             if "delivery" not in {row[1] for row in db.execute("PRAGMA table_info(job_runs)")}:
                 db.execute("ALTER TABLE job_runs ADD COLUMN delivery TEXT")
             db.execute("UPDATE job_runs SET status='unknown' WHERE status='running'")
+
+    def reserve_release(self, channel: str, tag: str) -> bool:
+        """送信前に確保し、到達不明でも同じ版を再投稿しない。"""
+        with self._db() as db:
+            return db.execute("INSERT OR IGNORE INTO release_notices VALUES (?, ?)", (channel, tag)).rowcount == 1
 
     def monitor_state(self) -> dict:
         with self._db() as db:

@@ -9,3 +9,8 @@ at = "00:00"
 enabled = true
 weekday = "月"
 at = "08:00"
+
+# 公式 GitHub を確認し、新版があれば運用チャンネルに通知する。
+[release_check]
+enabled = true
+at = "09:00"

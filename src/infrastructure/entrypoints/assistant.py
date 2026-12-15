@@ -49,7 +49,7 @@ from ..slack.events import RecentEvents
 from ..slack.messages import parse_mention
 from ..slack.retry import RateLimitRetry
 from ..storage import approvals, experiments, layout, profiles, sessions, threadstate, watching
-from . import dispatch, monitor, notifications, schedule
+from . import dispatch, feedback, monitor, notifications, schedule
 
 # Bolt は App を作った時点のログレベルを引き継ぐので、App より先に設定する
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -178,6 +178,11 @@ def on_approval_button(client: WebClient, body: dict, approve: bool) -> None:
         return
     args = (client, event, None, None, approve, ids)
     threading.Thread(target=answer_approval, args=args, daemon=True).start()
+
+
+@app.action(feedback.DRAFT)
+def on_feedback_link(ack: Callable[[], None]) -> None:
+    ack()
 
 
 @app.action(review.ACTION)
