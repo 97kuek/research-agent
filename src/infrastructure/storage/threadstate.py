@@ -15,6 +15,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 
 from ..settings.config import THREADS_FILE
+from .experiments import RegistrationError
 from .files import write_atomic
 
 _lock = threading.RLock()
@@ -57,13 +58,17 @@ def update(key: str, **fields: object) -> None:
 def record_turn(key: str, ts: str, **record: object) -> Generator[None, None, None]:
     """依頼を受けてから終わるまで、記録を残す。ts はその依頼のメッセージ。
 
-    例外で抜けても消す。assistant のプロセスが死んだときだけ、記録が残る（シグナルで死ぬと finally は走らない）。
+    プロセスの停止と監視登録の失敗では、次回の起動で実験と照合できるように記録を残す。
     """
     change(key, lambda entry: {"turns": {**entry.get("turns", {}), ts: record}})
     try:
         yield
-    finally:
+    except RegistrationError:
+        raise
+    except BaseException:
         end_turn(key, ts)
+        raise
+    end_turn(key, ts)
 
 
 def sending(key: str, ts: str) -> None:

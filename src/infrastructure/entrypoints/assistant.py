@@ -342,11 +342,14 @@ def main() -> None:
         channel = key.split(":", 1)[0]
         for ts, record in turns.items():
             seen_events.accept(f"{channel}:{ts}")
+            if record.get("registration_pending"):
+                continue
             if record.get("monitor_only") or record.get("report_key"):
                 threadstate.end_turn(key, ts)
             if record.get("monitor_only"):
                 replies.react(app.client.reactions_remove, channel, record.get("reaction_ts"), "eyes", "no_reaction")
-        turns = {ts: record for ts, record in turns.items() if not record.get("report_key") and not record.get("monitor_only")}
+        turns = {ts: record for ts, record in turns.items()
+                 if not (record.get("registration_pending") or record.get("report_key") or record.get("monitor_only"))}
         if not turns:
             continue
         threading.Thread(target=resume_thread, args=(key, turns), daemon=True, name=f"resume-{key}").start()

@@ -42,7 +42,7 @@ Slack から自分の Linux サーバー上の Claude Code や Codex に、調�
 1. Linux に Git、uv、flock、setsid と使う CLI を用意し、次を実行します。
 
    ```sh
-   git clone --branch v0.9.1 https://github.com/97kuek/research-agent.git
+   git clone --branch v0.9.2 https://github.com/97kuek/research-agent.git
    cd research-agent
    uv sync --locked --python 3.12
    (umask 077; cp -n config/.env.example config/.env)

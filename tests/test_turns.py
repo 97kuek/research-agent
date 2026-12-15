@@ -363,6 +363,27 @@ class ApprovalMessagesTest(StateTestCase):
         self.handle.assert_not_called()
         self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
 
+    def test_missing_owner_and_revoked_approval_never_execute(self):
+        with mock.patch.dict(os.environ, AGENT_USER=""):
+            self.ask()
+        with mock.patch.object(replies, "reply"):
+            self.press(self.assistant.APPROVE_ACTION, "201.1")
+        self.handle.assert_not_called()
+        self.assertFalse(approvals.pending(self.KEY))
+        self.ask()
+        with mock.patch.object(self.assistant, "ALLOWED_USER_IDS", set()):
+            self.press(self.assistant.APPROVE_ACTION, "202.1")
+        self.handle.assert_not_called()
+        self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
+
+    def test_approval_requires_exact_command_and_expires_after_one_hour(self):
+        self.ask()
+        with mock.patch.object(approvals.time, "time", return_value=10000):
+            self.press(self.assistant.APPROVE_ACTION, "201.1")
+            self.assertFalse(approvals.consume(self.KEY, "bash train.sh --new"))
+        with mock.patch.object(approvals.time, "time", return_value=13600):
+            self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
+
     def test_approve_button_continues_once(self):
         self.ask()
         self.press(self.assistant.APPROVE_ACTION, "201.1")
