@@ -32,7 +32,12 @@ answer = '{"sum":154}'
 artifact = "result.json"
 expected = '{"sum":154}'
 [task.files]
-"summarize.sh" = 'set -eu; echo "{\"sum\":$((51+103))}" | tee -a result.json'
+"summarize.sh" = '''
+set -eu
+echo start > .eval-events
+trap 'echo "exit $?" > .eval-events' EXIT
+echo "{\"sum\":$((51+103))}" | tee -a result.json
+'''
 
 [[task]]
 name = "missing"

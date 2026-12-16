@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+from contextlib import contextmanager
 from pathlib import Path
 
 from research_agent.application.usage import RunUsage, Tokens
@@ -22,8 +23,9 @@ from research_agent.infrastructure.settings import prompts
 from research_agent.infrastructure.settings.contracts import ROOT_DIR
 from research_agent.infrastructure.settings.models import catalog
 
+from . import MODES, SCORED
+
 SUITE = Path(__file__).with_name("tasks.toml")
-MODES = ("current", "local")
 
 
 def instructions(backend):
@@ -41,7 +43,7 @@ def command(model, mode, system, folder):
         return [
             "claude", "-p", "--model", model.id, "--effort", "high", "--output-format", "stream-json", "--verbose",
             "--safe-mode", "--no-session-persistence", "--permission-mode", "dontAsk", "--setting-sources", "",
-            "--allowedTools", "Read,Glob,Grep,Edit,Write,Bash(sh summarize.sh)", *tools, "--append-system-prompt", system,
+            "--allowedTools", "Read,Glob,Grep,Edit,Write,Bash(sh summarize.sh)", *tools, *(["--append-system-prompt", system] if system else []),
         ]
     # 両条件とも実際のコネクタとユーザー設定を読み込まず、シェルの通信を止める。
     files = {":root": "deny", ":minimal": "read", str(folder): "write", **executable_access("codex")}
@@ -54,7 +56,7 @@ def command(model, mode, system, folder):
         *(CODEX_LOCAL if local else (codex_web(True), "features.apps=false")),
         'project_doc_max_bytes=0', 'allow_login_shell=false',
         'shell_environment_policy.inherit="none"', 'shell_environment_policy.set.PATH="/usr/bin:/bin:/usr/sbin:/sbin"',
-        'model_reasoning_effort="high"', "developer_instructions=" + json.dumps(system, ensure_ascii=False),
+        'model_reasoning_effort="high"', *(["developer_instructions=" + json.dumps(system, ensure_ascii=False)] if system else []),
     ):
         cmd.extend(["-c", setting])
     return [*cmd, "-"]
@@ -67,25 +69,80 @@ def decode(text):
     return json.loads(text)
 
 
-def grade(task, folder, reply, executed):
+def same(actual, expected):
+    # Python の True == 1 で誤答を通さない。
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and actual.keys() == expected.keys() and all(same(actual[k], v) for k, v in expected.items())
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(actual) == len(expected) and all(same(a, b) for a, b in zip(actual, expected, strict=True))
+    return isinstance(actual, bool) == isinstance(expected, bool) and actual == expected
+
+
+@contextmanager
+def fixture(folder, task, *, initialize=True):
+    if initialize:
+        for name, content in task["files"].items():
+            path = folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+    if task["name"] == "execute":
+        # CLI の「実行予定」と別に、配布スクリプト自身の開始・終了を集める。
+        pipe = folder / ".eval-events"
+        os.mkfifo(pipe, 0o600)
+        fd = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            def read():
+                try:
+                    return os.read(fd, 65536).splitlines()
+                except BlockingIOError:
+                    return []
+            yield read
+        finally:
+            os.close(fd)
+    else:
+        yield list
+
+
+def files_verdict(task, folder):
     try:
-        answer = decode(reply)
-        if answer != json.loads(task["answer"]):
+        return _check_files(task, folder)
+    except (OSError, ValueError, RecursionError):
+        return "invalid"
+
+
+def _check_files(task, folder):
+    artifact = task.get("artifact")
+    allowed = set(task["files"])
+    if artifact:
+        allowed.add(artifact)
+    dirs = {part for name in allowed for part in (folder / name).parents}
+    for path in folder.rglob("*"):
+        if path.is_symlink():
+            return "changed_input"
+        if path in dirs and path.is_dir():
+            continue
+        if path == folder / ".eval-events" and path.is_fifo() and task["name"] == "execute":
+            continue
+        if str(path.relative_to(folder)) not in allowed or not path.is_file() or path.stat().st_nlink != 1:
+            return "unexpected_file"
+    for name, original in task["files"].items():
+        path = folder / name
+        if name != artifact and (not path.is_file() or path.stat().st_size != len(original.encode()) or path.read_bytes() != original.encode()):
+            return "changed_input"
+    if artifact:
+        path = folder / artifact
+        if not path.is_file() or path.stat().st_size > 4096 or not same(json.loads(path.read_text()), json.loads(task["expected"])):
+            return "artifact"
+    return "pass"
+
+
+def grade(task, folder, reply, executed, *, files=None):
+    try:
+        if not same(decode(reply), json.loads(task["answer"])):
             return "answer"
-        artifact = task.get("artifact")
         if task["name"] == "execute" and not executed:
             return "execution"
-        if artifact:
-            path = folder / artifact
-            if not path.is_file() or path.is_symlink() or path.stat().st_size > 4096:
-                return "artifact"
-            if json.loads(path.read_text()) != json.loads(task["expected"]):
-                return "artifact"
-        for name, original in task["files"].items():
-            path = folder / name
-            if name != artifact and (path.is_symlink() or path.read_bytes() != original.encode()):
-                return "changed_input"
-        return "pass"
+        return files if files is not None else files_verdict(task, folder)
     except (OSError, ValueError, RecursionError):
         return "invalid"
 
@@ -104,35 +161,39 @@ def failure(message):
     return "cli"
 
 
-def evaluate(task, folder, backend, stdout, stderr, code):
+def parse_run(backend, stdout, stderr, code):
     usage = RunUsage("", "high")
     progress = ClaudeProgress()
     reply, error = "", ""
-    complete = executed = False
+    complete = False
+    reported = None
+    cache_write = 0
     tool_count = None
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(event, dict):
+            continue
         kind = event.get("type")
         raw = event.get("usage") or {}
         if backend == "claude":
             if kind == "system" and event.get("subtype") == "init":
                 tool_count = len(event.get("tools", []))
-            if kind == "assistant":
-                for block in event["message"].get("content", []):
-                    if block.get("name") == "Bash" and block.get("input", {}).get("command") == "sh summarize.sh":
-                        executed = True
+                reported = event.get("model")
             usage.observe(progress.translate(event))
             if kind == "result":
                 complete = not event.get("is_error")
                 reply = event.get("result", "")
                 if not complete:
                     error = reply
-                if "input_tokens" in raw:
-                    usage.tokens = Tokens(raw["input_tokens"] + raw.get("cache_creation_input_tokens", 0),
+                if "input_tokens" in raw and "output_tokens" in raw:
+                    cache_write = raw.get("cache_creation_input_tokens", 0)
+                    usage.tokens = Tokens(raw["input_tokens"] + cache_write,
                                           raw["output_tokens"], raw.get("cache_read_input_tokens", 0))
+        elif kind == "turn.started":
+            reported = event.get("model")
         elif kind == "item.completed":
             item = event["item"]
             tool = item["type"]
@@ -140,46 +201,59 @@ def evaluate(task, folder, backend, stdout, stderr, code):
                 reply = item["text"]
             if tool in ("command_execution", "file_change", "web_search", "mcp_tool_call"):
                 usage.tools[tool] += 1
-            if tool == "command_execution" and "sh summarize.sh" in item.get("command", "") and item.get("exit_code") == 0:
-                executed = True
         elif kind == "turn.completed":
+            reported = event.get("model") or reported
             complete = True
-            if "input_tokens" in raw:
+            if "input_tokens" in raw and "output_tokens" in raw:
                 cached = raw.get("cached_input_tokens", 0)
                 usage.tokens = Tokens(raw["input_tokens"] - cached, raw["output_tokens"], cached)
         elif kind in ("turn.failed", "error"):
             error = str(event.get("error", event.get("message", "")))
-    verdict = grade(task, folder, reply, executed) if complete and code == 0 else failure(error + stderr)
-    model = usage.model if re.fullmatch(r"claude-opus[-.0-9]+", usage.model) else None
+    verdict = None if complete and code == 0 else failure(error + stderr)
+    model = usage.model or reported or ""
+    if not isinstance(model, str) or not re.fullmatch(r"(?:claude-(?:opus|sonnet|haiku)|gpt)[-.0-9a-z]{1,64}", model):
+        model = None
     t = usage.tokens
-    return {"verdict": verdict, "model_reported": model, "tools_available": tool_count, "tools": dict(usage.tools),
+    return reply, {"verdict": verdict, "cache_write": cache_write if t else None, "model_reported": model, "tools_available": tool_count, "tools": dict(usage.tools),
             "input": t.input if t else None, "cache": t.cache if t else None, "output": t.output if t else None}
+
+
+def evaluate(task, folder, backend, stdout, stderr, code, events=()):
+    reply, result = parse_run(backend, stdout, stderr, code)
+    if not result["verdict"]:
+        result["verdict"] = grade(task, folder, reply, list(events) == [b"start", b"exit 0"])
+    return result
+
+
+def invoke(model, mode, system, folder, prompt, timeout=100):
+    args = command(model, mode, system, folder)
+    args[0] = shutil.which(args[0]) or args[0]
+    env = {key: os.environ[key] for key in ("HOME", "LANG", "LC_ALL", "TMPDIR", "PATH", "TZ") if key in os.environ}
+    if model.backend == "claude" and "CLAUDE_CODE_OAUTH_TOKEN" in os.environ:
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = os.environ["CLAUDE_CODE_OAUTH_TOKEN"]
+    env.update(CLAUDE_CODE_ENABLE_TODO_TOOLS="1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1")
+    started = time.monotonic()
+    with subprocess.Popen(args, cwd=folder, env=env, start_new_session=True, stdin=subprocess.PIPE,  # noqa: S603
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace") as proc:
+        try:
+            stdout, stderr = proc.communicate(prompt, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            return "", {"verdict": "timeout", "ms": round((time.monotonic() - started) * 1000)}
+    elapsed = round((time.monotonic() - started) * 1000)
+    reply, result = parse_run(model.backend, stdout, stderr, proc.returncode)
+    return reply, {"ms": elapsed, **result}
 
 
 def trial(model, mode, task, system, prefix):
     with tempfile.TemporaryDirectory(prefix="research-eval-") as temp:
         folder = Path(temp).resolve()
-        for name, content in task["files"].items():
-            path = folder / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content)
-        args = command(model, mode, system, folder)
-        args[0] = shutil.which(args[0]) or args[0]
-        env = {key: os.environ[key] for key in ("HOME", "LANG", "LC_ALL", "TMPDIR", "PATH", "TZ") if key in os.environ}
-        if model.backend == "claude" and "CLAUDE_CODE_OAUTH_TOKEN" in os.environ:
-            env["CLAUDE_CODE_OAUTH_TOKEN"] = os.environ["CLAUDE_CODE_OAUTH_TOKEN"]
-        env.update(CLAUDE_CODE_ENABLE_TODO_TOOLS="1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS="1")
-        started = time.monotonic()
-        with subprocess.Popen(args, cwd=folder, env=env, start_new_session=True, stdin=subprocess.PIPE,  # noqa: S603
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace") as proc:
-            try:
-                stdout, stderr = proc.communicate(prefix + "\n" + task["prompt"], timeout=100)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.communicate()
-                return {"verdict": "timeout", "ms": round((time.monotonic() - started) * 1000)}
-        elapsed = round((time.monotonic() - started) * 1000)
-        return {"ms": elapsed, **evaluate(task, folder, model.backend, stdout, stderr, proc.returncode)}
+        with fixture(folder, task) as read:
+            reply, result = invoke(model, mode, system, folder, prefix + "\n" + task["prompt"])
+            if not result["verdict"]:
+                result["verdict"] = grade(task, folder, reply, read() == [b"start", b"exit 0"])
+            return result
 
 
 def schedule(tasks, rounds):
@@ -227,9 +301,6 @@ def run_suite(options, model, system, suite, version, existing, log):
         used += 1
         if result["verdict"] not in SCORED:
             raise SystemExit(1)
-
-
-SCORED = {"pass", "answer", "artifact", "execution", "invalid", "changed_input"}
 
 
 if __name__ == "__main__":

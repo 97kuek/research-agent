@@ -1,6 +1,7 @@
 """実験後の見直し、テーマ内の原則、本人の研究間で共有する教訓を確かめる。"""
 
 import json
+import threading
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -283,6 +284,38 @@ class ReviewTest(AssistantTestCase):
         self.assertNotIn(LESSON, self.notes.context()["lessons"])
         self.assertFalse(self.notes.approve(token, "lesson", "100.1"))
 
+    def test_report_and_review_overlap_and_deliver_once(self):
+        barrier = threading.Barrier(2, timeout=3)
+
+        def write(folder, text, target, observe, key):
+            observe({"model_name": target.id})
+            barrier.wait()
+            return "自動報告"
+
+        def review(data, target, observe):
+            observe({"model_name": target.id})
+            barrier.wait()
+            return result()
+
+        folder = self.notes.work / "outbox/100.1/.experiments/C1/200.1"
+        folder.mkdir(parents=True)
+        (folder / "watch.json").write_text('{"name":"確認"}')
+        (folder / "result.json").write_text('{"exit_code":0}')
+        experiments.watch(channel="C1", thread_ts="100.1", ts="200.1", user="U1", folder=folder)
+        with mock.patch.object(runner, "review", review), mock.patch.object(runner, "write_report", write):
+            self.dispatch.run_turn(self.client, {**self.event, "report": True, "report_key": LAST}, "報告", "opus", profile=self.profile)
+        self.assertFalse(barrier.broken)
+        [run] = self.runs()
+        self.assertIn(str(folder), run["prompt"])
+        self.assertIn(LAST, run["prompt"])
+        self.assertNotIn(prompts.WATCHING_HINT, run["prompt"])
+        self.assertEqual(self.posts(), ["自動報告"])
+        self.assertIn("手法A", self.notes.research.read_text())
+        [trace] = self._read("traces.jsonl")
+        self.assertEqual([r["role"] for r in trace["runs"]], ["assistant", "reviewer", "reporter"])
+        self.assertEqual(sum(trace["stages_ms"].values()), trace["duration_ms"])
+        self.assertIsNone(trace["interaction"])
+
     def test_each_report_triggers_one_review_even_when_slack_retries(self):
         self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n観測あり\n")
         folder = self.notes.work / "outbox/100.1/.experiments/C1/200.1"
@@ -319,6 +352,23 @@ class ReviewTest(AssistantTestCase):
         self.assertIn("手法A", text)
         self.assertNotIn("注意点", text)
         self.assertNotIn("次の問い", text)
+
+    def test_correction_expires_pending_approval_but_new_unrelated_entries_do_not(self):
+        self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n最初\n" + "長い記録" * 800 + f"\n<!-- research-agent:{LAST} -->\n比較\n")
+        _, tokens = reflect(self.notes, "100.1", lambda data: result())
+        with self.ledger.open("a") as f:
+            f.write("<!-- research-agent:C1:100.1:300.1 -->\n追試\n")
+        self.assertTrue(self.notes.approve(tokens["rule"], "rule", "100.1"))
+        self.ledger.write_text(self.ledger.read_text().replace("比較", "比較\n訂正。測定を撤回"))
+        self.assertFalse(self.notes.approve(tokens["lesson"], "lesson", "100.1"))
+        self.assertFalse(self.notes.shared.exists())
+
+    def test_review_preserves_end_and_detects_edit_in_omitted_part(self):
+        ledger = f"<!-- research-agent:{FIRST} -->\n" + "x"*8000 + "訂正。成功を撤回"
+        initial = evidence(ledger, "C1", FIRST)
+        self.assertIn("撤回", initial[FIRST])
+        self.assertLessEqual(len(initial[FIRST]), 1200)
+        self.assertNotEqual(initial, evidence(ledger[:1800] + "y" + ledger[1801:], "C1", FIRST))
 
     def test_nightly_advice_stays_in_the_review_when_the_reporter_fails(self):
         self.configure_night()

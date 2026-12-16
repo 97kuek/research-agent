@@ -17,11 +17,13 @@ from ...application.usage import RunUsage
 from ...domain.models import Model
 from ...domain.profile import Profile
 from ...domain.review import Review
+from ...domain.verification import grounded
 from ..settings import prompts
 from ..settings.config import TIMEOUT_MESSAGE, TIMEOUT_SEC
 from ..settings.contracts import EXPERIMENT_DIR_ENV, REPORT_MATERIALS_FILE
 from ..settings.models import catalog
 from ..storage import research, sessions, traces
+from ..storage.files import read_note
 from .claude import run_claude, write_without_tools
 from .codex import run_codex
 
@@ -97,7 +99,7 @@ def _execute(target: Model, prompt: str, resume: str | None, model: str, profile
         return ModelResult(TIMEOUT_MESSAGE.format(hours=TIMEOUT_SEC // 3600), failed=True)
 
 
-def write_report(job_dir, result, target: Model | None = None, on_event=None):
+def write_report(job_dir, result, target: Model | None = None, on_event=None, key=None):
     """作業役が材料を書いていれば、コードを見ない報告役に Slack の報告文を書かせる。
 
     作業役はコードの細部を知っているせいで、実装の言葉や造語が混ざり、考察も増えやすい。結果だけを見る報告役に書かせて読みやすくする。
@@ -105,12 +107,20 @@ def write_report(job_dir, result, target: Model | None = None, on_event=None):
     材料がなければ作業役の返答を、報告役が書けなければ材料をそのまま出す。
     """
     try:
-        materials = (job_dir / REPORT_MATERIALS_FILE).read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        return result
+        materials = read_note(job_dir / REPORT_MATERIALS_FILE).strip()
+    except (OSError, ValueError):
+        materials = ""
+    if key:
+        try:
+            source = research.report_source(job_dir, key, materials or result)
+            if not grounded(materials or result, source):
+                raise ValueError("未確認の数値")
+        except (OSError, ValueError):
+            log.warning("report held before inference: evidence unavailable or inconsistent")
+            return "実験の終了を確認しました。台帳や測定結果と照合できないため、結論を保留します。"
     if not materials:
         return result
-    return _write(prompts.REPORTER_PROMPT.format(materials=materials), materials, target or catalog.reporter(), on_event)
+    return _write(prompts.REPORTER_PROMPT.format(materials=materials), materials, target or catalog.reporter(), on_event, source=materials)
 
 
 def write_review(result: Review, target: Model, on_event: Callable[[dict], None]) -> str:
@@ -118,7 +128,7 @@ def write_review(result: Review, target: Model, on_event: Callable[[dict], None]
     materials = {"finding": result.finding, "caveat": result.caveat, "next": result.next_step}
     prompt = prompts.reporter["review"].format(materials=json.dumps(materials, ensure_ascii=False))
     fallback = "\n".join(line for line in (result.finding, result.caveat) if line)
-    return _write(prompt, fallback, target, on_event)
+    return _write(prompt, fallback, target, on_event, source=fallback)
 
 
 def write_operations(purpose: str, evidence: dict, fallback: str) -> str:
@@ -129,10 +139,12 @@ def write_operations(purpose: str, evidence: dict, fallback: str) -> str:
         return _write(prompt, fallback, target, usage.observe)
 
 
-def _write(prompt, fallback, target, on_event):
+def _write(prompt, fallback, target, on_event, *, source=None):
     try:
         system_prompt = prompts.common_instructions() + "\n\n" + prompts.REPORTER_INSTRUCTIONS
         written = _read_only(prompt, system_prompt, target, on_event or (lambda _: None))
+        if written and source is not None and not grounded(written, source):
+            written = None
     except Exception as error:
         log.warning("the reporter failed (%s)", type(error).__name__)
         written = None

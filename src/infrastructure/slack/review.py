@@ -43,7 +43,7 @@ def apply_choice(client, body: dict) -> None:
             else:
                 replies.reply(client, channel, thread, "このテーマの研究原則に追加しました。")
             return
-        message = "本人の未処理の候補だけを採用できます。登録済みの内容や7日を過ぎた候補は採用できません。"
+        message = "本人の未処理の候補だけを採用できます。根拠の変更後や7日を過ぎた場合は、改めて振り返りを依頼してください。"
     except (OSError, ValueError):
         message = "研究メモを更新できませんでした。作業場を確認してください。"
     client.chat_postEphemeral(channel=channel, thread_ts=thread, user=user, text=message)

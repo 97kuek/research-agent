@@ -1,11 +1,38 @@
 """セッションを切り替えるときに引き継ぐ履歴の範囲。"""
 
+import hashlib
+import re
 from dataclasses import dataclass
 from decimal import Decimal
 
 IDLE_SECONDS = 7 * 86400
 MAX_REPLIES = 20
 MAX_NEW_TOKENS = 128_000
+
+
+def excerpt(text: str, limit: int) -> str:
+    """長い原文の変更もセッションの差分判定に含める。"""
+    if len(text) <= limit:
+        return text
+    version = hashlib.sha256(text.encode()).hexdigest()[:12]
+    gap = f"\n…（抜粋・版 {version}）…\n"
+    size = (limit - 2 * len(gap)) // 3
+    middle = (len(text) - size) // 2
+    return gap.join((text[:size], text[middle:middle + size], text[-size:]))
+
+
+def research_context(text: str) -> dict[str, str]:
+    """合意した方針を独立に差分送信。旧形式でも本文を捨てない。"""
+    decisions, other = [], []
+    for section in re.split(r"(?=^## )", text, flags=re.MULTILINE):
+        title = section.partition("\n")[0].strip()
+        if title in ("## 今の問い", "## 決めた方針と理由", "## 合意事項", "## 仮説・制約・評価条件"):
+            decisions.append(section)
+        else:
+            other.append(section)
+    current = excerpt("".join(decisions), 2400)
+    # 方針の文字数が変わっても、変更のない長文の抜粋範囲を動かさない。
+    return {"decisions": current, "research": excerpt("".join(other), 3600 if current else 6000)}
 
 
 @dataclass(frozen=True)

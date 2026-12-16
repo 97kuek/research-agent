@@ -201,3 +201,50 @@ class SessionTest(AssistantTestCase):
             self.check_continuation()
         self.client.conversations_replies.side_effect = RuntimeError()
         self.check_continuation()
+
+    def test_long_note_keeps_the_agreement_and_only_sends_its_changes(self):
+        path = self.profile.work_dir / "RESEARCH.md"
+        for limit in (9, 12, 12, None):
+            policy = f"## 合意事項\n上限{limit}回\n" if limit else ""
+            path.write_text("昔の結果\n" * 1500 + policy + "## その他\n" + "詳細\n" * 2400)
+            self.request()
+        first, changed, same, removed = [r["prompt"] for r in self.runs()]
+        self.assertIn("上限9回", first)
+        self.assertIn("上限12回", changed)
+        self.assertNotIn("昔の結果", changed)
+        self.assertNotIn("上限12回", same)
+        self.assertIn('"decisions": ""', removed)
+
+    @mock.patch("research_agent.infrastructure.slack.handoff.ALLOWED_USER_IDS", {"U1"})
+    def test_long_reply_does_not_bury_allowed_user_constraints(self):
+        self.client.conversations_replies.return_value[0]["messages"].extend([
+            {"ts": "101.1", "user": "U1", "text": "予算上限は20分"},
+            {"ts": "102.1", "bot_id": "B1", "text": "ログ" * 5000 + "中断した"},
+        ])
+        self.request(ts=WEEK_LATER)
+        prompt = self.runs()[0]["prompt"]
+        self.assertIn("予算上限は20分", prompt)
+        self.assertIn("中断した", prompt)
+        self.assertNotIn("別の人の投稿", prompt)
+
+    @mock.patch("research_agent.infrastructure.slack.handoff.ALLOWED_USER_IDS", {"U1"})
+    def test_long_user_message_does_not_break_history_limit(self):
+        from research_agent.infrastructure.slack import handoff
+        self.client.conversations_replies.return_value = [{"messages": [
+            {"ts": "101.1", "user": "U1", "text": "上限20分" + "記録" * 8000 + "更新は不要"},
+        ]}]
+        history = handoff.conversation(self.client, "C1", "100.1", None, "102.1")
+        self.assertLessEqual(len(history), handoff.THREAD_HISTORY_MAX_LEN)
+        self.assertIn("上限20分", history)
+        self.assertIn("更新は不要", history)
+
+    def test_unavailable_notes_do_not_imply_approval(self):
+        with mock.patch.object(research.Notes, "context", side_effect=ValueError):
+            self.request()
+        self.assertIn("研究メモを取得できなかった", self.runs()[0]["prompt"])
+
+    def test_lost_research_session_identifies_missing_history(self):
+        self.client.conversations_replies.return_value = [{"messages": []}]
+        with mock.patch.object(runner, "run_claude", side_effect=[SessionNotFound("old"), ModelResult("回答", "new")]) as cli:
+            self.request()
+        self.assertIn("引き継げる会話がない", cli.call_args_list[1].args[0])

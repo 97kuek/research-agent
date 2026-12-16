@@ -1,7 +1,8 @@
-"""ガードのフックが受ける、実験の一覧と停止のコマンド。
+"""ガードのフックが受ける、実験の一覧・照会・停止のコマンド。
 
 `agent-experiments` は、同じチャンネルで終わっていない実験の一覧を返す（experiments.py の記録を読む）。
 進み具合や終わる見込みは、モデルがログを見て確かめる。
+実験 ID があれば同じチャンネル・作業場で記録を照会し、2件なら条件の差分も返す。
 `agent-stop-experiment <監視フォルダ>` は、同じチャンネルの実験を止める。実験ラッパーが渡す目印の環境変数
 （AGENT_EXPERIMENT_RESULT）を持つプロセスに SIGTERM を送り、監視フォルダに stopped.json を書く。
 assistant はこの実験を失敗として報告しない。
@@ -20,8 +21,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ...domain.experiments import Status
+from ...domain.review import find_entries
+from ...domain.verification import check
+from ..settings.contracts import LEDGER_FILE
+from ..storage import manifests
 from ..storage.approvals import RUNTIME_DIR
 from ..storage.experiment_state import inspect_experiment
+from ..storage.files import read_note
 
 EXPERIMENTS_FILE = RUNTIME_DIR / "state" / "experiments.json"
 # 実験の終了見込みと同じ時刻で、開始と進捗確認の基準をモデルに渡す。
@@ -124,11 +130,40 @@ def experiment_processes(result: str | Path, proc: Path = Path("/proc")) -> list
     return found
 
 
-def answer(command: str, thread: str) -> str | None:
+def answer(command: str, thread: str, work: Path | None = None) -> str | None:
     """agent-experiments・agent-stop-experiment なら、実行して結果の文を返す。ほかのコマンドなら None。"""
     channel = thread.split(":", 1)[0]
     if LIST_COMMAND.match(command):
         return describe_running(channel)
+    if command.strip() == "agent-experiments --help":
+        from ..settings import prompts
+
+        return prompts.EXPERIMENT_INSTRUCTIONS
+    if command.strip().startswith("agent-experiments "):
+        try:
+            keys = shlex.split(command)[1:]
+            if len(keys) == 2 and keys[0] == "--check":
+                return json.dumps(check(json.loads(keys[1])), ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError, ArithmeticError, RecursionError):
+            return "照合できません。実験設計スキルの入力形式と、未確認の値がないか確認してください。"
+        if work and len(keys) == 2 and keys[0] == "--find":
+            try:
+                ledger = read_note(work / LEDGER_FILE, 16_000_000)
+                return json.dumps(find_entries(ledger, channel, keys[1]), ensure_ascii=False)
+            except (OSError, ValueError):
+                return "実験台帳を検索できません。検索語と台帳の状態を確認してください。"
+        if not work or len(keys) not in (1, 2):
+            return "使い方: agent-experiments 実験ID [比較先ID]"
+        records = []
+        for key in keys:
+            record = manifests.lookup(work, channel, key)
+            if not record:
+                return "このチャンネルと作業場で実行記録を確認できません。実験台帳も確認してください。"
+            records.append(record)
+        data = {"runs": records}
+        if len(records) == 2:
+            data["changes"] = manifests.difference(*records)
+        return json.dumps(data, ensure_ascii=False)
     if not STOP_COMMAND.match(command):
         return None
     try:

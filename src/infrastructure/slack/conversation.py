@@ -85,7 +85,8 @@ class SlackConversation:
         request.trace.prompt_version = fingerprint(profile.prompt + "\n" + prompts.TEMPLATE_VERSION)
         fixed = [profile.prompt]
         if profile.builtin_tools is None:
-            fixed.extend((prompts.EXPERIMENT_INSTRUCTIONS, prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend]))
+            guide = prompts.EXPERIMENT_GUIDE if profile.is_research and profile.guard else prompts.EXPERIMENT_INSTRUCTIONS
+            fixed.extend((guide, prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend]))
         if profile.is_research and not request.report:
             fixed.append(prompts.REVIEW_HINT)
         instructions = "\n\n".join(fixed)
@@ -98,7 +99,8 @@ class SlackConversation:
 
     def restore_history(self, request):
         # 実行先の切り替え時に渡した差分も含め、同じ履歴から一度だけ組み直す。
-        handoff.transcript(self.client, request)
+        if not handoff.transcript(self.client, request) and request.profile.is_research:
+            request.add_prompt(prompts.workflow["handoff_missing"])
 
     def add_context(self, request, files):
         """順番が来てから足す文脈。監視していなかった投稿を渡せたかを返す（渡せたら、返信のあとで既読にする）。"""
@@ -122,6 +124,7 @@ class SlackConversation:
                     renew = _can_renew(request, state)
             except (OSError, ValueError):
                 log.warning("could not read research notes")
+                request.add_prompt(prompts.research["unavailable"])
         unread_included = False
         if unread_from := watching.unread_from(state, request.ts):
             try:
@@ -132,10 +135,20 @@ class SlackConversation:
                 log.warning("could not read unwatched posts in %s (%s)", key, type(error).__name__)
                 request.add_prompt(prompts.UNREAD_FAILED)
         needed, since = (True, None) if renew else request.session.handoff
-        if needed and handoff.transcript(self.client, request, since):
-            # 履歴を取得できなければ既存のセッションを継続する。
-            request.renew_session = renew
-        request.prompt += _feature_hints(request)
+        if needed:
+            if handoff.transcript(self.client, request, since):
+                request.renew_session = renew
+            elif request.profile.is_research:
+                request.add_prompt(prompts.workflow["handoff_missing"])
+        if request.report_key:
+            origin = request.report_key.rsplit(":", 1)[-1]
+            source = request.profile.outbox / experiments.DIRECTORY / request.channel / origin
+            request.add_prompt(f"今回の実験 ID は {request.report_key}。元の監視フォルダは `{source}`。"
+                               "結果はここにある manifest.json、metrics.json、run.log などから必要なものだけ確認する。")
+        elif not request.report:
+            request.prompt += _feature_hints(request)
+        if request.trace.interaction == "unclassified":
+            request.add_instructions(prompts.workflow["interaction_hint"])
         return unread_included
 
 

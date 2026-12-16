@@ -54,8 +54,8 @@ class EvaluationTest(unittest.TestCase):
 
     def test_correct_text_is_not_enough_for_a_file_task(self):
         with tempfile.TemporaryDirectory() as root:
-            folder = Path(root)
             for task in self.tasks:
+                folder = Path(root) / task["name"]
                 for name, data in task["files"].items():
                     path = folder / name
                     path.parent.mkdir(exist_ok=True, parents=True)

@@ -72,6 +72,7 @@ HISTORY_HINT = workflow["history_hint"]
 
 
 experiments = executor["experiments"]
+EXPERIMENT_GUIDE = experiments["guide"]
 EXPERIMENT_INSTRUCTIONS = Template(experiments["start_experiment"]).substitute(directory_env=EXPERIMENT_DIR_ENV, wrapper=shlex.quote(str(EXPERIMENT_WRAPPER)))
 NEW_THREAD_HINT = Template(experiments["suggest_new_thread"]).substitute(directory_env=EXPERIMENT_DIR_ENV, thread_file=NEW_THREAD_FILE)
 NEW_THREAD_PROMPT = experiments["start_new_thread"]

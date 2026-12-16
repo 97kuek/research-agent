@@ -39,6 +39,21 @@ if [ -e "$result" ] || [ -e "$folder/stopped.json" ] || [ -e "$folder/started.js
 fi
 rm -f "$temp"
 
+# 起動権の確保後、実験コードが作業場を書き換える前に記録する。
+# 引数はパイプで渡す。記録できない環境でも従来の終了監視は動かす。
+root=$(dirname "$0")/..
+if [ -f "$root/src/infrastructure/storage/manifests.py" ]; then
+    python="$root/.venv/bin/python"
+    [ -x "$python" ] || python=python3
+    printf '%s\0' "$@" | "$python" -I -S -B -c '
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from src.infrastructure.storage.manifests import capture
+capture(Path(sys.argv[2]), os.fsdecode(sys.stdin.buffer.read()).split("\0")[:-1])
+' "$root" "$folder" 2>/dev/null || printf '%s\n' 'Experiment conditions unavailable' >&2
+fi
+
 AGENT_EXPERIMENT_RESULT=$result "$@"
 status=$?
 

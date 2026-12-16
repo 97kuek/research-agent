@@ -5,19 +5,19 @@ import json
 import os
 import re
 import secrets
-import stat
 import tempfile
 import threading
 import time
 from pathlib import Path
 
 from ...domain.profile import Profile
-from ...domain.review import END, MARKER, START, Review, evidence
+from ...domain.review import END, MARKER, START, Review, evidence, ledger_entries, source_version
+from ...domain.sessions import excerpt, research_context
 from ..settings import prompts
 from ..settings.config import ROOT_DIR, RUNTIME_DIR
 from ..settings.contracts import LEDGER_FILE
-from . import memory
-from .files import exclusive, write_atomic
+from . import manifests, memory
+from .files import exclusive, read_note as _read, write_atomic
 
 _LOCK = threading.Lock()
 EXPIRY = 7 * 86400
@@ -44,21 +44,6 @@ def initialize(work_dir: Path) -> None:
                 pass
 
 
-def _read(path: Path, limit: int = 128_000) -> str:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return ""
-    with os.fdopen(fd, "rb") as file:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError("研究メモは通常ファイルにしてください")
-        raw = file.read(limit + 1)
-        if len(raw) > limit:
-            raise ValueError("研究メモが長すぎます")
-        return raw.decode()
-
-
 def nightly_entries(work: Path) -> dict[str, str]:
     """宛先の確認と振り返りに同じ台帳を使い、別チャンネルの記録が混ざっていれば見送る。"""
     ledger = _read(work / LEDGER_FILE, 16_000_000)
@@ -74,6 +59,26 @@ def last_night() -> str:
 
 def prompt_context(context: dict[str, str]) -> str:
     return prompts.research["context"] + json.dumps(context, ensure_ascii=False)
+
+
+def check_metrics(work: Path, channel: str, key: str, claims: str = "") -> None:
+    run = manifests.lookup(work, channel, key, claims=claims)
+    if run and run["result"].get("metrics_match") is False:
+        raise ValueError("終了時の測定ファイルと一致しません")
+
+
+def report_source(folder: Path, key: str, claims: str) -> str:
+    # 報告用のフォルダは起動時と別のため、元の依頼 ID で照合する。
+    if len(folder.parents) < 5 or folder.parents[1].name != ".experiments" or folder.parents[3].name != "outbox":
+        raise ValueError("監視フォルダが不正です")
+    channel, work = folder.parent.name, folder.parents[4]
+    if not key.startswith(f"{channel}:{folder.parents[2].name}:"):
+        raise ValueError("実験の対象が異なります")
+    check_metrics(work, channel, key, claims)
+    entries = ledger_entries(_read(work / LEDGER_FILE, 16_000_000), channel)
+    if key not in entries:
+        raise ValueError("対象の実験が台帳にありません")
+    return entries[key]
 
 
 class Notes:
@@ -118,14 +123,10 @@ class Notes:
 
     def context(self) -> dict[str, str]:
         research, rules = self.snapshot()
-        if len(rules) > 5000:
-            rules = rules[:3000] + "\n…（中略）…\n" + rules[-2000:]
-        if len(research) > 6000:
-            research = research[:2500] + "\n…（中略）…\n" + research[-3500:]
         lessons = _read(self.shared) if self.shared else ""
         # 別テーマには承認済みの一文だけを渡し、取り消し用の番号は渡さない。
         sentences = re.findall(r"^- \[[a-f0-9]{12}\] (.+)$", lessons, re.MULTILINE)
-        return {"rules": rules, "research": research, "lessons": "\n".join(sentences[-20:])}
+        return {"rules": excerpt(rules, 5000), **research_context(research), "lessons": "\n".join(sentences[-20:])}
 
     def experiments(self, focus: str | None, *, nightly: bool = False) -> dict[str, str]:
         if nightly:
@@ -139,6 +140,8 @@ class Notes:
         with _LOCK:
             if previous != self.snapshot():
                 raise ValueError("振り返り中に研究メモが更新されました")
+            for key in review.sources:
+                check_metrics(self.work, self.channel, key, review.finding if len(review.sources) == 1 else "")
             write_atomic(self.research, review.update(previous[0], time.strftime("%Y-%m-%d")))
             tokens = {}
             for kind, text in (("rule", review.rule), ("lesson", review.lesson)):
@@ -148,7 +151,7 @@ class Notes:
                 if destination and self._contains(_read(destination), text, kind):
                     continue
                 token = secrets.token_hex(6)
-                proposal = {"kind": kind, "text": text, "sources": review.sources, "at": time.time(),
+                proposal = {"kind": kind, "text": text, "sources": review.sources, "basis": review.basis, "at": time.time(),
                             "user": self.user, "channel": self.channel, "thread": thread, "work": str(self.work)}
                 write_atomic(self.private / f"{token}.json", json.dumps(proposal, ensure_ascii=False))
                 tokens[kind] = token
@@ -173,6 +176,15 @@ class Notes:
             destination = self.shared if kind == "lesson" else self.rules
             if not destination:
                 return False
+            if proposal.get("basis"):
+                keys = proposal["sources"]
+                entries = ledger_entries(_read(self.work / LEDGER_FILE, 16_000_000), self.channel)
+                if not all(key in entries for key in keys):
+                    return False
+                if proposal["basis"] != source_version(entries, keys):
+                    return False
+                for key in keys:
+                    check_metrics(self.work, self.channel, key)
             text = proposal["text"]
             before = _read(destination)
             if self._contains(before, text, kind):

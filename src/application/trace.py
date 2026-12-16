@@ -43,6 +43,7 @@ class Trace:
     stage: str = "prepare"
     outcome: str = "failed"
     failure_stage: str | None = None
+    interaction: str | None = None
     prompt_version: str | None = None
     toolset_version: str | None = None
     retries: int = 0
@@ -54,6 +55,15 @@ class Trace:
     hits: int = 0
     kept: int = 0
     durations: dict[str, int] = field(default_factory=dict)
+
+    def strip_interaction(self, reply: str) -> str:
+        """計測タグを取り除く。分類は利用者の追加投稿だけに適用する。"""
+        body, _, last = reply.rstrip().rpartition("\n")
+        if not (tag := re.fullmatch(r"\[\[interaction:(correction|answer|other)\]\]", last.strip())):
+            return reply
+        if self.interaction == "unclassified" and body.strip():
+            self.interaction = tag[1]
+        return body.rstrip()
 
     def advance(self, stage: str) -> None:
         elapsed = round((time.monotonic() - self.received_at) * 1000)
@@ -74,7 +84,7 @@ class Trace:
             "toolset": request.profile.toolset if request else None, "toolset_version": self.toolset_version,
             "duration_ms": sum(self.durations.values()), "stages_ms": self.durations,
             "runs": runs, "model_retries": self.retries, "slack_retries": slack_retries,
-            "approval": approval, "pending_approvals": self.pending,
+            "approval": approval, "pending_approvals": self.pending, "interaction": self.interaction,
             "context": {"session": self.session, "notes_full_chars": self.notes_full_chars, "notes_sent_chars": self.notes_sent_chars},
             "history": {"status": self.history, "hits": self.hits, "kept": self.kept},
         }

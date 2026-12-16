@@ -20,7 +20,7 @@ from .messages import read_thread_messages, strip_user_mentions
 log = logging.getLogger(__name__)
 
 HEADING = prompts.workflow["handoff"]
-OMITTED = "（これより前は長いので省略）"
+OMITTED = "\n（途中省略。制約は作業場の原文と照合）\n"
 
 
 @lru_cache(maxsize=1)
@@ -55,6 +55,8 @@ def conversation(client: WebClient, channel: str, thread_ts: str, after_ts: str 
         except Exception as error:
             log.warning("could not identify assistant for handoff (%s)", type(error).__name__)
     lines = []
+    users = []
+    length = 0
     for m in messages:
         ts = Decimal(m.get("ts", "0"))
         if (after_ts and ts <= Decimal(after_ts)) or ts >= Decimal(before_ts):
@@ -73,7 +75,16 @@ def conversation(client: WebClient, channel: str, thread_ts: str, after_ts: str 
             text = "\n".join([text, *(f"添付: {name}" for name in names)]).strip()
         if text:
             lines.append(f"{speaker}: {text}")
+            if not m.get("bot_id"):
+                users.append((length, lines[-1]))
+            length += len(lines[-1]) + 1
     body = "\n".join(lines)
     if len(body) > THREAD_HISTORY_MAX_LEN:
-        body = OMITTED + "\n" + body[-THREAD_HISTORY_MAX_LEN:]
+        # 長い出力で利用者の条件が押し出された場合も、許可済みの投稿から補う。
+        size = THREAD_HISTORY_MAX_LEN - len(OMITTED)
+        cut = len(body) - size * 3 // 4
+        missing = "\n".join(line[:cut-start] for start, line in users if start < cut)
+        edge = (size // 4 - len(OMITTED)) // 2
+        prefix = missing if len(missing) <= size // 4 else missing[:edge] + OMITTED + missing[-edge:]
+        body = prefix + OMITTED + body[cut:] if prefix else OMITTED + body[-size:]
     return body

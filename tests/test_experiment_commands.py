@@ -86,6 +86,13 @@ class HookTestCase(unittest.TestCase):
 
 
 class ListExperimentsTest(HookTestCase):
+    def test_guide_requires_a_guarded_thread(self):
+        guide = self.hook("agent-experiments --help")
+        self.assertIn("nohup setsid", guide)
+        self.assertIn("watch.json", guide)
+        self.assertIn("再起動しない", guide)
+        self.assertIsNone(self.hook("agent-experiments --help", thread=""))
+
     def test_progress_has_a_japan_time_reference_across_midnight(self):
         midnight = 15 * 3600  # UTC の 1 月 1 日 15 時は日本時間の翌日 0 時。
         (self.folder / "experiments.json").write_text(json.dumps({
