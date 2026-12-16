@@ -51,7 +51,7 @@ def simulate(task, folder):
     return task.get("mock_reply", task["answer"]), {"verdict": None, "tools": {}, "ms": 0}
 
 
-def agent_turn(folder, alias, model, prompt, history, call, step):
+def agent_turn(folder, alias, model, prompt, history, call, step, *, native=False):
     client = MagicMock()
     messages = [{"user": "U1", "ts": f"{100+i}.1", "text": line} for i, line in enumerate(history or ["研究の相談"])]
     if step:
@@ -60,19 +60,19 @@ def agent_turn(folder, alias, model, prompt, history, call, step):
     client.conversations_replies.return_value = [{"messages": messages}]
     client.chat_getPermalink.return_value = {"permalink": "https://example.invalid/1"}
     client.auth_test.return_value = {"user_id": "BOT", "bot_id": "B1"}
-    if history:
+    if history and not native:
         other = "sol" if alias == "opus" else "opus"
         sessions.save("C1:100.1", "previous-session", other)
     profile = profiles.load("research", {"work_dir": str(folder), "toolset": "local"})
     event = {"channel": "C1", "ts": f"{200+step}.1", "thread_ts": "100.1", "user": "U1"}
 
     def execute(target, text, resume, model, profile, on_event, env):
-        reply, result = call(profile.prompt, text)
+        reply, result = call(profile.prompt, text, resume) if native else call(profile.prompt, text)
         if result.get("model_reported"):
             on_event({"model_name": result["model_reported"]})
         if result.get("input") is not None:
             on_event({"type": "usage", "tokens": Tokens(result["input"], result["output"], result["cache"])})
-        return ModelResult(reply, failed=bool(result["verdict"]))
+        return ModelResult(reply, session_id=result.get("session_id"), failed=bool(result["verdict"]))
 
     # 外部の操作、別エージェントの起動と2回目以降の推論は比較対象外。
     with (patch.object(runner, "_execute", execute), patch.object(runner, "_read_only", side_effect=RuntimeError),
@@ -148,10 +148,18 @@ def one_turn(spec, folder, step, history):
 
 
 def run(spec, folder):
+    if spec.get("suite") in ("workflow_dev", "workflow_final"):
+        from .workflow import run as workflow
+
+        return workflow(spec, folder)
     if spec.get("component") == "operations":
         from .operations import run as operations
 
         return operations(spec, folder)
+    if spec.get("component") == "audit" and not spec["live"]:
+        from .audit import measure
+
+        return measure(folder)
     if spec.get("component") == "integration" and not spec["live"]:
         from .integration import measure
 

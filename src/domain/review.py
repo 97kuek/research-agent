@@ -11,6 +11,7 @@ from .verification import grounded
 REVIEW_DIRECTIVE = "[[review]]"
 MARKER = re.compile(r"^<!-- research-agent:([A-Z0-9]+:[0-9.]+:[0-9.]+) -->$", re.MULTILINE)
 NEXT_SECTION = re.compile(r"^#{1,2} ", re.MULTILINE)
+CORRECTION = re.compile(r"^<!-- correction -->[ \t]*$", re.MULTILINE)
 START = "<!-- review:start -->"
 END = "<!-- review:end -->"
 PROGRESS_START = "<!-- progress:start -->"
@@ -32,7 +33,8 @@ def ledger_entries(ledger: str, channel: str) -> dict[str, str]:
             body = body[:section.start()].rstrip()
         if key in entries:
             raise ValueError("実験 ID が重複しています")
-        entries[key] = body
+        # 訂正前の原文は台帳に残し、照合と検索には最後の訂正以降だけを使う。
+        entries[key] = CORRECTION.split(body)[-1].strip()
     return entries
 
 
@@ -118,7 +120,7 @@ class Review:
             raise ValueError("台帳にない実験です")
         if focus and focus not in sources:
             raise ValueError("対象の実験が抜けています")
-        source = "\n".join(entries[key] for key in set(sources))
+        source = {key: entries[key] for key in sources}
         if not grounded(finding + "\n" + field("caveat"), source):
             raise ValueError("引用した実験で確認できない数値です")
         rule = proposal("rule")

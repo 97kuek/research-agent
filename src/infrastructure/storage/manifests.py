@@ -5,8 +5,10 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
 import subprocess
+import sys
 from decimal import Decimal
 from pathlib import Path
 
@@ -57,6 +59,24 @@ def _digest(root, relative, extensions):
     return hashlib.sha256(data).hexdigest() if data is not None else None
 
 
+def _fingerprint(work, path, extensions, kind, commit):
+    """実行した内容がコミット内の同じファイルと一致するときだけ復元先を示す。"""
+    data = _contents(work, path, extensions)
+    if data is None:
+        return {}
+    fields = {kind + "_sha256": hashlib.sha256(data).hexdigest()}
+    if commit:
+        relative = (work / path).relative_to(work)
+        oid = _git("rev-parse", "--verify", f"{commit.decode('ascii')}:./{relative}")
+        if oid:
+            algorithm = "sha256" if len(commit) == 64 else "sha1"
+            digest = hashlib.new(algorithm, f"blob {len(data)}\0".encode(), usedforsecurity=False)
+            digest.update(data)
+            if digest.hexdigest().encode() == oid:
+                fields[kind + "_blob"] = digest.hexdigest()
+    return fields
+
+
 def _declared(raw, channel):
     if not isinstance(raw, dict):
         return {}
@@ -83,10 +103,13 @@ def _observed(raw):
     fields = {}
     if not isinstance(raw, dict):
         return fields
-    for key in ("commit", "script_sha256", "config_sha256"):
+    for key in ("commit", "script_blob", "config_blob", "script_sha256", "config_sha256", "uv_lock_sha256"):
         value = raw.get(key)
-        if isinstance(value, str) and (HASH.fullmatch(value) or key == "commit" and re.fullmatch("[0-9a-f]{40}", value)):
+        is_git = key == "commit" or key.endswith("_blob")
+        if isinstance(value, str) and (HASH.fullmatch(value) or is_git and re.fullmatch("[0-9a-f]{40}", value)):
             fields[key] = value
+    if isinstance(raw.get("python"), str) and re.fullmatch(r"\d{1,3}\.\d{1,3}\.\d{1,3}", raw["python"]):
+        fields["python"] = raw["python"]
     if type(raw.get("dirty")) is bool:
         fields["dirty"] = raw["dirty"]
     if raw.get("machine") in ("x86_64", "aarch64", "ppc64le", "riscv64"):
@@ -120,7 +143,13 @@ def capture(folder: Path, argv: list[str]) -> None:
             facts["dirty"] = bool(status)
     # 直接指定されたスクリプトだけ。シェル文字列の再解釈や任意の設定ファイルの解析はしない。
     if len(argv) >= 2 and re.fullmatch(r"python[0-9.]*|bash|sh", Path(argv[0]).name) and not argv[1].startswith("-"):
-        facts["script_sha256"] = _digest(work, argv[1], {".py", ".sh"})
+        facts.update(_fingerprint(work, argv[1], {".py", ".sh"}, "script", commit))
+        if Path(argv[0]).name.startswith("python"):
+            facts["uv_lock_sha256"] = _digest(work, "uv.lock", {".lock"})
+            # 別の実行ファイルをバージョン確認のために起動しない。
+            binary = shutil.which(argv[0])
+            if binary and os.path.realpath(binary) == os.path.realpath(sys.executable):
+                facts["python"] = ".".join(map(str, sys.version_info[:3]))
         for i, arg in enumerate(argv[2:], start=2):
             key, sep, value = arg.partition("=")
             if not sep:
@@ -128,7 +157,9 @@ def capture(folder: Path, argv: list[str]) -> None:
             if key in ("--seed", "--epochs", "--batch-size", "--batch_size") and re.fullmatch("[0-9]{1,20}", value):
                 facts[key[2:].replace("-", "_")] = int(value)
             if key == "--config":
-                facts["config_sha256"] = _digest(work, value, {".json", ".yaml", ".yml", ".toml"})
+                facts.pop("config_blob", None)
+                facts.pop("config_sha256", None)
+                facts.update(_fingerprint(work, value, {".json", ".yaml", ".yml", ".toml"}, "config", commit))
     watch = marker(folder, "watch.json") or {}
     _save(folder, {"schema": 1, "id": _id(folder), "observed": _observed(facts), "declared": _declared(watch.get("conditions"), folder.parent.name)})
 

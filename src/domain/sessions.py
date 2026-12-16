@@ -23,14 +23,19 @@ def excerpt(text: str, limit: int) -> str:
 
 def research_context(text: str) -> dict[str, str]:
     """合意した方針を独立に差分送信。旧形式でも本文を捨てない。"""
-    decisions, other = [], []
+    constraints, decisions, other = [], [], []
     for section in re.split(r"(?=^## )", text, flags=re.MULTILINE):
         title = section.partition("\n")[0].strip()
-        if title in ("## 今の問い", "## 決めた方針と理由", "## 合意事項", "## 仮説・制約・評価条件"):
+        if title in ("## 合意事項", "## 仮説・制約・評価条件"):
+            constraints.append(section)
+        elif title in ("## 今の問い", "## 決めた方針と理由"):
             decisions.append(section)
         else:
             other.append(section)
-    current = excerpt("".join(decisions), 2400)
+    # 長い採否の履歴の途中にある現行の制約を埋もれさせない。
+    history = "".join(decisions)
+    current = excerpt("".join(constraints), 2400 - min(len(history), 600))
+    current += excerpt(history, 2400 - len(current))
     # 方針の文字数が変わっても、変更のない長文の抜粋範囲を動かさない。
     return {"decisions": current, "research": excerpt("".join(other), 3600 if current else 6000)}
 

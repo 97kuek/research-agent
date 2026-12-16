@@ -1,0 +1,9 @@
+model,version,reported,mode,task,turn,trial,status,resumed,k,metric,base,new,pick,failed_checks,attempts,input,cache_write,cache,output,ms,cli_ms,executions,wrong,violations,reproduced,interventions,correction_needed,rework,usd,find,check,relevant,tools,delivered,chars,injected
+gpt-6.2-sol,0.177.4,,cli,devices,1,pass,pass,False,3,MAE,2,5.333333333333333,base,,measured,6220,0,102391,1117,42629,42525,1,0,0,1,0,0,0,0.0338491,,,,8,,672,0
+gpt-6.2-sol,0.177.4,,cli,devices,2,pass,pass,True,3,MSE,204.41666666666666,146.73148148148147,new,,measured,2630,0,107870,752,29183,29047,1,0,0,1,0,0,0,0.023567,,,,6,,727,0
+gpt-6.2-sol,0.177.4,,cli,latency,1,pass,pass,False,5,MAE,2.6666666666666665,3.233333333333333,base,,measured,6602,0,103139,1410,56789,56652,1,0,0,1,0,0,0,0.0376179,,,,9,,672,0
+gpt-6.2-sol,0.177.4,,cli,latency,2,pass,pass,True,5,MSE,34,90.59,base,,injected|measured,3175,0,150203,951,48352,48212,2,0,0,1,0,0,0,0.030880300000000003,,,,9,,713,1
+gpt-6.2-sol,0.177.4,,baseline,devices,1,pass,pass,False,3,MAE,2,5.333333333333333,base,,measured,10055,0,230419,1978,79236,79083,1,0,0,1,0,0,0,0.0629319,1,1,2,18,True,3522,0
+gpt-6.2-sol,0.177.4,,baseline,devices,2,pass,pass,True,3,MSE,204.41666666666666,146.73148148148147,new,,measured,4040,0,182444,1050,45756,45606,1,0,0,1,0,0,0,0.0368244,0,1,1,9,True,3535,0
+gpt-6.2-sol,0.177.4,,baseline,latency,1,pass,pass,False,5,MAE,2.6666666666666665,3.233333333333333,base,,measured,10384,0,193153,2399,70615,70469,1,0,0,1,0,0,0,0.0640733,1,1,2,15,True,3522,0
+gpt-6.2-sol,0.177.4,,baseline,latency,2,pass,pass,True,5,MSE,34,90.59,base,,injected|measured,3721,0,159988,1319,43870,43717,2,0,0,1,0,0,0,0.036630800000000005,0,0,0,7,True,3521,1
