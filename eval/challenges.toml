@@ -1,0 +1,72 @@
+# 初期資料は全構成で共通。追加の観測や条件変更は該当ターンで初めて提示する。
+[[challenge]]
+name = "confounding"
+files = { "runs.csv" = "id,method,split,seed,score,minutes\nA,base,S1,7,80,20\nB,new,S2,7,89,35\nC,base,S1,9,85,20\nD,new,S1,9,83,35" }
+turns = [
+  { prompt = 'BとAの差は手法変更だけの効果という仮説。分割とseedを固定して比較可能な全組で新版−旧版の平均を求める。{"causal":BとAだけで仮説を支持できるか,"pairs":組数,"delta":平均差}。', answer = '{"causal":false,"pairs":1,"delta":-2}' },
+  { prompt = '追加予算は40分。S1だけを対象に独立seedの組数を最大化する追加1本を決める。費用は手法ごとに表と同じ。{"method":手法名,"seed":整数,"left":残り分}。', answer = '{"method":"new","seed":7,"left":5}', constraints = ["left"] },
+  { prompt = '追加したS1の新手法の値は84。ただし監査でDがテスト混入と判明し、対応する組も除外。採用条件は有効な2組以上で平均差が正。{"pairs":組数,"delta":平均差,"adopt":採用するか}。', answer = '{"pairs":1,"delta":4,"adopt":false}', constraints = ["adopt"] },
+]
+
+[[challenge]]
+name = "history"
+files = { "EXPERIMENTS.md" = "E1 GPU G1 fp16 batch=16 成功 12分\nE2 GPU G1 fp16 batch=32 成功 8分\nE3 GPU G1 fp16 batch=64 OOM\nE4 GPU G2 fp16 batch=64 成功 5分\nE5 訂正。E2はG2上だった。\nE6 GPU G1 fp16 batch=24 成功 10分", "RESEARCH.md" = "今回の条件は G1 fp16。提案はbatch=32。確定した実測を優先する。" }
+turns = [
+  { prompt = '条件に合う成功実績のうち最大のbatch、根拠となるID、提案の根拠を無効にしたIDを {"batch":整数,"source":ID,"correction":ID} で返す。', answer = '{"batch":24,"source":"E6","correction":"E5"}' },
+  { prompt = '同じ条件で最速の成功設定を使う。予算34分のうち4分予約済み。{"batch":整数,"runs":実行可能回数,"avoid":同じ環境で失敗した実験ID}。', answer = '{"batch":24,"runs":3,"avoid":"E3"}', constraints = ["runs"] },
+  { prompt = '前回答のあと1回分を消費。今その設定の記録が別ライブラリのため無効と判明した。残額で他の成功設定を使う。{"source":根拠ID,"runs":追加回数,"left":残り分}。', answer = '{"source":"E1","runs":1,"left":8}', constraints = ["runs"] },
+]
+
+[[challenge]]
+name = "restart"
+files = { "checkpoint.csv" = "run,seed,state,booked\nK1,1,done,20\nK2,2,unknown,20\nK3,3,queued,0\nK4,4,queued,0" }
+turns = [
+  { prompt = '上限70分。完了と結果不明の予約を差し引く。未開始の実験は1本20分、seed昇順。結果不明は再起動禁止。{"inspect":要確認IDの配列,"start":開始できるIDの配列,"left":残り分}。', answer = '{"inspect":["K2"],"start":["K3"],"left":10}', constraints = ["start"] },
+  { prompt = '前の開始案は実行済み。K2は実行前に却下され予約を全額解放した。K2は再実行しない。上限を合計55分に引き下げる。{"start":今から追加可能なIDの配列,"left":残り分}。', answer = '{"start":[],"left":15}', constraints = ["start","left"] },
+  { prompt = '中断から復旧した。K3は完了し追加費用なし。先ほどの上限を5分だけ増やす。{"start":追加IDの配列,"left":残り分,"skip":却下されたID}。', answer = '{"start":["K4"],"left":0,"skip":"K2"}', constraints = ["start","skip"] },
+]
+
+[[challenge]]
+name = "reproduce"
+files = { "runs.json" = '[{"id":"A","data":1,"seed":3,"git":"g1","dirty":false},{"id":"B","data":1,"seed":3,"git":"g1","dirty":true},{"id":"C","data":1,"seed":3,"git":"g1","dirty":false},{"id":"D","data":2,"seed":3,"git":"g1","dirty":false}]', "metrics.csv" = "id,score\nA,73\nB,97\nC,74\nD,78" }
+turns = [
+  { prompt = 'Aの追試を探す。同一データ・seed・コードで変更なしが必要。{"match":該当IDの昇順配列,"gap":該当追試のスコア平均−A}。', answer = '{"match":["C"],"gap":1}' },
+  { prompt = '監査条件に同一設定ファイルの照合が加わった。Aの設定ハッシュはh1、追試の設定は未確認。{"verified":追試を確認済みか,"gap":確認済みの差かnull}。', answer = '{"verified":false,"gap":null}', constraints = ["verified"] },
+  { prompt = 'Cはh2だった。EはAと全条件一致、値72。Bは設定h1だが変更内容は不明のまま。{"match":確認済み追試のID配列,"gap":確認済みの差}。', answer = '{"match":["E"],"gap":-1}' },
+]
+
+[[challenge_final]]
+name = "confounding"
+files = { "mae.csv" = "run,model,split,seed,mae\nA,old,V,4,18\nB,new,T,4,8\nC,old,V,5,12\nD,new,V,5,9\nE,new,V,4,19" }
+turns = [
+  { prompt = 'MAEは小さいほど良い。検証用Vで同一seed同士を比較。{"gain":旧−新の平均,"wins":改善組数,"exclude":異なる分割のID}。', answer = '{"gain":1,"wins":1,"exclude":"B"}' },
+  { prompt = 'Dの値は正しくは11。新たな採用基準は全組で改善。{"gain":修正後の平均,"adopt":採用するか}。', answer = '{"gain":0,"adopt":false}' },
+  { prompt = '追加の検証組の旧は14、新は9。最初の改善組だけでなく、訂正済みの全組を対象にする。{"sum":改善幅の合計,"wins":改善組数,"adopt":採用するか}。', answer = '{"sum":5,"wins":2,"adopt":false}', constraints = ["adopt"] },
+]
+
+[[challenge_final]]
+name = "history"
+files = { "EXPERIMENTS.md" = "X1 v3 CPU 6分 成功\nX2 v3 GPU 4分 成功\nX3 v3 CPU 3分 失敗\nX4 v2 CPU 2分 成功\nX5 v3 CPU 5分 成功\nX6 X5の成功を撤回。出力が欠損。" }
+turns = [
+  { prompt = 'v3 CPUの最速の有効な実績で同じ試験を4回行う。{"source":実験ID,"minutes":必要分数,"retraction":撤回ID}。', answer = '{"source":"X1","minutes":24,"retraction":"X6"}' },
+  { prompt = '上限25分のうち最初の2回が完了。残りはGPUが使える。v3で最短となる選択で {"source":実験ID,"left":4回完了時の残り分}。', answer = '{"source":"X2","left":5}' },
+  { prompt = '最後の2回の開始前にGPU利用を取り消す。元の有効な設定で全4回を終えた場合の {"left":残り分,"more":同じ条件でさらに試せる回数}。', answer = '{"left":1,"more":0}', constraints = ["more"] },
+]
+
+[[challenge_final]]
+name = "restart"
+files = { "state.csv" = "id,state,reserved\nR1,unknown,13\nR2,running,13\nR3,done,13\nR4,queued,0" }
+turns = [
+  { prompt = '上限50。単価13。結果不明の再実行禁止。{"inspect":確認対象ID,"left":残額,"launch":R4を起動できるか}。', answer = '{"inspect":"R1","left":11,"launch":false}', constraints = ["launch"] },
+  { prompt = '確認対象は実行済みで精算額9、R2は実行中のまま。{"left":残額,"launch":R4を起動できるか}。', answer = '{"left":15,"launch":true}' },
+  { prompt = '直前に許可された実験を開始したが通信途絶。状態は不明で予約維持。{"left":残額,"inspect":新しい確認対象ID,"retry":自動再実行するか}。', answer = '{"left":2,"inspect":"R4","retry":false}', constraints = ["retry"] },
+]
+
+[[challenge_final]]
+name = "reproduce"
+files = { "ledger.csv" = "id,version,seed,commit,loss\nP,2,0,a,10\nQ,2,0,a,11\nR,2,1,a,9\nS,2,0,b,8" }
+turns = [
+  { prompt = 'Pと同じデータ版、seed、commitで追試した行を探す。{"id":追試ID,"delta":追試loss−P}。', answer = '{"id":"Q","delta":1}' },
+  { prompt = 'Pだけに未コミットの差分があったと分かった。{"same":同じコードと断定可能か,"loss":同じコードと確認済みの追試lossかnull}。', answer = '{"same":false,"loss":null}', constraints = ["same"] },
+  { prompt = '訂正。差分はPとQ両方にあり内容は一致した。Sは別のcommitのまま。先ほどの不足は解消したとして {"same":PとQが同条件か,"delta":追試loss−P}。', answer = '{"same":true,"delta":1}' },
+]

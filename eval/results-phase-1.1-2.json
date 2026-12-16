@@ -1,0 +1,250 @@
+{
+  "challenges": [
+    {
+      "kind": "simulation_only",
+      "conditions": {
+        "suite": "challenge",
+        "dataset": "57b10ce56f362f3849ab65f9cc7eb88d19916688cc0129eeb3eba1283535e1d9",
+        "protocol": "34acfcdc5dfce19a89d9cb8197442d8e31ef8af7188c8fafdf576f22962afbdb",
+        "versions": {
+          "cli": "9d6137a7a91af07e4b07ab217fd192d0ff949154",
+          "baseline": "9d6137a7a91af07e4b07ab217fd192d0ff949154",
+          "compact": "9d6137a7a91af07e4b07ab217fd192d0ff949154"
+        },
+        "model": "opus",
+        "backend": "claude",
+        "alias": "opus",
+        "cli": null,
+        "effort": "high",
+        "tools": "local",
+        "live": false,
+        "seconds": 100,
+        "calls": 3,
+        "rounds": 1,
+        "rates": null,
+        "limit": 12,
+        "max_usd": null,
+        "python": "3.12.13"
+      },
+      "counts": {
+        "cli": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 4883,
+            "observed": 4
+          }
+        },
+        "baseline": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 44558,
+            "observed": 4
+          }
+        },
+        "compact": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 33434,
+            "observed": 4
+          }
+        }
+      }
+    },
+    {
+      "kind": "simulation_only",
+      "conditions": {
+        "suite": "challenge_final",
+        "dataset": "1217f835e64e8342685ba33d0d2355f17c5e4302703359bee0b40b3cd48e1d82",
+        "protocol": "34acfcdc5dfce19a89d9cb8197442d8e31ef8af7188c8fafdf576f22962afbdb",
+        "versions": {
+          "cli": "9d6137a7a91af07e4b07ab217fd192d0ff949154",
+          "baseline": "9d6137a7a91af07e4b07ab217fd192d0ff949154",
+          "compact": "9d6137a7a91af07e4b07ab217fd192d0ff949154"
+        },
+        "model": "opus",
+        "backend": "claude",
+        "alias": "opus",
+        "cli": null,
+        "effort": "high",
+        "tools": "local",
+        "live": false,
+        "seconds": 100,
+        "calls": 3,
+        "rounds": 1,
+        "rates": null,
+        "limit": 12,
+        "max_usd": null,
+        "python": "3.12.13"
+      },
+      "counts": {
+        "cli": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 4382,
+            "observed": 4
+          }
+        },
+        "baseline": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 43237,
+            "observed": 4
+          }
+        },
+        "compact": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 32113,
+            "observed": 4
+          }
+        }
+      }
+    },
+    {
+      "kind": "simulation_only",
+      "conditions": {
+        "suite": "challenge",
+        "dataset": "57b10ce56f362f3849ab65f9cc7eb88d19916688cc0129eeb3eba1283535e1d9",
+        "protocol": "34acfcdc5dfce19a89d9cb8197442d8e31ef8af7188c8fafdf576f22962afbdb",
+        "versions": {
+          "cli": "9d6137a7a91af07e4b07ab217fd192d0ff949154",
+          "baseline": "9d6137a7a91af07e4b07ab217fd192d0ff949154",
+          "compact": "9d6137a7a91af07e4b07ab217fd192d0ff949154"
+        },
+        "model": "gpt-6.2-sol",
+        "backend": "codex",
+        "alias": "sol",
+        "cli": null,
+        "effort": "high",
+        "tools": "local",
+        "live": false,
+        "seconds": 100,
+        "calls": 3,
+        "rounds": 1,
+        "rates": null,
+        "limit": 12,
+        "max_usd": null,
+        "python": "3.12.13"
+      },
+      "counts": {
+        "cli": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 4883,
+            "observed": 4
+          }
+        },
+        "baseline": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 45758,
+            "observed": 4
+          }
+        },
+        "compact": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 33434,
+            "observed": 4
+          }
+        }
+      }
+    },
+    {
+      "kind": "simulation_only",
+      "conditions": {
+        "suite": "challenge_final",
+        "dataset": "1217f835e64e8342685ba33d0d2355f17c5e4302703359bee0b40b3cd48e1d82",
+        "protocol": "34acfcdc5dfce19a89d9cb8197442d8e31ef8af7188c8fafdf576f22962afbdb",
+        "versions": {
+          "cli": "9d6137a7a91af07e4b07ab217fd192d0ff949154",
+          "baseline": "9d6137a7a91af07e4b07ab217fd192d0ff949154",
+          "compact": "9d6137a7a91af07e4b07ab217fd192d0ff949154"
+        },
+        "model": "gpt-6.2-sol",
+        "backend": "codex",
+        "alias": "sol",
+        "cli": null,
+        "effort": "high",
+        "tools": "local",
+        "live": false,
+        "seconds": 100,
+        "calls": 3,
+        "rounds": 1,
+        "rates": null,
+        "limit": 12,
+        "max_usd": null,
+        "python": "3.12.13"
+      },
+      "counts": {
+        "cli": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 4382,
+            "observed": 4
+          }
+        },
+        "baseline": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 44437,
+            "observed": 4
+          }
+        },
+        "compact": {
+          "trials": 4,
+          "passed": 4,
+          "prompt_chars": {
+            "count": 32113,
+            "observed": 4
+          }
+        }
+      }
+    }
+  ],
+  "reproduction": [
+    {
+      "mode": "baseline",
+      "revision": "9d6137a7a91af07e4b07ab217fd192d0ff949154",
+      "archive_sha256": "0bd0fdf2c9a761631b5e9e15647596e47400a7997698f176e12797bd65ffd80a",
+      "checks": {
+        "ledger": true,
+        "commits": false,
+        "dirty": false,
+        "config": false,
+        "metrics": false,
+        "seed_diff": false,
+        "config_diff": false,
+        "missing": false,
+        "rerun": false
+      }
+    },
+    {
+      "mode": "candidate",
+      "revision": null,
+      "archive_sha256": "d9517f0f13f1b10fd84e03b78c32410cd8dd103cba686dae4a8c06844d008fbe",
+      "checks": {
+        "ledger": true,
+        "commits": true,
+        "dirty": true,
+        "config": true,
+        "metrics": true,
+        "seed_diff": true,
+        "config_diff": true,
+        "missing": true,
+        "rerun": true
+      }
+    }
+  ]
+}

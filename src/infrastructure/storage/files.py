@@ -42,3 +42,18 @@ def exclusive(path: Path):
     with os.fdopen(fd, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+def read_note(path: Path, limit: int = 128_000) -> str:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return ""
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("研究メモは通常ファイルにしてください")
+        raw = file.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("研究メモが長すぎます")
+        return raw.decode()

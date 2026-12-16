@@ -1,8 +1,12 @@
 """実験の根拠と振り返り。元の記録・研究者の判断・見直せる仮説を区別する。"""
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, replace
+
+from .sessions import excerpt
+from .verification import grounded
 
 REVIEW_DIRECTIVE = "[[review]]"
 MARKER = re.compile(r"^<!-- research-agent:([A-Z0-9]+:[0-9.]+:[0-9.]+) -->$", re.MULTILINE)
@@ -11,10 +15,11 @@ START = "<!-- review:start -->"
 END = "<!-- review:end -->"
 PROGRESS_START = "<!-- progress:start -->"
 PROGRESS_END = "<!-- progress:end -->"
+EVIDENCE_LIMIT = 1200
 
 
-def evidence(ledger: str, channel: str, focus: str | None, *, nightly: bool = False) -> dict[str, str]:
-    """同じチャンネルで記録した直近の実験と、今回の対象を渡す。"""
+def ledger_entries(ledger: str, channel: str) -> dict[str, str]:
+    """検索と引用で同じ境界を使い、監視外の記録を混ぜない。"""
     parts = MARKER.split(ledger)
     entries = {}
     for key, body in zip(parts[1::2], parts[2::2], strict=True):
@@ -25,7 +30,36 @@ def evidence(ledger: str, channel: str, focus: str | None, *, nightly: bool = Fa
         offset = 1 if body.startswith("## ") else 0
         if section := NEXT_SECTION.search(body, offset):
             body = body[:section.start()].rstrip()
-        entries[key] = body[:1200]
+        if key in entries:
+            raise ValueError("実験 ID が重複しています")
+        entries[key] = body
+    return entries
+
+
+def find_entries(ledger: str, channel: str, query: str) -> dict[str, str]:
+    """語をすべて含む実験を新しい順に返す。訂正は元の実験の末尾に残す。"""
+    terms = query.casefold().split()
+    if not 1 <= len(terms) <= 8 or len(query) > 200:
+        raise ValueError("検索語の数または長さが不正です")
+    matches = {}
+    for key, body in reversed(ledger_entries(ledger, channel).items()):
+        text = body.casefold()
+        if all(term in text or term in key.casefold() for term in terms):
+            snippet = excerpt(body, 900)
+            for term in terms:
+                if term in text and term not in snippet.casefold():
+                    at = text.index(term)
+                    snippet = body[:130] + "\n…\n" + body[max(0, at-100):at+320] + "\n…\n" + body[-320:]
+                    break
+            matches[key] = snippet
+            if len(matches) == 5:
+                break
+    return matches
+
+
+def evidence(ledger: str, channel: str, focus: str | None, *, nightly: bool = False) -> dict[str, str]:
+    """同じチャンネルで記録した直近の実験と、今回の対象を渡す。"""
+    entries = ledger_entries(ledger, channel)
     items = list(entries.items())
     # 長期の傾向も追えるように、夜間だけ過去の期間からも最大20件を均等に抽出する。
     past = items[:-20] if nightly else []
@@ -36,7 +70,11 @@ def evidence(ledger: str, channel: str, focus: str | None, *, nightly: bool = Fa
         if focus not in entries:
             raise ValueError("対象の実験が台帳にありません")
         recent[focus] = entries[focus]
-    return recent
+    return {key: excerpt(body, EVIDENCE_LIMIT) for key, body in recent.items()}
+
+
+def source_version(entries: dict[str, str], keys) -> str:
+    return hashlib.sha256(json.dumps([(k, excerpt(entries[k], EVIDENCE_LIMIT)) for k in keys]).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -49,6 +87,7 @@ class Review:
     lesson: str
     progress: bool = False
     advice: str = ""
+    basis: str = ""
 
     @classmethod
     def parse(cls, text: str, entries: dict[str, str], focus: str | None) -> "Review | None":
@@ -79,11 +118,17 @@ class Review:
             raise ValueError("台帳にない実験です")
         if focus and focus not in sources:
             raise ValueError("対象の実験が抜けています")
+        source = "\n".join(entries[key] for key in set(sources))
+        if not grounded(finding + "\n" + field("caveat"), source):
+            raise ValueError("引用した実験で確認できない数値です")
         rule = proposal("rule")
+        if not grounded(rule, source):
+            rule = ""
         lesson = proposal("lesson")
         if len(set(sources)) < 2 or re.search(r"[/@#0-9０-９]|https?:|www\.", lesson, re.IGNORECASE):
             lesson = ""
-        return cls(finding, field("caveat"), field("next"), tuple(dict.fromkeys(sources)), rule, lesson)
+        keys = tuple(dict.fromkeys(sources))
+        return cls(finding, field("caveat"), field("next"), keys, rule, lesson, basis=source_version(entries, keys))
 
     def for_experiment(self) -> "Review":
         return replace(self, rule="", lesson="", progress=True)

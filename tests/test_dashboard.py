@@ -17,6 +17,26 @@ from research_agent.infrastructure.storage.jobs import Jobs
 
 
 class UsageTest(unittest.TestCase):
+    def test_interventions_and_successful_report_times_exclude_automatic_and_legacy_data(self):
+        end = datetime(2026, 12, 21)
+        base = {"finished_at": (end - timedelta(days=1)).astimezone().isoformat(), "outcome": "success"}
+        rows = [{**base, "interaction": k} for k in ("approved", "rejected", "answer", "correction", "other", "unclassified", "initial")]
+        rows += [{**base, "interaction": "correction", flag: True} for flag in ("resumed", "background")]
+        rows += [{**base, "report": True, "duration_ms": 5000}, {**base, "outcome": "failed", "report": True, "duration_ms": 12000},
+                 {**base, "outcome": "skipped", "interaction": "answer"}, {**base, "interaction": "private"},
+                 {**base, "finished_at": (end - timedelta(days=8)).astimezone().isoformat()}]
+        week, previous = compare(end.date(), rows)
+        self.assertEqual(previous.intervention_summary, "未計測")
+        self.assertEqual(week.report_ms, [5000])
+        self.assertIn("介入 4 件", week.intervention_summary)
+        self.assertIn("修正依頼 1", week.intervention_summary)
+        self.assertIn("未分類 1 件", week.intervention_summary)
+        _, html = dashboard.render(week, previous, {})
+        self.assertIn(week.intervention_summary, html)
+        self.assertIn(week.report_time, html)
+        self.assertNotIn("private", html)
+        self.assertEqual(operations._week(week, {})["自動報告の処理時間中央値"], week.report_time)
+
     def test_local_weeks_and_model_totals(self):
         end = datetime(2026, 12, 21)
         records = [{"finished_at": (end - timedelta(days=days)).astimezone().isoformat(),

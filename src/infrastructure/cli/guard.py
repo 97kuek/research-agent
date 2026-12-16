@@ -77,7 +77,7 @@ def answer_output(message: str) -> dict:
     }}
 
 
-def pre_tool_use(event: dict, guard_file: str | Path | None, thread: str, memory_file: Path | None = None) -> dict | None:
+def pre_tool_use(event: dict, guard_file: str | Path | None, thread: str, memory_file: Path | None = None, work: Path | None = None) -> dict | None:
     if event.get("tool_name") != "Bash":
         return None
     from ..settings import prompts
@@ -98,7 +98,7 @@ def pre_tool_use(event: dict, guard_file: str | Path | None, thread: str, memory
     if guard_file and (reason := _decide_and_log(command, guard_file, thread)):
         return deny_output(reason)
     # 実験の一覧と停止は、ガードのあるスレッドでだけ扱う
-    if guard_file and thread and (message := experiment_commands.answer(command, thread)):
+    if guard_file and thread and (message := experiment_commands.answer(command, thread, work)):
         return answer_output(message)
     return None
 
@@ -138,7 +138,7 @@ def dispatch(event: dict, thread: str, guard_file: Path | None, journal: Path | 
             withdrawn = approvals.withdraw_requests(thread, ids) if thread else []
             message = f"取り下げた: {' '.join(withdrawn)}" if withdrawn else "このスレッドに該当する承認待ちはない"
             return answer_output(message)
-        return pre_tool_use(event, guard_file, thread, memory_file)
+        return pre_tool_use(event, guard_file, thread, memory_file, work)
     return None
 
 

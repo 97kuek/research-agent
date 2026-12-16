@@ -6,7 +6,7 @@ from collections import Counter
 from pathlib import Path
 from statistics import median
 
-from .compare import MODES, SCORED
+from . import MODES, SCORED
 
 
 def pairs(rows):
@@ -67,12 +67,95 @@ def summarize(rows):
     }
 
 
+def read_trials(records):
+    modes = records[0]["conditions"]["versions"]
+    seen = set()
+    for i in range(1, len(records), 2):
+        key = records[i]["started"]
+        number, task, mode = key
+        if mode not in modes or tuple(key) in seen:
+            raise ValueError("構成が不明か試行 ID が重複しています")
+        seen.add(tuple(key))
+        if i + 1 == len(records):
+            yield {"task": task, "mode": mode, "round": number, "verdict": "unknown"}
+            return
+        row = records[i + 1]
+        if row["id"] != key or key != [row["round"], row["task"], row["mode"]]:
+            raise ValueError("試行 ID が一致しません")
+        yield row
+
+
+def research_metrics(rows):
+    def count(key):
+        values = [row[key] for row in rows if row.get(key) is not None]
+        return {"count": sum(values) if values else None, "observed": len(values)}
+
+    passed = sum(row["verdict"] == "pass" for row in rows)
+    times = [row["ms"] for row in rows if row.get("ms") is not None]
+    totals = {k: count(k) for k in ("wrong", "violations", "interventions", "rework", "reproduced", "prompt_chars",
+                                     "input", "cache_write", "cache", "output", "usd")}
+    return {"trials": len(rows), "passed": passed, "success_rate": passed / len(rows) if rows else None,
+            "verdicts": dict(Counter(row["verdict"] for row in rows)), "median_ms": median(times) if times else None,
+            **totals,
+            **{k + "_rate": totals[k]["count"] / totals[k]["observed"] if totals[k]["observed"] else None
+               for k in ("wrong", "reproduced")}}
+
+
+def benchmark_summary(records):
+    config = records[0]["conditions"]
+    rows = list(read_trials(records))
+    modes = list(config["versions"])
+    groups = {}
+    for row in rows:
+        groups.setdefault((row["task"], row["round"]), {})[row["mode"]] = row
+    summary = {"conditions": config, "kind": "live" if config["live"] else "simulation_only",
+               "all_attempts": {mode: research_metrics([r for r in rows if r["mode"] == mode]) for mode in modes}}
+    if config.get("calls", 1) > 1:
+        summary["by_turn"] = {
+            mode: [research_metrics([r["steps"][i] for r in rows if r["mode"] == mode and len(r.get("steps", [])) > i])
+                   for i in range(config["calls"])] for mode in modes
+        }
+    comparisons = {}
+    for index, left in enumerate(modes):
+        for right in modes[index + 1:]:
+            excluded = Counter()
+            pairs = []
+            unverified = 0
+            for group in groups.values():
+                if left not in group or right not in group:
+                    excluded["unpaired"] += 1
+                    continue
+                a, b = group[left], group[right]
+                if a["verdict"] not in SCORED or b["verdict"] not in SCORED:
+                    excluded["failed"] += 1
+                    continue
+                if a.get("options") != b.get("options"):
+                    excluded["options_changed"] += 1
+                    continue
+                x, y = a.get("model_reported"), b.get("model_reported")
+                if x and y and x != y:
+                    excluded["model_changed"] += 1
+                    continue
+                if not x or not y:
+                    unverified += 1
+                pairs.append((a, b))
+            comparisons[left + "_vs_" + right] = {
+                "pairs": len(pairs), "model_unverified": unverified, "excluded": dict(excluded),
+                "verified_pairs": len(pairs) - unverified,
+                "improvements": [a["id"][:2] for a, b in pairs if a["verdict"] != "pass" and b["verdict"] == "pass"],
+                "regressions": [a["id"][:2] for a, b in pairs if a["verdict"] == "pass" and b["verdict"] != "pass"],
+                left: research_metrics([a for a, _ in pairs]), right: research_metrics([b for _, b in pairs]),
+            }
+    return {**summary, "comparisons": comparisons}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", type=Path)
     for path in parser.parse_args().files:
         rows = [json.loads(line) for line in path.read_text().splitlines()]
-        print(json.dumps(summarize(rows), ensure_ascii=False, indent=2))
+        result = benchmark_summary(rows) if rows and "conditions" in rows[0] else summarize(rows)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

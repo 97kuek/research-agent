@@ -5,8 +5,9 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..domain.profile import Attachment
@@ -58,13 +59,22 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
             status.stop()
             request.trace.outcome = "skipped"
             return False
-        if request.reaction_ts and not (request.resumed or request.report or request.approval) and question.strip():
-            services.tools.prepare(request)
+        if not request.resumed and not request.report and request.user:
+            if request.approval:
+                request.trace.interaction = request.approval
+            elif request.reaction_ts:
+                continuation = request.thread_reply or request.session.id or request.session.handoff[0]
+                request.trace.interaction = "unclassified" if continuation else "initial"
+                if question.strip():
+                    services.tools.prepare(request)
         unread_included = chat.add_context(request, files)
         plan = chat.plan(request)
         plan.start()
         request.trace.advance("model")
         result = _run_model(request, chat, services, job_dir, plan.on_event, received)
+        if not result.failed:
+            # ツール用の返答にも計測タグが付いた場合、引数や報告文に混ぜない。
+            result = replace(result, text=request.trace.strip_interaction(result.text))
         if result.failed:
             request.trace.failure_stage = "model"
         elif (answer := services.tools.answer(request, result.text.strip(), question)) is not None:
@@ -74,13 +84,10 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
                 result = ModelResult("ツールの結果に監視を止める指示が含まれていたため、回答を保留しました。", failed=True)
             else:
                 result = answer
-        elif request.profile.is_research and request.user:
-            if request.report_key and request.profile.auto_review:
-                _review(request, services, "")
-            elif not request.report and result.text.strip() == REVIEW_DIRECTIVE:
-                result = _review(request, services, question)
-                if result.failed:
-                    request.trace.failure_stage = "review"
+        elif request.profile.is_research and request.user and not request.report and result.text.strip() == REVIEW_DIRECTIVE:
+            result = _review(request, services, question)
+            if result.failed:
+                request.trace.failure_stage = "review"
         completed = _deliver(request, chat, services, result, status, plan, job_dir, unread_included, received)
         if completed:
             request.trace.outcome = "success"
@@ -175,6 +182,36 @@ def _review(request: Request, services: TurnServices, question: str) -> ModelRes
             request.runs.append(usage)
 
 
+def _report(request: Request, services: TurnServices, job_dir: Path, materials: str) -> str:
+    reporter = RunUsage(request.target.label, None, role="reporter")
+
+    def write():
+        started = time.monotonic()
+        try:
+            if request.report:
+                return services.write_report(job_dir, materials, request.target, reporter.observe, request.report_key)
+            if request.review:
+                return services.write_review(request.review, request.target, reporter.observe)
+            return materials
+        finally:
+            reporter.duration_ms = round((time.monotonic() - started) * 1000)
+
+    try:
+        if request.report and request.report_key and request.profile.auto_review and request.profile.is_research and request.user:
+            # 報告役は確定した材料を読み、振り返り役は台帳から研究メモを更新する。
+            # 重なる時間は review に含め、各役の所要時間は runs に残す。
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                written = pool.submit(write)
+                _review(request, services, "")
+                request.trace.advance("reporter")
+                return written.result()
+        request.trace.advance("reporter")
+        return write()
+    finally:
+        if reporter.started:
+            request.runs.append(reporter)
+
+
 def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir, unread_included, received):
     """返信と、そのあとに出すもの（承認の依頼・添付・新しいスレッド）を届ける。届けられたら True。"""
     channel, thread_ts, key = request.channel, request.thread_ts, request.key
@@ -188,18 +225,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         if unwatch:
             services.watching.pause(key, request.ts)
     if not is_error and (request.report or request.review):
-        request.trace.advance("reporter")
-        reporter = RunUsage(request.target.label, None, role="reporter")
-        started = time.monotonic()
-        try:
-            if request.report:
-                result = services.write_report(job_dir, result, request.target, reporter.observe)
-            else:
-                result = services.write_review(request.review, request.target, reporter.observe)
-        finally:
-            if reporter.started:
-                reporter.duration_ms = round((time.monotonic() - started) * 1000)
-                request.runs.append(reporter)
+        result = _report(request, services, job_dir, result)
     request.trace.advance("delivery")
     approval_ids = None
     approval_pending = True

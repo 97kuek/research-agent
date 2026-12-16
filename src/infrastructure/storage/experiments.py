@@ -25,6 +25,7 @@ from pathlib import Path
 from ...domain.experiments import Status
 from ..settings.config import RUNTIME_DIR
 from ..settings.contracts import LEDGER_FILE, NEW_THREAD_FILE
+from . import manifests
 from .experiment_state import cancel_pending, inspect_experiment, marker
 from .files import write_atomic
 
@@ -243,9 +244,15 @@ def append_ledger(record, name, code, stopped, link):
     if not isinstance(link, str) or not link:
         link = "（リンクなし）"
     started = time.strftime("%m/%d %H:%M", time.localtime(record["started"])) if record.get("started") else "不明"
-    ended = time.strftime("%m/%d %H:%M")
+    ended = time.strftime("%m/%d %H:%M", time.localtime(record["finished"])) if record.get("finished") else "不明"
     outcome = "止めた" if stopped else "終了結果なし" if code is None else f"終了コード {code}"
     path = work_dir / LEDGER_FILE
+    reference = ""
+    try:
+        if key := manifests.finish(folder, record):
+            reference = f"- 実行記録：`agent-experiments {key}`\n"
+    except (OSError, ValueError):
+        log.warning("could not save experiment manifest")
     try:
         # 結果を台帳に書いた直後に再起動しても同じ節を増やさない。
         marker = f"<!-- research-agent:{folder.parent.name}:{folder.parents[2].name}:{folder.name} -->"
@@ -255,6 +262,6 @@ def append_ledger(record, name, code, stopped, link):
                 return
             if ledger.tell() == 0:
                 ledger.write("# 実験台帳\n\nassistant が実験の終わりに足す。「結果：」は報告のターンで書く。\n")
-            ledger.write(f"\n{marker}\n## {ended} {name}\n- スレッド：{link}\n- 期間：{started}〜{ended}、{outcome}\n- 結果：\n")
+            ledger.write(f"\n{marker}\n## {ended} {name}\n- スレッド：{link}\n{reference}- 期間：{started}〜{ended}、{outcome}\n- 結果：\n")
     except (OSError, UnicodeError):
         log.exception("could not append %s to the experiment ledger", name)

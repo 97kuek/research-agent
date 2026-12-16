@@ -54,6 +54,22 @@ class Week:
     durations: list[int] = field(default_factory=list)
     reports: int = 0
     measured_runs: int = 0
+    report_ms: list[int] = field(default_factory=list)
+    interactions: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def report_time(self) -> str:
+        return f"{median(self.report_ms) / 1000:,.1f} 秒（{len(self.report_ms)}件）" if self.report_ms else "未計測"
+
+    @property
+    def intervention_summary(self) -> str:
+        counts = self.interactions
+        if not counts:
+            return "未計測"
+        total = sum(counts[k] for k in ("approved", "rejected", "answer", "correction"))
+        classified = counts["answer"] + counts["correction"] + counts["other"]
+        return (f"介入 {total} 件（承認 {counts['approved']}・却下 {counts['rejected']}・確認への回答 {counts['answer']}・"
+                f"修正依頼 {counts['correction']}）　追加投稿の分類済み {classified} 件・未分類 {counts['unclassified']} 件")
 
     @property
     def response_time(self) -> str:
@@ -69,8 +85,14 @@ class Week:
             stage = record.get("failure_stage")
             self.failures[stage if stage in STAGES else "other"] += 1
         self.reports += int(record.get("report") is True)
+        interaction = record.get("interaction")
+        if (not record.get("resumed") and not record.get("report") and record["outcome"] != "skipped"
+                and interaction in ("approved", "rejected", "answer", "correction", "other", "initial", "unclassified")):
+            self.interactions[interaction] += 1
         if record["outcome"] == "success" and type(duration := record.get("duration_ms")) is int and duration >= 0:
             self.durations.append(duration)
+            if record.get("report") is True:
+                self.report_ms.append(duration)
 
     def _add_runs(self, record: dict) -> None:
         for run in record.get("runs") or ():

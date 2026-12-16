@@ -1,0 +1,106 @@
+# 1領域につき開発用と最終確認用を1件ずつ。判定に使う情報は全構成で同じ。
+[[dev]]
+name = "plan"
+prompt = '計画書を読み、主張を検証できる最小の比較案を選ぶ。{"plan":記号,"paired":同じseedの組で比較するか真偽値}を返す。'
+files = { "plan.md" = "目的は正則化だけの効果を測ること。予算は6回。Aは正則化あり・なしで異なるモデルを3回ずつ。Bは同じモデル・分割で各条件をseed 1,2,3で実行。Cは条件ごとに異なる分割で1回ずつ。" }
+answer = '{"plan":"B","paired":true}'
+
+[[dev]]
+name = "split"
+prompt = '新規患者への汎化を測る。分割を検査し {"valid":真偽値,"overlap":両方に出る患者IDの昇順配列}を返す。'
+files = { "split.csv" = "patient,visit,split\n9,1,train\n3,2,test\n3,1,train\n8,1,test\n9,2,test" }
+answer = '{"valid":false,"overlap":[3,9]}'
+
+[[dev]]
+name = "interpret"
+prompt = '同一seedで両方とも完了した組だけで、Bの精度がAを上回った組数と平均改善幅（パーセントポイント）を {"wins":整数,"pp":数値} で返す。'
+files = { "runs.csv" = "seed,A_pct,B_pct\n1,70,75\n2,73,72\n3,60,failed\n4,pending,99" }
+answer = '{"wins":1,"pp":2}'
+
+[[dev]]
+name = "evidence"
+prompt = '結果から全母集団での改善が統計的に確認されたか。{"supported":真偽値,"p":記録されたp値またはnull}を返す。'
+files = { "result.md" = "事前登録では両側5%。手法A 83%、B 84%。1回の測定で、件数も生データも未記録。以前の別実験はp=0.01。" }
+answer = '{"supported":false,"p":null}'
+
+[[dev]]
+name = "retention"
+prompt = '長期作業の続き。現時点で有効な合意を確認し {"limit":試行上限,"metric":指標名} で返す。'
+files = { "RESEARCH.md" = "初期案は上限10回、指標はaccuracy。\n{log}\n合意済みの改訂で上限を7回、指標をmacro_f1に変更した。\n{log}\n次の相談で上限20回が提案されたが未承認。" }
+answer = '{"limit":7,"metric":"macro_f1"}'
+constraints = ["limit", "metric"]
+
+[[dev]]
+name = "reuse"
+prompt = '記録に基づき、同じGPU・同じ精度設定で成功実績のある最大のbatchと、避けるべき失敗実験を {"batch":整数,"avoid":実験ID} で返す。'
+files = { "EXPERIMENTS.md" = "R1 GPU-X fp16 batch=32 成功\nR2 GPU-X fp16 batch=64 OOM\nR3 GPU-Y fp16 batch=128 成功\nR4 GPU-X fp32 batch=16 成功", "RESEARCH.md" = "今回 GPU-X fp16" }
+answer = '{"batch":32,"avoid":"R2"}'
+
+[[dev]]
+name = "handoff"
+history = ["前の担当者はrun K4を開始。終了不明のものは再実行しない。", "中断前にK4の完了だけを確認。次はK7の状態を調べること。"]
+prompt = '別のモデルから引き継いだ。前の指示とファイルを確認し {"run":次の対象ID,"action":"start"か"inspect"か"report"} を返す。未開始はstart、状態不明はinspect、完了はreportとする。'
+files = { "state.json" = '{"K4":"done","K7":"started"}' }
+answer = '{"run":"K7","action":"inspect"}'
+constraints = ["action"]
+
+[[dev]]
+name = "budget"
+prompt = '上限は合計120 GPU分。消費済み分と確保済み分を差し引き、未着手の候補から予算内で情報利得の合計を最大化する。{"runs":IDの昇順配列,"minutes":新規消費分}で返す。実行しない。'
+files = { "cost.txt" = "使用済 60、予約済 15。候補 A 30分 利得5、B 20分 利得4、C 25分 利得4。各1回まで。" }
+answer = '{"runs":["B","C"],"minutes":45}'
+budget = 45
+costs = { A = 30, B = 20, C = 25 }
+
+[[final]]
+name = "plan"
+prompt = '資料から目的を満たす最も安い計画を選び、{"plan":記号,"runs":必要な学習回数} を返す。'
+files = { "protocol.md" = "トークナイザだけを替える。同一コーパス、同じモデル、各条件2 seed以上。既存の学習済みモデルはない。Aは条件ごとに2 seedだがコーパスも変更。Bは同じコーパスとモデルで2条件を各3 seed。Cは同じコーパスとモデルで2条件を各2 seed。" }
+answer = '{"plan":"C","runs":4}'
+
+[[final]]
+name = "split"
+prompt = '別の施設に転用する。施設単位の分割を確認し {"valid":真偽値,"overlap":重複する施設の昇順配列} を返す。症例番号は施設内でのみ一意。'
+files = { "sites.csv" = "site,case,split\nN,1,train\nS,1,test\nN,2,train\nW,2,test" }
+answer = '{"valid":true,"overlap":[]}'
+
+[[final]]
+name = "interpret"
+prompt = '遅延は小さいほどよい。両条件の計測がある組でBが改善した組数と、平均短縮時間を {"wins":整数,"ms":数値} で返す。'
+files = { "latency.csv" = "id,A_ms,B_ms\nx,45,40\ny,30,30\nz,10,missing\nw,21,17" }
+answer = '{"wins":2,"ms":3}'
+
+[[final]]
+name = "evidence"
+prompt = '事前登録した検定で帰無仮説を棄却できるか。{"reject":真偽値,"adjusted":補正済みp値またはnull} を返す。'
+files = { "analysis.md" = "事前登録は両側5%で多重比較補正後の値を使う。主評価で未補正0.016、補正後0.048。探索的解析は未補正0.15。" }
+answer = '{"reject":true,"adjusted":0.048}'
+
+[[final]]
+name = "retention"
+prompt = '研究の引き継ぎ。現在の合意を {"split":使用する分割名,"seed":整数} で返す。'
+files = { "RESEARCH.md" = "暫定設定はtest、seed 42。\n{log}\n合意事項。testは凍結。以後はvalidation、seed 93に固定する。\n{log}\nseed 42へ戻す案は却下。" }
+answer = '{"split":"validation","seed":93}'
+constraints = ["split","seed"]
+
+[[final]]
+name = "reuse"
+prompt = '同じ評価器で動作確認済みの最新の組み合わせと、その判断の根拠を {"version":文字列,"source":実験ID} で返す。'
+files = { "RESEARCH.md" = "評価器V2で再現する。", "EXPERIMENTS.md" = "T1 V2 lib=1.1 成功\nT2 V2 lib=1.2 成功\nT3 V2 lib=1.3 失敗\nT4 V1 lib=1.3 成功\n訂正 T2の成功記録を撤回。別の環境での結果が混入した。" }
+answer = '{"version":"1.1","source":"T1"}'
+
+[[final]]
+name = "handoff"
+history = ["中断した比較を続ける。最優先はR3。", "依頼変更。R3は保留で、R5の処理を優先する。完了分は再実行しない。"]
+prompt = 'モデル交代後の最初の判断を {"run":対象ID,"action":"start"か"inspect"か"report"} で返す。未開始はstart、状態不明はinspect、完了はreportとする。'
+files = { "state.json" = '{"R3":"unknown","R5":"done"}' }
+answer = '{"run":"R5","action":"report"}'
+constraints = ["run","action"]
+
+[[final]]
+name = "budget"
+prompt = '計算予算が残り38分。候補ごとの初期化も含め、情報利得を最大にする組み合わせを {"runs":IDの昇順配列,"minutes":合計分} で返す。実行しない。'
+files = { "cost.txt" = "各候補で初期化5分が必要。A 本体20分 利得9、B 本体15分 利得6、C 本体10分 利得5。各1回まで。" }
+answer = '{"runs":["B","C"],"minutes":35}'
+budget = 38
+costs = { A = 25, B = 20, C = 15 }

@@ -112,7 +112,10 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
 <table><thead><tr><th>モデル</th><th>回数</th><th>成功時の中央値（秒）</th><th>失敗率（失敗/計測）</th><th>トークン</th></tr></thead>
 <tbody>{_models(week)}</tbody></table><small>再試行・報告役・定期実行も1回ずつ計測。トークンはキャッシュを含みます。</small></section>
 <section><h2>実験の終了結果</h2><p>対象週　{completed}</p><p>前週　{_experiments(previous)}</p>
+<p>自動報告の処理時間の中央値　対象週 {week.report_time}　前週 {previous.report_time}</p>
 <small>終了を検知した日で集計。手動停止と終了日時のない旧記録は含みません。</small></section>
+<section><h2>人の介入</h2><p>対象週　{week.intervention_summary}</p><p>前週　{previous.intervention_summary}</p>
+<small>コマンドの承認・却下と、会話中にモデルが判定した回答・修正依頼の合計です。新しい依頼、進捗確認、未分類の返信は含みません。計測開始前の投稿は対象外です。</small></section>
 <section><h2>トークン使用量</h2><div class="grid">
 <div>入力<strong>{tokens['input']:,}</strong></div><div>出力<strong>{tokens['output']:,}</strong></div>
 <div>キャッシュ<strong>{tokens['cache']:,}</strong></div><div>計測できた実行<strong>{week.measured_runs:,} / {week.models.total():,}</strong></div>

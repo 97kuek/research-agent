@@ -24,6 +24,31 @@ class TraceTest(AssistantTestCase):
     def records(self):
         return self._read("traces.jsonl")
 
+    def test_followups_use_one_existing_call_and_hide_tags(self):
+        event = {"channel": "C1", "thread_ts": "100.1", "user": "U1"}
+        for i, (model, category) in enumerate([("opus", "correction"), ("sol", "answer"), ("opus", "other"), ("sol", None)]):
+            ts = f"20{i}.1"
+            text = "返答" + (f"\n[[interaction:{category}]]" if category else "")
+            post = {**event, "ts": ts, "reaction_ts": ts, "thread_reply": True}
+            with mock.patch.object(runner, "_execute", return_value=ModelResult(text)) as execute:
+                self.dispatch.run_turn(self.client, post, "private-request", model)
+                execute.assert_called_once()
+                self.assertIn("[[interaction:correction]]", execute.call_args.args[4].prompt)
+        self.assertEqual(self.posts(), ["返答"] * 4)
+        self.assertEqual([r["interaction"] for r in self.records()], ["correction", "answer", "other", "unclassified"])
+        self.assertNotIn("private-request", json.dumps(self.records()))
+
+    def test_initial_post_approvals_and_automatic_turns_are_distinct(self):
+        event = {"channel": "C1", "ts": "100.1", "user": "U1", "reaction_ts": "100.1"}
+        with mock.patch.object(runner, "run", return_value=ModelResult("返答\n[[interaction:correction]]")):
+            self.dispatch.run_turn(self.client, event, "最初", "opus")
+            self.request(ts="201.1", approval="approved")
+            self.request(ts="202.1", approval="rejected")
+            self.request(ts="203.1", resumed=True)
+            self.request(ts="204.1")
+        self.assertEqual([r["interaction"] for r in self.records()], ["initial", "approved", "rejected", None, None])
+        self.assertEqual(self.posts(), ["返答"] * 5)
+
     def test_trace_has_usage_and_search_counts_without_content(self):
         self.profile = replace(self.profile, research_history=True, prompt="private-instructions")
         event = {"channel": "C1", "ts": "300.1", "user": "U1", "action_token": "private-token", "reaction_ts": "300.1"}
@@ -105,7 +130,8 @@ class TraceTest(AssistantTestCase):
         self.assertNotIn("private", json.dumps(record))
 
     def test_separate_retries_and_reporter(self):
-        def report(job_dir, result, model_id, on_event):
+        def report(job_dir, result, model_id, on_event, key):
+            self.assertIsNone(key)
             on_event({"type": "usage", "tokens": Tokens(0, 0, 0)})
             return result
 
