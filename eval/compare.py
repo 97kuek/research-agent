@@ -225,8 +225,25 @@ def evaluate(task, folder, backend, stdout, stderr, code, events=()):
     return result
 
 
-def invoke(model, mode, system, folder, prompt, timeout=100):
-    args = command(model, mode, system, folder)
+def session_command(model, system, folder, session):
+    args = command(model, "local", system, folder)
+    # Phase 7 uses the same native session for both arms. Keep IDs in memory only.
+    if model.backend == "codex":
+        args.remove("--ephemeral")
+        if session:
+            args[-1:-1] = ["resume", session["id"]]
+    else:
+        args.remove("--no-session-persistence")
+        args.append("--restricted")
+        args[args.index("--tools") + 1] = claude_tools(tuple(t for t in LOCAL_TOOLS if t != "Bash"))[1]
+        args[args.index("--allowedTools") + 1] = "Read,Glob,Grep,Edit,Write"
+        if session:
+            args.extend(("--resume", session["id"]))
+    return args
+
+
+def invoke(model, mode, system, folder, prompt, timeout=100, *, session=None):
+    args = session_command(model, system, folder, session) if session is not None else command(model, mode, system, folder)
     args[0] = shutil.which(args[0]) or args[0]
     env = {key: os.environ[key] for key in ("HOME", "LANG", "LC_ALL", "TMPDIR", "PATH", "TZ") if key in os.environ}
     if model.backend == "claude" and "CLAUDE_CODE_OAUTH_TOKEN" in os.environ:
@@ -243,7 +260,30 @@ def invoke(model, mode, system, folder, prompt, timeout=100):
             return "", {"verdict": "timeout", "ms": round((time.monotonic() - started) * 1000)}
     elapsed = round((time.monotonic() - started) * 1000)
     reply, result = parse_run(model.backend, stdout, stderr, proc.returncode)
+    if session is not None and not result["verdict"]:
+        record_session(model.backend, stdout, result, session)
     return reply, {"ms": elapsed, **result}
+
+
+def record_session(backend, stdout, result, session):
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == ("thread.started" if backend == "codex" else "result"):
+            current = event.get("thread_id" if backend == "codex" else "session_id")
+            if isinstance(current, str) and re.fullmatch(r"[0-9a-fA-F-]{36}", current) and current == session.get("id", current):
+                if backend == "codex":
+                    # turn.completed は同じセッションの累計。再開時は差分だけを課金する。
+                    totals = {k: result[k] for k in ("input", "cache", "output")}
+                    if session:
+                        delta = {k: n - session[k] if type(n) is int and type(session[k]) is int else -1 for k, n in totals.items()}
+                        result.update(delta if min(delta.values()) >= 0 else dict.fromkeys(totals))
+                    session.update(totals)
+                session["id"] = current
+                return
+    result["verdict"] = "session"
 
 
 def trial(model, mode, task, system, prefix):

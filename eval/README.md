@@ -1,5 +1,7 @@
 # Research Agent の比較評価
 
+[Phase 7 の研究課題](workflow.md)では、自分でコードを調べて実験を依頼し、条件訂正後に判断を更新できるかを調べる。開発用と最終用を分け、同じ CLI セッションを継続する。[無料検証の結果](results-phase-7.md)は採点器と実行経路の検査に限る。
+
 [Phase 0 の調査](../docs/harness-phase-0.md)で見つかった問題を、同じ課題・採点規則で繰り返し検査する。モデルの成績と、依頼の受付や配送の成否を分けて記録する。
 
 [Phase 3〜6 の統合評価](integration.md)は `uv run --locked python -m eval.integration` で実行できる。API の呼び出しはなく、手元の未コミットの変更も対象になる。

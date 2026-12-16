@@ -94,11 +94,24 @@ def research_metrics(rows):
     times = [row["ms"] for row in rows if row.get("ms") is not None]
     totals = {k: count(k) for k in ("wrong", "violations", "interventions", "rework", "reproduced", "prompt_chars",
                                      "input", "cache_write", "cache", "output", "usd")}
-    return {"trials": len(rows), "passed": passed, "success_rate": passed / len(rows) if rows else None,
+    result = {"trials": len(rows), "passed": passed, "success_rate": passed / len(rows) if rows else None,
             "verdicts": dict(Counter(row["verdict"] for row in rows)), "median_ms": median(times) if times else None,
             **totals,
             **{k + "_rate": totals[k]["count"] / totals[k]["observed"] if totals[k]["observed"] else None
                for k in ("wrong", "reproduced")}}
+    if any("failure" in r for r in rows):
+        steps = [step for row in rows for step in row.get("steps", [row])]
+        checks = [step["checks"] for step in steps if "checks" in step]
+        tools = [step["custom"] for step in steps if step.get("custom") is not None]
+        result.update(
+            executions=count("executions"), correction_needed=count("correction_needed"),
+            failures=Counter(r["failure"] for r in rows if r.get("failure")),
+            checks={k: {"observed": sum(k in c for c in checks), "failed": sum(c.get(k) is False for c in checks)}
+                    for k in sorted({name for c in checks for name in c})},
+            custom={"eligible_turns": len(tools), "used_turns": sum(bool(t.get("requested")) for t in tools),
+                    "calls": dict(sum((Counter(t) for t in tools), Counter()))} if tools else None,
+        )
+    return result
 
 
 def benchmark_summary(records):
