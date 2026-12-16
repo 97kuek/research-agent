@@ -1,5 +1,7 @@
 # Research Agent の比較評価
 
+[Phase 7 の実モデル比較](results-phase-7-live.md)と[Phase 8〜11 の結果と採否](results-phases-8-11.md)を参照。数値の取り違え、訂正後の予算、別環境での追試、固定指示とスキルの検査は `uv run --locked python -m eval.audit` で再現できる。Phase 6 のコミット、Linux、Git、venv 対応の /usr/bin/python3 が必要。API と本番設定は使わない。
+
 [Phase 7 の研究課題](workflow.md)では、自分でコードを調べて実験を依頼し、条件訂正後に判断を更新できるかを調べる。開発用と最終用を分け、同じ CLI セッションを継続する。[無料検証の結果](results-phase-7.md)は採点器と実行経路の検査に限る。
 
 [Phase 0 の調査](../docs/harness-phase-0.md)で見つかった問題を、同じ課題・採点規則で繰り返し検査する。モデルの成績と、依頼の受付や配送の成否を分けて記録する。

@@ -86,9 +86,9 @@ class WorkflowTest(unittest.TestCase):
 
     def test_budget_and_missing_usage_stop_before_next_turn(self):
         for row, expected in [({"input": 10, "cache": 0, "output": 10, "cache_write": 0}, "budget"), ({}, "usage")]:
-            with patch.object(workflow, "single_turn", return_value={"verdict": "answer", **row}) as call:
+            with tempfile.TemporaryDirectory() as folder, patch.object(workflow, "single_turn", return_value={"verdict": "answer", **row}) as call:
                 result = workflow.run({"alias": "sol", "task": self.task, "model": "gpt-6.2-sol", "backend": "codex",
-                                       "mode": "cli", "rates": [2, 2.5, 0.1, 10], "remaining_usd": 0.0001, "live": True}, self.work)
+                                       "mode": "cli", "rates": [2, 2.5, 0.1, 10], "remaining_usd": 0.0001, "live": True}, Path(folder))
                 self.assertEqual((result["verdict"], call.call_count), (expected, 1))
 
     def test_prior_run_counts_toward_same_budget_and_must_be_complete(self):

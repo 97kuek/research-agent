@@ -74,10 +74,10 @@ def report_source(folder: Path, key: str, claims: str) -> str:
     channel, work = folder.parent.name, folder.parents[4]
     if not key.startswith(f"{channel}:{folder.parents[2].name}:"):
         raise ValueError("実験の対象が異なります")
-    check_metrics(work, channel, key, claims)
     entries = ledger_entries(_read(work / LEDGER_FILE, 16_000_000), channel)
     if key not in entries:
         raise ValueError("対象の実験が台帳にありません")
+    check_metrics(work, channel, key, claims + "\n" + entries[key])
     return entries[key]
 
 
@@ -136,12 +136,13 @@ class Notes:
     def snapshot(self) -> tuple[str, str]:
         return _read(self.research), _read(self.rules)
 
-    def save(self, previous: tuple[str, str], review: Review, thread: str) -> dict[str, str]:
+    def save(self, previous: tuple[str, str], review: Review, thread: str, entries: dict[str, str]) -> dict[str, str]:
         with _LOCK:
             if previous != self.snapshot():
                 raise ValueError("振り返り中に研究メモが更新されました")
             for key in review.sources:
-                check_metrics(self.work, self.channel, key, review.finding if len(review.sources) == 1 else "")
+                claims = f"{review.finding}\n{review.caveat}\n{review.rule}" if len(review.sources) == 1 else ""
+                check_metrics(self.work, self.channel, key, claims + "\n" + entries[key])
             write_atomic(self.research, review.update(previous[0], time.strftime("%Y-%m-%d")))
             tokens = {}
             for kind, text in (("rule", review.rule), ("lesson", review.lesson)):

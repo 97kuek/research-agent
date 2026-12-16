@@ -156,6 +156,10 @@ def run(spec, folder):
         from .operations import run as operations
 
         return operations(spec, folder)
+    if spec.get("component") == "audit" and not spec["live"]:
+        from .audit import measure
+
+        return measure(folder)
     if spec.get("component") == "integration" and not spec["live"]:
         from .integration import measure
 

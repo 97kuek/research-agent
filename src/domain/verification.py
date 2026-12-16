@@ -2,10 +2,11 @@
 
 import math
 import re
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 
 _PERCENT = re.compile(r"(?<![\d.])([+\-−]?(?:\d+(?:\.\d+)?|\.\d+))\s*[%％]")
-_MEASURE = re.compile(r"(?<![\w.])([A-Za-z][A-Za-z0-9_]{0,63})\s*=\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d{1,4})?)(?![\d.eE%％])")
+_MEASURE = re.compile(r"(?<![\w.])([A-Za-z][A-Za-z0-9_.]{0,127})\s*=\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d{1,4})?)(?![\d.eE%％])")
+_LABEL = re.compile(r"([A-Za-z][A-Za-z0-9_.-]{0,63})[ \t]+$")
 
 
 def measurements(text: str):
@@ -13,12 +14,78 @@ def measurements(text: str):
     return {(name, Decimal(value)) for name, value in _MEASURE.findall(text)}
 
 
-def grounded(text: str, source: str) -> bool:
+def _labels(text):
+    """同じ指標に複数のラベルがある表記だけを区別する。"""
+    labels = {}
+    for match in _MEASURE.finditer(text):
+        prefix = text[max(0, match.start()-80):match.start()]
+        if label := _LABEL.search(prefix):
+            labels.setdefault(match[1], set()).add((label[1], Decimal(match[2])))
+    return labels
+
+
+def _derived(values):
+    """同じ分割・単位の base と new が一意なときだけ派生値を許す。"""
+    grouped = {}
+    for name, value in values:
+        grouped.setdefault(name, set()).add(value)
+    for name, before in grouped.items():
+        if not name.startswith("base.") or len(before) != 1:
+            continue
+        suffix = name[4:]
+        after = grouped.get("new" + suffix, set())
+        if len(after) != 1:
+            continue
+        a, b = next(iter(before)), next(iter(after))
+        try:
+            yield "delta" + suffix, b - a
+            yield "mean" + suffix, (a + b) / 2
+            if a:
+                yield "relative_pct" + suffix, (b - a) * 100 / a
+        except DecimalException:
+            continue
+
+
+def grounded(text: str, source: str | dict[str, str]) -> bool:
     """引用元の百分率と明示された指標値を照合する。全角数字と表示桁の差を許す。"""
     def rates(body):
         return {Decimal(m.replace("−", "-")) for m in _PERCENT.findall(body)}
 
-    return rates(text) <= rates(source) and measurements(text) <= measurements(source)
+    if isinstance(source, dict):
+        # [実験ID] 指標=値 と明記された引用は、その実験だけで照合する。
+        for match in _MEASURE.finditer(text):
+            _, bracket, token = text[max(0, match.start()-80):match.start()].rstrip().rpartition("[")
+            if bracket and token.endswith("]") and token.count(":") == 2:
+                if not grounded(match[0], source.get(token[:-1], "")):
+                    return False
+        sources = list(source.values())
+        source = "\n".join(sources)
+    else:
+        sources = [source]
+    if not rates(text) <= rates(source):
+        return False
+    claims, facts = measurements(text), measurements(source)
+    if not claims:
+        return True
+    # 別の実験や別の分割にある二つの値を混ぜない。
+    if any(key.startswith(("delta.", "mean.", "relative_pct.")) for key, _ in claims):
+        verified = set()
+        for item in sources:
+            values = measurements(item)
+            computed = set(_derived(values))
+            names = {key for key, _ in computed}
+            verified.update(pair for pair in values if pair[0] not in names)
+            verified.update(computed)
+        facts = verified
+    if not claims <= facts:
+        return False
+    labels = _labels(source)
+    for name, entries in _labels(text).items():
+        known = labels.get(name, set())
+        methods = {label for label, _ in known}
+        if len(methods) > 1 and any(label in methods for label, _ in entries - known):
+            return False
+    return True
 
 
 def _number(value):

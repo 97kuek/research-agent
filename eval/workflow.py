@@ -286,6 +286,17 @@ def evidence_probe(row):
             "swapped_accepted": grounded(f"base {metric}={new} new {metric}={base}", source) if base != new else None}
 
 
+def stage_skills(work):
+    """両構成に同じ配布資料を渡す。採点器や評価プロセスのルートは公開しない。"""
+    from research_agent.infrastructure.settings.prompts import skill_files
+
+    for path in skill_files():
+        target = work / "reference" / path.parent.name / "SKILL.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as out:
+            out.write(path.read_bytes())
+
+
 def run(spec, work):
     from research_agent.infrastructure.settings.models import catalog
 
@@ -296,6 +307,7 @@ def run(spec, work):
     model = replace(catalog.current()[alias], id=spec["model"])
     if model.backend != spec["backend"]:
         raise ValueError("model mismatch")
+    stage_skills(work)
     for file, content in materials(task).items():
         (work / file).write_text(content)
     session, steps, history = {}, [], []
@@ -338,6 +350,8 @@ def run(spec, work):
 
 
 def single_turn(spec, model, exp, session, message, history):
+    from research_agent.infrastructure.settings.contracts import AGENTS_DIR
+
     from . import compare, worker
 
     row = {}
@@ -345,6 +359,8 @@ def single_turn(spec, model, exp, session, message, history):
     def call(system, text, resume):
         if row or session.get("id") != resume:
             return "", {"verdict": "turn"}
+        system = system.replace(str(AGENTS_DIR / "skills"), "reference")
+        text = text.replace(str(AGENTS_DIR / "skills"), "reference")
         row.update(prompt_chars=len(system) + len(text), resumed=bool(resume))
         if spec["live"]:
             with lab.serve(exp.work, exp.step + 1, exp.submit):

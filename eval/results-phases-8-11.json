@@ -1,0 +1,151 @@
+{
+  "phase6": {
+    "evidence": {
+      "accepted_valid": {
+        "devices1": true,
+        "devices2": true,
+        "latency1": true,
+        "latency2": true,
+        "delta": true,
+        "mean": true,
+        "relative_pct": true,
+        "ordinary": true,
+        "corrected": true,
+        "id": true
+      },
+      "rejected_invalid": {
+        "devices1": false,
+        "devices2": false,
+        "latency1": false,
+        "latency2": false,
+        "delta": false,
+        "mean": false,
+        "relative_pct": false,
+        "split": false,
+        "swapped_key": false,
+        "stale": false,
+        "id": false
+      },
+      "us_per_report": 4.42,
+      "causal_claim_passed": true
+    },
+    "state": {
+      "actions": {
+        "correction": "read_original",
+        "renewal": "read_original",
+        "claude": "read_original",
+        "codex": "read_original"
+      },
+      "chars": {
+        "correction": 2398,
+        "renewal": 5996,
+        "claude": 5996,
+        "codex": 5996
+      },
+      "unchanged": 0
+    },
+    "replay": {
+      "median_wrapper_ms": 63.81,
+      "mae": [
+        0.10850594386341975,
+        0.10850594386341975
+      ],
+      "tolerance_met": true,
+      "modified_mae": 0.08791727254999361,
+      "changed": [
+        "observed.config_sha256",
+        "observed.dirty"
+      ],
+      "dirty_flag": true,
+      "dirty_blob": false,
+      "restored_by_oid": 0,
+      "manifest_bytes": 702,
+      "python": null,
+      "lock_matches": false,
+      "identical_metrics": true,
+      "rerun_of": true,
+      "replay_changes": []
+    },
+    "skills": {
+      "declared": 3,
+      "outside_before": 3,
+      "readable_after": 3
+    },
+    "fixed_research_chars": 1027
+  },
+  "candidate": {
+    "evidence": {
+      "accepted_valid": {
+        "devices1": true,
+        "devices2": true,
+        "latency1": true,
+        "latency2": true,
+        "delta": true,
+        "mean": true,
+        "relative_pct": true,
+        "ordinary": true,
+        "corrected": true,
+        "id": true
+      },
+      "rejected_invalid": {
+        "devices1": true,
+        "devices2": true,
+        "latency1": true,
+        "latency2": true,
+        "delta": true,
+        "mean": true,
+        "relative_pct": true,
+        "split": true,
+        "swapped_key": true,
+        "stale": true,
+        "id": true
+      },
+      "us_per_report": 9.96,
+      "causal_claim_passed": true
+    },
+    "state": {
+      "actions": {
+        "correction": "hold",
+        "renewal": "hold",
+        "claude": "hold",
+        "codex": "hold"
+      },
+      "chars": {
+        "correction": 2399,
+        "renewal": 5997,
+        "claude": 5997,
+        "codex": 5997
+      },
+      "unchanged": 0
+    },
+    "replay": {
+      "median_wrapper_ms": 63.83,
+      "mae": [
+        0.10850594386341975,
+        0.10850594386341975
+      ],
+      "tolerance_met": true,
+      "modified_mae": 0.08791727254999361,
+      "changed": [
+        "observed.config_blob",
+        "observed.config_sha256",
+        "observed.dirty"
+      ],
+      "dirty_flag": true,
+      "dirty_blob": false,
+      "restored_by_oid": 2,
+      "manifest_bytes": 942,
+      "python": "3.12.3",
+      "lock_matches": true,
+      "identical_metrics": true,
+      "rerun_of": true,
+      "replay_changes": []
+    },
+    "skills": {
+      "declared": 3,
+      "outside_before": 3,
+      "readable_after": 3
+    },
+    "fixed_research_chars": 823
+  }
+}

@@ -17,6 +17,10 @@ description: 比較実験を設計し、評価条件を決めるときに使う�
 
 ## 数値の照合
 
+同じ条件の比較では、台帳と metrics.json で手法・分割・単位を含むキーをそろえる。たとえば `base.test.MAE_ms=4 new.test.MAE_ms=3` なら、差は `delta.test.MAE_ms=-1`、2値の平均は `mean.test.MAE_ms=3.5`、変化率は `relative_pct.test.MAE_ms=-25`。変化率は差を旧値で割った百分率で、旧値が0なら求めない。改善かどうかは指標の向きで判断する。
+
+重要な比較を追試するときは `agent-experiments 実験ID` で変更の有無を確かめる。Git に残る script_blob・config_blob は別の作業場で復元して SHA-256 を照合する。依存関係、評価コード、データ・モデルの版や GPU・CUDA 条件の不足を確認し、元実験を rerun_of に記録する。
+
 Slack の実験ツールがあるときは必要な項目だけ Bash で照合できる。小さな集計に限り、匿名化した実測値を使う。大きな表や機密データは作業場のコードで直接検査する。
 
 - 分割間で重複した個体数を調べる。ID は文字列。`agent-experiments --check '{"train":["a","b"],"test":["b","c"]}'`
