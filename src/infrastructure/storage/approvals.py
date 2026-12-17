@@ -19,7 +19,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ...domain import approvals as policy
-from ..settings.contracts import EXPERIMENT_DIR_ENV, ROOT_DIR
+from ...domain.commands import launch_pattern
+from ..settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, ROOT_DIR
 from .experiment_state import marker
 from .files import append_json, exclusive, write_atomic
 
@@ -48,6 +49,18 @@ def _scope():
     return {"owner": os.environ.get("AGENT_USER", ""), "workspace": os.environ.get("AGENT_APPROVAL_DIR", "")}
 
 
+def _launch_result(command):
+    launch = launch_pattern(str(EXPERIMENT_WRAPPER)).match(command)
+    return launch["result"] if launch else None
+
+
+def _request(entry, command, reason, now):
+    # フックはシェル展開前のコマンドを受け取る。取り下げ時に別の依頼の監視を閉じないよう起動先を残す。
+    result = _launch_result(command)
+    directory = os.environ.get(EXPERIMENT_DIR_ENV) if result == f'"${EXPERIMENT_DIR_ENV}/result.json"' else None
+    return policy.request(entry, command, reason, now, lambda: secrets.token_hex(3), experiment_dir=directory, **_scope())
+
+
 def consume_or_request(thread: str, command: str, reason: str) -> str | None:
     """承認の消費と未承認時の登録を同じロックで扱う。消費できたら None。"""
     with _state() as state:
@@ -55,12 +68,12 @@ def consume_or_request(thread: str, command: str, reason: str) -> str | None:
         entry = policy.entry_for(state, thread, now)
         if policy.consume(entry, command, **_scope()):
             return None
-        return policy.request(entry, command, reason, now, lambda: secrets.token_hex(3), **_scope())
+        return _request(entry, command, reason, now)
 
 
 def request(thread: str, command: str, reason: str) -> str:
     with _state() as state:
-        return policy.request(_entry(state, thread), command, reason, time.time(), lambda: secrets.token_hex(3), **_scope())
+        return _request(_entry(state, thread), command, reason, time.time())
 
 
 def consume(thread: str, command: str) -> bool:
@@ -106,6 +119,8 @@ def withdraw_requests(thread: str, ids: Collection[str]) -> list[str]:
     # 同じターンで起動し直せるよう、停止の判断はターン終了時まで待つ。
     if items and (directory := os.environ.get(EXPERIMENT_DIR_ENV)):
         folder = Path(directory)
-        if marker(folder, "watch.json") and any(str(folder / "result.json") in item["command"] for item in items):
+        result = str(folder / "result.json")
+        paths = (result, f'"{result}"', f"'{result}'")
+        if marker(folder, "watch.json") and any(item.get("experiment_dir") == directory or _launch_result(item["command"]) in paths for item in items):
             write_atomic(folder / "withdrawn.json", '{"withdrawn":true}\n')
     return [item["id"] for item in items]

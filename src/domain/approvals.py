@@ -15,12 +15,14 @@ def entry_for(state, thread, now):
     return entry
 
 
-def request(entry, command, reason, now, new_id, *, owner="", workspace=""):
+def request(entry, command, reason, now, new_id, *, owner="", workspace="", experiment_dir=None):
     digest = _digest(command)
     for item in entry["pending"]:
         if item["hash"] == digest and item.get("owner") == owner and item.get("workspace") == workspace:
             return item["id"]
     item = {"id": new_id(), "hash": digest, "command": command, "reason": reason, "at": now, "owner": owner, "workspace": workspace}
+    if experiment_dir:
+        item["experiment_dir"] = experiment_dir
     entry["pending"].append(item)
     return item["id"]
 

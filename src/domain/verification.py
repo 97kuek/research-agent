@@ -5,22 +5,31 @@ import re
 from decimal import Decimal, DecimalException
 
 _PERCENT = re.compile(r"(?<![\d.])([+\-−]?(?:\d+(?:\.\d+)?|\.\d+))\s*[%％]")
-_MEASURE = re.compile(r"(?<![\w.])([A-Za-z][A-Za-z0-9_.]{0,127})\s*=\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d{1,4})?)(?![\d.eE%％])")
+_MEASURE = re.compile(
+    r"(?<![A-Za-z0-9_.])([A-Za-z][A-Za-z0-9_.]{0,127})\s*=\s*"
+    r"([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d{1,4})?)(?![\deE]|\.\d)(?:\s*([%％]))?"
+)
+_CITED = re.compile(r"\[([A-Z0-9]+:[0-9.]+:[0-9.]+)\]\s*" + _MEASURE.pattern)
 _LABEL = re.compile(r"([A-Za-z][A-Za-z0-9_.-]{0,63})[ \t]+$")
 
 
-def measurements(text: str):
+def measurements(text: str, *, percent: bool = False):
     """単位変換を要さない「指標名=数値」の明示的な引用だけを照合する。"""
-    return {(name, Decimal(value)) for name, value in _MEASURE.findall(text)}
+    return {(name, Decimal(value)) for name, value, unit in _MEASURE.findall(text.replace("−", "-")) if bool(unit) == percent}
+
+
+def _citations(text):
+    return {(key, name, Decimal(value), "%" if unit else "")
+            for key, name, value, unit in _CITED.findall(text.replace("−", "-"))}
 
 
 def _labels(text):
     """同じ指標に複数のラベルがある表記だけを区別する。"""
     labels = {}
-    for match in _MEASURE.finditer(text):
+    for match in _MEASURE.finditer(text.replace("−", "-")):
         prefix = text[max(0, match.start()-80):match.start()]
         if label := _LABEL.search(prefix):
-            labels.setdefault(match[1], set()).add((label[1], Decimal(match[2])))
+            labels.setdefault((match[1], bool(match[3])), set()).add((label[1], Decimal(match[2])))
     return labels
 
 
@@ -51,22 +60,26 @@ def grounded(text: str, source: str | dict[str, str]) -> bool:
     def rates(body):
         return {Decimal(m.replace("−", "-")) for m in _PERCENT.findall(body)}
 
+    citations = _citations(text)
     if isinstance(source, dict):
-        # [実験ID] 指標=値 と明記された引用は、その実験だけで照合する。
-        for match in _MEASURE.finditer(text):
-            _, bracket, token = text[max(0, match.start()-80):match.start()].rstrip().rpartition("[")
-            if bracket and token.endswith("]") and token.count(":") == 2:
-                if not grounded(match[0], source.get(token[:-1], "")):
-                    return False
+        # 各引用を該当実験だけで照合する。
+        for key, name, value, unit in citations:
+            if not grounded(f"{name}={value}{unit}", source.get(key, "")):
+                return False
         sources = list(source.values())
         source = "\n".join(sources)
     else:
+        # 報告役が実験 ID と測定値の組を入れ替えたら、確認済みの材料に戻す。
+        if citations and not citations <= _citations(source):
+            return False
         sources = [source]
     if not rates(text) <= rates(source):
         return False
-    claims, facts = measurements(text), measurements(source)
-    if not claims:
+    if "=" not in text:
         return True
+    if ("%" in text or "％" in text) and not measurements(text, percent=True) <= measurements(source, percent=True):
+        return False
+    claims, facts = measurements(text), measurements(source)
     # 別の実験や別の分割にある二つの値を混ぜない。
     if any(key.startswith(("delta.", "mean.", "relative_pct.")) for key, _ in claims):
         verified = set()
