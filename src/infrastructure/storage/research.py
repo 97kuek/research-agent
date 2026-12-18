@@ -124,7 +124,8 @@ class Notes:
     def context(self) -> dict[str, str]:
         research, rules = self.snapshot()
         templates = prompts.research["templates"]
-        if research == templates["RESEARCH.md"]:
+        template = templates["RESEARCH.md"]
+        if research in (template, template.replace("## 研究テーマ\n\n", "")):
             research = ""
         if rules == templates["AGENTS.md"]:
             rules = ""

@@ -5,16 +5,20 @@ from pathlib import Path
 
 from ...domain.review import MARKER, ledger_entries
 from ..settings.contracts import LEDGER_FILE
-from .files import exclusive, read_note, write_atomic
+from .files import exclusive, read_note, read_note_with_time, write_atomic
 
 LIMIT = 16_000_000
 
 
 def entries(work: Path, channel: str, *, corrected: set[str] | None = None) -> dict[str, str]:
-    raw = read_note(work / LEDGER_FILE, LIMIT)
+    return read_entries(work, channel, corrected=corrected)[0]
+
+
+def read_entries(work: Path, channel: str, *, corrected: set[str] | None = None) -> tuple[dict[str, str], float | None]:
+    raw, updated = read_note_with_time(work / LEDGER_FILE, LIMIT)
     if any(not key.startswith(channel + ":") for key in MARKER.findall(raw)):
         raise ValueError("複数チャンネルの記録が混在しています")
-    return ledger_entries(raw, channel, corrected=corrected)
+    return ledger_entries(raw, channel, corrected=corrected), updated
 
 
 def append(path: Path, key: str, body: str, *, local: bool = False) -> bool:

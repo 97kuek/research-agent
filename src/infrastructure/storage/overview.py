@@ -10,13 +10,15 @@ from ...domain.sessions import excerpt
 from ...domain.verification import ENTRY_ID, measurements
 from . import ledger, manifests
 from .experiment_state import inspect_experiment
-from .files import read_note
+from .files import read_note_with_time
 
-SECTIONS = ("今の問い", "仮説・制約・評価条件", "仮説の検証状況", "次の判断", "未解決の課題", "決めた方針と理由")
+SECTIONS = ("研究テーマ", "今の問い", "仮説・制約・評価条件", "仮説の検証状況", "次の判断", "未解決の課題", "決めた方針と理由")
 LABELS = {"running": "実行中", "pending": "承認待ち", "unconfirmed": "起動未確認", "completed": "完了", "failed": "失敗", "stopped": "停止"}
 
 
 def _row(work: Path, channel: str, key: str, body: str) -> dict:
+    if not body.strip():
+        return {"id": key, "status": "有効な記録なし", "metrics": {}}
     local = ":local:" in key
     try:
         run = manifests.lookup(work, channel, key, claims=body)
@@ -61,16 +63,22 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
     corrected: set[str] = set()
     if not re.fullmatch(r"[CG][A-Z0-9]{1,30}", channel):
         raise ValueError("チャンネル ID が不正です")
-    entries = ledger.entries(work, channel, corrected=corrected)
+    entries, ledger_time = ledger.read_entries(work, channel, corrected=corrected)
     sections = {}
-    note = read_note(work / "RESEARCH.md")
+    decisions = {}
+    note, note_time = read_note_with_time(work / "RESEARCH.md")
     for section in re.split(r"(?=^## )", note, flags=re.MULTILINE):
         heading, _, body = section.partition("\n")
         title = heading.removeprefix("## ").strip()
         if title in SECTIONS:
             body = body.split("<!--", 1)[0].strip()
             if body:
-                sections[title] = excerpt(body, 1000)
+                # 仮説の途中を抜くと別の問いに結び付くので、先頭から行単位で扱う。
+                sections[title] = body if title == "仮説の検証状況" else excerpt(body, 1000)
+                if title in ("次の判断", "未解決の課題", "決めた方針と理由"):
+                    decisions[title] = re.findall(ENTRY_ID, body)
+    if "次の判断" in decisions:
+        decisions.pop("未解決の課題", None)
     # 状態は監視の有無を区別し、同じチャンネルでも移転前の作業場を含めない。
     active = Counter()
     for key, record in records.items():
@@ -81,20 +89,22 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
             state = activity(inspect_experiment(record))
             if state in ("running", "unconfirmed", "pending"):
                 active[LABELS[state]] += 1
-    recent = list(entries)[-12:][::-1]
-    rows = [_row(work, channel, key, entries[key]) for key in recent]
-    for row in rows:
-        body = entries[row["id"]]
-        row["title"] = body.partition("\n")[0].removeprefix("## ")[:100]
-    indexed = {row["id"]: row for row in rows}
+    indexed = {}
 
-    def reliable(key):
-        if key not in entries or not entries[key]:
-            return False
+    def row(key):
         if key not in indexed:
             indexed[key] = _row(work, channel, key, entries[key])
-        return indexed[key]["status"] in ("完了", "CLI 申告")
+        return indexed[key]
 
+    def reliable(key):
+        return key in entries and row(key)["status"] in ("完了", "CLI 申告")
+
+    def needs_check(keys):
+        return any(key in corrected or not reliable(key) for key in keys)
+
+    recent = list(entries)[-12:][::-1]
+    cited = set()
+    stale = False
     # 以前の振り返りを新しい結論として流用しない。参照した版を確認できるものだけ表示。
     reviews = []
     for start, end in ((PROGRESS_START, PROGRESS_END), (START, END)):
@@ -104,8 +114,20 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
         keys = re.findall(r"^- `(" + ENTRY_ID + r")`$", refs, re.MULTILINE)
         if closing and basis and 0 < len(keys) <= 40 and all(map(reliable, keys)) and source_version(entries, keys) == basis[1]:
             reviews.append((excerpt(text.partition("## ")[2].strip(), 800), keys))
+            cited.update(keys)
+        elif closing and basis:
+            stale = True
     hypotheses = []
-    for line in sections.pop("仮説の検証状況", "").splitlines():
+    questions = {}
+    group = hypotheses
+    lines = sections.pop("仮説の検証状況", "")
+    truncated = len(lines) > 1000
+    if truncated:
+        lines = lines[:1001].rpartition("\n")[0]
+    for line in lines.splitlines():
+        if line.startswith("### ") and line[4:].strip():
+            group = questions.setdefault(line[4:].strip(), [])
+            continue
         fields = [x.strip() for x in line.removeprefix("- ").split("｜")]
         if len(fields) != 3 or not fields[0]:
             continue
@@ -113,7 +135,31 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
         ids = re.findall(ENTRY_ID, source)
         if state not in ("支持", "支持されず", "検証中", "未検証"):
             state = "未確認"
-        if state in ("支持", "支持されず") and (not ids or any(k in corrected or not reliable(k) for k in ids)):
+        cited.update(ids)
+        if state in ("支持", "支持されず") and (not ids or needs_check(ids)):
+            stale = True
             state = "根拠を要確認"
-        hypotheses.append((question, state, [k for k in ids if k in entries]))
-    return {"sections": sections, "reviews": reviews, "hypotheses": hypotheses, "active": dict(active), "count": len(entries), "rows": rows}
+        group.append((question, state, [k for k in ids if k in entries]))
+
+    # 明示された根拠を優先。出典のない旧メモは、影響範囲を断定せず確認を促す。
+    checks = {}
+    for title, ids in decisions.items():
+        cited.update(ids)
+        if ids and needs_check(ids):
+            checks[title] = "引用した実験に訂正があるか、結果を確認できません。"
+        elif not ids and (stale or corrected):
+            checks[title] = "実験 ID の記載がなく、根拠を照合できません。"
+
+    def display(key, number):
+        body = entries[key]
+        title = body.partition("\n")[0].removeprefix("## ")[:100]
+        if key in corrected and not body.startswith("## "):
+            title = "訂正・撤回の記録"
+        return {**row(key), "title": title, "corrected": key in corrected, "number": number}
+
+    older = [display(key, len(entries) - i) for i, key in enumerate(reversed(entries)) if key in cited and key not in recent]
+    return {"sections": sections, "reviews": reviews, "hypotheses": hypotheses, "questions": questions, "truncated": truncated,
+            "active": dict(active), "count": len(entries),
+            "rows": [display(key, len(entries) - i) for i, key in enumerate(recent)], "older": older, "checks": checks,
+            "sources": {title: list(dict.fromkeys(k for k in ids if k in entries)) for title, ids in decisions.items()},
+            "note_time": note_time, "ledger_time": ledger_time}

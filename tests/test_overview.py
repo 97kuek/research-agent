@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -55,6 +56,96 @@ class OverviewTest(unittest.TestCase):
         self.assertIn("まだ記録がありません", summary)
         self.assertNotIn('href="#reviews"', html)
         self.assertNotIn("<table>", html)
+
+    def test_only_cited_older_runs_are_included_once(self):
+        first = self.record("first")
+        hidden = self.record("hidden")
+        second = self.record("second")
+        for i in range(12):
+            self.record(f"new{i}")
+        self.note.write_text(f"## 仮説の検証状況\n改善する｜支持｜{first}\n## 次の判断\n{first} を追試する")
+        review = Review.parse(json.dumps({"sources": [second], "finding": "score=4"}), ledger.entries(self.work, "C1"), None)
+        self.note.write_text(review.update(self.note.read_text(), "2026-12-18"))
+        data = self.snapshot()
+        self.assertEqual(len(data["rows"]), 12)
+        self.assertEqual([row["id"] for row in data["older"]], [second, first])
+        html = render(data)[1][1]
+        self.assertIn('href="#run-12"', html)
+        self.assertEqual(html.count('href="#run-13"'), 2)
+        self.assertEqual(html.count('id="run-13"'), 1)
+        self.assertNotIn(hidden, html)
+
+    def test_withdrawal_flags_related_decision_without_replacing_unrelated_policy(self):
+        key, other = self.record("bad"), self.record("good")
+        self.note.write_text(f"## 次の判断\n{key} を採用\n## 決めた方針と理由\n{other} を継続")
+        self.log.write_text(self.log.read_text().replace("score=4", "score=4\n<!-- correction -->", 1))
+        before = self.note.read_bytes()
+        data = self.snapshot()
+        self.assertEqual(list(data["checks"]), ["次の判断"])
+        self.assertEqual(data["rows"][1]["status"], "有効な記録なし")
+        message, (_, html) = render(data)
+        self.assertIn("根拠に確認が必要", message)
+        self.assertNotIn(key, message)
+        self.assertIn("次の判断（要確認）", html)
+        self.assertNotIn("決めた方針と理由（要確認）", html)
+        self.assertIn('<summary>記録時の内容</summary><a href="#run-1">実験 1</a> を採用', html)
+        self.assertEqual(self.note.read_bytes(), before)
+
+    def test_unlinked_memo_and_changed_ledger_are_not_certified_by_file_time(self):
+        self.record("bad")
+        self.note.write_text("## 未解決の課題\n再測定\n## 決めた方針と理由\n採用")
+        os.utime(self.note, (1000, 1000))
+        os.utime(self.log, (2000, 2000))
+        data = self.snapshot()
+        self.assertEqual((data["note_time"], data["ledger_time"]), (1000, 2000))
+        self.assertFalse(data["checks"])
+        self.assertIn("台帳が変わりました", render(data)[1][1])
+        self.log.write_text(self.log.read_text() + "\n<!-- correction -->\nscore=2\n")
+        os.utime(self.log, (500, 500))
+        data = self.snapshot()
+        self.assertEqual(set(data["checks"]), {"未解決の課題", "決めた方針と理由"})
+        self.assertNotIn("台帳が変わりました", render(data)[1][1])
+        self.assertEqual(data["rows"][0]["metrics"], {"score": "2"})
+
+    def test_missing_source_cannot_back_a_decision(self):
+        self.note.write_text("## 次の判断\nC1:local:missing と比較")
+        data = self.snapshot()
+        self.assertIn("次の判断", data["checks"])
+        self.assertFalse(data["sources"]["次の判断"])
+        self.assertNotIn('href="#run-', render(data)[1][1])
+
+    def test_questions_group_hypotheses_without_guessing_or_exposing_internal_ids(self):
+        key = self.record("first")
+        self.note.write_text(f"""## 研究テーマ
+検索の高速化
+## 今の問い
+何を変えるか
+## 仮説の検証状況
+- 帰属未定｜検証中｜—
+### 条件 <A> は有効か
+- 再現率が上がる｜支持｜{key}
+### 応答は速いか
+- 待ち時間が減る｜未検証｜—
+## 次の判断
+{key} と比較
+""")
+        data = self.snapshot()
+        self.assertEqual(data["hypotheses"], [("帰属未定", "検証中", [])])
+        self.assertEqual(data["questions"]["条件 <A> は有効か"], [("再現率が上がる", "支持", [key])])
+        html = render(data)[1][1]
+        main, details = html.split('id="runs"', 1)
+        labels = ["検索の高速化", "何を変えるか", "帰属未定", "条件 &lt;A&gt; は有効か", "再現率が上がる", "応答は速いか", "待ち時間が減る"]
+        self.assertEqual(sorted(labels, key=main.index), labels)
+        self.assertNotIn(key, main)
+        self.assertNotIn("承認待ち", main)
+        self.assertIn(key, details)
+
+    def test_truncated_hypotheses_do_not_migrate_to_another_question(self):
+        self.note.write_text("## 仮説の検証状況\n### 問いA\n" + "あ" * 1100 + "\n### 問いB\n仮説B｜支持｜—")
+        data = self.snapshot()
+        self.assertTrue(data["truncated"])
+        self.assertEqual(data["questions"], {"問いA": []})
+        self.assertIn("続きは研究メモ", render(data)[1][1])
 
     def test_cli_roundtrip_without_slack_or_model(self):
         def run(*args, text=""):
@@ -131,6 +222,8 @@ class OverviewTest(unittest.TestCase):
                 f.write("score=4\n")
             keys.append(f"C1:1.0:{i}.0")
         (folder / "metrics.json").write_text('{"score":5}')
+        self.note.write_text(f"## 決めた方針と理由\n{keys[2]} を採用")
+        self.assertIn("決めた方針と理由", self.snapshot()["checks"])
         keys.append(self.record("manual"))
         runs = overview.compare(self.work, "C1", keys)["runs"]
         self.assertEqual(runs[1]["changes"]["declared.dataset_version"], ["v0", "v1"])
