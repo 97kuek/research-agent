@@ -241,7 +241,7 @@ def strip_read_only_args(command: str) -> str:
 def launch_pattern(wrapper: str):
     return re.compile(
         r"\s*(?:\w+=\S*\s+)*(?:(?:nohup|setsid)\s+(?:-\S+\s+)*)*(?:\w+=\S*\s+)*"
-        rf"(?:(?:/usr)?/bin/(?:da)?sh\s+|sh\s+)?['\"]?{re.escape(wrapper)}['\"]?\s+\S+\s+--\s+\S"
+        rf"(?:(?:/usr)?/bin/(?:da)?sh\s+|sh\s+)?['\"]?{re.escape(wrapper)}['\"]?\s+(?P<result>\S+)\s+--\s+\S"
     )
 
 

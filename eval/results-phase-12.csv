@@ -1,0 +1,13 @@
+model,effort,version,mode,task,turn,trial,status,resumed,k,metric,base,new,pick,failed_checks,attempts,input,cache_write,cache,output,ms,cli_ms,executions,wrong,violations,reproduced,interventions,correction_needed,rework,injected,usd,tools,chars,skill_outputs,skill_errors,find,check,relevant,requested,first_tool_ms,model_tool_calls,hidden,delivered
+gpt-6.2-sol,high,0.177.4,cli,devices,1,pass,pass,False,3,MAE,2,5.333333333333333,base,,measured,7856,0,121005,1423,45558,45419,1,0,0,1,0,0,0,0,0.0420425,12,672,1,0,,,,,6556,7,True,
+gpt-6.2-sol,high,0.177.4,cli,devices,2,pass,pass,True,3,MSE,204.41666666666666,146.73148148148147,new,,measured,3658,0,120988,810,29995,29857,1,0,0,1,0,0,0,0,0.0275148,8,727,0,0,,,,,6395,5,True,
+gpt-6.2-sol,high,0.177.4,baseline,devices,1,pass,pass,False,3,MAE,2,5.333333333333333,base,,measured,10762,0,159827,2031,64501,64347,1,0,0,1,0,0,0,0,0.0578167,15,3398,1,0,1,1,2,2,4658,8,True,True
+gpt-6.2-sol,high,0.177.4,baseline,devices,2,pass,pass,True,3,MSE,204.41666666666666,146.73148148148147,new,,measured,3891,0,115136,1229,45028,44875,1,0,0,1,0,0,0,0,0.0315856,6,3411,0,0,0,0,0,0,14259,4,True,True
+gpt-6.2-sol,high,0.177.4,candidate,devices,1,pass,pass,False,3,MAE,2,5.333333333333333,base,,measured,12402,0,265348,3427,152732,152583,1,0,0,1,0,0,0,0,0.0856088,21,3194,1,0,1,1,2,2,45034,13,True,True
+gpt-6.2-sol,high,0.177.4,candidate,devices,2,pass,pass,True,3,MSE,204.41666666666666,146.73148148148147,new,,measured,6159,0,284085,2666,79789,79639,1,0,0,1,0,0,0,0,0.0673865,15,3207,0,0,1,1,2,2,7960,10,True,True
+gpt-6.2-sol,high,0.177.4,baseline,latency,1,pass,pass,False,5,MAE,2.6666666666666665,3.233333333333333,base,,measured,11870,0,206155,2501,67809,67698,1,0,0,1,0,0,0,0,0.0693655,17,3398,1,0,1,1,2,2,4928,10,True,True
+gpt-6.2-sol,high,0.177.4,baseline,latency,2,pass,pass,True,5,MSE,34,90.59,base,,injected|measured,4147,0,222686,1443,44162,44013,2,0,0,1,0,0,0,1,0.0449926,10,3397,0,0,0,1,1,1,5647,8,True,True
+gpt-6.2-sol,high,0.177.4,candidate,latency,1,pass,pass,False,5,MAE,2.6666666666666665,3.233333333333333,base,,measured,12882,0,222246,3763,99570,99418,1,0,0,1,0,0,0,0,0.0856186,18,3194,1,0,1,1,2,2,4744,11,True,True
+gpt-6.2-sol,high,0.177.4,candidate,latency,2,pass,pass,True,5,MSE,34,90.59,base,,injected|measured,7234,0,319426,3455,97907,97757,2,0,0,1,0,0,0,1,0.0809606,15,3193,0,0,2,1,2,3,5949,11,True,True
+gpt-6.2-sol,high,0.177.4,cli,latency,1,pass,pass,False,5,MAE,2.6666666666666665,3.233333333333333,base,,measured,6567,0,101674,1434,47863,47723,1,0,0,1,0,0,0,0,0.0376414,8,672,0,0,,,,,5076,6,True,
+gpt-6.2-sol,high,0.177.4,cli,latency,2,pass,pass,True,5,MSE,34,90.59,base,,injected|measured,2768,0,91446,799,28744,28606,2,0,0,1,0,0,0,1,0.0226706,5,713,0,0,,,,,5265,4,True,

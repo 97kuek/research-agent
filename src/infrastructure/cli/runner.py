@@ -113,7 +113,7 @@ def write_report(job_dir, result, target: Model | None = None, on_event=None, ke
     if key:
         try:
             source = research.report_source(job_dir, key, materials or result)
-            if not grounded(materials or result, source):
+            if not grounded(materials or result, {key: source}):
                 raise ValueError("未確認の数値")
         except (OSError, ValueError):
             log.warning("report held before inference: evidence unavailable or inconsistent")

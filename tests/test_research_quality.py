@@ -28,6 +28,40 @@ class ResearchQualityTest(unittest.TestCase):
                 Review.parse(json.dumps(data), entries, KEY)
         self.assertFalse(grounded("[C1:100.1:999.1] MAE=4", entries))
 
+    def test_rewriting_a_review_cannot_swap_experiments(self):
+        other = "C1:100.1:202.1"
+        entries = {KEY: "MAE=4", other: "MAE=3"}
+        finding = f"[{KEY}] MAE=4 [{other}] MAE=3"
+        review = Review.parse(json.dumps({"sources": list(entries), "finding": finding}), entries, None)
+        swapped = f"[{KEY}] MAE=3 [{other}] MAE=4"
+        faithful = f"[{other}] MAE=3.0、[{KEY}] MAE=4.00"
+        with patch.object(runner, "_read_only", side_effect=[swapped, faithful]):
+            self.assertEqual(runner.write_review(review, None, None), finding)
+            self.assertEqual(runner.write_review(review, None, None), faithful)
+
+    def test_negative_values_and_adjacent_japanese_text(self):
+        for incorrect in ("誤差はMAE=4", "MAE=−4", "MAE=4.0."):
+            with self.subTest(incorrect=incorrect):
+                self.assertFalse(grounded(incorrect, "MAE=3"))
+        self.assertTrue(grounded("変化はdelta.score=−0.4", "base.score=1 new.score=0.6"))
+
+    def test_experiment_specific_percentage(self):
+        entries = {KEY: "accuracy=70%", "C1:100.1:202.1": "accuracy=90%"}
+        self.assertFalse(grounded(f"[{KEY}] accuracy=90%", entries))
+        self.assertTrue(grounded(f"[{KEY}] accuracy=70.0％", entries))
+        self.assertFalse(grounded("base accuracy=90%", "base accuracy=70% new accuracy=90%"))
+        self.assertFalse(grounded("accuracy=90%", "accuracy=70% recall=90%"))
+        self.assertTrue(grounded("正解率はaccuracy=70％", "accuracy=70% recall=90%"))
+
+    def test_single_report_cannot_claim_a_different_id(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        folder = work / "outbox/100.1/.experiments/C1/201.1"
+        folder.mkdir(parents=True)
+        (work / "EXPERIMENTS.md").write_text(f"<!-- research-agent:{KEY} -->\nMAE=4")
+        correct = f"[{KEY}] MAE=4"
+        self.assertEqual(runner.write_report(folder, correct, key=KEY), correct)
+        self.assertIn("保留", runner.write_report(folder, "[C1:100.1:202.1] MAE=4", key=KEY))
+
     def test_arithmetic_requires_matching_operands(self):
         source = "base.test.MAE_ms=4 new.test.MAE_ms=3"
         for key, number in (("mean", 3.5), ("delta", -1), ("relative_pct", -25)):

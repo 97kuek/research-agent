@@ -13,7 +13,7 @@ from support import AssistantTestCase, die
 from test_plan import created, updated
 
 from research_agent.application.ports import ModelResult
-from research_agent.infrastructure.cli import runner as runner_module
+from research_agent.infrastructure.cli import guard, runner as runner_module
 from research_agent.infrastructure.cli.activity import ClaudeProgress
 from research_agent.infrastructure.entrypoints import notifications
 from research_agent.infrastructure.settings import prompts
@@ -377,6 +377,49 @@ class ExperimentTest(AssistantTestCase):
         self.notify()
         self.assertEqual(experiments.load()[key]["status"], "completed")
         self.assertEqual(len(self.reports), 1)
+
+    def test_withdrawing_the_documented_launch_does_not_leave_a_phantom_experiment(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        template = next(line.strip("`") for line in prompts.EXPERIMENT_INSTRUCTIONS.splitlines() if line.startswith("`nohup "))
+        rules = prompts.AGENTS_DIR / "access/research.guard.toml"
+
+        def call(command):
+            return guard.dispatch({"tool_name": "Bash", "tool_input": {"command": command}}, "C1:100.1", rules, None)
+
+        with mock.patch.dict(os.environ, {EXPERIMENT_DIR_ENV: str(self.job_dir)}):
+            launch = template.replace("実験コマンド", "tmux new-session -d train")
+            self.assertEqual(call(launch)["hookSpecificOutput"]["permissionDecision"], "deny")
+            item, = approvals.pending("C1:100.1")
+            self.assertEqual(item["command"], launch)
+            call("agent-approval --withdraw " + item["id"])
+            self.assertFalse((self.job_dir / "started.json").exists())
+            self.request()
+        self.notify()
+        self.assertEqual(self.reports, [])
+        self.assertEqual(experiments.load()["C1:100.1:200.1"]["status"], "stopped")
+
+    def test_withdrawal_does_not_cancel_a_different_turn_in_the_same_thread(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        command = f'/bin/sh {EXPERIMENT_WRAPPER} "${EXPERIMENT_DIR_ENV}/result.json" -- tmux new-session -d train'
+        with mock.patch.dict(os.environ, {EXPERIMENT_DIR_ENV: str(self.job_dir.parent / "199.1")}):
+            old = approvals.request("C1:100.1", command, "実験")
+        with mock.patch.dict(os.environ, {EXPERIMENT_DIR_ENV: str(self.job_dir)}):
+            approvals.withdraw_requests("C1:100.1", [old])
+            self.request()
+        self.assertEqual(experiments.load()["C1:100.1:200.1"]["status"], "pending")
+        (self.job_dir / "result.json").write_text('{"exit_code":0}')
+        self.notify()
+        self.assertEqual(len(self.reports), 1)
+
+    def test_withdrawing_a_read_of_result_does_not_cancel_launch(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        with mock.patch.dict(os.environ, {EXPERIMENT_DIR_ENV: str(self.job_dir)}):
+            item = approvals.request("C1:100.1", f"cat {self.job_dir}/result.json", "確認")
+            approvals.withdraw_requests("C1:100.1", [item])
+            self.assertFalse((self.job_dir / "withdrawn.json").exists())
 
     def test_withdrawn_launch_is_closed_only_when_no_replacement_is_pending(self):
         self.job_dir.mkdir(parents=True)
