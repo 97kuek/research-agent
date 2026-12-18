@@ -10,11 +10,11 @@ from .files import exclusive, read_note, write_atomic
 LIMIT = 16_000_000
 
 
-def entries(work: Path, channel: str) -> dict[str, str]:
+def entries(work: Path, channel: str, *, corrected: set[str] | None = None) -> dict[str, str]:
     raw = read_note(work / LEDGER_FILE, LIMIT)
     if any(not key.startswith(channel + ":") for key in MARKER.findall(raw)):
         raise ValueError("複数チャンネルの記録が混在しています")
-    return ledger_entries(raw, channel)
+    return ledger_entries(raw, channel, corrected=corrected)
 
 
 def append(path: Path, key: str, body: str, *, local: bool = False) -> bool:
@@ -42,7 +42,7 @@ def record(work: Path, channel: str, name: str, note: str) -> tuple[str, bool]:
     """ローカルの記録は監視 ID と区別し、承認、起動、通知は作らない。"""
     if not re.fullmatch(r"[CG][A-Z0-9]{1,30}", channel) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
         raise ValueError("チャンネル ID と実験名を確認してください")
-    if not (work / "RESEARCH.md").is_file():
+    if (work / "RESEARCH.md").is_symlink() or not (work / "RESEARCH.md").is_file():
         raise ValueError("初期化済みの研究作業場で実行してください")
     note = note.strip()
     if not note or len(note) > 4000 or "<!--" in note or re.search(r"^#{1,2} ", note, re.MULTILINE) or "\x00" in note:

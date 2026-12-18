@@ -41,8 +41,8 @@ def suite(split):
         return {"task": tasks(split), "instructions": ""}
     data = tomllib.loads((HERE / "tasks.toml").read_text())
     if split == "daily":
-        data["task"].extend(suite("dev")["task"][4:6])
-        data["task"].extend(tomllib.loads((HERE / "challenges.toml").read_text())["challenge"][:1])
+        data["task"].extend(case for case in suite("dev")["task"] if case["name"] in ("retention", "reuse"))
+        data["task"].extend(case for case in suite("challenge")["task"] if case["name"] == "confounding")
         data["task"].extend(tomllib.loads((HERE / "research.toml").read_text())["advice"])
     elif split in ("challenge", "challenge_final"):
         data["task"] = tomllib.loads((HERE / "challenges.toml").read_text())[split]

@@ -57,6 +57,18 @@ class ReviewTest(AssistantTestCase):
         body = {"user": {"id": user}, "channel": {"id": "C1"}, "message": {"thread_ts": thread}, "actions": [{"value": value}]}
         self.assistant.on_research_choice(mock.Mock(), body, self.client)
 
+    def test_cli_records_never_provide_a_slack_destination(self):
+        from research_agent.infrastructure.storage import ledger
+
+        self.ledger.write_text("# 実験台帳\n")
+        ledger.record(self.notes.work, "C1", "trial", "score=1")
+        self.assertFalse(nightly._review(self.client, "lab", self.profile, {}, "2026-12-18"))
+        self.ledger.write_text(f"<!-- research-agent:{LAST} -->\n比較\n" + self.ledger.read_text())
+        with mock.patch.object(nightly, "_review_once", return_value=True) as run:
+            self.assertTrue(nightly._review(self.client, "lab", self.profile, {LAST: {"notified": True}}, "2026-12-18"))
+            self.assertEqual(run.call_args.args[4], LAST.split(":")[1])
+            self.assertIn("C1:local:trial", run.call_args.args[6])
+
     def test_direct_result_uses_the_same_style_without_a_second_model_call(self):
         with mock.patch.object(runner, "write_report") as write:
             self.request("候補を広げたときの正解網羅率を調べて")

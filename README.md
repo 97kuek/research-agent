@@ -29,23 +29,53 @@ Slack から Linux サーバー上の Claude Code や Codex に、調査や実�
 
 </details>
 
+<details>
+<summary>研究の現在地と次の判断を確認する</summary>
+
+「この研究の進捗を一覧にして」と頼むと、研究メモと実験台帳から HTML レポートが届きます。定期配信にも対応しています。下の例は架空の研究データです。
+
+![研究の問い、次の判断、仮説と根拠、最近の実験を一覧にしたレポート](docs/research-overview.png)
+
+</details>
+
 ## 初回セットアップ
 
-1. Linux に Git、uv、flock、setsid と使う CLI を用意し、次を実行します。
+**インストール**
 
-   ```sh
-   git clone --branch main https://github.com/97kuek/research-agent.git
-   cd research-agent
-   uv sync --locked --python 3.12
-   (umask 077; cp -n config/.env.example config/.env)
-   ```
+Linux に Git、uv、flock、setsid と使う CLI を用意し、次を実行します。
 
-2. Claude Code と Codex は片方だけでも使えます。契約や API の利用量に応じて料金が発生します。使う CLI にログインします。Claude Code は `claude` を起動します。Codex は bubblewrap を用意し、`CODEX_HOME="$PWD/runtime/codex" codex login` を実行します。
-3. [Slack の管理画面](https://api.slack.com/apps)で **Create New App → From an app manifest** を選びます。ワークスペースを選択し、YAML 欄に [slack-manifest.yaml](config/slack-manifest.yaml) の全文を貼り付けて作成します。
+```sh
+git clone --branch main https://github.com/97kuek/research-agent.git
+cd research-agent
+uv sync --locked --python 3.12
+(umask 077; cp -n config/.env.example config/.env)
+```
+
+**先に手元で試す**　以下を実行すると Slack やモデルへの接続なしで試せます。架空のデータは一時ディレクトリにだけ保存します。
+
+```sh
+agent="$PWD/.venv/bin/research-agent"
+demo=$(mktemp -d)
+"$agent" init "$demo"
+(
+  cd "$demo" || exit 1
+  echo '評価条件 v1、誤差 MAE=4' | "$agent" record C1 base
+  echo '評価条件 v1、誤差 MAE=3' | "$agent" record C1 trial
+  "$agent" compare C1:local:base C1:local:trial
+  "$agent" overview C1 > overview.html
+  echo "$PWD/overview.html"
+)
+```
+
+**Slack で使う**　既存の研究ディレクトリで使う場合は[CLI との併用方法](SPEC.md#研究レポートと-cli-の併用)もご覧ください。
+
+
+1. Claude Code と Codex は片方だけでも使えます。契約や API の利用量に応じて料金が発生します。使う CLI にログインします。Claude Code は `claude` を起動します。Codex は bubblewrap を用意し、`CODEX_HOME="$PWD/runtime/codex" codex login` を実行します。
+2. [Slack の管理画面](https://api.slack.com/apps)で **Create New App → From an app manifest** を選びます。ワークスペースを選択し、YAML 欄に [slack-manifest.yaml](config/slack-manifest.yaml) の全文を貼り付けて作成します。
 
    ![Slack のアプリ作成画面で下側の From an app manifest を選ぶ](docs/setup/manifest.png)
 
-4. **Install App → Install to …** でインストールを許可します。表示された **Bot User OAuth Token**（`xoxb-`）を `config/.env` の `SLACK_BOT_TOKEN` に保存します。
+3. **Install App → Install to …** でインストールを許可します。表示された **Bot User OAuth Token**（`xoxb-`）を `config/.env` の `SLACK_BOT_TOKEN` に保存します。
 
    <details>
    <summary>インストールと Bot Token の場所</summary>
@@ -56,13 +86,13 @@ Slack から Linux サーバー上の Claude Code や Codex に、調査や実�
 
    </details>
 
-5. **Basic Information → App-Level Tokens → Generate Token and Scopes** で名前を付け、`connections:write` を追加します。発行されたトークン（`xapp-`）を `SLACK_APP_TOKEN` に保存します。
+4. **Basic Information → App-Level Tokens → Generate Token and Scopes** で名前を付け、`connections:write` を追加します。発行されたトークン（`xapp-`）を `SLACK_APP_TOKEN` に保存します。
 
    ![App-Level Tokens の下にある Generate Token and Scopes ボタン](docs/setup/app-token.png)
 
-6. Slack の自分のプロフィールで **… → メンバー ID をコピー** を選び、`ALLOWED_USER_IDS` に保存します。登録した人は招待先で[サーバー上のコマンドを実行](SPEC.md#設定と権限)できるので、信頼できる人に限定してください。
-7. `.venv/bin/research-agent doctor --online` で設定と Bot 認証を確認します。
-8. `./run.sh` を起動し、Slack で `/invite @research-agent` の後に 「@research-agent こんにちは」と送ります。
+5. Slack の自分のプロフィールで **… → メンバー ID をコピー** を選び、`ALLOWED_USER_IDS` に保存します。登録した人は招待先で[サーバー上のコマンドを実行](SPEC.md#設定と権限)できるので、信頼できる人に限定してください。
+6. `.venv/bin/research-agent doctor --online` で設定と Bot 認証を確認します。
+7. `./run.sh` を起動し、Slack で `/invite @research-agent` の後に 「@research-agent こんにちは」と送ります。
 
 画面例は [Slack 公式ガイド](https://docs.slack.dev/tools/bolt-js/tutorials/custom-steps-workflow-builder-new/) より。表示名は環境によって異なります。
 

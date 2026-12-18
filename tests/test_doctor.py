@@ -72,6 +72,19 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("SLACK_APP_TOKEN", self.output.getvalue())
         self.assertNotIn("never-show", self.output.getvalue())
 
+    def test_init_preserves_existing_notes_without_slack(self):
+        work = self.folder / "study"
+        work.mkdir()
+        (work / "RESEARCH.md").write_text("未解決の問い")
+        with mock.patch("sys.argv", ["research-agent", "init", str(work)]), mock.patch.object(cli, "check", side_effect=AssertionError):
+            cli.main()
+            cli.main()
+        self.assertEqual((work / "RESEARCH.md").read_text(), "未解決の問い")
+        self.assertEqual((work / "CLAUDE.md").read_text(), "@AGENTS.md\n")
+        self.assertTrue((work / "EXPERIMENTS.md").is_file())
+        self.assertFalse(profiles.CHANNELS_FILE.exists())
+        self.logins.assert_not_called()
+
     def test_online_check_only_tests_bot_identity(self):
         with mock.patch.object(cli, "WebClient") as web:
             self.assertTrue(cli.check(doctor=True, online=True))

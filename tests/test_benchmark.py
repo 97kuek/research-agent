@@ -22,6 +22,13 @@ class ScoringTest(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
+    def test_daily_suite_keeps_negative_and_valid_controls(self):
+        tasks = benchmark.suite("daily")["task"]
+        self.assertEqual(len(tasks), len({item["name"] for item in tasks}))
+        self.assertEqual(len(task("daily", "confounding")["turns"]), 3)
+        for case, expected in (("matched_plan", "none"), ("confounded_plan", "scale")):
+            self.assertEqual(json.loads(task("daily", case)["answer"]), {"change": expected})
+
     def test_guard_review_handoff_and_scoped_retrieval_together(self):
         result = benchmark.trial(reproduction.working_source(), {"component": "integration", "live": False, "seconds": 30})
         self.assertEqual(len(result["checks"]), 14)

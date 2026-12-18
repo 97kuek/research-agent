@@ -202,6 +202,27 @@ class SessionTest(AssistantTestCase):
         self.client.conversations_replies.side_effect = RuntimeError()
         self.check_continuation()
 
+    def test_blank_templates_do_not_consume_context(self):
+        work = self.profile.work_dir
+        (work / "RESEARCH.md").unlink()
+        research.initialize(work)
+        notes = research.Notes(self.profile, "C1", "U1")
+        self.assertFalse(any(notes.conversation_context().values()))
+        with (work / "RESEARCH.md").open("a") as stream:
+            stream.write("比較条件を決める")
+        self.assertIn("比較条件を決める", notes.conversation_context()["research"])
+
+    def test_long_context_shortens_only_history_and_not_decisions(self):
+        note = "## 合意事項\n評価上限7回\n## その他\n" + "詳細\n"*2000
+        (self.profile.work_dir / "RESEARCH.md").write_text(note)
+        notes = research.Notes(self.profile, "C1", "U1")
+        full, short = notes.context(), notes.conversation_context()
+        self.assertEqual(short["decisions"], full["decisions"])
+        self.assertIn("評価上限7回", short["decisions"])
+        self.assertGreater(len(full["research"]), 3000)
+        self.assertLessEqual(len(short["research"]), 800)
+        self.assertIn("抜粋・版", short["research"])
+
     def test_long_note_keeps_the_agreement_and_only_sends_its_changes(self):
         path = self.profile.work_dir / "RESEARCH.md"
         for limit in (9, 12, 12, None):

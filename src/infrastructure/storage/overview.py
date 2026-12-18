@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 
 from ...domain.experiments import activity
+from ...domain.review import END, PROGRESS_END, PROGRESS_START, START, source_version
 from ...domain.sessions import excerpt
 from ...domain.verification import ENTRY_ID, measurements
 from . import ledger, manifests
@@ -38,6 +39,7 @@ def _row(work: Path, channel: str, key: str, body: str) -> dict:
         for percent in (False, True):
             for name, number in measurements(body, percent=percent):
                 values.setdefault(name + ("%" if percent else ""), set()).add(number)
+        row["omitted"] = max(0, len(values) - 20)
         row["metrics"] = {k: str(next(iter(v))) if len(v) == 1 else None for k, v in sorted(values.items())[:20]}
     return row
 
@@ -56,7 +58,10 @@ def compare(work: Path, channel: str, keys: list[str]) -> dict:
 
 
 def snapshot(work: Path, channel: str, records: dict) -> dict:
-    entries = ledger.entries(work, channel)
+    corrected: set[str] = set()
+    if not re.fullmatch(r"[CG][A-Z0-9]{1,30}", channel):
+        raise ValueError("チャンネル ID が不正です")
+    entries = ledger.entries(work, channel, corrected=corrected)
     sections = {}
     note = read_note(work / "RESEARCH.md")
     for section in re.split(r"(?=^## )", note, flags=re.MULTILINE):
@@ -81,6 +86,24 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
     for row in rows:
         body = entries[row["id"]]
         row["title"] = body.partition("\n")[0].removeprefix("## ")[:100]
+    indexed = {row["id"]: row for row in rows}
+
+    def reliable(key):
+        if key not in entries or not entries[key]:
+            return False
+        if key not in indexed:
+            indexed[key] = _row(work, channel, key, entries[key])
+        return indexed[key]["status"] in ("完了", "CLI 申告")
+
+    # 以前の振り返りを新しい結論として流用しない。参照した版を確認できるものだけ表示。
+    reviews = []
+    for start, end in ((PROGRESS_START, PROGRESS_END), (START, END)):
+        block, closing, _ = note.partition(start)[2].partition(end)
+        basis = re.search(r"<!-- basis:([0-9a-f]{64}) -->", block)
+        text, _, refs = block.partition("<details>")
+        keys = re.findall(r"^- `(" + ENTRY_ID + r")`$", refs, re.MULTILINE)
+        if closing and basis and 0 < len(keys) <= 40 and all(map(reliable, keys)) and source_version(entries, keys) == basis[1]:
+            reviews.append((excerpt(text.partition("## ")[2].strip(), 800), keys))
     hypotheses = []
     for line in sections.pop("仮説の検証状況", "").splitlines():
         fields = [x.strip() for x in line.removeprefix("- ").split("｜")]
@@ -90,7 +113,7 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
         ids = re.findall(ENTRY_ID, source)
         if state not in ("支持", "支持されず", "検証中", "未検証"):
             state = "未確認"
-        if state in ("支持", "支持されず") and (not ids or any(not entries.get(k) for k in ids)):
+        if state in ("支持", "支持されず") and (not ids or any(k in corrected or not reliable(k) for k in ids)):
             state = "根拠を要確認"
         hypotheses.append((question, state, [k for k in ids if k in entries]))
-    return {"sections": sections, "hypotheses": hypotheses, "active": dict(active), "count": len(entries), "rows": rows}
+    return {"sections": sections, "reviews": reviews, "hypotheses": hypotheses, "active": dict(active), "count": len(entries), "rows": rows}

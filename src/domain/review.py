@@ -36,7 +36,7 @@ class ReviewConflict(ValueError):
     """生成中に研究メモか台帳が変わった。"""
 
 
-def ledger_entries(ledger: str, channel: str) -> dict[str, str]:
+def ledger_entries(ledger: str, channel: str, *, corrected: set[str] | None = None) -> dict[str, str]:
     """検索と引用で同じ境界を使い、監視外の記録を混ぜない。"""
     parts = MARKER.split(ledger)
     entries = {}
@@ -51,7 +51,10 @@ def ledger_entries(ledger: str, channel: str) -> dict[str, str]:
         if key in entries:
             raise ValueError("実験 ID が重複しています")
         # 訂正前の原文は台帳に残し、照合と検索には最後の訂正以降だけを使う。
-        entries[key] = CORRECTION.split(body)[-1].strip()
+        revisions = CORRECTION.split(body)
+        if corrected is not None and len(revisions) > 1:
+            corrected.add(key)
+        entries[key] = revisions[-1].strip()
     return entries
 
 
@@ -175,7 +178,7 @@ class Review:
         points = (("注意点", self.caveat), ("次の問い", self.next_step), ("比較するときの参考", self.advice))
         details = "".join(f"\n\n**{label}**　{text}" for label, text in points if text)
         sources = "\n".join(f"- `{key}`" for key in self.sources)
-        body = (f"{start}\n## {title}（{date}）\n\n{self.finding}{details}\n\n"
+        body = (f"{start}\n<!-- basis:{self.basis} -->\n## {title}（{date}）\n\n{self.finding}{details}\n\n"
                 f"<details>\n<summary>根拠となる実験（EXPERIMENTS.md）</summary>\n\n{sources}\n\n</details>\n{end}")
         if start not in research and end not in research:
             return (research or "# 研究の現在地\n").rstrip() + "\n\n" + body + "\n"

@@ -123,6 +123,11 @@ class Notes:
 
     def context(self) -> dict[str, str]:
         research, rules = self.snapshot()
+        templates = prompts.research["templates"]
+        if research == templates["RESEARCH.md"]:
+            research = ""
+        if rules == templates["AGENTS.md"]:
+            rules = ""
         lessons = _read(self.shared) if self.shared else ""
         # 別テーマには承認済みの一文だけを渡し、取り消し用の番号は渡さない。
         sentences = re.findall(r"^- \[[a-f0-9]{12}\] (.+)$", lessons, re.MULTILINE)

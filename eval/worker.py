@@ -90,7 +90,8 @@ def agent_turn(folder, alias, model, prompt, history, call, step, *, native=Fals
 
 
 def one_turn(spec, folder, step, history):
-    task, alias = spec["task"], spec["alias"]
+    task: dict = spec["task"]
+    alias = spec["alias"]
     model = replace(catalog.current()[alias], id=spec["model"])
     if model.backend != spec["backend"]:
         raise ValueError("model mismatch")

@@ -27,18 +27,17 @@ def check(*, doctor: bool, online: bool = False) -> bool:
         if doctor:
             print(message)
 
-    if not config.SLACK_BOT_TOKEN.startswith("xoxb-") or not config.SLACK_APP_TOKEN.startswith("xapp-"):
-        if not config.SLACK_BOT_TOKEN.startswith("xoxb-"):
-            errors.append("config/.env の SLACK_BOT_TOKEN に OAuth & Permissions の Bot User OAuth Token を設定してください。")
-        if not config.SLACK_APP_TOKEN.startswith("xapp-"):
-            errors.append("config/.env の SLACK_APP_TOKEN に Basic Information で作成した connections:write 付きの App-Level Token を設定してください。")
-    elif online:
+    if not config.SLACK_BOT_TOKEN.startswith("xoxb-"):
+        errors.append("config/.env の SLACK_BOT_TOKEN に OAuth & Permissions の Bot User OAuth Token を設定してください。")
+    if not config.SLACK_APP_TOKEN.startswith("xapp-"):
+        errors.append("config/.env の SLACK_APP_TOKEN に Basic Information で作成した connections:write 付きの App-Level Token を設定してください。")
+    if not errors and online:
         try:
             WebClient(token=config.SLACK_BOT_TOKEN, timeout=8).auth_test()
             note("Slack の Bot 認証を確認しました。Socket Mode と投稿は未確認です。")
         except Exception:
             errors.append("Slack の Bot 認証に失敗しました。通信とインストール先を確認してください。")
-    else:
+    elif not errors:
         note("Slack の接続は未確認です。doctor --online で Bot 認証を確認できます。")
     if not config.ALLOWED_USER_IDS or not all(re.fullmatch(r"[UW][A-Z0-9]+", u) for u in config.ALLOWED_USER_IDS):
         errors.append("config/.env の ALLOWED_USER_IDS に Slack のメンバー ID を指定してください。")
@@ -128,6 +127,8 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command")
     doctor = sub.add_parser("doctor", help="投稿や推論をせずに導入状態を確認する")
     doctor.add_argument("--online", action="store_true", help="Slack の Bot 認証も確認する")
+    init = sub.add_parser("init", help="Slack 接続前に研究用の作業場を準備する")
+    init.add_argument("directory", type=Path, help="リポジトリ外の専用ディレクトリ")
     record = sub.add_parser("record", help="現在の作業場で直接実行した実験を標準入力から台帳に記録")
     record.add_argument("channel", help="この作業場の Slack チャンネル ID")
     record.add_argument("name", help="一意の実験名（英数字・ハイフン・下線・ドット、64字以内）")
@@ -138,6 +139,15 @@ def main() -> None:
     confirm = sub.add_parser("confirm-delivery", help="停止中に、手動で到達確認した実験報告を通知済みにする")
     confirm.add_argument("key", help="experiments.json の実験キー")
     args = parser.parse_args()
+    if args.command == "init":
+        from ..storage.research import initialize
+
+        try:
+            initialize(args.directory.expanduser())
+        except (OSError, ValueError, RuntimeError):
+            parser.exit(1, "リポジトリ外に書き込み可能な研究用ディレクトリを指定してください。\n")
+        print("研究メモを準備しました。既存ファイルはそのままです。Slack のチャンネル設定は変更していません。")
+        return
     if args.command in ("record", "overview", "compare"):
         from ..slack.overview import render
         from ..storage import ledger, overview
@@ -145,7 +155,10 @@ def main() -> None:
         work = Path.cwd()
         try:
             if args.command == "record":
-                key, created = ledger.record(work, args.channel, args.name, sys.stdin.read(4002))
+                body = sys.stdin.read(4002)
+                if len(body) >= 4002:
+                    raise ValueError
+                key, created = ledger.record(work, args.channel, args.name, body)
                 print(key, "記録しました" if created else "登録済みです")
             elif args.command == "compare":
                 print(json.dumps(overview.compare(work, args.ids[0].partition(":")[0], args.ids), ensure_ascii=False))

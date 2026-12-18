@@ -27,7 +27,10 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
     rows = []
     for run in data["rows"]:
         values = "　".join(f"{k}={v if v is not None else '要確認'}" for k, v in run["metrics"].items())
+        if run.get("omitted"):
+            values += f"　ほか{run['omitted']}項目"
         rows.append((run["title"] or "名称未記入", run["status"], values or "—", run["id"]))
+    reviews = "".join(f'<section><p>{escape(text)}</p><small>根拠　{escape("、".join(keys))}</small></section>' for text, keys in data["reviews"])
     history = _table(("実験", "状態", "台帳の数値", "実験 ID"), rows) if rows else "<p>実験の記録はまだありません。</p>"
     html = f"""<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>研究の現在地</title>
@@ -39,7 +42,7 @@ table{{table-layout:fixed}}p,h1{{white-space:pre-line;overflow-wrap:anywhere}}
 <h1>{escape(question)}</h1></header>
 <section><h2>次の判断</h2><p>{escape(decision)}</p></section>
 <section class="grid">{stats}</section>
-<section><h2>仮説と根拠</h2>{evidence}<p>{escape(notes.get("仮説・制約・評価条件", ""))}</p></section>
+<section><h2>仮説と根拠</h2>{evidence}<p>{escape(notes.get("仮説・制約・評価条件", ""))}</p></section>{reviews}
 <section><h2>最近の実験</h2>{history}
 <small>登録順で直近12件。数値は台帳の記載で、横線は未確認です。条件の異なる実験や直接 CLI の申告は原文で確認してください。</small></section>
 <section><h2>決めた方針と理由</h2><p>{escape(notes.get("決めた方針と理由", "未記入"))}</p></section>
