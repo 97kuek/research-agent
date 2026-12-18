@@ -86,6 +86,8 @@ class Week:
             self.failures[stage if stage in STAGES else "other"] += 1
         self.reports += int(record.get("report") is True)
         interaction = record.get("interaction")
+        if "interaction" not in record and record.get("approval") in ("approved", "rejected"):
+            interaction = record["approval"]
         if (not record.get("resumed") and not record.get("report") and record["outcome"] != "skipped"
                 and interaction in ("approved", "rejected", "answer", "correction", "other", "initial", "unclassified")):
             self.interactions[interaction] += 1

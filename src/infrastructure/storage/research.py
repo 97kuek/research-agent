@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from ...domain.profile import Profile
-from ...domain.review import END, MARKER, START, Review, evidence, ledger_entries, source_version
+from ...domain.review import END, MARKER, START, Review, ReviewConflict, UnverifiedMeasurement, evidence, ledger_entries, source_version
 from ...domain.sessions import excerpt, research_context
 from ..settings import prompts
 from ..settings.config import ROOT_DIR, RUNTIME_DIR
@@ -64,7 +64,7 @@ def prompt_context(context: dict[str, str]) -> str:
 def check_metrics(work: Path, channel: str, key: str, claims: str = "") -> None:
     run = manifests.lookup(work, channel, key, claims=claims)
     if run and run["result"].get("metrics_match") is False:
-        raise ValueError("終了時の測定ファイルと一致しません")
+        raise UnverifiedMeasurement("終了時の測定ファイルと一致しません")
 
 
 def report_source(folder: Path, key: str, claims: str) -> str:
@@ -139,7 +139,7 @@ class Notes:
     def save(self, previous: tuple[str, str], review: Review, thread: str, entries: dict[str, str]) -> dict[str, str]:
         with _LOCK:
             if previous != self.snapshot():
-                raise ValueError("振り返り中に研究メモが更新されました")
+                raise ReviewConflict("振り返り中に研究メモが更新されました")
             for key in review.sources:
                 claims = f"{review.finding}\n{review.caveat}\n{review.rule}" if len(review.sources) == 1 else ""
                 check_metrics(self.work, self.channel, key, claims + "\n" + entries[key])

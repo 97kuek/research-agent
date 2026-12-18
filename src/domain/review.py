@@ -19,6 +19,23 @@ PROGRESS_END = "<!-- progress:end -->"
 EVIDENCE_LIMIT = 1200
 
 
+# 例外名だけを記録し、生成文や研究内容はログに残さない。
+class InvalidFinding(ValueError):
+    """知見が空か、安全に表示できない。"""
+
+
+class InvalidReviewSource(ValueError):
+    """引用先と対象が一致しない。"""
+
+
+class UnverifiedMeasurement(ValueError):
+    """根拠にない数値を含む。"""
+
+
+class ReviewConflict(ValueError):
+    """生成中に研究メモか台帳が変わった。"""
+
+
 def ledger_entries(ledger: str, channel: str) -> dict[str, str]:
     """検索と引用で同じ境界を使い、監視外の記録を混ぜない。"""
     parts = MARKER.split(ledger)
@@ -70,7 +87,7 @@ def evidence(ledger: str, channel: str, focus: str | None, *, nightly: bool = Fa
     recent = dict(past + items[-20:])
     if focus:
         if focus not in entries:
-            raise ValueError("対象の実験が台帳にありません")
+            raise InvalidReviewSource("対象の実験が台帳にありません")
         recent[focus] = entries[focus]
     return {key: excerpt(body, EVIDENCE_LIMIT) for key, body in recent.items()}
 
@@ -103,9 +120,12 @@ class Review:
 
         def field(name: str) -> str:
             value = data.get(name)
-            if not isinstance(value, str) or not value.replace("　", " ").isprintable() or any(c in value for c in "<>"):
+            if not isinstance(value, str) or any(c in value for c in "<>"):
                 return ""
-            return value.strip()
+            # JSON 文字列内の折り返しは一行に戻し、その後で数値も検査する。
+            line = re.sub(r"[\t\r\n]+", " ", value) if name in ("finding", "caveat") else value
+            line = line.strip(" 　")
+            return line if line.replace("　", " ").isprintable() else ""
 
         def proposal(name: str) -> str:
             # Slack の確認画面で本人が全文を読める候補だけを出す。
@@ -114,15 +134,15 @@ class Review:
 
         finding = field("finding")
         if not finding:
-            raise ValueError("finding")
+            raise InvalidFinding("finding")
         sources = data.get("sources")
         if not isinstance(sources, list) or not 1 <= len(sources) <= len(entries) or not all(isinstance(k, str) and k in entries for k in sources):
-            raise ValueError("台帳にない実験です")
+            raise InvalidReviewSource("台帳にない実験です")
         if focus and focus not in sources:
-            raise ValueError("対象の実験が抜けています")
+            raise InvalidReviewSource("対象の実験が抜けています")
         source = {key: entries[key] for key in sources}
         if not grounded(finding + "\n" + field("caveat"), source):
-            raise ValueError("引用した実験で確認できない数値です")
+            raise UnverifiedMeasurement("引用した実験で確認できない数値です")
         rule = proposal("rule")
         if not grounded(rule, source):
             rule = ""

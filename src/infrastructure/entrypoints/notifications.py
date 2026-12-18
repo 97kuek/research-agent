@@ -7,7 +7,7 @@ from ...application import polling
 from ...application.experiments import Notifications
 from ..settings import prompts
 from ..slack import replies
-from ..storage import experiments
+from ..storage import experiments, threadstate
 
 POLL_SEC = 10
 notifications = Notifications()
@@ -23,7 +23,8 @@ def notify_ready(client, on_finish):
             return on_finish(client, record, prompts.experiments["interrupted"].format(name=name))
         return on_finish(client, record, prompts.REPORT_PROMPT.format(name=name, code=code))
 
-    notifications.notify_ready(experiments, partial(replies.permalink, client), report, partial(_redeliver, client))
+    notifications.notify_ready(experiments, partial(replies.permalink, client), report, partial(_redeliver, client),
+                               defer=threadstate.watch_active_turns())
 
 
 def _redeliver(client, record):

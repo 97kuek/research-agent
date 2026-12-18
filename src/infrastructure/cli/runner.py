@@ -16,7 +16,7 @@ from ...application.trace import run_record
 from ...application.usage import RunUsage
 from ...domain.models import Model
 from ...domain.profile import Profile
-from ...domain.review import Review
+from ...domain.review import Review, UnverifiedMeasurement
 from ...domain.verification import grounded
 from ..settings import prompts
 from ..settings.config import TIMEOUT_MESSAGE, TIMEOUT_SEC
@@ -63,8 +63,8 @@ def measure(target: Model, role: str, effort: str | None = None, *, request: Req
     started = time.monotonic()
     try:
         yield usage
-    except Exception:
-        usage.failed = True
+    except Exception as error:
+        usage.record_failure(error)
         raise
     finally:
         usage.duration_ms = round((time.monotonic() - started) * 1000)
@@ -114,9 +114,9 @@ def write_report(job_dir, result, target: Model | None = None, on_event=None, ke
         try:
             source = research.report_source(job_dir, key, materials or result)
             if not grounded(materials or result, {key: source}):
-                raise ValueError("未確認の数値")
-        except (OSError, ValueError):
-            log.warning("report held before inference: evidence unavailable or inconsistent")
+                raise UnverifiedMeasurement("未確認の数値")
+        except (OSError, ValueError) as error:
+            log.warning("report held before inference (%s)", type(error).__name__)
             return "実験の終了を確認しました。台帳や測定結果と照合できないため、結論を保留します。"
     if not materials:
         return result

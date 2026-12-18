@@ -64,17 +64,19 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
     models = catalog.current()
     target = models[profile.model or catalog.default(models)]
 
-    def ask(data):
-        with runner.measure(target, "reviewer") as usage:
-            answer = runner.review(data, target, usage.observe)
-            usage.failed = not answer
-            return answer
-
-    # モデルを呼んだ直後に停止しても、同じ日の分は重ねて実行しない。
-    notes.save_night({**state, "day": day, "running": True})
-    result, tokens = reflect(notes, thread, ask, nightly_entries=entries)
+    # 実行権は失敗時も保持する。検査や保存が失敗したら前回の digest を維持する。
     state.pop("running", None)
-    state.update(day=day, digest=digest)
+    state["day"] = day
+    notes.save_night({**state, "running": True})
+    try:
+        with runner.measure(target, "reviewer") as usage:
+            result, tokens = reflect(notes, thread, lambda data: runner.review(data, target, usage.observe), nightly_entries=entries)
+    except (TimeoutError, ConnectionError):
+        raise  # 結果不明のときは開始記録を残す。
+    except Exception:
+        notes.save_night(state)
+        raise
+    state["digest"] = digest
     if result and (tokens or result.advice):
         with runner.measure(target, "reporter") as report_usage:
             text = runner.write_review(result, target, report_usage.observe)

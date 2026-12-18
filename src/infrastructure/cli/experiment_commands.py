@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from ...domain.experiments import Status
+from ...domain.experiments import Status, activity
 from ...domain.review import find_entries
 from ...domain.verification import check
 from ..settings.contracts import LEDGER_FILE
@@ -42,8 +42,8 @@ def _format(epoch):
     return datetime.fromtimestamp(epoch, JST).strftime("%m/%d %H:%M %Z")
 
 
-def running_experiments(channel: str) -> list[tuple[str, float, str, str, bool]]:
-    """同じチャンネルで、終了コードがまだ書かれていない実験を [(名前, 開始または登録時刻, スレッド, フォルダ, 開始待ち)] で返す。"""
+def running_experiments(channel: str) -> list[tuple[str, float, str, str, str | None]]:
+    """同じチャンネルで、終了コードがまだ書かれていない実験を [(名前, 開始または登録時刻, スレッド, フォルダ, 稼働状態)] で返す。"""
     try:
         records = json.loads(EXPERIMENTS_FILE.read_text())
     except (OSError, ValueError):
@@ -62,7 +62,7 @@ def running_experiments(channel: str) -> list[tuple[str, float, str, str, bool]]
                 started = (folder / "watch.json").stat().st_mtime
             except OSError:
                 continue
-        found.append((record.get("name", ""), started, record.get("thread_ts", ""), str(folder), record["status"] == Status.PENDING))
+        found.append((record.get("name", ""), started, record.get("thread_ts", ""), str(folder), activity(record)))
     return sorted(found, key=lambda item: item[1])
 
 
@@ -71,9 +71,10 @@ def describe_running(channel: str, now: float | None = None) -> str:
     if not (found := running_experiments(channel)):
         return "このチャンネルで終わっていない実験はない。"
     lines = [f"{_format(now)} 時点でこのチャンネルで終わっていない実験（開始・登録順）:"]
-    for name, started, thread_ts, folder, pending in found:
-        if pending:
-            lines.append(f"- {name}: 開始待ち。スレッド {thread_ts}。監視フォルダ {folder}")
+    for name, started, thread_ts, folder, status in found:
+        if status != Status.RUNNING:
+            label = "開始待ち" if status == Status.PENDING else "起動未確認（承認待ちの記録なし。再実行せず確認）"
+            lines.append(f"- {name}: {label}。スレッド {thread_ts}。監視フォルダ {folder}")
             continue
         elapsed = int(now - started)
         minutes, seconds = divmod(elapsed, 60)

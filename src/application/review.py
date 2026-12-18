@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from ..domain.review import Review
+from ..domain.review import Review, ReviewConflict
 
 _locks: dict[Path, threading.Lock] = defaultdict(threading.Lock)
 
@@ -38,5 +38,5 @@ def reflect(notes: ResearchNotes, thread: str, ask: Callable[[str], str], focus:
         elif nightly:
             result = result.for_night(previous[1])
         if notes.experiments(focus, nightly=nightly) != entries:
-            raise ValueError("振り返り中に台帳が更新されました")
+            raise ReviewConflict("振り返り中に台帳が更新されました")
         return result, notes.save(previous, result, thread, entries)

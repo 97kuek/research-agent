@@ -12,6 +12,7 @@ import sys
 from decimal import Decimal
 from pathlib import Path
 
+from ...domain.review import UnverifiedMeasurement
 from ...domain.verification import measurements
 from .experiment_state import marker
 from .files import write_atomic
@@ -222,7 +223,7 @@ def lookup(work: Path, channel: str, key: str, *, claims: str = "") -> dict | No
             if isinstance(metrics, dict):
                 for name, number in values:
                     if name in metrics and (not isinstance(metrics[name], Decimal) or metrics[name] != number):
-                        raise ValueError("測定ファイルの指標と一致しません")
+                        raise UnverifiedMeasurement("測定ファイルの指標と一致しません")
     if isinstance(result.get("files"), list):
         outcome["files"] = [f for f in ("run.log", "metrics.json", "artifacts") if f in result["files"]]
     missing = [k for k in ("commit", "dirty", "script_sha256", "config_sha256", "seed", "dataset_version", "model_version")
