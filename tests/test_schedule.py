@@ -493,12 +493,14 @@ class ChannelJobTest(AssistantTestCase):
         experiments.STATE_FILE.write_text(json.dumps({
             "C1:1:1": {"user": "U1", "status": "running", "name": "private"},
             "C1:1:2": {"user": "U2", "status": "running"},
+            "C1:1:4": {"user": "U1", "status": "pending"},
             "C11:1:3": {"user": "U1", "status": "pending"},
         }))
         with mock.patch.object(runner, "interpret", return_value="1件です。") as interpret:
             self.mention("進行中は？", answer="[[tool]]activity")
             data = interpret.call_args.args[2]
-            self.assertEqual(list(data.values()), [1, 0, 1])
+            self.assertEqual(list(data.values()), [1, 0, 1, 1])
+            self.assertEqual(data["本人の実験（起動未確認）"], 1)
             self.assertNotIn("private", str(data))
 
     def test_diagnosis_shares_only_scoped_measurements(self):

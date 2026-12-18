@@ -28,10 +28,10 @@ class Notifications:
         if store.mark_notified(key):
             self._posted.discard(key)
 
-    def notify_ready(self, store: ExperimentStore, permalink, report, redeliver) -> None:
+    def notify_ready(self, store: ExperimentStore, permalink, report, redeliver, *, defer: set[str] | None = None) -> None:
         self._running = {key: worker for key, worker in self._running.items() if worker.is_alive()}
         for key, record in store.load().items():
-            if record.get("notified") or key in self._running:
+            if record.get("notified") or key in self._running or (defer and key in defer):
                 continue
             if key not in self._posted:
                 try:

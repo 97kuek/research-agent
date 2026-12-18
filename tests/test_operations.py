@@ -72,6 +72,11 @@ class HealthTest(unittest.TestCase):
         success = {**previous, "finished_at": now.isoformat(), "failure_stage": None, "outcome": "success"}
         self.assertFalse(assess([row, success], [], 0)[1])
 
+    def test_review_validation_is_not_a_provider_outage(self):
+        row = {"finished_at": datetime.now().isoformat(), "outcome": "failed",
+               "runs": [{"backend": "codex", "failed": True, "failure_kind": "review"}]}
+        self.assertEqual(assess([row], [], 0), ({}, {}))
+
     def test_model_metrics_and_experiment_outcomes_are_independent(self):
         end = datetime(2026, 12, 21)
         stamp = end.timestamp() - 60

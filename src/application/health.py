@@ -26,6 +26,8 @@ def assess(records: Iterable[dict], experiments: Iterable[dict], since: float) -
         for run in record["runs"]:
             if not isinstance(run, dict) or run.get("backend") not in ("claude", "codex") or type(run.get("failed")) is not bool:
                 continue
+            if run.get("failure_kind") == "review":
+                continue  # 応答後の検査失敗は CLI の障害に含めない。
             provider = "Claude Code" if run["backend"] == "claude" else "Codex"
             if provider in latest and latest[provider][0] > stamp:
                 continue

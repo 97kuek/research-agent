@@ -37,6 +37,13 @@ class UsageTest(unittest.TestCase):
         self.assertNotIn("private", html)
         self.assertEqual(operations._week(week, {})["自動報告の処理時間中央値"], week.report_time)
 
+    def test_legacy_approval_is_counted_once_without_inferring_other_interactions(self):
+        base = {"finished_at": datetime(2026, 12, 20).astimezone().isoformat(), "outcome": "success", "approval": "approved"}
+        rows = [base, {**base, "approval": "rejected"}, {**base, "interaction": "approved"},
+                {**base, "report": True}, {**base, "resumed": True}, {**base, "outcome": "skipped"}, {**base, "approval": "answer"}]
+        week, _ = compare(datetime(2026, 12, 21).date(), rows)
+        self.assertEqual(week.interactions, {"approved": 2, "rejected": 1})
+
     def test_local_weeks_and_model_totals(self):
         end = datetime(2026, 12, 21)
         records = [{"finished_at": (end - timedelta(days=days)).astimezone().isoformat(),

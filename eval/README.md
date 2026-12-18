@@ -1,5 +1,7 @@
 # Research Agent の比較評価
 
+[Phase 14 の回帰検証](results-phase-14.md)では、実際の会話を使わずに振り返り・監視・介入集計を比較した。
+
 [Phase 12 の Sol 再評価](results-phase-12.md)では CLI 単体・Phase 6・Phase 11 が各2課題に合格。推定費用は合計 $0.6532。[ターン別の測定値](results-phase-12.csv)も参照。
 
 [Phase 7 の実モデル比較](results-phase-7-live.md)と[Phase 8〜11 の結果と採否](results-phases-8-11.md)を参照。数値の取り違え、訂正後の予算、別環境での追試、固定指示とスキルの検査は `uv run --locked python -m eval.audit` で再現できる。Phase 6 のコミット、Linux、Git、venv 対応の /usr/bin/python3 が必要。API と本番設定は使わない。

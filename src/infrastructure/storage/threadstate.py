@@ -10,15 +10,20 @@
 """
 
 import json
+import logging
 import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from pathlib import Path
 
 from ..settings.config import THREADS_FILE
-from .experiments import RegistrationError
+from .experiments import RegistrationError, watch
 from .files import write_atomic
 
+log = logging.getLogger(__name__)
 _lock = threading.RLock()
+# 実行中のターンだけを監視対象にする。復旧用ファイルに残った古い依頼では報告を待たせない。
+_active: dict[tuple[str, str], tuple[str, str, str, Path]] = {}
 
 
 def _load():
@@ -61,6 +66,10 @@ def record_turn(key: str, ts: str, **record: object) -> Generator[None, None, No
     プロセスの停止と監視登録の失敗では、次回の起動で実験と照合できるように記録を残す。
     """
     change(key, lambda entry: {"turns": {**entry.get("turns", {}), ts: record}})
+    folder, user = record.get("job_dir"), record.get("user")
+    if isinstance(folder, str) and isinstance(user, str) and not record.get("report"):
+        with _lock:
+            _active[key, ts] = key, str(record.get("experiment_ts") or ts), user, Path(folder)
     try:
         yield
     except RegistrationError:
@@ -68,7 +77,11 @@ def record_turn(key: str, ts: str, **record: object) -> Generator[None, None, No
     except BaseException:
         end_turn(key, ts)
         raise
-    end_turn(key, ts)
+    else:
+        end_turn(key, ts)
+    finally:
+        with _lock:
+            _active.pop((key, ts), None)
 
 
 def sending(key: str, ts: str) -> None:
@@ -92,6 +105,22 @@ def end_turn(key: str, ts: str) -> None:
         return {"turns": turns}
 
     change(key, remove)
+
+
+def watch_active_turns() -> set[str]:
+    """元の返信を待たずに開始・終了を検知する。台帳への追記と報告は返信後に行う。"""
+    with _lock:
+        turns = list(_active.values())
+    active = set()
+    for key, origin, user, folder in turns:
+        active.add(f"{key}:{origin}")
+        try:
+            if (folder / "started.json").exists() or (folder / "result.json").exists():
+                channel, thread_ts = key.split(":", 1)
+                watch(channel=channel, thread_ts=thread_ts, ts=origin, user=user, folder=folder)
+        except (OSError, ValueError) as error:
+            log.warning("early experiment registration deferred (%s)", type(error).__name__)
+    return active
 
 
 def active_count(channel: str, user: str, exclude_ts: str) -> int:

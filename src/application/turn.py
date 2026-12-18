@@ -173,7 +173,7 @@ def _review(request: Request, services: TurnServices, question: str) -> ModelRes
         services.review(request, question, usage.observe)
         return ModelResult("" if request.review else "台帳から新たに記録できる知見はありませんでした。")
     except Exception as error:
-        usage.failed = True
+        usage.record_failure(error)
         log.warning("research review failed (%s)", type(error).__name__)
         return ModelResult("研究の振り返りを完了できませんでした。", failed=True)
     finally:

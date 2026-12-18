@@ -85,8 +85,10 @@ class SlackConversation:
         request.trace.prompt_version = fingerprint(profile.prompt + "\n" + prompts.TEMPLATE_VERSION)
         fixed = [profile.prompt]
         if profile.builtin_tools is None:
-            guide = prompts.EXPERIMENT_GUIDE if profile.is_research and profile.guard else prompts.EXPERIMENT_INSTRUCTIONS
-            fixed.extend((guide, prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend]))
+            # 確定した実験の終了報告には元の監視先と再実行禁止を直接渡す。
+            if not (request.report and request.report_key):
+                fixed.append(prompts.EXPERIMENT_GUIDE if profile.is_research and profile.guard else prompts.EXPERIMENT_INSTRUCTIONS)
+            fixed.append(prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend])
         if profile.is_research and not request.report:
             fixed.append(prompts.REVIEW_HINT)
         instructions = "\n\n".join(fixed)

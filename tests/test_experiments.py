@@ -87,6 +87,43 @@ class ExperimentTest(AssistantTestCase):
         self.assertEqual((channel, thread_ts, user), ("C1", "100.1", "U1"))
         self.assertIn("実験「実験 A」", report)
 
+    def test_poll_detects_early_result_without_racing_the_original_reply(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"A"}')
+        with threadstate.record_turn("C1:100.1", "300.1", user="U1", job_dir=str(self.job_dir), experiment_ts="200.1"):
+            self.notify()
+            self.assertFalse(experiments.load())
+            (self.job_dir / "started.json").write_text('{"started":1}')
+            self.notify()
+            key = "C1:100.1:200.1"
+            self.assertEqual(experiments.load()[key]["status"], "running")
+            (self.job_dir / "result.json").write_text('{"exit_code":0}')
+            self.notify()
+            ended = experiments.load()[key]["finished"]
+            self.assertFalse(self.reports)
+            self.assertFalse((self.profile.work_dir / LEDGER_FILE).exists())
+        experiments.watch(**self.event, folder=self.job_dir)
+        self.notify()
+        self.notify()
+        self.assertEqual(len(self.reports), 1)
+        self.assertEqual(experiments.load()[key]["finished"], ended)
+        self.assertEqual(self.ledger().count(key + " -->"), 1)
+
+    def test_pending_without_a_linked_approval_is_distinct_and_still_monitored(self):
+        from research_agent.infrastructure.entrypoints import operations
+
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"A"}')
+        experiments.watch(**self.event, folder=self.job_dir, approval_ids=())
+        text = operations.summary(self.assistant.schedule.store)
+        self.assertIn("開始待ち 0 件", text)
+        self.assertIn("起動未確認 1 件", text)
+        self.notify()
+        self.assertFalse(self.reports)
+        (self.job_dir / "result.json").write_text('{"exit_code":0}')
+        self.notify()
+        self.assertEqual(len(self.reports), 1)
+
     def test_partial_result_and_slack_failure_are_retried(self):
         self.job_dir.mkdir(parents=True)
         (self.job_dir / "watch.json").write_text(json.dumps({"name": "<@U2>"}))
@@ -135,7 +172,7 @@ class ExperimentTest(AssistantTestCase):
         self.start_assistant()
         (self.job_dir / "result.json").write_text('{"exit_code": 0}')
         self.notify()
-        self.assertEqual(self.reported(), ["【実験の終了】実験「実験 A」が終了コード 0 で終わった。結果のファイルとログを確かめる。Slack の報告文は、コードを見ていない報告役が、あなたの書く材料と図から書く。"])
+        self.assertEqual(self.reported(), ["【実験の終了】実験「実験 A」が終了コード 0 で終わった。確認した結果を報告役に渡す。"])
 
     def test_failed_report_still_delivers_the_exit_code_once(self):
         self.job_dir.mkdir(parents=True)

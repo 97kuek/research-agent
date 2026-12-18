@@ -30,6 +30,11 @@ class RunUsage:
     failed: bool = False
     failure_kind: str | None = None
 
+    def record_failure(self, error: Exception) -> None:
+        self.failed = True
+        if self.role == "reviewer" and not self.failure_kind and isinstance(error, (ValueError, TypeError)):
+            self.failure_kind = "review"
+
     def observe(self, event: dict) -> None:
         self.started = True
         if name := event.get("model_name"):

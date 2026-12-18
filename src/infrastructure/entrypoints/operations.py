@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 from ...application.dashboard import Week, compare
 from ...application.request import Request
 from ...application.trace import recent_requests
-from ...domain.experiments import Status
+from ...domain.experiments import Status, activity
 from ...domain.models import Model
 from ...domain.profile import select_entry
 from ...domain.schedule import DIRECTIVE as JOB_DIRECTIVE, Delivery, Schedule
@@ -69,11 +69,12 @@ def _diagnostics(store: Jobs, active: dict[str, Schedule], name: str, request: R
                 "ホストで直接実行": toolsets.runs_on_host(profile), "操作の承認規則": bool(profile.guard_file),
                 "GPU": health.gpu(), **health.logins()}
     if name == "activity":
-        counts = Counter(record["status"] for key, record in experiments.load().items()
+        counts = Counter(activity(record) for key, record in experiments.load().items()
                          if key.startswith(channel + ":") and record.get("user") == user and not record.get("notified")
                          and record.get("status") in (Status.PENDING, Status.RUNNING))
         return {"このチャンネルの本人の未完了依頼（順番待ちを含み、今回を除く）": threadstate.active_count(channel, user, request.ts),
-                "本人の実験（開始待ち）": counts[Status.PENDING], "本人の実験（実行中）": counts[Status.RUNNING]}
+                "本人の実験（開始待ち）": counts[Status.PENDING], "本人の実験（起動未確認）": counts["unconfirmed"],
+                "本人の実験（実行中）": counts[Status.RUNNING]}
     if name == "request":
         thread = request.thread_ts if request.thread_ts != request.ts else None
         return {"範囲": "このスレッド" if thread else "このチャンネル",
@@ -112,8 +113,8 @@ def summary(store: Jobs) -> str:
     try:
         counts = Counter()
         for key, record in experiments.load().items():
-            status = record.get("status")
-            if status in (Status.PENDING, Status.RUNNING) and not record.get("notified"):
+            status = activity(record)
+            if status in (Status.PENDING, Status.RUNNING, "unconfirmed") and not record.get("notified"):
                 counts[status] += 1
             elif status == Status.FAILED:
                 # 通知後も識別子の末尾に依頼の Slack 時刻が残る。終了時刻とは異なる。
@@ -121,7 +122,7 @@ def summary(store: Jobs) -> str:
                     counts["interrupted" if record.get("exit_code") is None else "failed"] += 1
         return prompts.workflow["operations"].format(
             time=time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(now)),
-            pending=counts[Status.PENDING], running=counts[Status.RUNNING],
+            pending=counts[Status.PENDING], unconfirmed=counts["unconfirmed"], running=counts[Status.RUNNING],
             interrupted=counts["interrupted"], failed=counts["failed"], jobs=store.count_registered(),
             nightly=_last_review(store), health=_health(store, now),
         )

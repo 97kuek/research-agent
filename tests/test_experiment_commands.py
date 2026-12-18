@@ -105,7 +105,7 @@ class ListExperimentsTest(HookTestCase):
 
     def test_waiting_for_approval_has_no_elapsed_runtime(self):
         (self.folder / "experiments.json").write_text(json.dumps({
-            "C1:100.1:101.1": {"channel": "C1", "thread_ts": "100.1", "name": "準備", "folder": str(self.folder), "registered": time.time()},
+            "C1:100.1:101.1": {"channel": "C1", "thread_ts": "100.1", "name": "準備", "folder": str(self.folder), "registered": time.time(), "approval_ids": ["a"]},
         }))
         listed = self.hook("agent-experiments")
         self.assertIn("開始待ち", listed)

@@ -137,6 +137,42 @@ class ReviewTest(AssistantTestCase):
         self.assertEqual(self.notes.snapshot(), original)
         self.assertFalse(self.posts())
 
+    def test_failed_night_keeps_claim_without_stale_running_or_private_content(self):
+        self.configure_night()
+        day = "2026-12-15"
+        previous = self.notes.snapshot()
+        with mock.patch.object(runner, "review", return_value=result(finding="private MAE=123")) as ask:
+            with self.assertRaises(ValueError) as exc:
+                nightly.run_once(self.client, day, self.scope)
+            self.assertEqual(nightly.run_once(self.client, day, self.scope), Delivery.SILENT)
+            ask.assert_called_once()
+        self.assertEqual(previous, self.notes.snapshot())
+        self.assertEqual(self.notes.read_night(), {"day": day})
+        self.assertEqual(type(exc.exception).__name__, "UnverifiedMeasurement")
+        [trace] = self._read("traces.jsonl")
+        self.assertEqual(trace["outcome"], "failed")
+        self.assertEqual(trace["runs"][0]["failure_kind"], "review")
+        self.assertNotIn("private", json.dumps(trace))
+        self.assertFalse(self.posts())
+
+    def test_review_accepts_wrapped_text_but_not_unverified_numbers_or_mentions(self):
+        entries = {FIRST: "MAE=4", LAST: "MAE=3"}
+        wrapped = result(finding="比較結果\nMAE=3", caveat="標本が\t少ない")
+        review = Review.parse(wrapped, entries, LAST)
+        self.assertEqual(review.finding, "比較結果 MAE=3")
+        self.assertEqual(review.caveat, "標本が 少ない")
+        for text in ("比較結果\nMAE=5", "比較結果\n<@U1>"):
+            with self.assertRaises(ValueError):
+                Review.parse(result(finding=text), entries, LAST)
+
+    def test_review_errors_distinguish_missing_sources_from_unsupported_claims(self):
+        cases = [(result(sources=["C1:1.1:1.1"]), "InvalidReviewSource"),
+                 (result(finding=""), "InvalidFinding"), (result(finding="MAE=99"), "UnverifiedMeasurement")]
+        for reply, kind in cases:
+            with self.subTest(kind=kind), self.assertRaises(ValueError) as exc:
+                Review.parse(reply, self.notes.experiments(LAST), LAST)
+            self.assertEqual(type(exc.exception).__name__, kind)
+
     def test_nightly_claim_survives_an_interruption_and_concurrent_starts(self):
         self.configure_night()
         day = "2026-12-15"
@@ -309,6 +345,8 @@ class ReviewTest(AssistantTestCase):
         self.assertIn(str(folder), run["prompt"])
         self.assertIn(LAST, run["prompt"])
         self.assertNotIn(prompts.WATCHING_HINT, run["prompt"])
+        self.assertNotIn(prompts.EXPERIMENT_GUIDE, run["system"])
+        self.assertNotIn(prompts.EXPERIMENT_INSTRUCTIONS, run["system"])
         self.assertEqual(self.posts(), ["自動報告"])
         self.assertIn("手法A", self.notes.research.read_text())
         [trace] = self._read("traces.jsonl")
