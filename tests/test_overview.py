@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from research_agent.domain.review import Review, find_entries
+from research_agent.domain.sessions import research_context
 from research_agent.domain.verification import grounded
 from research_agent.infrastructure.cli import experiment_commands
 from research_agent.infrastructure.entrypoints import cli
@@ -50,6 +51,38 @@ class OverviewTest(unittest.TestCase):
         self.assertNotIn('href="#run-1"', html)
         self.assertIn("data:font/woff2;base64,", html)
         self.assertNotIn("url(https:", html)
+
+    def test_old_headings_and_next_decision_reach_both_views(self):
+        text = ("## 研究の問い\n何を測るか\n## 今の比較基準\n精度\n"
+                "## 決めたことと理由\n条件を固定\n## まだ決めていないこと\n件数\n"
+                "## 過去の経緯\n" + "本文" * 4000 + "\n## 次の判断\n追試の要否")
+        self.note.write_text(text)
+        data = self.snapshot()
+        self.assertEqual(data["sections"]["未解決の課題"], "件数")
+        self.assertNotIn("本文", render(data)[1][1])
+        for expected in ("何を測るか", "精度", "条件を固定", "追試の要否"):
+            self.assertIn(expected, research_context(text)["decisions"])
+            self.assertIn(expected, render(data)[1][1])
+        self.assertEqual(self.note.read_text(), text)
+
+    def test_legacy_status_uses_only_local_monitoring_evidence(self):
+        keys = []
+        for i, code in enumerate((0, 1, None, True)):
+            folder = self.work / f"outbox/1.0/.experiments/C1/{i}.0"
+            folder.mkdir(parents=True)
+            if code is None:
+                (folder / "started.json").write_text('{"started":1,"locked":true}')
+            else:
+                (folder / "result.json").write_text(json.dumps({"exit_code": code}))
+            key = f"C1:1.0:{i}.0"
+            ledger.append(self.log, key, "## test\nscore=4")
+            keys.append(key)
+        rows = overview.compare(self.work, "C1", keys)["runs"]
+        self.assertEqual([row["status"] for row in rows], ["完了", "失敗", "中断", "未確認"])
+        self.assertEqual(rows[0]["metrics"], {"score": "4"})
+        self.assertTrue(all(not row["metrics"] for row in rows[1:]))
+        self.assertIn("監視記録から確認", render(self.snapshot())[1][1])
+        self.assertFalse(list(self.work.rglob("manifest.json")))
 
     def test_empty_report_does_not_suggest_that_experiments_were_found(self):
         summary, (_, html) = render(self.snapshot())

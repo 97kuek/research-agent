@@ -21,14 +21,33 @@ def excerpt(text: str, limit: int) -> str:
     return gap.join((text[:size], text[middle:middle + size], text[-size:]))
 
 
+# 旧メモの見出しだけを読み替える。本文や過去の決定は書き換えない。
+_LEGACY_HEADINGS = {
+    "研究の問い": "今の問い",
+    "今の比較基準": "仮説・制約・評価条件",
+    "決めたことと理由": "決めた方針と理由",
+    "まだ決めていないこと": "未解決の課題",
+}
+
+
+def research_sections(text: str):
+    for section in re.split(r"(?=^## )", text, flags=re.MULTILINE):
+        heading, newline, body = section.partition("\n")
+        if not heading.startswith("## "):
+            yield "", section
+            continue
+        title = heading[3:].strip()
+        title = _LEGACY_HEADINGS.get(title, title)
+        yield title, f"## {title}{newline}{body}"
+
+
 def research_context(text: str) -> dict[str, str]:
     """合意した方針を独立に差分送信。旧形式でも本文を捨てない。"""
     constraints, decisions, other = [], [], []
-    for section in re.split(r"(?=^## )", text, flags=re.MULTILINE):
-        title = section.partition("\n")[0].strip()
-        if title in ("## 合意事項", "## 仮説・制約・評価条件"):
+    for title, section in research_sections(text):
+        if title in ("合意事項", "仮説・制約・評価条件"):
             constraints.append(section)
-        elif title in ("## 今の問い", "## 決めた方針と理由"):
+        elif title in ("今の問い", "次の判断", "決めた方針と理由"):
             decisions.append(section)
         else:
             other.append(section)
