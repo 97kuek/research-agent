@@ -167,6 +167,8 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
         if run.get("omitted"):
             values += f"　ほか{run['omitted']}項目"
         status = escape(run["status"]) + ("<br>訂正・撤回あり" if run["corrected"] else "")
+        if run.get("source") == "markers":
+            status += "<br>監視記録から確認"
         name = f'実験 {run["number"]}　{escape(run["title"] or "名称未記入")}'
         rows.append((name, status, escape(values or "—"), f'<code>{escape(run["id"])}</code>'))
     history = ""

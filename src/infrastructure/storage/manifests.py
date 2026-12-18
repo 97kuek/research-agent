@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ...domain.review import UnverifiedMeasurement
 from ...domain.verification import measurements
-from .experiment_state import marker
+from .experiment_state import inspect_experiment, marker
 from .files import write_atomic
 
 FILE = "manifest.json"
@@ -197,7 +197,9 @@ def lookup(work: Path, channel: str, key: str, *, claims: str = "") -> dict | No
     _, thread, request = key.split(":")
     folder = work / "outbox" / thread / ".experiments" / channel / request
     saved = marker(folder, FILE)
-    if not saved or saved.get("schema") != 1 or saved.get("id") != key:
+    if saved is None and not os.path.lexists(folder / FILE):
+        saved = {}
+    elif not saved or saved.get("schema") != 1 or saved.get("id") != key:
         return None
     facts = _observed(saved.get("observed"))
     declared = _declared(saved.get("declared"), channel)
@@ -205,6 +207,14 @@ def lookup(work: Path, channel: str, key: str, *, claims: str = "") -> dict | No
     if not isinstance(result, dict):
         return None
     outcome = {}
+    # 旧版は終了時の manifest がない。監視と同じ判定を使い、今の条件や測定値を遡って認定しない。
+    if "result" not in saved and not any(p.is_symlink() for p in (folder, *folder.parents[:4])):
+        state = inspect_experiment({"folder": str(folder)})
+        if state["status"] in ("completed", "failed", "stopped"):
+            result = state
+            outcome["source"] = "markers"
+    if not saved and not outcome:
+        return None
     if result.get("status") in ("completed", "failed", "stopped"):
         outcome["status"] = result["status"]
     for k in ("exit_code", "started", "result_mtime"):

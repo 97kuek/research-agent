@@ -109,6 +109,20 @@ class ManifestTest(unittest.TestCase):
             if i < 2:
                 self.assertNotIn("exit_code", run["result"])
 
+    def test_legacy_exit_code_does_not_repair_invalid_manifests_or_infer_metrics(self):
+        (self.folder / "result.json").write_text('{"exit_code":0}')
+        (self.folder / "metrics.json").write_text('{"score":42}')
+        path = self.folder / manifests.FILE
+        for raw in ("not-json", "{}", '{"schema":1,"id":"C1:1.0:2.0"}'):
+            path.write_text(raw)
+            self.assertIsNone(self.lookup())
+        path.write_text(json.dumps({"id": self.key, "schema": 1, "observed": {"seed": 42}}))
+        run = self.lookup()
+        self.assertEqual(run["observed"]["seed"], 42)
+        self.assertEqual(run["result"], {"source": "markers", "status": "completed", "exit_code": 0})
+        self.assertIn("metrics_sha256", run["missing"])
+        self.assertNotIn("result", json.loads(path.read_text()))
+
     def test_scoped_read_and_comparison_only(self):
         (self.work / "test.sh").write_text("exit 0")
         self.assertEqual(self.launch("sh", "test.sh", "--seed=1"), 0)

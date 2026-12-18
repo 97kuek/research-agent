@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ...domain.experiments import activity
 from ...domain.review import END, PROGRESS_END, PROGRESS_START, START, source_version
-from ...domain.sessions import excerpt
+from ...domain.sessions import excerpt, research_sections
 from ...domain.verification import ENTRY_ID, measurements
 from . import ledger, manifests
 from .experiment_state import inspect_experiment
@@ -27,6 +27,10 @@ def _row(work: Path, channel: str, key: str, body: str) -> dict:
     result = run["result"] if run else {}
     status = LABELS.get(result.get("status"), "CLI 申告" if local else "未確認")
     row = {"id": key, "status": status, "metrics": {}}
+    if result.get("source") == "markers":
+        row["source"] = "markers"
+        if result["status"] == "failed" and "exit_code" not in result:
+            row["status"] = "中断"
     if run:
         row.update(observed=run["observed"], declared=run["declared"], missing=run["missing"], conflicts=run["conflicts"])
         if result.get("metrics_match") is False:
@@ -67,10 +71,9 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
     sections = {}
     decisions = {}
     note, note_time = read_note_with_time(work / "RESEARCH.md")
-    for section in re.split(r"(?=^## )", note, flags=re.MULTILINE):
-        heading, _, body = section.partition("\n")
-        title = heading.removeprefix("## ").strip()
+    for title, section in research_sections(note):
         if title in SECTIONS:
+            body = section.partition("\n")[2]
             body = body.split("<!--", 1)[0].strip()
             if body:
                 # 仮説の途中を抜くと別の問いに結び付くので、先頭から行単位で扱う。
