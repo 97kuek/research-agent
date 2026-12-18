@@ -45,10 +45,15 @@ def exclusive(path: Path):
 
 
 def read_note(path: Path, limit: int = 128_000) -> str:
+    return read_note_with_time(path, limit)[0]
+
+
+def read_note_with_time(path: Path, limit: int = 128_000) -> tuple[str, float | None]:
+    """本文と更新時刻を同じファイルから取得する。"""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return ""
+        return "", None
     with os.fdopen(fd, "rb") as file:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -56,4 +61,4 @@ def read_note(path: Path, limit: int = 128_000) -> str:
         raw = file.read(limit + 1)
         if len(raw) > limit:
             raise ValueError("研究メモが長すぎます")
-        return raw.decode()
+        return raw.decode(), info.st_mtime
