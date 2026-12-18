@@ -23,6 +23,7 @@ package-dir = { research_agent = "src", "research_agent.assets" = ".agents" }
 include-package-data = false
 
 [tool.setuptools.package-data]
+"research_agent" = ["infrastructure/slack/fonts/*.woff2", "infrastructure/slack/fonts/OFL.txt"]
 "research_agent.assets" = [
     "models.toml", "hooks/pre_tool_use.py",
     "access/base.toml", "access/research.toml", "access/research.guard.toml",
