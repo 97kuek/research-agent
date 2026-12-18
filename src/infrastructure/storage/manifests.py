@@ -139,7 +139,7 @@ def capture(folder: Path, argv: list[str]) -> None:
     commit = _git("rev-parse", "--verify", "HEAD")
     if commit:
         facts["commit"] = commit.decode("ascii", "ignore")
-        status = _git("status", "--porcelain", "--untracked-files=normal", "--", ".", ":(exclude)outbox")
+        status = _git("status", "--porcelain", "--untracked-files=normal", "--", ".", ":(exclude)outbox", ":(exclude).research-agent-ledger.lock")
         if status is not None:
             facts["dirty"] = bool(status)
     # 直接指定されたスクリプトだけ。シェル文字列の再解釈や任意の設定ファイルの解析はしない。

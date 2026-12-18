@@ -121,7 +121,7 @@ class SlackConversation:
         renew = False
         if request.profile.is_research and request.user:
             try:
-                request.notes = research.Notes(request.profile, request.channel, request.user).context()
+                request.notes = research.Notes(request.profile, request.channel, request.user).conversation_context()
                 if any(request.notes.values()):
                     renew = _can_renew(request, state)
             except (OSError, ValueError):

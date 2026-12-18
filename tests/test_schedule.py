@@ -185,6 +185,35 @@ class ChannelJobTest(AssistantTestCase):
             if run.called:
                 self.assertIn("毎朝、何時にまとめますか？", run.call_args.args[0].profile.prompt)
 
+    def test_research_overview_is_scoped_and_shared_by_jobs(self):
+        (self.profile.work_dir / "RESEARCH.md").write_text("## 今の問い\n室内実験\n## 未解決の課題\n測定精度")
+        self.mention("研究の現在地は？", answer="[[tool]]overview")
+        upload = self.client.files_upload_v2
+        upload.assert_called_once()
+        payload = upload.call_args.kwargs
+        self.assertEqual((payload["channel"], payload["thread_ts"]), ("C1", "900.1"))
+        self.assertIn("室内実験", payload["content"])
+        self.assertNotIn("室内実験", payload["initial_comment"])
+        self.assertEqual(payload["filename"], "research-overview.html")
+        self.mention("毎週", "910.1", action="create", weekday="月", at="08:00", task="研究レポートを送る")
+        job, = self.store.registered()
+        with mock.patch.object(runner, "run_scheduled", return_value=ModelResult("[[tool]]overview")) as run:
+            self.assertEqual(channel_jobs.execute(self.client, self.store, job, datetime.now()), Delivery.DELIVERED)
+            self.assertIn("[[tool]]overview", run.call_args.args[2].prompt)
+            self.assertEqual(upload.call_count, 2)
+            self.assertIsNone(upload.call_args.kwargs["thread_ts"])
+            self.assertIn("測定精度", upload.call_args.kwargs["content"])
+        profiles.CHANNELS_FILE.write_text(profiles.CHANNELS_FILE.read_text() + f'[second]\nwork_dir="{self.profile.work_dir}"\n')
+        self.mention("研究レポート", "920.1", answer="[[tool]]overview")
+        self.assertEqual(upload.call_count, 2)
+        self.assertEqual(self._read("traces.jsonl")[-1]["failure_stage"], "tool")
+
+    def test_overview_rechecks_membership_and_rejects_destination(self):
+        self.mention("研究レポート", "920.1", answer="[[tool]]overview C2")
+        self.client.files_upload_v2.assert_not_called()
+        with mock.patch.object(channels, "current_entry", side_effect=[dict(profiles.entries())["lab"], None]), self.assertRaises(PermissionError):
+            channel_jobs.research_report(self.client, "C1", "U1", self.profile)
+
     def test_personal_schedule_pauses_and_resumes_without_backfill(self):
         self.mention("登録", action="create", weekday="月", at="08:00", task="要約")
         job, = self.store.registered()

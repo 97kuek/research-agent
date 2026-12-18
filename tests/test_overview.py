@@ -1,0 +1,123 @@
+import io
+import json
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from research_agent.domain.review import Review, find_entries
+from research_agent.domain.verification import grounded
+from research_agent.infrastructure.cli import experiment_commands
+from research_agent.infrastructure.entrypoints import cli
+from research_agent.infrastructure.slack.overview import render
+from research_agent.infrastructure.storage import experiments, ledger, manifests, overview, research
+
+
+class OverviewTest(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        research.initialize(self.work)
+        self.note = self.work / "RESEARCH.md"
+        self.log = self.work / "EXPERIMENTS.md"
+
+    def record(self, name, note="score=4"):
+        return ledger.record(self.work, "C1", name, note)[0]
+
+    def snapshot(self):
+        return overview.snapshot(self.work, "C1", {})
+
+    def test_cli_roundtrip_without_slack_or_model(self):
+        def run(*args, text=""):
+            with (patch.object(sys, "argv", ["research-agent", *args]), patch.object(sys, "stdin", io.StringIO(text)),
+                  chdir(self.work), redirect_stdout(io.StringIO()) as output, patch.object(cli, "check", side_effect=AssertionError)):
+                cli.main()
+                return output.getvalue()
+        self.assertIn("C1:local:base", run("record", "C1", "base", text="F1=0"))
+        self.assertIn("登録済み", run("record", "C1", "base", text="F1=0"))
+        self.assertIn("記録しました", run("record", "C1", "new", text="F1=0.81"))
+        self.assertIn("F1=0.81", run("overview", "C1"))
+        data = json.loads(run("compare", "C1:local:base", "C1:local:new"))
+        self.assertEqual(data["runs"][0]["metrics"], {"F1": "0"})
+        with self.assertRaises(ValueError):
+            self.record("base", "F1=9")
+        self.assertEqual(len(self.snapshot()["rows"]), 2)
+        self.assertFalse((self.work / "outbox").exists())
+
+    def test_no_fake_approval_or_foreign_record(self):
+        self.record("trial")
+        original = self.log.read_bytes()
+        for name, body in (("../../other", "test"), ("a", "## x"), ("a", "<!-- research-agent:C2:1.1:2.3 -->"), ("a", "x"*4001)):
+            with self.assertRaises(ValueError):
+                self.record(name, body)
+        with self.assertRaises(ValueError):
+            ledger.record(self.work, "C2", "foreign", "score=0")
+        self.assertEqual(self.log.read_bytes(), original)
+        with self.assertRaises(ValueError):
+            overview.snapshot(self.work, "C2", {})
+        self.log.rename(self.work / "other")
+        self.log.symlink_to("other")
+        with self.assertRaises(OSError):
+            self.record("second")
+
+    def test_concurrent_registration_is_idempotent(self):
+        with ThreadPoolExecutor(6) as pool:
+            ids = list(pool.map(self.record, [f"r{i%7}" for i in range(42)]))
+        self.assertEqual(set(ids), set(ledger.entries(self.work, "C1")))
+        self.assertEqual(self.log.read_text().count("<!-- research-agent:"), 7)
+
+    def test_corrected_evidence_and_mixed_units(self):
+        keys = [self.record("former", "score=100"), self.record("new", "score=0%"), self.record("conflict", "score=3 score=4")]
+        self.note.write_text(f"## 今の問い\n<script>alert(1)</script>\n## 仮説の検証状況\n改善する｜支持｜{keys[0]}\n## 次の判断\n追試するか")
+        review = Review.parse(json.dumps({"sources": keys[:1], "finding": "score=100"}), ledger.entries(self.work, "C1"), None)
+        self.note.write_text(review.update(self.note.read_text(), "2026-12-18"))
+        self.assertEqual(len(self.snapshot()["reviews"]), 1)
+        self.log.write_text(self.log.read_text().replace("score=100", "score=100\n<!-- correction -->\nscore=1"))
+        model = self.snapshot()
+        self.assertEqual(model["hypotheses"][0][1], "根拠を要確認")
+        _, (_, html) = render(model)
+        self.assertNotIn("<script>", html)
+        self.assertNotIn("score=100", html)
+        self.assertIn("追試するか", html)
+        self.assertIn("score=1", html)
+        self.assertFalse(find_entries(self.log.read_text(), "C1", "100"))
+        self.assertFalse(grounded(f"[{keys[0]}] score=4", ledger.entries(self.work, "C1")))
+        result = experiment_commands.answer("agent-experiments --compare " + " ".join(keys), "C1:100", self.work)
+        self.assertEqual([r["metrics"] for r in json.loads(result)["runs"]], [{"score": "1"}, {"score%": "0"}, {"score": None}])
+        for invalid in (keys[:1], keys+keys, keys+["C2:local:other"]):
+            with self.assertRaises(ValueError):
+                overview.compare(self.work, "C1", invalid)
+
+    def test_monitored_and_manual_records_have_different_provenance(self):
+        keys = []
+        for i in range(3):
+            folder = self.work / f"outbox/1.0/.experiments/C1/{i}.0"
+            folder.mkdir(parents=True)
+            (folder / "metrics.json").write_text('{"score":4}')
+            (folder / "watch.json").write_text(json.dumps({"conditions": {"dataset_version": f"v{i}"}}))
+            manifests.capture(folder, ["true"])
+            data = {"channel": "C1", "thread_ts": "1.0", "folder": str(folder), "status": "completed", "exit_code": 0}
+            experiments.append_ledger(data, "trial", 0, False, None)
+            with self.log.open("a") as f:
+                f.write("score=4\n")
+            keys.append(f"C1:1.0:{i}.0")
+        (folder / "metrics.json").write_text('{"score":5}')
+        keys.append(self.record("manual"))
+        runs = overview.compare(self.work, "C1", keys)["runs"]
+        self.assertEqual(runs[1]["changes"]["declared.dataset_version"], ["v0", "v1"])
+        self.assertEqual(runs[2]["status"], "測定ファイル変更")
+        self.assertFalse(runs[2]["metrics"])
+        self.assertEqual(runs[3]["status"], "CLI 申告")
+        self.assertNotIn("changes", runs[3])
+
+    def test_pending_active_and_old_workspace(self):
+        def record(work, ts):
+            folder = work / f"outbox/1.0/.experiments/C1/{ts}"
+            folder.mkdir(parents=True)
+            return {"folder": str(folder), "channel": "C1", "status": "pending"}
+        rows = {"C1:1.0:2.0": record(self.work, "2.0"), "C1:1.0:3.0": record(self.work, "3.0"),
+                "C1:1.0:4.0": record(self.work / "old", "4.0")}
+        (Path(rows["C1:1.0:2.0"]["folder"]) / "started.json").write_text('{"started":1}')
+        self.assertEqual(overview.snapshot(self.work, "C1", rows)["active"], {"実行中": 1, "起動未確認": 1})

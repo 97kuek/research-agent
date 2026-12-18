@@ -4,6 +4,7 @@ import hashlib
 import time
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
 from ...application.ports import ModelResult
 from ...application.request import Request
@@ -12,8 +13,8 @@ from ...domain.schedule import DIRECTIVE, ChannelJob, Delivery, JobAction, Sched
 from ..cli import runner, toolsets
 from ..settings import prompts
 from ..settings.models import catalog
-from ..slack import channels, dashboard, replies, schedules
-from ..storage import profiles, research
+from ..slack import channels, dashboard, overview, replies, schedules
+from ..storage import experiments, overview as progress, profiles, research
 from ..storage.jobs import Jobs
 from . import operations
 
@@ -25,6 +26,27 @@ def _profile(client, channel: str, owner: str) -> Profile:
     if not entry or not entry.get("work_dir"):
         raise PermissionError
     return profiles.load(entry["profile"], entry)
+
+
+OVERVIEW = operations.DIRECTIVE + "overview"
+
+
+def research_report(client, channel: str, user: str, profile: Profile):
+    work = profile.work_dir.resolve()
+
+    def validate():
+        current = _profile(client, channel, user)
+        if not profile.is_research or not current.is_research or current.work_dir.resolve() != work:
+            raise PermissionError
+        # 研究メモは作業場単位。台帳にまだ記録のない共有作業場も除外する。
+        if sum(1 for _, item in profiles.entries() if item.get("work_dir")
+               and work == Path(item["work_dir"]).expanduser().resolve()) != 1:
+            raise PermissionError
+
+    validate()
+    report = overview.render(progress.snapshot(work, channel, experiments.load()))
+    validate()
+    return report
 
 
 def change(client, store: Jobs, request: Request, action: JobAction, before: ChannelJob | None,
@@ -81,6 +103,7 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     if profile.operations:
         context += "\n\n" + operations.instructions(builtins or {})
     if profile.is_research:
+        context += "\n" + prompts.research["overview"]
         notes = research.Notes(profile, job.channel, job.owner).context()
         if any(notes.values()):
             prompt += "\n\n" + research.prompt_context(notes)
@@ -92,7 +115,9 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     if text.startswith(DIRECTIVE):
         raise ValueError("定期実行からの登録はできません")
     attachment = None
-    if text.startswith(operations.DIRECTIVE):
+    if text == OVERVIEW and store.current(job):
+        text, attachment = research_report(client, job.channel, job.owner, profile)
+    elif text.startswith(operations.DIRECTIVE):
         if not profile.operations or not store.current(job):
             raise PermissionError
         text, attachment = operations.read(client, store, job.channel, builtins or {}, text, target=target, question=job.task)

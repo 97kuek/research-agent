@@ -40,7 +40,11 @@ def suite(split):
 
         return {"task": tasks(split), "instructions": ""}
     data = tomllib.loads((HERE / "tasks.toml").read_text())
-    if split in ("challenge", "challenge_final"):
+    if split == "daily":
+        data["task"].extend(case for case in suite("dev")["task"] if case["name"] in ("retention", "reuse"))
+        data["task"].extend(case for case in suite("challenge")["task"] if case["name"] == "confounding")
+        data["task"].extend(tomllib.loads((HERE / "research.toml").read_text())["advice"])
+    elif split in ("challenge", "challenge_final"):
         data["task"] = tomllib.loads((HERE / "challenges.toml").read_text())[split]
     elif split != "regression":
         data["task"] = tomllib.loads((HERE / "research.toml").read_text())[split]
@@ -234,7 +238,7 @@ def main():
     parser.add_argument("--candidate")
     parser.add_argument("--model-id", help="別名を解決せず実モデルの版を固定する")
     parser.add_argument("--rounds", type=int, choices=range(1, 11), default=1)
-    parser.add_argument("--split", choices=("dev", "final", "regression", "challenge", "challenge_final", *WORKFLOWS), default="dev")
+    parser.add_argument("--split", choices=("dev", "final", "regression", "daily", "challenge", "challenge_final", *WORKFLOWS), default="dev")
     parser.add_argument("--compact", action="store_true", help="基準版の実験起動・進捗用の固定指示を省いた構成も比較")
     parser.add_argument("--limit", type=int, help="出力先ごとの累積試行数上限")
     parser.add_argument("--live", action="store_true", help="承認済みの実モデル評価を行う")

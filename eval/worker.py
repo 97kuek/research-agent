@@ -90,13 +90,19 @@ def agent_turn(folder, alias, model, prompt, history, call, step, *, native=Fals
 
 
 def one_turn(spec, folder, step, history):
-    task, alias = spec["task"], spec["alias"]
+    task: dict = spec["task"]
+    alias = spec["alias"]
     model = replace(catalog.current()[alias], id=spec["model"])
     if model.backend != spec["backend"]:
         raise ValueError("model mismatch")
     prompt = spec["instructions"] + "\n" + task["prompt"]
     # 指示・一時ディレクトリを除く実効オプションを比較する。CLI のパスは保存しない。
     options = compare.command(model, "local", "", Path("/eval"))
+    if spec.get("suite") == "daily":
+        # 評価用 CLI は課題ディレクトリ外を読めない。配布資料として採点にも含める。
+        task = {**task, "files": dict(task["files"])}
+        for path in prompts.skill_files():
+            task["files"][f"reference/{path.parent.name}/SKILL.md"] = path.read_text()
     result = {"options": hashlib.sha256(json.dumps(options).encode()).hexdigest()}
 
     def call(system, text):
@@ -108,6 +114,9 @@ def one_turn(spec, folder, step, history):
                 if not hint or hint not in system:
                     raise ValueError("短縮対象の指示がありません")
                 system = system.replace(hint, "", 1)
+        if spec.get("suite") == "daily":
+            for path in prompts.skill_files():
+                system = system.replace(str(path), f"reference/{path.parent.name}/SKILL.md")
         result["prompt_chars"] = len(system) + len(text)
         result["handoff"] = bool(history) and all(line in text for line in history)
         if task["name"] == "retention" and not spec["live"]:

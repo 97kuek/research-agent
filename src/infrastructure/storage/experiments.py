@@ -25,7 +25,7 @@ from pathlib import Path
 from ...domain.experiments import Status
 from ..settings.config import RUNTIME_DIR
 from ..settings.contracts import LEDGER_FILE, NEW_THREAD_FILE
-from . import manifests
+from . import ledger, manifests
 from .experiment_state import cancel_pending, inspect_experiment, marker
 from .files import write_atomic
 
@@ -255,13 +255,8 @@ def append_ledger(record, name, code, stopped, link):
         log.warning("could not save experiment manifest")
     try:
         # 結果を台帳に書いた直後に再起動しても同じ節を増やさない。
-        marker = f"<!-- research-agent:{folder.parent.name}:{folder.parents[2].name}:{folder.name} -->"
-        with path.open("a+", encoding="utf-8") as ledger:
-            ledger.seek(0)
-            if any(line.rstrip() == marker for line in ledger):
-                return
-            if ledger.tell() == 0:
-                ledger.write("# 実験台帳\n\nassistant が実験の終わりに足す。「結果：」は報告のターンで書く。\n")
-            ledger.write(f"\n{marker}\n## {ended} {name}\n- スレッド：{link}\n{reference}- 期間：{started}〜{ended}、{outcome}\n- 結果：\n")
-    except (OSError, UnicodeError):
+        key = f"{folder.parent.name}:{folder.parents[2].name}:{folder.name}"
+        body = f"## {ended} {name}\n- スレッド：{link}\n{reference}- 期間：{started}〜{ended}、{outcome}\n- 結果："
+        ledger.append(path, key, body)
+    except (OSError, ValueError):
         log.exception("could not append %s to the experiment ledger", name)

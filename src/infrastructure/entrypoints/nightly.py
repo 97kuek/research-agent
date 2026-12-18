@@ -38,7 +38,10 @@ def _review(client, name: str, profile: Profile, records: dict, day: str) -> boo
     entries = research.nightly_entries(profile.work_dir.resolve())
     if not entries:
         return False
-    key = next(reversed(entries))
+    # 直接 CLI には Slack の返信先がない。最新の監視実験を引き続き使う。
+    key = next((item for item in reversed(entries) if ":local:" not in item), None)
+    if not key:
+        return False
     if not records.get(key, {}).get("notified"):
         return False
     channel, thread, _ = key.split(":")
