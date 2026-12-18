@@ -46,9 +46,7 @@ class SlackConversation:
             blocks = review.choices(request.review, request.proposals)
         if request.report_key:
             if request.trace.failure_stage == "model" or not text.strip():
-                code = experiments.load()[request.report_key].get("exit_code")
-                outcome = "終了コードを確認できません" if code is None else f"終了コード {code}"
-                text = f"実験の終了を検知しました（{outcome}）。結果の分析は完了していません。\n{text}".strip()
+                text = f"{experiments.report_outcome(request.report_key)}結果の分析は完了していません。\n{text}".strip()
             experiments.stage_report(request.report_key, text, footer, blocks=blocks)
         replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer, blocks=blocks, report_key=request.report_key)
 

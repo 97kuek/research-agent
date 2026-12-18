@@ -67,13 +67,16 @@ def check_metrics(work: Path, channel: str, key: str, claims: str = "") -> None:
         raise UnverifiedMeasurement("終了時の測定ファイルと一致しません")
 
 
+def report_target(folder: Path, key: str) -> bool:
+    # 報告用のフォルダは起動時と別のため、チャンネルとスレッドまで照合する。
+    return (len(folder.parents) >= 5 and folder.parents[1].name == ".experiments"
+            and folder.parents[3].name == "outbox" and key.startswith(f"{folder.parent.name}:{folder.parents[2].name}:"))
+
+
 def report_source(folder: Path, key: str, claims: str) -> str:
-    # 報告用のフォルダは起動時と別のため、元の依頼 ID で照合する。
-    if len(folder.parents) < 5 or folder.parents[1].name != ".experiments" or folder.parents[3].name != "outbox":
-        raise ValueError("監視フォルダが不正です")
-    channel, work = folder.parent.name, folder.parents[4]
-    if not key.startswith(f"{channel}:{folder.parents[2].name}:"):
+    if not report_target(folder, key):
         raise ValueError("実験の対象が異なります")
+    channel, work = folder.parent.name, folder.parents[4]
     entries = ledger_entries(_read(work / LEDGER_FILE, 16_000_000), channel)
     if key not in entries:
         raise ValueError("対象の実験が台帳にありません")

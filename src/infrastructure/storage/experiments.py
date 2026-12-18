@@ -46,6 +46,15 @@ def load():
         return {}
 
 
+def report_outcome(key: str) -> str:
+    """結果の分析ができなくても監視記録から伝えられる範囲。"""
+    code = load().get(key, {}).get("exit_code")
+    if code is None:
+        return "実験の終了コードを確認できません。"
+    outcome = "正常に終了しました" if code == 0 else "異常終了しました"
+    return f"実験は{outcome}（終了コード {code}）。"
+
+
 def _save(records):
     write_atomic(STATE_FILE, json.dumps(records, ensure_ascii=False, indent=2) + "\n")
 

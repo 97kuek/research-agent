@@ -17,7 +17,7 @@ from research_agent.infrastructure.cli import guard, runner as runner_module
 from research_agent.infrastructure.cli.activity import ClaudeProgress
 from research_agent.infrastructure.entrypoints import notifications
 from research_agent.infrastructure.settings import prompts
-from research_agent.infrastructure.settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LEDGER_FILE
+from research_agent.infrastructure.settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LEDGER_FILE, REPORT_MATERIALS_FILE
 from research_agent.infrastructure.slack import replies
 from research_agent.infrastructure.storage import approvals, experiments, profiles, sessions, threadstate
 
@@ -174,11 +174,14 @@ class ExperimentTest(AssistantTestCase):
         self.notify()
         self.assertEqual(self.reported(), ["【実験の終了】実験「実験 A」が終了コード 0 で終わった。確認した結果を報告役に渡す。"])
 
-    def test_failed_report_still_delivers_the_exit_code_once(self):
+    def watch_failed_experiment(self):
         self.job_dir.mkdir(parents=True)
         (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
         (self.job_dir / "result.json").write_text('{"exit_code":7}')
         experiments.watch(**self.event, folder=self.job_dir)
+
+    def test_failed_report_still_delivers_the_exit_code_once(self):
+        self.watch_failed_experiment()
         with mock.patch.object(runner_module, "run", return_value=ModelResult("モデルの実行失敗", failed=True)) as run:
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             notifications.notifications._running["C1:100.1:200.1"].join(5)
@@ -187,6 +190,38 @@ class ExperimentTest(AssistantTestCase):
         self.assertEqual(len(self.posts()), 1)
         self.assertIn("終了コード 7", self.posts()[0])
         self.assertIn("モデルの実行失敗", self.posts()[0])
+
+    def test_misplaced_report_does_not_publish_the_old_acknowledgement(self):
+        self.watch_failed_experiment()
+        (self.job_dir / REPORT_MATERIALS_FILE).write_text("古い結果")
+
+        def report(prompt, session, model, profile, on_event, env=None):
+            destination = Path(env[EXPERIMENT_DIR_ENV]) / REPORT_MATERIALS_FILE
+            self.assertNotEqual(destination.parent, self.job_dir)
+            self.assertIn(str(destination), prompt)
+            self.assertNotIn("材料を書いた", prompt)
+            return ModelResult("材料を書いた\n")
+
+        with mock.patch.object(runner_module, "run_claude", report), mock.patch.object(runner_module, "_read_only") as rewrite:
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            notifications.notifications._running["C1:100.1:200.1"].join(5)
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            rewrite.assert_not_called()
+        [text] = self.posts()
+        self.assertIn("終了コード 7", text)
+        self.assertNotIn("古い結果", text)
+        self.assertNotIn("材料を書いた", text)
+        self.assertTrue(experiments.load()["C1:100.1:200.1"]["notified"])
+
+    def test_unverified_report_keeps_the_exit_status_without_the_claim(self):
+        self.watch_failed_experiment()
+        with mock.patch.object(runner_module, "run", return_value=ModelResult("成功率90%")):
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            notifications.notifications._running["C1:100.1:200.1"].join(5)
+        [text] = self.posts()
+        self.assertIn("終了コード 7", text)
+        self.assertIn("保留", text)
+        self.assertNotIn("90%", text)
 
     def test_finished_experiment_is_reported_by_the_thread_model_once(self):
         # 実験を始めたのは Codex。終わったら、終わったことだけを投稿し、その投稿を依頼として同じセッションにまとめさせる
