@@ -9,7 +9,8 @@ _MEASURE = re.compile(
     r"(?<![A-Za-z0-9_.])([A-Za-z][A-Za-z0-9_.]{0,127})\s*=\s*"
     r"([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d{1,4})?)(?![\deE]|\.\d)(?:\s*([%％]))?"
 )
-_CITED = re.compile(r"\[([A-Z0-9]+:[0-9.]+:[0-9.]+)\]\s*" + _MEASURE.pattern)
+ENTRY_ID = r"[A-Z0-9]+:(?:[0-9.]+:[0-9.]+|local:[A-Za-z0-9][A-Za-z0-9_.-]{0,63})"
+_CITED = re.compile(r"\[(" + ENTRY_ID + r")\]\s*" + _MEASURE.pattern)
 _LABEL = re.compile(r"([A-Za-z][A-Za-z0-9_.-]{0,63})[ \t]+$")
 
 

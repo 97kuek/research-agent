@@ -24,7 +24,7 @@ from ...domain.experiments import Status, activity
 from ...domain.review import find_entries
 from ...domain.verification import check
 from ..settings.contracts import LEDGER_FILE
-from ..storage import manifests
+from ..storage import manifests, overview
 from ..storage.approvals import RUNTIME_DIR
 from ..storage.experiment_state import inspect_experiment
 from ..storage.files import read_note
@@ -147,6 +147,11 @@ def answer(command: str, thread: str, work: Path | None = None) -> str | None:
                 return json.dumps(check(json.loads(keys[1])), ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError, ArithmeticError, RecursionError):
             return "照合できません。実験設計スキルの入力形式と、未確認の値がないか確認してください。"
+        if work and keys[:1] == ["--compare"]:
+            try:
+                return json.dumps(overview.compare(work, channel, keys[1:]), ensure_ascii=False)
+            except (ValueError, OSError):
+                return "比較できません。同じチャンネルの台帳にある異なる実験 ID を2〜12件指定してください。"
         if work and len(keys) == 2 and keys[0] == "--find":
             try:
                 ledger = read_note(work / LEDGER_FILE, 16_000_000)

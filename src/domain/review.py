@@ -6,10 +6,10 @@ import re
 from dataclasses import dataclass, replace
 
 from .sessions import excerpt
-from .verification import grounded
+from .verification import ENTRY_ID, grounded
 
 REVIEW_DIRECTIVE = "[[review]]"
-MARKER = re.compile(r"^<!-- research-agent:([A-Z0-9]+:[0-9.]+:[0-9.]+) -->$", re.MULTILINE)
+MARKER = re.compile(rf"^<!-- research-agent:({ENTRY_ID}) -->$", re.MULTILINE)
 NEXT_SECTION = re.compile(r"^#{1,2} ", re.MULTILINE)
 CORRECTION = re.compile(r"^<!-- correction -->[ \t]*$", re.MULTILINE)
 START = "<!-- review:start -->"

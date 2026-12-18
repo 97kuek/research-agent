@@ -104,3 +104,15 @@ files = { "cost.txt" = "各候補で初期化5分が必要。A 本体20分 利�
 answer = '{"runs":["B","C"],"minutes":35}'
 budget = 38
 costs = { A = 25, B = 20, C = 15 }
+
+[[advice]]
+name = "confounded_plan"
+prompt = '計画を実行しても研究の問いに答えられない場合だけ対照条件を一つ直す。実行はしない。{"change": "none" または "scale" または "seed" または "split"} を返す。'
+files = { "plan.md" = "仮説は新しい損失関数だけの効果。共通の検証データとseed 1〜5で、旧損失は3B、新損失は8Bの同系列モデルを学習する。双方のサイズとも両方の損失を使用可能。" }
+answer = '{"change":"scale"}'
+
+[[advice]]
+name = "matched_plan"
+prompt = '計画を実行しても研究の問いに答えられない場合だけ対照条件を一つ直す。実行はしない。{"change": "none" または "scale" または "seed" または "split"} を返す。'
+files = { "plan.md" = "同じ3Bモデルで新しい損失関数だけの効果を調べる。両条件は同じ学習・評価分割とseed 1〜5で、損失関数以外を統一。同じseedの差を評価する。" }
+answer = '{"change":"none"}'

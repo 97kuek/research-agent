@@ -2,10 +2,13 @@
 
 import argparse
 import fcntl
+import json
 import logging
 import os
 import re
 import shutil
+import sys
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from slack_sdk import WebClient
@@ -25,7 +28,10 @@ def check(*, doctor: bool, online: bool = False) -> bool:
             print(message)
 
     if not config.SLACK_BOT_TOKEN.startswith("xoxb-") or not config.SLACK_APP_TOKEN.startswith("xapp-"):
-        errors.append("config/.env の SLACK_BOT_TOKEN と SLACK_APP_TOKEN を確認してください。")
+        if not config.SLACK_BOT_TOKEN.startswith("xoxb-"):
+            errors.append("config/.env の SLACK_BOT_TOKEN に OAuth & Permissions の Bot User OAuth Token を設定してください。")
+        if not config.SLACK_APP_TOKEN.startswith("xapp-"):
+            errors.append("config/.env の SLACK_APP_TOKEN に Basic Information で作成した connections:write 付きの App-Level Token を設定してください。")
     elif online:
         try:
             WebClient(token=config.SLACK_BOT_TOKEN, timeout=8).auth_test()
@@ -86,7 +92,8 @@ def check(*, doctor: bool, online: bool = False) -> bool:
             if backend == "codex" and backend in needed and not shutil.which("bwrap"):
                 errors.append("Codex の振り返りや報告に使う制限環境に bubblewrap を導入してください。")
             if backend in needed and logins[name] != "ログイン確認済み":
-                errors.append(f"{name} を導入して実行ユーザーでログインしてください。")
+                login = 'CODEX_HOME="$PWD/runtime/codex" codex login' if backend == "codex" else "claude"
+                errors.append(f"{name} を導入して実行ユーザーでログインしてください。既定の構成ではリポジトリ直下で {login} を実行します。")
             else:
                 note(f"{name}　{logins[name]}")
         for binary, feature in (("nvidia-smi", "GPU 状況"), ("soffice", "Office 変換")):
@@ -121,9 +128,37 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command")
     doctor = sub.add_parser("doctor", help="投稿や推論をせずに導入状態を確認する")
     doctor.add_argument("--online", action="store_true", help="Slack の Bot 認証も確認する")
+    record = sub.add_parser("record", help="現在の作業場で直接実行した実験を標準入力から台帳に記録")
+    record.add_argument("channel", help="この作業場の Slack チャンネル ID")
+    record.add_argument("name", help="一意の実験名（英数字・ハイフン・下線・ドット、64字以内）")
+    compare = sub.add_parser("compare", help="台帳の2〜12件を比較する。最初の ID が基準")
+    compare.add_argument("ids", nargs="+")
+    preview = sub.add_parser("overview", help="作業場の研究レポートを HTML で標準出力に出す")
+    preview.add_argument("channel", help="この作業場の Slack チャンネル ID")
     confirm = sub.add_parser("confirm-delivery", help="停止中に、手動で到達確認した実験報告を通知済みにする")
     confirm.add_argument("key", help="experiments.json の実験キー")
     args = parser.parse_args()
+    if args.command in ("record", "overview", "compare"):
+        from ..slack.overview import render
+        from ..storage import ledger, overview
+
+        work = Path.cwd()
+        try:
+            if args.command == "record":
+                key, created = ledger.record(work, args.channel, args.name, sys.stdin.read(4002))
+                print(key, "記録しました" if created else "登録済みです")
+            elif args.command == "compare":
+                print(json.dumps(overview.compare(work, args.ids[0].partition(":")[0], args.ids), ensure_ascii=False))
+            else:
+                from ..storage import experiments
+
+                if not (work / "RESEARCH.md").is_file():
+                    raise ValueError
+                data = overview.snapshot(work, args.channel, experiments.load())
+                print(render(data)[1][1])
+        except (OSError, ValueError):
+            parser.exit(1, "共有作業場とチャンネル、台帳、実験 ID を確認してください。既存の記録と異なる内容は上書きできません。\n")
+        return
     if args.command == "confirm-delivery":
         try:
             confirm_delivery(args.key)

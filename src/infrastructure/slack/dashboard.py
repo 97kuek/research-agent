@@ -78,7 +78,7 @@ def _models(week: Week) -> str:
 def send(client, channel: str, thread_ts: str | None, text: str, attachment: tuple[str, str]) -> None:
     filename, html = attachment
     client.files_upload_v2(channel=channel, thread_ts=thread_ts, initial_comment=text, content=html,
-                           filename=filename, title="Research Agent 利用ダッシュボード")
+                           filename=filename, title="研究の現在地" if filename == "research-overview.html" else "Research Agent 利用ダッシュボード")
 
 
 def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime | None = None) -> tuple[str, str]:

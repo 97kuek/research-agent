@@ -128,6 +128,13 @@ class Notes:
         sentences = re.findall(r"^- \[[a-f0-9]{12}\] (.+)$", lessons, re.MULTILINE)
         return {"rules": excerpt(rules, 5000), **research_context(research), "lessons": "\n".join(sentences[-20:])}
 
+    def conversation_context(self) -> dict[str, str]:
+        """問いと制約を優先し、長い経緯は必要になったら原文を読む。"""
+        notes = self.context()
+        if notes.get("research") and notes.get("decisions"):
+            notes["research"] = excerpt(notes["research"], 800)
+        return notes
+
     def experiments(self, focus: str | None, *, nightly: bool = False) -> dict[str, str]:
         if nightly:
             return nightly_entries(self.work)

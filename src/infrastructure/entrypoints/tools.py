@@ -35,6 +35,8 @@ class Tools:
         if not channels.authorized(request.channel, request.user):
             return
         self.started = datetime.now()
+        if request.profile.is_research:
+            request.add_instructions(prompts.research["overview"])
         request.add_instructions(prompts.workflow["feedback"])
         if request.profile.research_history and self.action_token:
             request.add_instructions(prompts.HISTORY_HINT)
@@ -70,15 +72,22 @@ class Tools:
                 return feedback.draft(self.client, request, text.removeprefix(operations.DIRECTIVE + "feedback "))
             if text.startswith(HISTORY):
                 return self._history(request, text.removeprefix(HISTORY), question)
+            if text == channel_jobs.OVERVIEW and request.user:
+                result, request.reply_file = channel_jobs.research_report(self.client, request.channel, request.user, request.profile)
+                return ModelResult(result)
             if not request.profile.operations:
                 raise PermissionError
             result, request.reply_file = operations.read(self.client, self.store, request.channel, self.builtins, text,
                                                          target=request.target, question=question, request=request)
             return ModelResult(result)
         except PermissionError:
+            if text == channel_jobs.OVERVIEW:
+                return ModelResult("このチャンネルの権限と専用の研究作業場を確認してください。", failed=True)
             return ModelResult("運用チャンネルの指定とアプリの参加、利用できる機能を確認してください。", failed=True)
         except Exception as error:
             log.warning("could not read tool data (%s)", type(error).__name__)
+            if text == channel_jobs.OVERVIEW:
+                return ModelResult("研究レポートを作成できません。作業場と実験台帳の状態を確認してください。", failed=True)
             if text.startswith(operations.DIRECTIVE + "issue "):
                 return ModelResult("公式 Issue を確認できません。番号と公開状態を確認し、時間をおいてお試しください。", failed=True)
             if text.startswith(operations.DIRECTIVE + "feedback "):
