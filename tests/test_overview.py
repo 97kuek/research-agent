@@ -29,6 +29,33 @@ class OverviewTest(unittest.TestCase):
     def snapshot(self):
         return overview.snapshot(self.work, "C1", {})
 
+    def test_report_links_only_visible_experiments_and_keeps_notes_private(self):
+        recent = self.record("recent")
+        data = self.snapshot()
+        data["hypotheses"] = [("差は <5% か", "検証中", [recent, "C1:local:older"])]
+        data["reviews"] = [("結果 <script>alert(0)</script>", [recent])]
+        data["rows"][0]["title"] = "試験 <A>"
+        data["active"] = {"実行中": 1}
+        summary, (_, html) = render(data)
+        self.assertIn("1件が実行中", summary)
+        self.assertNotIn("試験", summary)
+        self.assertNotIn(recent, summary)
+        self.assertNotIn("<script>", html)
+        self.assertIn("試験 &lt;A&gt;", html)
+        self.assertIn("差は &lt;5% か", html)
+        self.assertEqual(html.count('href="#run-0"'), 2)
+        self.assertIn('id="run-0"', html)
+        self.assertIn("C1:local:older", html)
+        self.assertNotIn('href="#run-1"', html)
+        self.assertIn("data:font/woff2;base64,", html)
+        self.assertNotIn("url(https:", html)
+
+    def test_empty_report_does_not_suggest_that_experiments_were_found(self):
+        summary, (_, html) = render(self.snapshot())
+        self.assertIn("まだ記録がありません", summary)
+        self.assertNotIn('href="#reviews"', html)
+        self.assertNotIn("<table>", html)
+
     def test_cli_roundtrip_without_slack_or_model(self):
         def run(*args, text=""):
             with (patch.object(sys, "argv", ["research-agent", *args]), patch.object(sys, "stdin", io.StringIO(text)),
