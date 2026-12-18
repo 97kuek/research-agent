@@ -1,0 +1,4 @@
+#!/bin/sh
+# 単独の呼び出しは PreToolUse が処理する。シェルからは台帳や監視先に触れない。
+echo '実験の照会は Bash に単独で渡してください。起動手順は `agent-experiments --help` の1行だけで取得します。' >&2
+exit 2

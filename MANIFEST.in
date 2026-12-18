@@ -1,7 +1,7 @@
 include AGENTS.md CLAUDE.md CONTRIBUTING.md SECURITY.md ROADMAP.md SPEC.md RELEASE.md run.sh
 recursive-include docs *.md *.png
 include deploy/research-agent.service
-include bin/agent-approval bin/agent-experiment
+include bin/agent-approval bin/agent-experiment bin/agent-experiments
 include config/.env.example config/channels.example.toml config/jobs.toml config/slack-manifest.yaml
 include .agents/models.toml .agents/hooks/pre_tool_use.py
 include .agents/access/base.toml .agents/access/research.toml .agents/access/research.guard.toml
