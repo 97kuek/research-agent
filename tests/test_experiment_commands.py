@@ -93,6 +93,18 @@ class ListExperimentsTest(HookTestCase):
         self.assertIn("再起動しない", guide)
         self.assertIsNone(self.hook("agent-experiments --help", thread=""))
 
+    def test_compound_call_points_back_to_the_guarded_guide(self):
+        command = "true && agent-experiments"
+        self.assertIsNone(self.hook(command))
+        result = subprocess.run(["/bin/sh", "-c", command], cwd=self.folder, text=True, capture_output=True,
+                                env={"PATH": str(ROOT / "bin")}, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("agent-experiments --help", result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("watch.json", result.stderr)
+        self.assertIn("agent-experiments --help", self.hook("agent-experiments --help 2>&1"))
+        self.assertIn('mkdir -p "$AGENT_EXPERIMENT_DIR"', self.hook("agent-experiments --help"))
+
     def test_progress_has_a_japan_time_reference_across_midnight(self):
         midnight = 15 * 3600  # UTC の 1 月 1 日 15 時は日本時間の翌日 0 時。
         (self.folder / "experiments.json").write_text(json.dumps({

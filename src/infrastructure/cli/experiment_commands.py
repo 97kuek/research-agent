@@ -136,10 +136,6 @@ def answer(command: str, thread: str, work: Path | None = None) -> str | None:
     channel = thread.split(":", 1)[0]
     if LIST_COMMAND.match(command):
         return describe_running(channel)
-    if command.strip() == "agent-experiments --help":
-        from ..settings import prompts
-
-        return prompts.EXPERIMENT_INSTRUCTIONS
     if command.strip().startswith("agent-experiments "):
         try:
             keys = shlex.split(command)[1:]
@@ -147,6 +143,12 @@ def answer(command: str, thread: str, work: Path | None = None) -> str | None:
                 return json.dumps(check(json.loads(keys[1])), ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError, ArithmeticError, RecursionError):
             return "照合できません。実験設計スキルの入力形式と、未確認の値がないか確認してください。"
+        if keys[:1] == ["--help"]:
+            if len(keys) != 1:
+                return "起動手順は Bash に `agent-experiments --help` の1行だけを渡して取得してください。"
+            from ..settings import prompts
+
+            return prompts.EXPERIMENT_INSTRUCTIONS
         if work and keys[:1] == ["--compare"]:
             try:
                 return json.dumps(overview.compare(work, channel, keys[1:]), ensure_ascii=False)
