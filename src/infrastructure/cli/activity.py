@@ -9,9 +9,20 @@ class ClaudeProgress:
     def __init__(self):
         self._calls = {}
         self._seen = set()
+        self.error = ""
+        self.reset_at: int | None = None
 
     def translate(self, event: dict) -> dict:
         progress = {"type": "progress"}
+        if event.get("type") == "assistant" and isinstance(event.get("error"), str):
+            self.error = event["error"]
+        if event.get("type") == "rate_limit_event":
+            info = event.get("rate_limit_info")
+            if isinstance(info, dict) and info.get("status") == "rejected":
+                self.error = "rate_limit"
+                stamp = info.get("resetsAt")
+                if type(stamp) is int and 0 < stamp < 10_000_000_000:
+                    self.reset_at = stamp
         if session := event.get("session_id"):
             progress["session_id"] = session
         if event.get("type") == "system" and event.get("subtype") == "init" and isinstance(event.get("model"), str):

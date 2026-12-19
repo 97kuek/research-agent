@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 
 from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
 
 from ...application import review, turn
 from ...application.ports import TurnServices
@@ -108,15 +109,36 @@ def open_experiment_thread(client: WebClient, channel: str, thread_ts: str, user
     セッションは引き継がない。分岐させると、スレッドを分けるたびに前の実験のやりとりが積み重なっていくため。
     研究の文脈は作業場（AGENTS.md や計画のファイル）にあり、新しいセッションでも読める。
     """
+    # 元スレッドのターンは直列。応答消失時にも別の依頼から同じ処理を始めない。
+    key = sessions.thread_key(channel, thread_ts)
+    identity = fingerprint(f"{user}\0{title}\0{brief}")
+    destinations = threadstate.get(key).get("destinations", {})
+    if identity in destinations:
+        destination = destinations[identity]
+        if destination:
+            link = replies.permalink(client, channel, destination)
+            message = f"「{title}」のスレッドは作成済みです。" + (f" {link}" if link else "")
+        else:
+            message = "前回のスレッド作成結果が不明です。チャンネルで作成済みか確認してください。"
+        replies.reply(client, channel, thread_ts, message)
+        return
     old_link = replies.permalink(client, channel, thread_ts)
+    threadstate.update(key, destinations={**destinations, identity: None})
     try:
         # 親はチャンネルに並ぶ見出しなので題だけにする。前のスレッドへのリンクを入れると引用として展開され、返信のように見える
         posted = client.chat_postMessage(channel=channel, text=f"▶︎ {title}", unfurl_links=False, unfurl_media=False)
-    except Exception:
-        log.exception("could not open a thread for %s in %s", title, channel)
-        replies.reply(client, channel, thread_ts, "新しいスレッドを作れませんでした。続けるには、チャンネルで新しく依頼してください。")
+    except Exception as error:
+        reason = error.response.get("error") if isinstance(error, SlackApiError) else None
+        if reason in {"channel_not_found", "not_in_channel", "is_archived", "missing_scope", "ratelimited"}:
+            threadstate.update(key, destinations=destinations)
+            message = "Slack がスレッドの作成を拒否しました。投稿先と権限を確認し、時間をおいて再度依頼してください。"
+        else:
+            message = "新しいスレッドの作成を確認できませんでした。チャンネルで作成済みか確認してください。"
+        log.warning("could not confirm thread creation (%s)", reason or type(error).__name__)
+        replies.reply(client, channel, thread_ts, message)
         return
     new_ts = posted["ts"]
+    threadstate.update(key, destinations={**destinations, identity: new_ts})
     new_link = replies.permalink(client, channel, new_ts)
     replies.reply(client, channel, thread_ts, f"「{title}」は新しいスレッドで続けます: {new_link}" if new_link else f"「{title}」は新しいスレッドで続けます。")
     prompt = prompts.NEW_THREAD_PROMPT.format(title=title, link=old_link or "（リンクなし）", brief=brief or "（なし）")

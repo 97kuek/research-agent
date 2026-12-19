@@ -413,8 +413,21 @@ class ReviewTest(AssistantTestCase):
         self.assertFalse(self.notes.approve(tokens["lesson"], "lesson", "100.1"))
         self.assertFalse(self.notes.shared.exists())
 
+    def test_target_preserves_measurements_while_history_stays_short(self):
+        body = "条件" * 450 + " accuracy=67% " + "注記" * 1500
+        ledger = f"<!-- research-agent:{FIRST} -->\n{body}\n<!-- research-agent:{LAST} -->\n{body}"
+        entries = evidence(ledger, "C1", LAST)
+        self.assertEqual(entries[LAST], body)
+        self.assertLessEqual(len(entries[FIRST]), 1200)
+        self.assertLessEqual(len(evidence(ledger, "C1", None, nightly=True)[LAST]), 1200)
+        valid = result(sources=[LAST], finding="accuracy=67%")
+        review = Review.parse(valid, entries, LAST)
+        self.assertTrue(review)
+        with self.assertRaises(ValueError):
+            Review.parse(result(sources=[LAST], finding="accuracy=89%"), entries, LAST)
+
     def test_review_preserves_end_and_detects_edit_in_omitted_part(self):
-        ledger = f"<!-- research-agent:{FIRST} -->\n" + "x"*8000 + "訂正。成功を撤回"
+        ledger = f"<!-- research-agent:{FIRST} -->\n" + "x"*30000 + "訂正。成功を撤回"
         initial = evidence(ledger, "C1", FIRST)
         self.assertIn("撤回", initial[FIRST])
         self.assertLessEqual(len(initial[FIRST]), 1200)

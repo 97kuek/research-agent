@@ -5,6 +5,7 @@ import threading
 import unittest
 from unittest import mock
 
+from slack_sdk.errors import SlackApiError
 from support import AssistantTestCase
 
 from research_agent.application.ports import ModelResult
@@ -87,6 +88,34 @@ class ExperimentThreadTest(AssistantTestCase):
         self.assertEqual((third["session"], third["model"]), (None, "sol"))
         self.assertIn("条件を 8B に変える", third["prompt"])
         self.assertEqual(sessions.get("C1:300.1", "sol"), "sol-2")
+
+    def test_handoff_from_two_turns_starts_only_one_worker(self):
+        args = (self.client, "C1", "100.1", "U1")
+        with mock.patch.object(self.dispatch, "start_in_background") as start:
+            self.dispatch.open_experiment_thread(*args, "opus", "比較", "条件A")
+            self.dispatch.open_experiment_thread(*args, "sol", "比較", "条件A")
+            self.client.chat_postMessage.assert_called_once()
+            start.assert_called_once()
+            self.assertIn(NEW_LINK, self.posts()[-1])
+            self.dispatch.open_experiment_thread(*args, "opus", "比較", "条件B")
+            self.assertEqual(start.call_count, 2)
+
+    def test_rejected_handoff_can_be_requested_again(self):
+        self.client.chat_postMessage.side_effect = [SlackApiError("denied", {"error": "not_in_channel"}), {"ts": "300.1"}]
+        with mock.patch.object(self.dispatch, "start_in_background") as start:
+            for _ in range(2):
+                self.dispatch.open_experiment_thread(self.client, "C1", "100.1", "U1", "sol", "比較", "条件A")
+            self.assertEqual(self.client.chat_postMessage.call_count, 2)
+            start.assert_called_once()
+
+    def test_unknown_handoff_does_not_create_another_parent(self):
+        self.client.chat_postMessage.side_effect = TimeoutError
+        with mock.patch.object(self.dispatch, "start_in_background") as start:
+            for _ in range(2):
+                self.dispatch.open_experiment_thread(self.client, "C1", "100.1", "U1", "sol", "比較", "条件A")
+            self.client.chat_postMessage.assert_called_once()
+            start.assert_not_called()
+            self.assertIn("不明", self.posts()[-1])
 
     def test_ignores_a_request_without_a_title(self):
         folder = self.job_dir("100.1", "250.1")
