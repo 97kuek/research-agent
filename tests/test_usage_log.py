@@ -40,11 +40,42 @@ class ClaudeUsageTest(unittest.TestCase):
     def test_cli_failures_give_actionable_guidance(self):
         profile = profiles.Profile("default", "指示", "{}", Path.cwd())
         for error, kind, guidance in (("Invalid API key", "auth", "ログイン"), ("rate limit", "limit", "利用枠"),
+                                      ("5-hour limit", "limit", "利用枠"),
                                       ("prompt is too long", "context", "スレッド"), ("unsupported model", "model", "モデル")):
             with self.subTest(kind=kind), mock.patch.object(claude, "stream_json", return_value=(1, error)):
                 result = claude.run_claude("依頼", None, "opus", profile, lambda event: None)
                 self.assertEqual(result.failure_kind, kind)
                 self.assertIn(guidance, result.text)
+
+    def test_structured_limit_is_shared_by_both_claude_roles(self):
+        def stream(command, prompt, cwd, env, collect, timeout, **kwargs):
+            collect({"type": "assistant", "error": "rate_limit"})
+            collect({"type": "result", "is_error": True, "result": "private context length · resets 2:35pm (Asia/Tokyo)"})
+            return 1, ""
+
+        events = []
+        profile = profiles.Profile("default", "指示", "{}", Path.cwd())
+        with mock.patch.object(claude, "stream_json", side_effect=stream):
+            result = claude.run_claude("依頼", None, "opus", profile, events.append)
+            self.assertEqual(result.failure_kind, "limit")
+            self.assertIn("14:35", result.text)
+            self.assertNotIn("private", result.text)
+            self.assertIsNone(claude.write_without_tools("材料", "指示", "opus", on_event=events.append))
+            self.assertEqual(events[-1], {"type": "model_failed", "failure_kind": "limit"})
+
+    def test_only_rejected_rate_limit_marks_a_failed_request(self):
+        def stream(command, prompt, cwd, env, collect, timeout, **kwargs):
+            collect({"type": "rate_limit_event", "rate_limit_info": {"status": status, "resetsAt": 1735689600}})
+            return 1, "private"
+
+        profile = profiles.Profile("default", "指示", "{}", Path.cwd())
+        with mock.patch.object(claude, "stream_json", side_effect=stream):
+            status = "allowed_warning"
+            self.assertIsNone(claude.run_claude("依頼", None, "opus", profile, lambda e: None).failure_kind)
+            status = "rejected"
+            result = claude.run_claude("依頼", None, "opus", profile, lambda e: None)
+            self.assertEqual(result.failure_kind, "limit")
+            self.assertIn("01月01日 09:00", result.text)
 
     def test_reporter_keeps_only_the_failure_category(self):
         events = []

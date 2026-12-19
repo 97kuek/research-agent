@@ -72,6 +72,21 @@ class PlanTestCase(unittest.TestCase):
         self.slack.chat_postMessage.assert_called_once()
         self.slack.chat_delete.assert_called_once_with(channel="C1",ts="201.1")
 
+    def test_failed_turn_marks_only_active_steps_and_can_resume(self):
+        reporter = self.turn(*created("1", "準備"), *created("2", "確認"), *created("3", "報告"),
+                             *updated("1", "completed"), *updated("2", "in_progress"))
+        reporter.finish(failed=True)
+        saved = self.slack.chat_update.call_args.kwargs
+        self.assertEqual(saved["text"], "中断")
+        self.assertEqual([task["status"] for task in saved["blocks"][0]["tasks"]], ["complete", "error"])
+        self.assertIn("報告", saved["blocks"][1]["elements"][0]["text"])
+        restored = PlanReporter(self.slack, "C1", "100.1", KEY)
+        restored.start()
+        self.assertEqual(self.slack.chat_update.call_args.kwargs["blocks"][0]["tasks"][1]["status"], "in_progress")
+        restored.finish(approval=True, failed=True)
+        self.assertEqual(self.slack.chat_update.call_args.kwargs["text"], "承認待ち")
+        self.slack.chat_postMessage.assert_called_once()
+
     def test_codex_snapshots_are_split_at_slack_limit(self):
         reporter = PlanReporter(self.slack, "C1", "100.1", KEY)
         event = {"type":"progress", "tasks":{str(i):{"subject":"作業","status":"in_progress"} for i in range(51)}}

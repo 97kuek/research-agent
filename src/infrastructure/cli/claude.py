@@ -2,9 +2,13 @@
 
 import json
 import logging
+import re
 import tempfile
 from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from ...application.ports import ModelResult, SessionNotFound
 from ...application.usage import Tokens
@@ -13,7 +17,7 @@ from ..settings.config import CLAUDE_BIN, CLAUDE_ENV, PLAN_ENV, TIMEOUT_SEC
 from ..settings.models import catalog
 from . import guard
 from .activity import ClaudeProgress
-from .process import cli_failure, stream_json
+from .process import cli_failure, failure_kind, stream_json
 from .toolsets import builtins, claude_tools, hook_command, runs_on_host
 
 log = logging.getLogger(__name__)
@@ -39,6 +43,24 @@ def _send_usage(event, on_event):
         tokens = Tokens(usage["input_tokens"] + (usage.get("cache_creation_input_tokens") or 0),
                         usage["output_tokens"], usage.get("cache_read_input_tokens") or 0)
         on_event({"type": "usage", "tokens": tokens})
+
+
+def _failure(progress: ClaudeProgress, result, stderr, model, code, session=None) -> ModelResult:
+    # エラー種別を優先し、CLI の生の診断文は返さない。
+    detail = str((result or {}).get("result") or "")
+    error = progress.error or str((result or {}).get("error") or "")
+    cause = error if failure_kind(error) else f"{detail} {stderr}"
+    failure = cli_failure("Claude", model, code, cause, session)
+    if failure.failure_kind != "limit":
+        return failure
+    if progress.reset_at:
+        reset = datetime.fromtimestamp(progress.reset_at, ZoneInfo("Asia/Tokyo")).strftime("%m月%d日 %H:%M")
+    elif match := re.search(r"\bresets (1[0-2]|[1-9]):([0-5]\d)(am|pm) \(Asia/Tokyo\)", detail):
+        hour = int(match[1]) % 12 + (12 if match[3] == "pm" else 0)
+        reset = f"{hour:02}:{match[2]}"
+    else:
+        return failure
+    return replace(failure, text=f"Claude の利用上限に達しました。利用枠のリセット予定は日本時間 {reset} です。")
 
 
 def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile, on_event: Callable[[dict], None],
@@ -90,7 +112,7 @@ def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile
         detail = str((result or {}).get("result") or "")
         if resume and "No conversation found" in f"{detail} {stderr}":
             raise SessionNotFound(resume)
-        return cli_failure("Claude", model, code, f"{detail} {stderr}", session_id)
+        return _failure(progress, result, stderr, model, code, session_id)
     return ModelResult(result.get("result") or "(返答なし)", session_id)
 
 
@@ -112,8 +134,10 @@ def write_without_tools(prompt: str, system_prompt: str, model: str, *, on_event
             result = event
             if on_event:
                 _send_usage(event, on_event)
-        elif on_event:
-            on_event(progress.translate(event))
+        else:
+            update = progress.translate(event)
+            if on_event:
+                on_event(update)
 
     with tempfile.TemporaryDirectory() as cwd, tempfile.NamedTemporaryFile(mode="w", suffix=".md", encoding="utf-8") as system:
         system.write(system_prompt)
@@ -130,7 +154,7 @@ def write_without_tools(prompt: str, system_prompt: str, model: str, *, on_event
         code, stderr = stream_json(cmd, prompt, Path(cwd), CLAUDE_ENV, collect, REPORTER_TIMEOUT_SEC,
                                    finished=lambda event: event.get("type") == "result")
     if result is None or result.get("is_error") or not (text := (result.get("result") or "").strip()):
-        failure = cli_failure("Claude", model, code, f"{(result or {}).get('result', '')} {stderr}")
+        failure = _failure(progress, result, stderr, model, code)
         if on_event:
             on_event({"type": "model_failed", "failure_kind": failure.failure_kind})
         return None

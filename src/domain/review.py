@@ -17,6 +17,7 @@ END = "<!-- review:end -->"
 PROGRESS_START = "<!-- progress:start -->"
 PROGRESS_END = "<!-- progress:end -->"
 EVIDENCE_LIMIT = 1200
+FOCUS_LIMIT = 24_000
 
 
 # 例外名だけを記録し、生成文や研究内容はログに残さない。
@@ -92,7 +93,9 @@ def evidence(ledger: str, channel: str, focus: str | None, *, nightly: bool = Fa
         if focus not in entries:
             raise InvalidReviewSource("対象の実験が台帳にありません")
         recent[focus] = entries[focus]
-    return {key: excerpt(body, EVIDENCE_LIMIT) for key, body in recent.items()}
+    # 今回の測定値は途中の表にあることが多い。巨大な節だけは従来の版付き抜粋に戻す。
+    return {key: body if key == focus and len(body) <= FOCUS_LIMIT else excerpt(body, EVIDENCE_LIMIT)
+            for key, body in recent.items()}
 
 
 def source_version(entries: dict[str, str], keys) -> str:

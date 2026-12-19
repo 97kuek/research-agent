@@ -75,6 +75,7 @@ class ExperimentTest(AssistantTestCase):
             for prompt, system in observed:
                 self.assertIn("agent-experiments", prompt)
                 self.assertIn("開始・進捗", system)
+                self.assertIn("詳しい結果は自動報告", system)
                 self.assertIn("日本時間", system)
                 self.assertIn("見積もれる", system)
             self.notify()
@@ -251,6 +252,7 @@ class ExperimentTest(AssistantTestCase):
         self.assertEqual((session, model), ("codex-session", "sol"))
         self.assertIn("【実験の終了】実験「実験 A」が終了コード 143", prompt)
         self.assertIn("次のアクション", prompt)
+        self.assertIn("追加・訂正・未解決", prompt)
         self.assertEqual(self.posts()[-1], "結果・考察・次のアクション")
 
     def test_posted_report_is_not_repeated_if_saving_the_receipt_fails(self):
@@ -649,6 +651,11 @@ class ExperimentTest(AssistantTestCase):
 
     def notifications(self):
         return [call.kwargs["text"] for call in self.client.chat_postMessage.call_args_list if call.kwargs["text"].startswith("<@")]
+
+    def test_failed_model_does_not_ask_for_a_reply(self):
+        self.run_plan([*created("1", "集計"), *updated("1", "in_progress")], is_error=True)
+        self.assertEqual(self.client.chat_update.call_args.kwargs["text"], "中断")
+        self.assertEqual(threadstate.get("C1:100.1")["plan"]["title"], "中断")
 
     def test_claude_finishes_without_an_extra_mention(self):
         self.run_plan([*created("1", "準備"), *created("2", "実行"), *created("3", "結果確認"), *updated("1", "completed")])

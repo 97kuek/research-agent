@@ -46,8 +46,12 @@ class PlanReporter:
         if changed:
             self._show()
 
-    def finish(self, approval: bool = False) -> None:
-        self._show("承認待ち" if approval else "返事待ち")
+    def finish(self, approval: bool = False, *, failed: bool = False) -> None:
+        if failed and not approval:
+            # 手順は再開時に使えるように残す。
+            self._show("中断")
+        else:
+            self._show("承認待ち" if approval else "返事待ち")
 
     def _apply(self, change):
         task_id = change["id"]
@@ -119,8 +123,9 @@ def _blocks(tasks, title):
     for key, task in tasks.items():
         subject = task["subject"] or "作業"
         status = task["status"]
-        if status == "completed" or (status == "in_progress" and title == "進捗"):
-            cards.append({"task_id": str(key), "title": subject, "status": "complete" if status == "completed" else "in_progress"})
+        if status == "completed" or (status == "in_progress" and title in ("進捗", "中断")):
+            display = "complete" if status == "completed" else "error" if title == "中断" else "in_progress"
+            cards.append({"task_id": str(key), "title": subject, "status": display})
         else:
             pending.append(subject)
     blocks = [{"type": "plan", "title": title, "tasks": cards[i:i + 50]} for i in range(0, len(cards), 50)]

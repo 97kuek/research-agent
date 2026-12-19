@@ -27,7 +27,7 @@ FINISH_GRACE_SEC = 60
 
 FAILURES = {
     "context": ("context_length_exceeded", "context window", "context length", "prompt is too long"),
-    "limit": ("rate_limit", "rate limit", "too many requests", "usage limit", "quota", "hit your limit", "usage_limit"),
+    "limit": ("rate_limit", "rate limit", "too many requests", "usage limit", "quota", "hit your limit", "usage_limit", "out of usage credits", "5-hour limit"),
     "auth": ("unauthorized", "authentication_failed", "invalid bearer token", "invalid_api_key", "authentication token", "not logged in", "authentication_error", "invalid api key"),
     "model": ("model_not_found", "model is not supported", "unsupported model", "selected model may not exist", "issue with the selected model"),
 }

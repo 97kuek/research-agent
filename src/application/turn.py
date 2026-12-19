@@ -234,7 +234,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         approval_ids = tuple(item["id"] for item in services.pending(key))
         request.trace.pending = len(approval_ids) + int(request.schedule_approval is not None)
         approval_pending = bool(request.trace.pending)
-        plan.finish(approval_pending)
+        plan.finish(approval_pending, failed=is_error)
     except Exception:
         log.exception("failed to finish the plan")
     status.stop(approval_pending)
