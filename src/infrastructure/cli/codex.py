@@ -20,7 +20,7 @@ from ..settings.models import catalog
 from ..settings.prompts import skill_files
 from ..storage import memory, sessions, workspace
 from .process import cli_failure, stream_json
-from .toolsets import CODEX_LOCAL, codex_web, hook_command, runs_on_host
+from .toolsets import CODEX_LOCAL, codex_web, hook_command, runs_on_host, tool_environment
 
 log = logging.getLogger(__name__)
 # ChatGPT の Slack アプリの ID と、Claude の Slack コネクタのツール名の接頭辞（その後ろのツール名は両方で同じ）
@@ -106,7 +106,6 @@ def _config_overrides(profile, env=None, *, ssh_socket=None):
         f'projects = {{ {json.dumps(str(work_dir))} = {{ trust_level = "untrusted" }} }}',
         'allow_login_shell = false',
         *_tool_settings(allow, deny, local=profile.toolset == "local"),
-        *(["apps._default.enabled=false"] if profile.builtin_tools is not None else []),
     ]
 
 
@@ -189,13 +188,15 @@ def _tool_settings(allow, deny, *, local=False):
     )
     return [
         codex_web(live_web),
+        "apps._default.enabled = false",
+        f"apps.{SLACK_APP}.enabled = {str(bool(slack_tools)).lower()}",
         f"apps.{SLACK_APP}.default_tools_enabled = false",
         *(f"apps.{SLACK_APP}.tools.{tool}.enabled = true" for tool in slack_tools),
     ]
 
 
 def _hook_settings(profile, thread, journal):
-    matcher = "^(Bash|apply_patch|update_plan)$"
+    matcher = "^(Bash|apply_patch|update_plan)$" if journal else "^(Bash|apply_patch)$"
     hook = hook_command(profile, thread, journal) + " || exit 2"
     return (
         "features.hooks=true",
@@ -322,9 +323,13 @@ def _command(profile, model, env, session_id, journal, output, *, ephemeral=Fals
         "--dangerously-bypass-hook-trust",  # assistant が足したフックを、非対話で使う
     ]
     overrides = _config_overrides(profile, env, ssh_socket=os.environ.get("SSH_AUTH_SOCK"))
-    overrides.extend(_hook_settings(profile, (env or {}).get("AGENT_THREAD", ""), journal))
-    if ephemeral:
+    plan = journal if not ephemeral and profile.role == "executor" else None
+    overrides.extend(_hook_settings(profile, (env or {}).get("AGENT_THREAD", ""), plan))
+    if ephemeral or profile.role == "scheduled":
         command.append("--ephemeral")
+    if ephemeral or profile.role != "executor":
+        overrides.extend(("features.image_generation=false", "features.plugins=false", "features.sleep_tool=false"))
+    if ephemeral:
         # 診断・報告には渡した材料だけを使う。通常の研究用のシェルには影響させない。
         overrides.extend(("project_doc_max_bytes=0", "features.shell_tool=false", "features.view_image=false"))
     elif profile.work_dir.resolve().is_relative_to(ROOT_DIR.resolve()):
@@ -350,6 +355,8 @@ def run_codex(prompt: str, session_id: str | None, model: str, profile: Profile,
     if profile.outbox:
         workspace.prepare_outbox(profile.outbox)
     events = _Events(model, session_id, on_event, (env or {}).get("AGENT_THREAD", ""))
+    # 累積トークンの差分を計算するスレッドと、操作を許すスレッドを分ける。
+    env = tool_environment(profile, env)
     with tempfile.TemporaryDirectory() as temp:
         journal, output = Path(temp) / "plan.jsonl", Path(temp) / "reply.txt"
         command = _command(profile, model, env, session_id, journal, output, ephemeral=ephemeral)

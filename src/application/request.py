@@ -24,7 +24,6 @@ class Request:
     received_at: float
     reaction_ts: str | None
     thread_reply: bool
-    report: bool
     trace: Trace
     approval: str | None = None
     session: Session = field(default_factory=Session)
@@ -39,6 +38,10 @@ class Request:
     proposals: dict[str, str] = field(default_factory=dict)
     schedule_approval: str | None = None
     reply_file: tuple[str, str] | None = None  # サーバーで生成した添付のファイル名と本文
+
+    @property
+    def report(self) -> bool:
+        return self.profile.role == "report"
 
     @property
     def key(self) -> str:

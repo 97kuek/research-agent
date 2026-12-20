@@ -7,14 +7,31 @@ from dataclasses import replace
 from pathlib import Path
 
 from ...domain.models import Model
-from ...domain.profile import Profile
+from ...domain.profile import Profile, TurnRole
+from ..settings import prompts
 from ..settings.contracts import AGENTS_DIR, ROOT_DIR
 
-LOCAL_TOOLS = ("Read", "Glob", "Grep", "Bash", "Edit", "Write", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList", "TodoWrite")
+WORK_TOOLS = ("Read", "Glob", "Grep", "Bash", "Edit", "Write")
+LOCAL_TOOLS = (*WORK_TOOLS, "TaskCreate", "TaskUpdate", "TaskGet", "TaskList", "TodoWrite")
 
 
-def for_turn(profile: Profile, target: Model, *, report: bool) -> Profile:
-    return replace(profile, target=target, toolset=profile.toolset_for(report=report))
+def for_turn(profile: Profile, target: Model, *, role: TurnRole) -> Profile:
+    """チャンネルの設定を変更せず、今回の役割で使うツールを決める。"""
+    mode, prompt = "current", profile.prompt
+    if profile.is_research:
+        if role == "report":
+            mode = "local"
+            prompt = prompts.common_instructions() + "\n\n" + prompts.research["report"]
+        elif profile.toolset == "local":
+            mode = "local"
+        else:
+            prompt += "\n\n" + prompts.research["slack"]
+    return replace(profile, target=target, role=role, toolset=mode, prompt=prompt)
+
+
+def tool_environment(profile: Profile, env: dict[str, str] | None) -> dict[str, str]:
+    """会話以外には、承認・実験操作に使うスレッドと監視先を渡さない。"""
+    return (env or {}) if profile.role == "executor" else {"AGENT_THREAD": ""}
 
 
 def runs_on_host(profile: Profile) -> bool:
@@ -39,15 +56,20 @@ def hook_command(profile: Profile, thread: str = "", journal: Path | None = None
 
 
 def builtins(profile: Profile) -> tuple[str, ...] | None:
-    if profile.builtin_tools is not None:
+    if not profile.is_research:
         return profile.builtin_tools
-    return LOCAL_TOOLS if profile.toolset == "local" else None
+    tools = LOCAL_TOOLS if profile.role == "executor" else WORK_TOOLS
+    if profile.toolset == "local":
+        return tools
+    return (*tools, "WebSearch", "WebFetch", "ToolSearch")
 
 
-def claude_tools(tools: tuple[str, ...] | None) -> list[str]:
+def claude_tools(tools: tuple[str, ...] | None, *, connectors: bool = False) -> list[str]:
     if tools is None:
         return []
-    return ["--tools", ",".join(tools), "--strict-mcp-config"]
+    # Slack コネクタを使う場合も、未許可のツールは対話なしで拒否する。
+    access = ["--permission-mode", "dontAsk"] if connectors else ["--strict-mcp-config"]
+    return ["--tools", ",".join(tools), *access]
 
 
 def codex_web(enabled: bool) -> str:
@@ -63,4 +85,4 @@ def version_input(profile: Profile, backend: str) -> str:
         tools = CODEX_LOCAL if profile.toolset == "local" else profile.builtin_tools
     else:
         tools = builtins(profile)
-    return f"{backend}|{profile.toolset}|{tools}|{runs_on_host(profile)}|{profile.settings}"
+    return f"{backend}|{profile.role}|{profile.toolset}|{tools}|{runs_on_host(profile)}|{profile.settings}"

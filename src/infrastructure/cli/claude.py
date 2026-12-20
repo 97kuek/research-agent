@@ -18,7 +18,7 @@ from ..settings.models import catalog
 from . import guard
 from .activity import ClaudeProgress
 from .process import cli_failure, failure_kind, stream_json
-from .toolsets import builtins, claude_tools, hook_command, runs_on_host
+from .toolsets import builtins, claude_tools, hook_command, runs_on_host, tool_environment
 
 log = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ def claude_settings(profile: Profile) -> str:
     settings = json.loads(profile.settings)
     if runs_on_host(profile):
         settings.setdefault("sandbox", {})["enabled"] = False
-    if profile.memory_file:
+    if profile.is_research or profile.memory_file:
         settings["autoMemoryEnabled"] = False
     hook = {"type": "command", "command": hook_command(profile), "timeout": 30, "onFailure": "block"}
     settings.setdefault("hooks", {}).setdefault("PreToolUse", []).append({"matcher": "Bash", "hooks": [hook]})
@@ -79,7 +79,12 @@ def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile
         "--output-format", "stream-json", "--verbose",
         "--settings", claude_settings(profile),
     ]
-    cmd += claude_tools(builtins(profile))
+    cmd += claude_tools(builtins(profile), connectors=profile.is_research and profile.toolset != "local")
+    if profile.is_research:
+        # 同じスレッドでも、会話と終了報告では指示とツールが変わる。
+        cmd += ["--system-prompt-snapshot", "off"]
+    if profile.role == "scheduled":
+        cmd.append("--no-session-persistence")
     if session_id:
         cmd += ["--resume", session_id]
     log.info("run claude (profile=%s, model=%s, effort=%s, resume=%s)", profile.name, model, profile.effort, session_id)
@@ -100,7 +105,10 @@ def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile
         system_prompt.write(profile.prompt)
         system_prompt.flush()
         cmd += ["--append-system-prompt-file", system_prompt.name]
-        code, stderr = stream_json(cmd, prompt, profile.work_dir, {**CLAUDE_ENV, **PLAN_ENV, **(env or {})}, collect, timeout,
+        cli_env = {**CLAUDE_ENV, **tool_environment(profile, env)}
+        if profile.role == "executor":
+            cli_env.update(PLAN_ENV)
+        code, stderr = stream_json(cmd, prompt, profile.work_dir, cli_env, collect, timeout,
                                    finished=lambda event: event.get("type") == "result")
     if result is not None:
         _send_usage(result, on_event)
@@ -145,7 +153,7 @@ def write_without_tools(prompt: str, system_prompt: str, model: str, *, on_event
         cmd = [
             CLAUDE_BIN, "-p", "--model", model,
             "--output-format", "stream-json", "--verbose",
-            "--tools", "", "--strict-mcp-config", "--no-session-persistence",
+            *claude_tools(()), "--no-session-persistence",
             "--append-system-prompt-file", system.name,
         ]
         log.info("run claude without tools (model=%s)", model)

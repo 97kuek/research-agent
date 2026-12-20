@@ -51,7 +51,8 @@ class SlackConversation:
         replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer, blocks=blocks, report_key=request.report_key)
 
     def deliver_files_and_approvals(self, request):
-        approval_messages.post_new(self.client, request.channel, request.thread_ts, request.key, model=request.model, effort=request.profile.effort)
+        if not request.report:
+            approval_messages.post_new(self.client, request.channel, request.thread_ts, request.key, model=request.model, effort=request.profile.effort)
         replies.upload_outbox(self.client, request.channel, request.thread_ts, request.profile.outbox, report_key=request.report_key)
 
     def open_thread(self, request, title, brief):
@@ -88,13 +89,14 @@ class SlackConversation:
         # 作業場の絶対パス、利用者の好みを足す前の共通指示を版にする。
         request.trace.prompt_version = fingerprint(profile.prompt + "\n" + prompts.TEMPLATE_VERSION)
         fixed = [profile.prompt]
+        memory_file = None
         if profile.builtin_tools is None and not request.report:
+            memory_file = memory.location(RUNTIME_DIR, request.channel, profile.work_dir)
             fixed.append(prompts.EXPERIMENT_GUIDE if profile.is_research and profile.guard else prompts.EXPERIMENT_INSTRUCTIONS)
             fixed.append(prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend])
             if profile.is_research:
                 fixed.append(prompts.REVIEW_HINT)
         instructions = "\n\n".join(fixed)
-        memory_file = memory.location(RUNTIME_DIR, request.channel, profile.work_dir) if profile.builtin_tools is None else None
         request.profile = replace(profile, outbox=outbox, prompt=instructions, memory_file=memory_file, attachments=files)
         # ガードのあるチャンネルでは、スレッドを 1 つの作業の単位として進める
         if request.profile.guard and not request.resumed:
