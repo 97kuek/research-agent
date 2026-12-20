@@ -33,10 +33,10 @@ class TraceTest(AssistantTestCase):
             with mock.patch.object(runner, "_execute", return_value=ModelResult(text)) as execute:
                 self.dispatch.run_turn(self.client, post, "private-request", model)
                 execute.assert_called_once()
-                self.assertIn("[[interaction:correction]]", execute.call_args.args[1])
+                self.assertNotIn("[[interaction:", execute.call_args.args[1])
                 self.assertNotIn("[[interaction:", execute.call_args.args[4].prompt)
         self.assertEqual(self.posts(), ["返答"] * 4)
-        self.assertEqual([r["interaction"] for r in self.records()], ["correction", "answer", "other", "unclassified"])
+        self.assertEqual([r["interaction"] for r in self.records()], ["followup"] * 4)
         self.assertNotIn("private-request", json.dumps(self.records()))
 
     def test_initial_post_approvals_and_automatic_turns_are_distinct(self):

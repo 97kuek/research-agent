@@ -56,15 +56,6 @@ class Trace:
     kept: int = 0
     durations: dict[str, int] = field(default_factory=dict)
 
-    def strip_interaction(self, reply: str) -> str:
-        """計測タグを取り除く。分類は利用者の追加投稿だけに適用する。"""
-        body, _, last = reply.rstrip().rpartition("\n")
-        if not (tag := re.fullmatch(r"\[\[interaction:(correction|answer|other)\]\]", last.strip())):
-            return reply
-        if self.interaction == "unclassified" and body.strip():
-            self.interaction = tag[1]
-        return body.rstrip()
-
     def advance(self, stage: str) -> None:
         elapsed = round((time.monotonic() - self.received_at) * 1000)
         self.durations[self.stage] = elapsed - sum(self.durations.values())

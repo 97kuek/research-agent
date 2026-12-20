@@ -8,7 +8,6 @@ from typing import Protocol
 
 from ..domain.models import Model
 from ..domain.profile import Attachment
-from ..domain.review import Review
 from ..domain.sessions import Session
 from .request import Request
 
@@ -86,4 +85,3 @@ class TurnServices:
     run_model: Callable[[Request, str | None, Callable[[dict], None], Path], ModelResult]
     review: Callable[[Request, str, Callable[[dict], None]], None]
     check_report: Callable[[Path, str, str], str]
-    write_review: Callable[[Review, Model, Callable[[dict], None]], str]

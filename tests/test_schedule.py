@@ -501,10 +501,9 @@ class ChannelJobTest(AssistantTestCase):
             sessions.save(key, model, model)
             sessions.mark_seen(key, model, ts)
         self.client.conversations_replies.reset_mock()
-        self.client.conversations_replies.return_value = [{"messages": [
-            {"ts": "900.1", "bot_id": "B1", "text": "朝の予定ですか？"},
-            {"ts": "900.3", "bot_id": "B1", "text": "確認します。"},
-        ]}]
+        earlier = {"ts": "900.1", "bot_id": "B1", "text": "朝の予定ですか？"}
+        recent = {"ts": "900.3", "bot_id": "B1", "text": "確認します。"}
+        self.client.conversations_replies.side_effect = [[{"messages": [recent]}], [{"messages": [earlier, recent]}]]
 
         def update(request, *_):
             self.assertIn("確認します。", request.history)
@@ -516,7 +515,7 @@ class ChannelJobTest(AssistantTestCase):
             self.assistant.on_mention({"channel": "C1", "ts": "902.1", "thread_ts": "900.1", "user": "U1", "text": "<@BOT> sol はい"}, self.client)
         self.assertIn("朝の予定ですか？", select.call_args.args[1])
         self.assertIn("確認します。", select.call_args.args[1])
-        self.client.conversations_replies.assert_called_once()
+        self.assertEqual([call.kwargs["oldest"] for call in self.client.conversations_replies.call_args_list], ["900.2", None])
 
     def enable_operations(self):
         profiles.CHANNELS_FILE.write_text(profiles.CHANNELS_FILE.read_text() + "operations=true\n")

@@ -45,13 +45,15 @@ def research_sections(text: str):
         yield title, f"## {title}{newline}{body}"
 
 
-def research_context(text: str) -> dict[str, str]:
+def research_context(text: str, *, compact: bool = False) -> dict[str, str]:
     """合意した方針を独立に差分送信。旧形式でも本文を捨てない。"""
     constraints, decisions, other = [], [], []
     for title, section in research_sections(text):
+        if title and not section.partition("\n")[2].strip():
+            continue
         if title in ("合意事項", "仮説・制約・評価条件"):
             constraints.append(section)
-        elif title in ("今の問い", "分かったこと", "次の判断", "決めた方針と理由"):
+        elif title in ("研究テーマ", "今の問い", "分かったこと", "次の判断") or (not compact and title == "決めた方針と理由"):
             decisions.append(section)
         elif title == "判断の履歴" and section.partition("\n")[2].lstrip().startswith("<details>"):
             continue
@@ -61,8 +63,9 @@ def research_context(text: str) -> dict[str, str]:
     history = "".join(decisions)
     current = excerpt("".join(constraints), 2400 - min(len(history), 600))
     current += excerpt(history, 2400 - len(current))
-    # 方針の文字数が変わっても、変更のない長文の抜粋範囲を動かさない。
-    return {"decisions": current, "research": excerpt("".join(other), 3600 if current else 6000)}
+    # 会話では現在の問いと合意だけを渡す。旧メモは本文を残す。
+    details = "" if compact and current else excerpt("".join(other), 2400 if compact else 3600)
+    return {"decisions": current, "research": details}
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,7 @@ class Session:
     handoff: tuple[bool, str | None] = (False, None)
     renewal_due: bool = False
     note_versions: dict[str, str] | None = None
+    seen: str | None = None
 
 
 def renewal_due(entry: dict, backend: str, ts: str) -> bool:

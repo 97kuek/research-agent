@@ -63,7 +63,7 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
                 tools=tools.Tools(client, schedule.store, event.get("requested_model"), effort, schedule.active, action_token=event.get("action_token")),
                 sessions=sessions, threads=threadstate, watching=watching, experiments=experiments,
                 confirm_report=notifications.confirm_report, pending=approvals.pending, run_model=runner.run,
-                check_report=runner.check_report, review=_review, write_review=runner.write_review,
+                check_report=runner.check_report, review=_review,
             )
             completed = turn.run(request, SlackConversation(client, event, open_experiment_thread), services, saved_attachments, cleanup)
     finally:

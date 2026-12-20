@@ -146,7 +146,7 @@ def _week(week: Week, jobs: dict) -> dict:
     return {
         "開始日": week.start.isoformat(), "記録のある日数": len(week.days), "返信処理": week.outcomes,
         "失敗箇所": week.failures, "応答中央値": week.response_time, "実験": week.experiments, "定期実行": jobs,
-        "自動報告の処理時間中央値": week.report_time, "人の介入（回答・修正はモデル判定）": week.intervention_summary,
+        "自動報告の処理時間中央値": week.report_time, "承認・却下・追加投稿": week.intervention_summary,
         "モデル": {name: stats.summary() for name, stats in week.performance.items()},
     }
 
@@ -161,7 +161,7 @@ def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, tup
     if not live:
         if week.days or week.experiments or jobs:
             evidence = {"対象週": _week(week, jobs), "前週": _week(previous, store.outcomes(previous.start, week.start))}
-            review = runner.write_operations("weekly", evidence, "振り返りを生成できませんでした。集計結果は添付の HTML で確認できます。")
+            review = runner.write_weekly(evidence, "振り返りを生成できませんでした。集計結果は添付の HTML で確認できます。")
         else:
             review = "今週は集計できる記録がありません。"
     return text, (f"research-agent-{week.start}.html", html), review

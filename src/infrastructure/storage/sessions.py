@@ -116,7 +116,7 @@ def for_turn(key: str, model: Model, ts: str) -> history.Session:
     entry = _entry(load().get(key))
     name = model.backend
     return history.Session(
-        id=entry.get(name),
+        id=entry.get(name), seen=entry["seen"].get(name),
         handoff=history.handoff_since(entry, name),
         renewal_due=history.renewal_due(entry, name, ts),
         note_versions=entry.get("note_versions", {}).get(name),

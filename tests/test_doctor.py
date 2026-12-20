@@ -55,7 +55,7 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual(sessions.select_model("new", "sonnet"), "sonnet")
             self.assertEqual(sessions.select_model("other", None, "opus"), "opus")
             with mock.patch.object(runner, "_read_only", return_value="要約") as read, mock.patch.object(runner.traces, "append"):
-                runner.write_operations("weekly", {}, "予備")
+                runner.write_weekly({}, "予備")
                 self.assertEqual(read.call_args.args[2].backend, "codex")
 
     def test_only_one_backend_in_catalog(self):

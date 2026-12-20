@@ -27,16 +27,14 @@ class ResearchQualityTest(unittest.TestCase):
                 Review.parse(json.dumps(data), entries, KEY)
         self.assertFalse(grounded("[C1:100.1:999.1] MAE=4", entries))
 
-    def test_rewriting_a_review_cannot_swap_experiments(self):
+    def test_review_keeps_verified_experiments_without_rewriting(self):
         other = "C1:100.1:202.1"
         entries = {KEY: "MAE=4", other: "MAE=3"}
         finding = f"[{KEY}] MAE=4 [{other}] MAE=3"
         review = Review.parse(json.dumps({"sources": list(entries), "finding": finding}), entries, None)
-        swapped = f"[{KEY}] MAE=3 [{other}] MAE=4"
-        faithful = f"[{other}] MAE=3.0、[{KEY}] MAE=4.00"
-        with patch.object(runner, "_read_only", side_effect=[swapped, faithful]):
-            self.assertEqual(runner.write_review(review, None, None), finding)
-            self.assertEqual(runner.write_review(review, None, None), faithful)
+        self.assertEqual(review.summary, finding)
+        with self.assertRaises(ValueError):
+            Review.parse(json.dumps({"sources": list(entries), "finding": f"[{KEY}] MAE=3 [{other}] MAE=4"}), entries, None)
 
     def test_negative_values_and_adjacent_japanese_text(self):
         for incorrect in ("誤差はMAE=4", "MAE=−4", "MAE=4.0."):

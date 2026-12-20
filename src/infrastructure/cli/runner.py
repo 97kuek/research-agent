@@ -15,7 +15,7 @@ from ...application.trace import run_record
 from ...application.usage import measure_run
 from ...domain.models import Model
 from ...domain.profile import Profile
-from ...domain.review import Review, UnverifiedMeasurement
+from ...domain.review import UnverifiedMeasurement
 from ...domain.verification import grounded
 from ..settings import prompts
 from ..settings.config import TIMEOUT_MESSAGE, TIMEOUT_SEC
@@ -43,6 +43,8 @@ def run(request: Request, resume: str | None, on_event: Callable[[dict], None], 
         prompt = request.history + "\n\n" + prompts.workflow["current_request"] + "\n" + prompt
     if request.notes is not None:
         notes = sessions.notes_to_send(request.session, None if request.resumed else resume, request.notes)
+        if not resume:
+            notes = research.initial_notes(request.profile, notes)
         text = research.prompt_context(notes) if notes else ""
         # 全文を送る場合は計測にも同じ文字列を使う。削除の通知はメモ本文に数えない。
         if any(request.notes.values()):
@@ -51,9 +53,6 @@ def run(request: Request, resume: str | None, on_event: Callable[[dict], None], 
         request.trace.notes_sent_chars = len(text)
         if text:
             prompt += "\n\n" + text
-    if request.trace.interaction == "unclassified":
-        # 継続セッションでも今回の追加投稿を分類できるよう、依頼と一緒に渡す。
-        prompt += "\n\n" + prompts.workflow["interaction_hint"]
     return _execute(request.target, prompt, resume, request.model, request.profile, on_event, env)
 
 
@@ -108,34 +107,19 @@ def check_report(job_dir: Path, text: str, key: str) -> str:
     return text
 
 
-def write_review(result: Review, target: Model, on_event: Callable[[dict], None]) -> str:
-    """報告役に台帳や保存候補を渡さず、Slack の本文だけを書かせる。"""
-    materials = {"finding": result.finding, "caveat": result.caveat, "next": result.next_step}
-    prompt = prompts.reporter["review"].format(materials=json.dumps(materials, ensure_ascii=False))
-    fallback = "\n".join(line for line in (result.finding, result.caveat) if line)
-    return _write(prompt, fallback, target, on_event, source=fallback)
-
-
-def write_operations(purpose: str, evidence: dict, fallback: str) -> str:
-    """会話や実験名を含まない集計だけを、ツールなしの報告役に渡す。"""
-    prompt = prompts.reporter[purpose].format(materials=json.dumps(evidence, ensure_ascii=False))
+def write_weekly(evidence: dict, fallback: str) -> str:
+    """報告役には会話や実験名を含まない週次集計だけを渡す。"""
+    prompt = prompts.reporter["weekly"].format(materials=json.dumps(evidence, ensure_ascii=False))
+    instructions = prompts.common_instructions() + "\n\n" + prompts.REPORTER_INSTRUCTIONS
     target = catalog.reporter()
     with measure(target, "reporter") as usage:
-        return _write(prompt, fallback, target, usage.observe)
-
-
-def _write(prompt, fallback, target, on_event, *, source=None):
-    try:
-        system_prompt = prompts.common_instructions() + "\n\n" + prompts.REPORTER_INSTRUCTIONS
-        written = _read_only(prompt, system_prompt, target, on_event or (lambda _: None))
-        if written and source is not None and not grounded(written, source):
-            written = None
-    except Exception as error:
-        log.warning("the reporter failed (%s)", type(error).__name__)
-        written = None
-    if not written and on_event:
-        on_event({"type": "report_failed"})
-    return written or fallback
+        try:
+            if text := _read_only(prompt, instructions, target, usage.observe):
+                return text
+        except Exception as error:
+            log.warning("the reporter failed (%s)", type(error).__name__)
+        usage.observe({"type": "report_failed"})
+        return fallback
 
 
 def review(prompt: str, target: Model, on_event: Callable[[dict], None]) -> str:

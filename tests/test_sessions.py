@@ -76,7 +76,7 @@ class SessionTest(AssistantTestCase):
         ready = Event()
         with ThreadPoolExecutor(max_workers=1) as pool:
             with turn.thread_lock(KEY):
-                self.client.conversations_replies.side_effect = lambda **kwargs: ready.set() or [{"messages": []}]
+                self.enterContext(mock.patch.object(sessions, "for_turn", side_effect=lambda *args, read=sessions.for_turn: ready.set() or read(*args)))
                 waiting = pool.submit(self.request)
                 self.assertTrue(ready.wait(timeout=5))
                 sessions.save(KEY, "latest")
@@ -113,6 +113,34 @@ class SessionTest(AssistantTestCase):
         self.assertNotIn("現在の方針", changed)
         self.assertIn('"rules": ""', removed)
         self.assertNotIn("現在の方針", sessions.SESSIONS_FILE.read_text())
+
+    def test_generated_workspace_uses_native_rules_at_start_and_sends_later_changes(self):
+        research.initialize(self.profile.work_dir)
+        path = self.profile.work_dir / "AGENTS.md"
+        path.write_text("起動時に読む原則")
+        with mock.patch.object(runner, "run_codex", return_value=ModelResult("回答", "new")) as cli:
+            self.request(model="sol")
+            self.assertNotIn("起動時に読む原則", cli.call_args.args[0])
+            path.write_text("新しい原則")
+            self.request(model="sol", ts="201.1")
+            self.assertIn("新しい原則", cli.call_args.args[0])
+
+    def test_continuation_uses_the_existing_cli_session_without_slack_history(self):
+        self.request()
+        self.client.conversations_replies.assert_not_called()
+
+    def test_partial_history_never_replaces_full_history_for_recovery(self):
+        from research_agent.infrastructure.slack import messages
+
+        read = self.client.conversations_replies
+        read.side_effect = [[{"messages": [{"ts": "102.1"}]}], [{"messages": [{"ts": "100.1"}, {"ts": "102.1"}]}]]
+        with messages.turn_history():
+            messages.read_thread_messages(self.client, "C1", "100.1", "101.1", "103.1")
+            all_posts = messages.read_thread_messages(self.client, "C1", "100.1", None, "103.1")
+            self.assertEqual(len(all_posts), 2)
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(read.call_args_list[0].kwargs["oldest"], "101.1")
+            self.assertIsNone(read.call_args_list[1].kwargs["oldest"])
 
     def test_switch_reuses_each_backends_notes_and_recovery_restores_them(self):
         self.request()
@@ -252,8 +280,8 @@ class SessionTest(AssistantTestCase):
         self.assertEqual(short["decisions"], full["decisions"])
         self.assertIn("評価上限7回", short["decisions"])
         self.assertGreater(len(full["research"]), 3000)
-        self.assertLessEqual(len(short["research"]), 800)
-        self.assertIn("抜粋・版", short["research"])
+        self.assertEqual(short["research"], "")
+        self.assertNotIn("詳細", str(short))
 
     def test_long_note_keeps_the_agreement_and_only_sends_its_changes(self):
         path = self.profile.work_dir / "RESEARCH.md"

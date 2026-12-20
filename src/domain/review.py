@@ -133,6 +133,11 @@ class Review:
     basis: str = ""
     resolved: tuple[str, ...] = ()
 
+    @property
+    def summary(self) -> str:
+        """確認済みの文章だけを返す。保存候補は別途ボタンで提示する。"""
+        return "\n".join(filter(None, (self.finding, self.caveat, self.next_step)))
+
     @classmethod
     def parse(cls, text: str, entries: dict[str, str], focus: str | None, *, nightly: bool = False) -> "Review | None":
         if match := re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", text, re.DOTALL):
@@ -177,7 +182,9 @@ class Review:
         keys = tuple(dict.fromkeys(sources))
         lines = data.get("resolved") if nightly else None
         resolved = tuple(s for s in lines if isinstance(s, str) and s.startswith("- ")) if isinstance(lines, list) else ()
-        return cls(finding, field("caveat"), field("next"), keys, rule, lesson, basis=source_version(entries, keys), resolved=resolved)
+        next_step = field("next")
+        return cls(finding, field("caveat"), next_step if grounded(next_step, source) else "", keys, rule, lesson,
+                   basis=source_version(entries, keys), resolved=resolved)
 
     def for_experiment(self) -> "Review":
         return replace(self, rule="", lesson="", progress=True)
