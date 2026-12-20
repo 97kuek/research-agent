@@ -98,6 +98,7 @@ class ListExperimentsTest(HookTestCase):
             guide = self.hook("agent-help experiments")
             self.assertIn("agent-stop-experiment", guide)
             self.assertIn("--compare", guide)
+            self.assertIn("new_thread.json", guide)
             self.assertIsNone(self.hook("agent-help experiments", thread=""))
             command.assert_not_called()
 

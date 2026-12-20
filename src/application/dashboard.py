@@ -66,14 +66,7 @@ class Week:
         counts = self.interactions
         if not counts:
             return "未計測"
-        decisions = f"承認 {counts['approved']}・却下 {counts['rejected']}"
-        classified = counts["answer"] + counts["correction"] + counts["other"]
-        followups = f"追加投稿 {classified + counts['unclassified']} 件（未分類 {counts['unclassified']} 件）"
-        if not classified and counts["unclassified"]:
-            return f"{decisions}　{followups}　確認への回答・修正依頼は未計測"
-        total = sum(counts[k] for k in ("approved", "rejected", "answer", "correction"))
-        return (f"確認できた介入 {total} 件（{decisions}・確認への回答 {counts['answer']}・"
-                f"修正依頼 {counts['correction']}）　{followups}")
+        return f"承認 {counts['approved']} 件　却下 {counts['rejected']} 件　追加投稿 {counts['followup']} 件"
 
     @property
     def response_time(self) -> str:
@@ -92,8 +85,11 @@ class Week:
         interaction = record.get("interaction")
         if "interaction" not in record and record.get("approval") in ("approved", "rejected"):
             interaction = record["approval"]
+        # 旧版のモデル分類も、投稿1件として同じ基準で集計する。
+        if interaction in ("answer", "correction", "other", "unclassified"):
+            interaction = "followup"
         if (not record.get("resumed") and not record.get("report") and record["outcome"] != "skipped"
-                and interaction in ("approved", "rejected", "answer", "correction", "other", "initial", "unclassified")):
+                and interaction in ("approved", "rejected", "followup", "initial")):
             self.interactions[interaction] += 1
         if record["outcome"] == "success" and type(duration := record.get("duration_ms")) is int and duration >= 0:
             self.durations.append(duration)

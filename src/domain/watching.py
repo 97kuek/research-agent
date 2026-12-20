@@ -1,8 +1,14 @@
 """スレッド監視を止める指示の読み取り。"""
 
+import re
 from decimal import Decimal
 
 UNWATCH_DIRECTIVE = "[[unwatch]]"
+
+
+def strip_legacy_tag(reply: str) -> str:
+    """旧セッションが末尾や監視停止行の直前に付けた計測タグだけ取り除く。"""
+    return re.sub(r"(?m)^[ \t]*\[\[interaction:(?:correction|answer|other)\]\][ \t]*(?=\s*(?:^[ \t]*\[\[unwatch\]\]\s*)?\Z)", "", reply).rstrip()
 
 
 def split_directive(reply: str) -> tuple[str, bool]:

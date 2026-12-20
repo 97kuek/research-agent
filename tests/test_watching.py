@@ -80,6 +80,14 @@ class WatchingTest(AssistantTestCase):
         self.reply("続き", "120.1")
         self.assertEqual(len(self.runs()), 3)
 
+    def test_old_measurement_tags_do_not_interfere_with_pause(self):
+        self.mention("最初の依頼", "101.1")
+        for i, suffix in enumerate(("[[interaction:other]]\n[[unwatch]]", "[[unwatch]]\n[[interaction:other]]")):
+            self.replies["まとめて"] = ("まとめたよ\n" + suffix, False)
+            self.mention("まとめて", f"11{i}.1")
+            self.assertEqual(self.posts()[-1], "まとめたよ")
+            self.assertEqual(threadstate.get(KEY)["unwatched_at"], f"11{i}.1")
+
     def test_reply_is_posted_without_the_directive(self):
         self.replies["まとめて"] = (f"まとめたよ\n{UNWATCH_DIRECTIVE}", False)
         self.mention("まとめて、あとは見なくていい", "101.1")
@@ -95,7 +103,9 @@ class WatchingTest(AssistantTestCase):
         self.stop_watching()
         self.reply("lr を 0.001 に変えた\nseed は 3", "120.1")
         self.reply("ほかの人の投稿", "121.1", user="U2")
+        self.client.conversations_replies.reset_mock()
         self.mention("ここまでを分析して", "130.1")
+        self.client.conversations_replies.assert_called_once_with(channel="C1", ts="100.1", oldest="110.1", latest="130.1", limit=200)
         prompt = self.prompts()[-1]
         self.assertIn("- lr を 0.001 に変えた\n  seed は 3", prompt)
         for text in ("ほかの人の投稿", "あとはメモにする", "最初の依頼"):

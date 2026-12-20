@@ -5,9 +5,8 @@ import time
 
 from ...application import polling
 from ...application.health import assess
-from ..cli import health, runner
+from ..cli import health
 from ..settings.config import RUNTIME_DIR
-from ..settings.models import catalog
 from ..slack import replies
 from ..storage import experiments, profiles, traces
 from ..storage.jobs import Jobs
@@ -22,22 +21,14 @@ def _notify(client, store: Jobs, state: dict, reconnected: bool) -> None:
     if not issues and not threads and not reconnected:
         return
     channels = operations.destinations(client)
-    analysis = {}
-    reporter = "Codex" if catalog.reporter().backend == "codex" else "Claude Code"
-    reporter_down = any(key.startswith(reporter) for key in issues)
     for channel in channels:
         opened = threads.setdefault(channel, {})
         try:
             for key in sorted(set(opened) ^ set(issues)):
-                if key in issues and key not in analysis:
-                    fact = issues[key]
-                    analysis[key] = fact
-                    if not reporter_down and key in ("実験", "定期実行"):
-                        analysis[key] = runner.write_operations("incident", {"観測": fact}, fact)
                 if not operations.can_deliver(client, channel):
                     break
                 if key in issues:
-                    text = f"**要確認　{key}**\n{analysis[key]}"
+                    text = f"**要確認　{key}**\n{issues[key]}"
                     opened[key] = replies.post(client, channel, None, text)[0]
                 else:
                     replies.post(client, channel, opened[key], f"{key} の警告条件が解消しました。")

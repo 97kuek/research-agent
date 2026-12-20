@@ -3,6 +3,7 @@
 import re
 from contextlib import contextmanager
 from contextvars import ContextVar
+from decimal import Decimal
 
 from slack_sdk import WebClient
 
@@ -50,20 +51,22 @@ def turn_history():
 
 def thread_root(client: WebClient, channel: str, thread_ts: str) -> dict:
     """添付の確認で親投稿を取得済みなら再利用し、未取得なら親だけを読む。"""
-    messages = (_history.get() or {}).get((channel, thread_ts))
+    _, messages = (_history.get() or {}).get((channel, thread_ts), (None, None))
     if messages and messages[0].get("ts") == thread_ts:
         return messages[0]
     return client.conversations_replies(channel=channel, ts=thread_ts, limit=1)["messages"][0]
 
 
-def read_thread_messages(client: WebClient, channel: str, thread_ts: str) -> list[dict]:
+def read_thread_messages(client: WebClient, channel: str, thread_ts: str, after_ts: str | None, before_ts: str) -> list[dict]:
     cache = _history.get()
     key = (channel, thread_ts)
     if cache is not None and key in cache:
-        return cache[key]
+        oldest, messages = cache[key]
+        if oldest is None or (after_ts and Decimal(oldest) <= Decimal(after_ts)):
+            return messages
     # SlackResponse を反復すると、続きのページも SDK が取得する。
-    messages = [message for page in client.conversations_replies(channel=channel, ts=thread_ts, limit=200)
+    messages = [message for page in client.conversations_replies(channel=channel, ts=thread_ts, limit=200, oldest=after_ts, latest=before_ts)
                 for message in page["messages"]]
     if cache is not None:
-        cache[key] = messages
+        cache[key] = after_ts, messages
     return messages

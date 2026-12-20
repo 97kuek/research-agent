@@ -38,10 +38,11 @@ class VerificationTest(unittest.TestCase):
         with mock.patch.object(manifests, "lookup", return_value={"result": {"metrics_match": False}}):
             self.assertIn("保留", runner.check_report(folder, "成功率50%", key=KEY))
 
-    def test_rewrite_of_review_falls_back_to_evidence(self):
-        with mock.patch.object(runner, "_read_only", return_value="成功率99%"):
-            review = Review("成功率50%", "暫定", "", (KEY,), "", "")
-            self.assertEqual(runner.write_review(review, None, mock.Mock()), "成功率50%\n暫定")
+    def test_review_omits_an_unverified_next_step(self):
+        raw = json.dumps({"sources": [KEY], "finding": "成功率50%", "caveat": "暫定", "next": "成功率99%を再現"})
+        review = Review.parse(raw, {KEY: "成功率50%"}, None)
+        self.assertEqual(review.summary, "成功率50%\n暫定")
+        self.assertNotIn("99%", review.update("", "2026-12-10"))
 
     def test_budget_uses_reservations_and_never_restarts_unknown_or_rejected(self):
         runs = {"A": ["done", 20], "B": ["unknown", 20], "C": ["rejected", 0], "D": ["queued", 20]}

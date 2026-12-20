@@ -83,7 +83,7 @@ EXPERIMENT_COMMANDS_HINT = experiments["monitor_hint"]
 TOOL_HELP = {
     "agent-help jobs": workflow["jobs"],
     "agent-help feedback": workflow["feedback"],
-    "agent-help experiments": experiments["monitor_experiments"],
+    "agent-help experiments": experiments["monitor_experiments"] + "\n" + NEW_THREAD_HINT,
 }
 
 

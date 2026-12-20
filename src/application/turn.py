@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..domain.profile import Attachment
 from ..domain.review import REVIEW_DIRECTIVE
-from ..domain.watching import split_directive
+from ..domain.watching import split_directive, strip_legacy_tag
 from .ports import Conversation, ModelResult, SessionNotFound, TurnServices
 from .request import Request
 from .usage import measure_run
@@ -63,7 +63,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
                 request.trace.interaction = request.approval
             elif request.reaction_ts:
                 continuation = request.thread_reply or request.session.id or request.session.handoff[0]
-                request.trace.interaction = "unclassified" if continuation else "initial"
+                request.trace.interaction = "followup" if continuation else "initial"
                 if question.strip():
                     services.tools.prepare(request)
         unread_included = chat.add_context(request, files)
@@ -72,8 +72,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         request.trace.advance("model")
         result = _run_model(request, chat, services, job_dir, plan.on_event, received)
         if not result.failed:
-            # ツール用の返答にも計測タグが付いた場合、引数や報告文に混ぜない。
-            result = replace(result, text=request.trace.strip_interaction(result.text))
+            result = replace(result, text=strip_legacy_tag(result.text))
         if result.failed:
             request.trace.failure_stage = "model"
         elif (answer := services.tools.answer(request, result.text.strip(), question)) is not None:
@@ -173,11 +172,7 @@ def _report(request: Request, services: TurnServices, job_dir: Path, text: str) 
         if request.profile.auto_review and request.profile.is_research and request.user:
             _review(request, services, "")
         return text
-    if not request.review:
-        return text
-    request.trace.advance("reporter")
-    with measure_run(request.target.label, "reporter", runs=request.runs) as usage:
-        return services.write_review(request.review, request.target, usage.observe)
+    return request.review.summary if request.review else text
 
 
 def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir, unread_included, received):

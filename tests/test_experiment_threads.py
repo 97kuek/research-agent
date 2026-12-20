@@ -1,4 +1,4 @@
-"""1 スレッド 1 実験: 実験のあるスレッドで別の実験を頼まれたら、新しいスレッドに分けて続ける。"""
+"""モデルが新しいスレッドを選んだ場合だけ、引き継ぎを実行する。"""
 
 import json
 import threading
@@ -35,7 +35,7 @@ class ExperimentThreadTest(AssistantTestCase):
         (folder / name).write_text(json.dumps(data, ensure_ascii=False))
 
     def runner(self, prompt, session, model, profile, on_event, env=None, **options):
-        self.calls.append({"prompt": prompt, "session": session, "model": model, **options})
+        self.calls.append({"prompt": prompt, "system": profile.prompt, "session": session, "model": model, **options})
         turn = len(self.calls)
         if turn == 1:
             self.write("100.1", "200.1", "watch.json", {"name": "実験 A"})
@@ -64,7 +64,9 @@ class ExperimentThreadTest(AssistantTestCase):
 
         first, second, third = self.calls
         self.assertNotIn("【1 スレッド 1 実験】", first["prompt"])
-        self.assertIn("【1 スレッド 1 実験】このスレッドには実験（「実験 A」）", second["prompt"])
+        self.assertNotIn("実験 A", second["prompt"])
+        self.assertIn("会話の続きはここで進める", second["system"])
+        self.assertIn("new_thread.json", second["system"])
         # 新しいスレッドは、引き継ぎを渡して、同じモデルの新しいセッションで始める
         self.assertTrue(third["prompt"].startswith("【新しいスレッド】"))
         self.assertIn("条件を 8B に変える", third["prompt"])

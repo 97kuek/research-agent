@@ -30,6 +30,9 @@ def result(**changes):
                        "sources": [FIRST, LAST], "rule": RULE, "lesson": LESSON, **changes}, ensure_ascii=False)
 
 
+SUMMARY = "手法Aの改善は再現できない\n試行不足\n評価条件を見直す"
+
+
 class ReviewTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
@@ -105,8 +108,8 @@ class ReviewTest(AssistantTestCase):
             self.assertTrue(data["nightly"])
             self.assertIn("今回の記録", data["research"])
             self.assertIn("試行のルール", data["rules"])
-            self.assertEqual(self.posts(), [self.writer.return_value])
-            self.writer.assert_called_once()
+            self.assertEqual(self.posts(), [SUMMARY])
+            self.writer.assert_not_called()
             self.assertEqual(len(self.blocks), 1)
             self.assertEqual(self.blocks[0]["text"]["text"], LESSON)
             self.assertIn(RULE, self.notes.context()["research"])
@@ -233,8 +236,8 @@ class ReviewTest(AssistantTestCase):
             nightly.run_once(self.client, "2026-12-17", self.scope)
             ask.assert_called_once()
         self.assertFalse(self.posts())
-        self.writer.assert_called_once()
-        self.assertEqual(self.notes.read_night()["unconfirmed"]["text"], self.writer.return_value)
+        self.writer.assert_not_called()
+        self.assertEqual(self.notes.read_night()["unconfirmed"]["text"], SUMMARY)
 
     def test_nightly_requires_an_unambiguous_owner_workspace_and_destination(self):
         self.configure_night()
@@ -303,16 +306,11 @@ class ReviewTest(AssistantTestCase):
         self.assertIn(question, primary.call_args.args[0])
         self.assertIn(REVIEW_DIRECTIVE, primary.call_args.args[3].prompt)
         self.assertNotIn(REVIEW_DIRECTIVE, self.posts()[0])
-        self.assertEqual(self.posts(), [self.writer.return_value])
-        self.writer.assert_called_once()
-        prompt, system, model = self.writer.call_args.args
-        self.assertIn(prompts.common_instructions(), system)
-        self.assertIn(prompts.REPORTER_INSTRUCTIONS, system)
-        self.assertEqual(model, catalog.current()["opus"].id)
-        for item in ("改善は再現できない", "試行不足", "評価条件を見直す"):
-            self.assertIn(item, prompt)
+        self.assertEqual(self.posts(), [SUMMARY])
+        self.writer.assert_not_called()
+        ask.assert_called_once()
         for private in (RULE, LESSON, FIRST, LAST, "速度を優先"):
-            self.assertNotIn(private, prompt)
+            self.assertNotIn(private, self.posts()[0])
         data = json.loads(ask.call_args.args[0])
         self.assertEqual(data["question"], question)
         self.assertEqual(set(data["experiments"]), {FIRST, LAST})
@@ -401,7 +399,6 @@ class ReviewTest(AssistantTestCase):
         self.assertEqual(len(self.blocks), 0)
 
     def test_review_can_end_with_the_finding(self):
-        self.writer.return_value = None
         with mock.patch.object(runner, "run", return_value=runner.ModelResult(REVIEW_DIRECTIVE, "original")), \
                 mock.patch.object(runner, "review", return_value=result(caveat="", next="", rule="", lesson="")):
             self.request("研究を振り返って")
@@ -441,12 +438,13 @@ class ReviewTest(AssistantTestCase):
         self.assertLessEqual(len(initial[FIRST]), 1200)
         self.assertNotEqual(initial, evidence(ledger[:1800] + "y" + ledger[1801:], "C1", FIRST))
 
-    def test_nightly_advice_stays_in_the_review_when_the_reporter_fails(self):
+    def test_nightly_advice_stays_in_the_review_without_rewriting(self):
         self.configure_night()
         self.writer.side_effect = RuntimeError
         with mock.patch.object(runner, "review", return_value=result(lesson="")):
             nightly.run_once(self.client, "2026-12-15", self.scope)
-        self.assertEqual(self.posts(), ["手法Aの改善は再現できない\n試行不足"])
+        self.assertEqual(self.posts(), [SUMMARY])
+        self.writer.assert_not_called()
         self.assertFalse(self.blocks)
         self.assertIn(RULE, self.notes.context()["research"])
         self.assertNotIn(RULE, self.notes.context()["rules"])

@@ -119,7 +119,7 @@ def download(event: dict) -> list[Attachment]:
 
 
 def earlier_posts(client: WebClient, channel: str, thread_ts: str, before_ts: str, new_session: bool = False, *,
-                  known_paths: Collection[str] | None = None) -> list[tuple[str, list[Attachment]]]:
+                  known_paths: Collection[str] | None = None, after_ts: str | None = None) -> list[tuple[str, list[Attachment]]]:
     """スレッドの before_ts より前の、許可した利用者の投稿のうち、CLI にまだ渡す必要のあるものを返す。
 
     new_session なら、CLI はこのスレッドをまだ何も見ていないので、本文も添付も全部渡す（assistant を呼ぶ前に書いた文など）。
@@ -128,7 +128,7 @@ def earlier_posts(client: WebClient, channel: str, thread_ts: str, before_ts: st
     [(投稿の本文, [(保存先, MIME タイプ)])] を古い順に返す。スレッドを読めなければ空にして、依頼はそのまま続ける。
     """
     try:
-        messages = read_thread_messages(client, channel, thread_ts)
+        messages = read_thread_messages(client, channel, thread_ts, after_ts, before_ts)
     except Exception as e:
         log.warning("could not read %s:%s for earlier posts: %s", channel, thread_ts, e)
         return []
@@ -136,6 +136,8 @@ def earlier_posts(client: WebClient, channel: str, thread_ts: str, before_ts: st
     found = []
     for m in messages:
         if m.get("bot_id") or m.get("user") not in ALLOWED_USER_IDS or Decimal(m["ts"]) >= Decimal(before_ts):
+            continue
+        if after_ts and Decimal(m["ts"]) <= Decimal(after_ts):
             continue
         saved = []
         for f in m.get("files") or []:
@@ -161,7 +163,7 @@ def unread(client: WebClient, channel: str, thread_ts: str, after_ts: str, befor
     添付の保存と読み取り権限は earlier に任せ、ここでは保存済みのパスを書く。
     長すぎるときは新しい投稿を優先する。スレッドを読めなければ例外を出す（呼び出し元が、次の依頼でやり直す）。
     """
-    messages = read_thread_messages(client, channel, thread_ts)
+    messages = read_thread_messages(client, channel, thread_ts, after_ts, before_ts)
     entries = []
     for m in messages:
         if m.get("bot_id") or m.get("user") not in ALLOWED_USER_IDS:

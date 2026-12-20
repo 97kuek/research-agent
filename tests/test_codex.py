@@ -81,7 +81,7 @@ class CodexTest(AssistantTestCase):
         self.assertIn(handoff.HEADING, codex["prompt"])
         self.assertIn("assistant: Claude の返答", codex["prompt"])
         self.assertNotIn("許可していない人", codex["prompt"])
-        self.assertIn("【今回の依頼】\n関連研究を集めて\n", codex["prompt"])
+        self.assertTrue(codex["prompt"].endswith("【今回の依頼】\n関連研究を集めて"))
         self.assertTrue(sessions.uses_codex(KEY))
 
         thread += [{"ts": "101.1", "user": "U1", "text": "sol 関連研究を集めて"},

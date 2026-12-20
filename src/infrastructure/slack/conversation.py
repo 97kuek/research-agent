@@ -2,6 +2,7 @@
 
 import logging
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 from slack_sdk import WebClient
@@ -70,8 +71,18 @@ class SlackConversation:
         # セッションがまだなければ、assistant を呼ぶ前に書いた文も全部渡す。再起動の続きでは、元の依頼の記録に入っている
         if self.event.get("thread_ts"):
             new_session = not request.resumed and not request.session.id
-            known = (*threadstate.get(request.key).get("attachment_paths", ()), *(str(path) for path, _ in saved_attachments))
-            if found := attachments.earlier_posts(self.client, request.channel, request.thread_ts, request.ts, new_session, known_paths=known):
+            state = threadstate.get(request.key)
+            unread = watching.unread_from(state, request.ts)
+            handover, since = request.session.handoff
+            # 継続中は今回の添付と保存済みの権限で足りる。以前の添付は初回・引き継ぎ・未読回収で補う。
+            if request.session.seen and request.session.id and not (handover or unread or request.session.renewal_due):
+                return tuple(dict.fromkeys([*saved_attachments, *saved]))
+            known = (*state.get("attachment_paths", ()), *(str(path) for path, _ in saved_attachments))
+            after = None if new_session or request.session.renewal_due else (since if handover else unread)
+            if unread and after:
+                after = min(unread, after, key=Decimal)
+            if found := attachments.earlier_posts(self.client, request.channel, request.thread_ts, request.ts, new_session,
+                                                   known_paths=known, after_ts=after):
                 previous = [file for _, files in found for file in files]
                 if request.session.handoff[0]:
                     # 本文は引き継ぎで渡す。添付の保存先と読み取り権限は別途必要。
@@ -93,6 +104,8 @@ class SlackConversation:
         if profile.builtin_tools is None and not request.report:
             memory_file = memory.location(RUNTIME_DIR, request.channel, profile.work_dir)
             fixed.append(prompts.EXPERIMENT_GUIDE if profile.is_research and profile.guard else prompts.EXPERIMENT_INSTRUCTIONS)
+            if not profile.guard:
+                fixed.append(prompts.NEW_THREAD_HINT)
             fixed.append(prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend])
             if profile.is_research:
                 fixed.append(prompts.REVIEW_HINT)
@@ -169,8 +182,6 @@ def _feature_hints(request):
     hints = [prompts.WATCHING_HINT]
     if request.profile.guard:
         hints.append(prompts.EXPERIMENT_COMMANDS_HINT)
-    if names := experiments.thread_experiments(request.channel, request.thread_ts):
-        hints.append(prompts.NEW_THREAD_HINT.format(names="、".join(f"「{name}」" for name in names[:5])))
     return "".join("\n\n" + hint for hint in hints)
 
 

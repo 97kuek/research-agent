@@ -28,9 +28,7 @@ class UsageTest(unittest.TestCase):
         week, previous = compare(end.date(), rows)
         self.assertEqual(previous.intervention_summary, "未計測")
         self.assertEqual(week.report_ms, [5000])
-        self.assertIn("介入 4 件", week.intervention_summary)
-        self.assertIn("修正依頼 1", week.intervention_summary)
-        self.assertIn("未分類 1 件", week.intervention_summary)
+        self.assertEqual(week.intervention_summary, "承認 1 件　却下 1 件　追加投稿 4 件")
         _, html = dashboard.render(week, previous, {})
         self.assertIn(week.intervention_summary, html)
         self.assertIn(week.report_time, html)
@@ -43,8 +41,8 @@ class UsageTest(unittest.TestCase):
         week, _ = compare(end.date(), [{**row, "interaction": k} for k in ("approved", "unclassified", "unclassified")])
         self.assertIn("追加投稿 2 件", week.intervention_summary)
         self.assertIn("承認 1", week.intervention_summary)
-        self.assertIn("未計測", week.intervention_summary)
-        self.assertNotIn("修正依頼 0", week.intervention_summary)
+        self.assertNotIn("修正依頼", week.intervention_summary)
+        self.assertNotIn("未分類", week.intervention_summary)
 
     def test_legacy_approval_is_counted_once_without_inferring_other_interactions(self):
         base = {"finished_at": datetime(2026, 12, 20).astimezone().isoformat(), "outcome": "success", "approval": "approved"}

@@ -44,7 +44,7 @@ def transcript(client: WebClient, request: Request, since: str | None = None) ->
 def conversation(client: WebClient, channel: str, thread_ts: str, after_ts: str | None, before_ts: str) -> str:
     """スレッドのやりとりを「利用者: / assistant:」の行にする。fb の文脈にも使う。読めなければ空。"""
     try:
-        messages = read_thread_messages(client, channel, thread_ts)
+        messages = read_thread_messages(client, channel, thread_ts, after_ts, before_ts)
     except Exception as error:
         log.warning("could not read %s:%s for the handoff (%s)", channel, thread_ts, type(error).__name__)
         return ""

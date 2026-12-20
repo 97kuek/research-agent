@@ -64,10 +64,8 @@ class ExperimentTest(AssistantTestCase):
             self.dispatch.run_turn(self.client, self.event, "実験Aを回して", "sonnet")
             sessions.SESSIONS_FILE.unlink()
             self.dispatch.run_turn(self.client, self.event, "実験Aを回して", "sol")
-            # 2 回目は登録済みの実験を案内する。実験の手順は共通で、段取りツールだけを実行先に合わせる。
-            hint = "\n\n" + prompts.NEW_THREAD_HINT.format(names="「実験 A」")
-            self.assertNotIn(hint, observed[0][0])
-            self.assertEqual(observed[0][0], observed[1][0].replace(hint, ""))
+            self.assertEqual(observed[0][0], observed[1][0])
+            self.assertNotIn(prompts.NEW_THREAD_HINT, observed[0][1])
             claude_plan, codex_plan = prompts.PLAN_TOOL["claude"], prompts.PLAN_TOOL["codex"]
             self.assertIn(codex_plan, observed[1][1])
             self.assertNotIn(claude_plan, observed[1][1])

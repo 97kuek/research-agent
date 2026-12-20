@@ -153,12 +153,6 @@ def approval_origin(thread: str, approval_id: str) -> str | None:
     return None
 
 
-def thread_experiments(channel: str, thread_ts: str) -> list[str]:
-    """このスレッドで登録した実験の名前（終わったものも含む。名前が残っていなければ「名前なし」）。"""
-    prefix = f"{channel}:{thread_ts}:"
-    return [record.get("name") or "名前なし" for key, record in load().items() if key.startswith(prefix)]
-
-
 def new_thread_request(folder: Path) -> tuple[str, str] | None:
     """CLI が新しいスレッドで続けたいと書いていれば (題, 引き継ぎ) を返す。"""
     request = marker(folder, NEW_THREAD_FILE, limit=BRIEF_LEN * 4 + 1024) or {}
@@ -234,7 +228,6 @@ def mark_notified(key: str) -> bool:
         with _lock:
             records = load()
             record = records[key]
-            # 名前は残す（スレッドにどの実験があったかを thread_experiments が見る）
             records[key] = {"notified": True, **{field: record[field] for field in ("name", "status", "exit_code", "finished", "approval_ts") if field in record}}
             _save(records)
     except OSError:

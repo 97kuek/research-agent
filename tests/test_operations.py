@@ -137,8 +137,10 @@ class MonitorTest(AssistantTestCase):
         self.store.finish("example", "2026-12-14T00:00", "private")
         self.check()
         self.check()
-        self.writer.assert_called_once()
-        self.assertNotIn("private", self.writer.call_args.args[0])
+        self.writer.assert_not_called()
+        text = self.client.chat_postMessage.call_args.kwargs["text"]
+        self.assertNotIn("private", text)
+        self.assertIn("予定一覧", text)
         self.client.chat_postMessage.assert_called_once()
         self.store.claim("example", "2026-12-15T00:00")
         self.store.finish("example", "2026-12-15T00:00", None)

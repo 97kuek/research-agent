@@ -81,11 +81,7 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
         raise
     state["digest"] = notes.digest(entries) if result and result.resolved else digest
     if result and (tokens or result.advice):
-        with runner.measure(target, "reporter") as report_usage:
-            text = runner.write_review(result, target, report_usage.observe)
-        blocks = review.choices(result, tokens)
-        log.info("nightly report model=%s failed=%s tokens=%s", report_usage.model, report_usage.failed, report_usage.tokens)
-        state["pending"] = {"text": text, "blocks": blocks, "thread": thread, "at": time.time()}
+        state["pending"] = {"text": result.summary, "blocks": review.choices(result, tokens), "thread": thread, "at": time.time()}
     notes.save_night(state)
     sent = _deliver(client, notes, state) or sent
     log.info("nightly review completed model=%s updated=%s proposals=%d", target.label, bool(result), len(tokens))
