@@ -309,16 +309,19 @@ print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 100, 'cach
         self.assertEqual(files[str((ssh / "known_hosts").resolve())], "read")
         self.assertNotIn(str((ssh / "id_test").resolve()), files)
 
-    def test_plan_command_works_even_when_the_model_has_no_native_plan_tool(self):
+    def test_help_uses_the_shared_hook_without_executing_an_action(self):
         from support import dispatch_hook
 
-        journal = self.folder / "plan.jsonl"
-        event = {"tool_name": "Bash", "tool_input": {
-            "command": """agent-plan '[{"step":"実験","status":"in_progress"}]'""",
-        }}
-        result = dispatch_hook(event, KEY, None, journal)
-        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "allow")
-        self.assertEqual(json.loads(journal.read_text())["tasks"]["1"]["status"], "in_progress")
+        from research_agent.infrastructure.settings import prompts
+
+        for name in ("jobs", "feedback"):
+            command = f"agent-help {name}"
+            event = {"tool_name": "Bash", "tool_input": {"command": command}}
+            result = dispatch_hook(event, KEY, self.folder / "guard.toml", None)
+            reply = result["hookSpecificOutput"]["updatedInput"]["command"]
+            self.assertIn(prompts.workflow[name].strip(), reply)
+            self.assertIsNone(dispatch_hook(event, KEY, None, None))
+        self.assertIn("毎朝、何時にまとめますか？", prompts.workflow["jobs"])
 
 
 class BwrapRulesTest(unittest.TestCase):

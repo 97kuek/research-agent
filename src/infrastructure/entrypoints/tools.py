@@ -1,7 +1,6 @@
 """両 CLI にその依頼で使える機能を示し、返された操作を一度だけ解釈する。"""
 
 import logging
-import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -37,13 +36,13 @@ class Tools:
         self.started = datetime.now()
         if request.profile.is_research:
             request.add_instructions(prompts.research["overview"])
-        request.add_instructions(prompts.workflow["feedback"])
+        guide = prompts.workflow["help"] if request.profile.is_research else "\n\n".join(prompts.TOOL_HELP.values())
+        request.add_instructions(f"定期実行の時刻は {self.started.astimezone():%Z}。\n{guide}")
         if request.profile.research_history and self.action_token:
             request.add_instructions(prompts.HISTORY_HINT)
         if request.profile.operations:
             request.add_instructions(operations.instructions(self.builtins))
             request.add_instructions(prompts.workflow["diagnostics"])
-        request.add_instructions(prompts.workflow["jobs"].replace("$timezone", time.strftime("%Z")))
 
     def answer(self, request: Request, text: str, question: str) -> ModelResult | None:
         if not text.startswith((operations.DIRECTIVE, DIRECTIVE)):
@@ -51,9 +50,6 @@ class Tools:
         if not self.started or not request.user or not channels.authorized(request.channel, request.user):
             request.trace.failure_stage = "tool"
             return ModelResult("この依頼では運用情報や定期実行を操作できません。", failed=True)
-        # 旧セッションの出力も同じ検証経路に通す。
-        if text.startswith(operations.DIRECTIVE + "builtin "):
-            text = DIRECTIVE + text.removeprefix(operations.DIRECTIVE + "builtin ")
         if text in LOOKUPS or operations.DIRECTIVE not in text:
             result = self._schedule(request, text, question)
             if result.failed:

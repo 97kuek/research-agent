@@ -20,10 +20,9 @@ from ...domain.review import Review, UnverifiedMeasurement
 from ...domain.verification import grounded
 from ..settings import prompts
 from ..settings.config import TIMEOUT_MESSAGE, TIMEOUT_SEC
-from ..settings.contracts import EXPERIMENT_DIR_ENV, REPORT_MATERIALS_FILE
+from ..settings.contracts import EXPERIMENT_DIR_ENV
 from ..settings.models import catalog
 from ..storage import experiments, research, sessions, traces
-from ..storage.files import read_note
 from .claude import run_claude, write_without_tools
 from .codex import run_codex
 
@@ -41,8 +40,6 @@ def run(request: Request, resume: str | None, on_event: Callable[[dict], None], 
     else:
         request.trace.session = "continued" if resume else "new"
     prompt = request.prompt
-    if request.report_key:
-        prompt += f"\n\n報告の材料を作る場合の保存先は `{job_dir / REPORT_MATERIALS_FILE}`。"
     if request.history:
         prompt = request.history + "\n\n" + prompts.workflow["current_request"] + "\n" + prompt
     if request.notes is not None:
@@ -101,33 +98,19 @@ def _execute(target: Model, prompt: str, resume: str | None, model: str, profile
         return ModelResult(TIMEOUT_MESSAGE.format(hours=TIMEOUT_SEC // 3600), failed=True)
 
 
-def write_report(job_dir, result, target: Model | None = None, on_event=None, key=None):
-    """作業役が材料を書いていれば、コードを見ない報告役に Slack の報告文を書かせる。
-
-    作業役はコードの細部を知っているせいで、実装の言葉や造語が混ざり、考察も増えやすい。結果だけを見る報告役に書かせて読みやすくする。
-    数値の正しさと次のアクションは作業役の材料が決め、報告役は言い換えるだけにする。図は作業役が outbox に置き、返信のあとに添付される。
-    材料がなければ作業役の返答を、報告役が書けなければ材料をそのまま出す。
-    """
-    try:
-        materials = read_note(job_dir / REPORT_MATERIALS_FILE).strip()
-    except (OSError, ValueError):
-        materials = ""
-    if not materials and result.strip() == "材料を書いた":
-        # 旧プロンプトの合図を Slack に送らず、監視で確認した終了状態に戻す。
-        log.warning("report materials missing")
+def check_report(job_dir: Path, text: str, key: str) -> str:
+    """実行役の最終回答を元の実験と照合する。旧セッションの合図は配信しない。"""
+    if not text.strip() or text.strip() == "材料を書いた":
         return ""
-    if key:
-        try:
-            source = research.report_source(job_dir, key, materials or result)
-            if not grounded(materials or result, {key: source}):
-                raise UnverifiedMeasurement("未確認の数値")
-        except (OSError, ValueError) as error:
-            log.warning("report held before inference (%s)", type(error).__name__)
-            outcome = experiments.report_outcome(key) if research.report_target(job_dir, key) else ""
-            return outcome + "台帳や測定結果と照合できないため、結論を保留します。"
-    if not materials:
-        return result
-    return _write(prompts.REPORTER_PROMPT.format(materials=materials), materials, target or catalog.reporter(), on_event, source=materials)
+    try:
+        source = research.report_source(job_dir, key, text)
+        if not grounded(text, {key: source}):
+            raise UnverifiedMeasurement("未確認の数値")
+    except (OSError, ValueError) as error:
+        log.warning("report held (%s)", type(error).__name__)
+        outcome = experiments.report_outcome(key) if research.report_target(job_dir, key) else ""
+        return outcome + "台帳や測定結果と照合できないため、結論を保留します。"
+    return text
 
 
 def write_review(result: Review, target: Model, on_event: Callable[[dict], None]) -> str:

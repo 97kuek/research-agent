@@ -285,8 +285,7 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
     except Exception:
         log.exception("failed to post the restart notice to %s", key)
     if not fresh:
-        # 続けないので、進行中のままの段取りを「返事を待ってる」に戻す
-        dispatch.refresh_plan(client, key)
+        dispatch.refresh_plan(client, key, failed=True)
     for ts, record in turns.items():
         if record.get("resumed") or ts in sending:
             threadstate.end_turn(key, ts)

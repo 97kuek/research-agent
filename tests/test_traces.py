@@ -129,26 +129,20 @@ class TraceTest(AssistantTestCase):
         self.assertEqual(run["tools"], {"Bash": 1, "WebSearch": 1})
         self.assertNotIn("private", json.dumps(record))
 
-    def test_separate_retries_and_reporter(self):
-        def report(job_dir, result, model_id, on_event, key):
-            self.assertIsNone(key)
-            on_event({"type": "usage", "tokens": Tokens(0, 0, 0)})
-            return result
-
+    def test_separate_retries_without_extra_reporter(self):
         def retry_once(*args):
             retry.RateLimitRetry().prepare_for_next_attempt(state=mock.Mock(), request=mock.Mock(), response=mock.Mock(status_code=429, headers={"Retry-After": "0"}))
             raise SessionNotFound("private")
 
-        with mock.patch.object(runner, "run", side_effect=[SessionNotFound("private"), ModelResult("ok")]), mock.patch.object(runner, "write_report", report):
+        with mock.patch.object(runner, "run", side_effect=[SessionNotFound("private"), ModelResult("ok")]):
             self.dispatch.run_turn(self.client, {"channel": "C1", "ts": "201.1", "report": True}, "報告", "opus")
         with mock.patch.object(runner, "run", side_effect=retry_once):
             self.request()
         self.request(ts="203.1")
         first, second, third = self.records()
         self.assertEqual(first["model_retries"], 1)
-        self.assertEqual([run["role"] for run in first["runs"]], ["assistant", "assistant", "reporter"])
-        self.assertEqual([run["failed"] for run in first["runs"]], [True, False, False])
-        self.assertEqual(first["runs"][-1]["tokens"]["input"], 0)
+        self.assertEqual([run["role"] for run in first["runs"]], ["assistant", "assistant"])
+        self.assertEqual([run["failed"] for run in first["runs"]], [True, False])
         self.assertEqual(second["slack_retries"], 2)
         self.assertEqual(third["slack_retries"], 0)
 

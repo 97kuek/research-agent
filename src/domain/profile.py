@@ -29,7 +29,7 @@ class Profile:
     builtin_tools: tuple[str, ...] | None = None
     toolset: str = "auto"
     research_owner: str | None = None
-    auto_review: bool = True
+    auto_review: bool = False
     operations: bool = False
 
     @property

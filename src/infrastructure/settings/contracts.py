@@ -14,5 +14,3 @@ EXPERIMENT_DIR_ENV = "AGENT_EXPERIMENT_DIR"
 EXPERIMENT_WRAPPER = ROOT_DIR / "bin" / "agent-experiment"
 NEW_THREAD_FILE = "new_thread.json"
 LEDGER_FILE = "EXPERIMENTS.md"
-# 実験の報告のターンで、作業役が報告役への材料を書くファイル（監視フォルダに置くので、outbox の添付には混ざらない）
-REPORT_MATERIALS_FILE = "report.md"

@@ -153,7 +153,7 @@ class TurnsInAThreadTest(StateTestCase):
     def test_a_question_between_steps_leaves_the_plan_where_it_is(self):
         self.take_turn(*self.create("1", "調べる"), *self.create("2", "まとめる"), *self.update("1", "completed"))
         before = threadstate.get(self.KEY)["plan"]
-        self.assertTrue(before["title"] == "返事待ち")
+        self.assertEqual(before["title"], "残りの手順")
         self.client.reset_mock()
         self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": "999.1"}
         self.take_turn(prompt="ちょっと質問")
@@ -172,7 +172,7 @@ class TurnsInAThreadTest(StateTestCase):
         self.assertFalse([text for text in texts if "承認待ち" in text])
         plan = threadstate.get(self.KEY)["plan"]["title"]
         self.assertNotIn("🔐", plan)
-        self.assertTrue(plan == "返事待ち")
+        self.assertEqual(plan, "残りの手順")
 
     def test_a_timeout_stops_the_turn_and_keeps_the_session(self):
         self.take_turn(lambda: subprocess.TimeoutExpired("claude", 21600), prompt="長い依頼")

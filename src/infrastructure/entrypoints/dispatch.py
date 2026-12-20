@@ -63,7 +63,7 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
                 tools=tools.Tools(client, schedule.store, event.get("requested_model"), effort, schedule.active, action_token=event.get("action_token")),
                 sessions=sessions, threads=threadstate, watching=watching, experiments=experiments,
                 confirm_report=notifications.confirm_report, pending=approvals.pending, run_model=runner.run,
-                write_report=runner.write_report, review=_review, write_review=runner.write_review,
+                check_report=runner.check_report, review=_review, write_review=runner.write_review,
             )
             completed = turn.run(request, SlackConversation(client, event, open_experiment_thread), services, saved_attachments, cleanup)
     finally:
@@ -145,7 +145,7 @@ def open_experiment_thread(client: WebClient, channel: str, thread_ts: str, user
     start_in_background(client, channel, new_ts, user, prompt, "new-thread", model)
 
 
-def refresh_plan(client: WebClient, key: str) -> None:
+def refresh_plan(client: WebClient, key: str, *, failed: bool = False) -> None:
     """ターンの外で、段取りに添えた「待っていること」を書き換える。ターンの途中なら、終わるときに書き直すので何もしない。"""
     lock = turn.thread_lock(key)
     if not lock.acquire(blocking=False):
@@ -153,7 +153,7 @@ def refresh_plan(client: WebClient, key: str) -> None:
     try:
         channel, thread_ts = key.split(":", 1)
         pending = bool(approvals.pending(key))
-        PlanReporter(client, channel, thread_ts, key).finish(pending)
+        PlanReporter(client, channel, thread_ts, key).finish(pending, failed=failed)
         StatusReporter(client, channel, thread_ts).stop(pending)
     except Exception:
         log.exception("failed to refresh the plan of %s", key)

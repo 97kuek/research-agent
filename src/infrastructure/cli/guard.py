@@ -87,6 +87,8 @@ def pre_tool_use(event: dict, guard_file: str | Path | None, thread: str, memory
     private = approvals.RUNTIME_DIR / memory.DIRECTORY
     if str(private) in command or f"runtime/{memory.DIRECTORY}" in command:
         return deny_output(prompts.approvals["protect_memory"])
+    if guard_file and thread and (guide := prompts.TOOL_HELP.get(command.strip())):
+        return answer_output(guide)
     if memory_file:
         try:
             if message := memory.answer(command, memory_file):
@@ -129,10 +131,6 @@ def dispatch(event: dict, thread: str, guard_file: Path | None, journal: Path | 
         _plan(journal, args["plan"])
     elif tool == "Bash":
         command = args["command"]
-        if journal and re.match(r"^agent-plan[ \t]", command.strip()):
-            _, argument = shlex.split(command)
-            _plan(journal, json.loads(argument))
-            return answer_output("Slack の段取りを更新した。")
         if guard_file and re.fullmatch(r"agent-approval[ \t]+--withdraw(?:[ \t]+[0-9a-f]{6})+", command.strip()):
             ids = command.split()[2:]
             withdrawn = approvals.withdraw_requests(thread, ids) if thread else []

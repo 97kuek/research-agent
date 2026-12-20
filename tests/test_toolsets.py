@@ -117,9 +117,9 @@ class ToolsetTest(AssistantTestCase):
         for profile in observed.values():
             self.assertIsNotNone(profile.memory_file)
             self.assertIsNotNone(profile.outbox)
-            self.assertIn(prompts.EXPERIMENT_GUIDE, profile.prompt)
+            self.assertNotIn(prompts.EXPERIMENT_GUIDE, profile.prompt)
             self.assertNotIn(prompts.EXPERIMENT_INSTRUCTIONS, profile.prompt)
-            self.assertIn(prompts.PLAN_TOOL[profile.target.backend], profile.prompt)
+            self.assertNotIn(prompts.PLAN_TOOL[profile.target.backend], profile.prompt)
         self.assertEqual(set(toolsets.builtins(observed["opus"])), {
             "Read", "Glob", "Grep", "Bash", "Edit", "Write", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList", "TodoWrite",
         })

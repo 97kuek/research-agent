@@ -1,7 +1,6 @@
 """実験後の見直し、テーマ内の原則、本人の研究間で共有する教訓を確かめる。"""
 
 import json
-import threading
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -70,7 +69,7 @@ class ReviewTest(AssistantTestCase):
             self.assertIn("C1:local:trial", run.call_args.args[6])
 
     def test_direct_result_uses_the_same_style_without_a_second_model_call(self):
-        with mock.patch.object(runner, "write_report") as write:
+        with mock.patch.object(runner, "check_report") as write:
             self.request("候補を広げたときの正解網羅率を調べて")
         write.assert_not_called()
         system = self.runs()[0]["system"]
@@ -351,41 +350,31 @@ class ReviewTest(AssistantTestCase):
         self.assertNotIn(LESSON, self.notes.context()["lessons"])
         self.assertFalse(self.notes.approve(token, "lesson", "100.1"))
 
-    def test_report_and_review_overlap_and_deliver_once(self):
-        barrier = threading.Barrier(2, timeout=3)
-
-        def write(folder, text, target, observe, key):
-            observe({"model_name": target.id})
-            barrier.wait()
-            return "自動報告"
-
-        def review(data, target, observe):
-            observe({"model_name": target.id})
-            barrier.wait()
-            return result()
-
+    def test_default_report_delivers_once_without_extra_inference(self):
         folder = self.notes.work / "outbox/100.1/.experiments/C1/200.1"
         folder.mkdir(parents=True)
         (folder / "watch.json").write_text('{"name":"確認"}')
         (folder / "result.json").write_text('{"exit_code":0}')
         experiments.watch(channel="C1", thread_ts="100.1", ts="200.1", user="U1", folder=folder)
-        with mock.patch.object(runner, "review", review), mock.patch.object(runner, "write_report", write):
+        with mock.patch.object(runner, "_read_only") as ask:
             self.dispatch.run_turn(self.client, {**self.event, "report": True, "report_key": LAST}, "報告", "opus", profile=self.profile)
-        self.assertFalse(barrier.broken)
+            ask.assert_not_called()
         [run] = self.runs()
         self.assertIn(str(folder), run["prompt"])
         self.assertIn(LAST, run["prompt"])
         self.assertNotIn(prompts.WATCHING_HINT, run["prompt"])
+        self.assertNotIn(prompts.PLAN_HINT, run["system"])
         self.assertNotIn(prompts.EXPERIMENT_GUIDE, run["system"])
         self.assertNotIn(prompts.EXPERIMENT_INSTRUCTIONS, run["system"])
-        self.assertEqual(self.posts(), ["自動報告"])
-        self.assertIn("手法A", self.notes.research.read_text())
+        self.assertEqual(self.posts(), ["返答"])
+        self.assertNotIn("手法A", self.notes.research.read_text())
         [trace] = self._read("traces.jsonl")
-        self.assertEqual([r["role"] for r in trace["runs"]], ["assistant", "reviewer", "reporter"])
+        self.assertEqual([r["role"] for r in trace["runs"]], ["assistant"])
         self.assertEqual(sum(trace["stages_ms"].values()), trace["duration_ms"])
         self.assertIsNone(trace["interaction"])
 
-    def test_each_report_triggers_one_review_even_when_slack_retries(self):
+    def test_opt_in_review_once_even_when_slack_retries(self):
+        self.profile = replace(self.profile, auto_review=True)
         self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n観測あり\n")
         folder = self.notes.work / "outbox/100.1/.experiments/C1/200.1"
         folder.mkdir(parents=True)

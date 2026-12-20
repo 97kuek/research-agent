@@ -8,7 +8,6 @@ from unittest import mock
 from research_agent.domain.review import Review
 from research_agent.domain.verification import check, grounded
 from research_agent.infrastructure.cli import experiment_commands, runner
-from research_agent.infrastructure.settings.contracts import REPORT_MATERIALS_FILE
 from research_agent.infrastructure.storage import manifests
 
 KEY = "C1:100.1:101.1"
@@ -31,19 +30,13 @@ class VerificationTest(unittest.TestCase):
         folder = work / "outbox/100.1/.experiments/C1/201.1"
         folder.mkdir(parents=True)
         (work / "EXPERIMENTS.md").write_text(f"<!-- research-agent:{KEY} -->\n成功率50%")
-        path = folder / REPORT_MATERIALS_FILE
-        path.write_text("成功率50%")
-        with mock.patch.object(runner, "_read_only", return_value="成功率90%") as ask:
-            self.assertEqual(runner.write_report(folder, "", key=KEY), "成功率50%")
-            ask.assert_called_once()
-            path.write_text("成功率90%")
-            self.assertIn("保留", runner.write_report(folder, "", key=KEY))
-            path.unlink()
-            self.assertIn("保留", runner.write_report(folder, "成功率90%", key=KEY))
-            self.assertIn("保留", runner.write_report(folder, "成功率50%", key="C2:100.1:101.1"))
-            ask.assert_called_once()
+        with mock.patch.object(runner, "_read_only") as ask:
+            self.assertEqual(runner.check_report(folder, "成功率50%", key=KEY), "成功率50%")
+            self.assertIn("保留", runner.check_report(folder, "成功率90%", key=KEY))
+            self.assertIn("保留", runner.check_report(folder, "成功率50%", key="C2:100.1:101.1"))
+            ask.assert_not_called()
         with mock.patch.object(manifests, "lookup", return_value={"result": {"metrics_match": False}}):
-            self.assertIn("保留", runner.write_report(folder, "成功率50%", key=KEY))
+            self.assertIn("保留", runner.check_report(folder, "成功率50%", key=KEY))
 
     def test_rewrite_of_review_falls_back_to_evidence(self):
         with mock.patch.object(runner, "_read_only", return_value="成功率99%"):

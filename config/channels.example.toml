@@ -9,7 +9,7 @@
 # effort = "high"
 # toolset = "auto"
 # research_history = false
-# auto_review = true
+# auto_review = false  # 実験終了ごとにも振り返る場合は true
 # nightly_review = true
 # research_owner = "U0123456789"
 

@@ -10,6 +10,8 @@ log = logging.getLogger(__name__)
 
 
 class PlanReporter:
+    REMAINING = "残りの手順"
+
     def __init__(self, client: WebClient, channel: str, thread_ts: str, key: str) -> None:
         self.client = client
         self.channel = channel
@@ -23,7 +25,8 @@ class PlanReporter:
         self._title = saved.get("title")
 
     def start(self) -> None:
-        self._show("進捗")
+        if self._title != self.REMAINING:
+            self._show("進捗")
 
     def on_event(self, event: dict) -> None:
         """CLI の段取りイベントで、スレッドのメッセージを書き換える。"""
@@ -51,7 +54,7 @@ class PlanReporter:
             # 手順は再開時に使えるように残す。
             self._show("中断")
         else:
-            self._show("承認待ち" if approval else "返事待ち")
+            self._show("承認待ち" if approval else self.REMAINING)
 
     def _apply(self, change):
         task_id = change["id"]
