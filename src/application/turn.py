@@ -199,15 +199,16 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
     approval_pending = True
     try:
         # 返信より先に、承認を待っていることを段取りに添える
-        approval_ids = tuple(item["id"] for item in services.pending(key))
+        approval_ids = () if request.report else tuple(item["id"] for item in services.pending(key))
         request.trace.pending = len(approval_ids) + int(request.schedule_approval is not None)
         approval_pending = bool(request.trace.pending)
         plan.finish(approval_pending, failed=is_error)
     except Exception:
         log.exception("failed to finish the plan")
     status.stop(approval_pending)
-    services.experiments.watch(channel=channel, thread_ts=thread_ts, ts=request.experiment_ts or request.ts,
-                               user=request.user, folder=job_dir, approval_ids=approval_ids)
+    if not request.report:
+        services.experiments.watch(channel=channel, thread_ts=thread_ts, ts=request.experiment_ts or request.ts,
+                                   user=request.user, folder=job_dir, approval_ids=approval_ids)
     try:
         if result or not unwatch or request.report_key:
             seconds = int(time.monotonic() - received)
@@ -216,7 +217,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         chat.deliver_files_and_approvals(request)
         if request.report_key:
             services.confirm_report(request.report_key)
-        if not is_error and (new_thread := services.experiments.new_thread_request(job_dir)):
+        if not is_error and not request.report and (new_thread := services.experiments.new_thread_request(job_dir)):
             chat.open_thread(request, *new_thread)
         # 返信までのやりとりは、この実行先のセッションに入っている
         if not (request.renew_session and is_error):

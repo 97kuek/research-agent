@@ -49,7 +49,7 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
             models = models or catalog.current()
             restored = restored or {}
             target = Model(**restored["target"]) if restored.get("target") else models[model]
-            profile = toolsets.for_turn(profile, target, report=event.get("report", False))
+            profile = toolsets.for_turn(profile, target, role="report" if event.get("report") else "executor")
             # スレッド固有の outbox 権限を足す前に比較用の版を決める。
             trace.toolset_version = fingerprint(toolsets.version_input(profile, target.backend))
             request = Request(
@@ -57,7 +57,7 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
                 prompt=prompt, model=model, target=target, profile=profile,
                 experiment_ts=restored.get("experiment_ts") or event.get("experiment_ts"),
                 trace=trace, resumed=resumed, approval=approval, received_at=trace.received_at, reaction_ts=reaction_ts,
-                thread_reply=event.get("thread_reply", False), report=event.get("report", False), report_key=event.get("report_key"),
+                thread_reply=event.get("thread_reply", False), report_key=event.get("report_key"),
             )
             services = TurnServices(
                 tools=tools.Tools(client, schedule.store, event.get("requested_model"), effort, schedule.active, action_token=event.get("action_token")),

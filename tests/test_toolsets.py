@@ -32,24 +32,27 @@ class ToolsetTest(AssistantTestCase):
         profile = self.profile_for()
         for alias, target in catalog.current().items():
             with self.subTest(alias=alias):
-                selected = toolsets.for_turn(profile, target, report=True)
+                selected = toolsets.for_turn(profile, target, role="report")
                 self.assertEqual(selected.toolset, "local")
                 self.assertEqual(selected.target, target)
                 self.assertEqual(selected.settings, profile.settings)
                 self.assertEqual(selected.guard_file, profile.guard_file)
-                self.assertEqual(toolsets.for_turn(profile, target, report=False).toolset, "current")
+                self.assertEqual(toolsets.for_turn(profile, target, role="executor").toolset, "current")
                 for mode in ("current", "local"):
-                    for report in (False, True):
-                        chosen = toolsets.for_turn(self.profile_for(mode=mode), target, report=report)
-                        self.assertEqual(chosen.toolset, mode)
+                    for role in ("executor", "scheduled", "report"):
+                        chosen = toolsets.for_turn(self.profile_for(mode=mode), target, role=role)
+                        self.assertEqual(chosen.toolset, "local" if role == "report" else mode)
         self.assertEqual(profile.toolset, "auto")
 
     def test_normal_research_keeps_web_and_slack_on_both_providers(self):
         profile = self.profile_for()
         targets = catalog.current()
-        opus = toolsets.for_turn(profile, targets["opus"], report=False)
-        sol = toolsets.for_turn(profile, targets["sol"], report=False)
-        self.assertEqual(toolsets.claude_tools(toolsets.builtins(opus)), [])
+        opus = toolsets.for_turn(profile, targets["opus"], role="executor")
+        sol = toolsets.for_turn(profile, targets["sol"], role="executor")
+        cmd = self.claude_command(opus)
+        self.assertNotIn("--strict-mcp-config", cmd)
+        self.assertIn("dontAsk", cmd)
+        self.assertEqual(set(cmd[cmd.index("--tools") + 1].split(",")), {*toolsets.LOCAL_TOOLS, "WebSearch", "WebFetch", "ToolSearch"})
         allow = set(json.loads(opus.settings)["permissions"]["allow"])
         self.assertIn("mcp__claude_ai_Slack__slack_search_public_and_private", json.loads(opus.settings)["permissions"]["deny"])
         self.assertIn("slack_search_public", opus.prompt)
@@ -58,13 +61,15 @@ class ToolsetTest(AssistantTestCase):
         self.assertTrue({codex.SLACK_TOOL_PREFIX + tool for tool in slack} <= allow)
         config = tomllib.loads("\n".join(codex._config_overrides(sol)))
         self.assertEqual(config["web_search"], "live")
+        self.assertFalse(config["apps"]["_default"]["enabled"])
+        self.assertTrue(config["apps"][codex.SLACK_APP]["enabled"])
         tools = config["apps"][codex.SLACK_APP]["tools"]
         self.assertEqual({name for name, settings in tools.items() if settings["enabled"]}, slack)
 
     def test_custom_or_unguarded_profile_keeps_its_tools(self):
         profile = self.profile_for(mode="local")
         for original in (replace(profile, builtin_tools=("Read",)), replace(profile, guard_file=None)):
-            selected = toolsets.for_turn(original, catalog.current()["opus"], report=True)
+            selected = toolsets.for_turn(original, catalog.current()["opus"], role="report")
             self.assertEqual(selected.toolset, "current")
             self.assertEqual(toolsets.builtins(selected), original.builtin_tools)
 
@@ -115,18 +120,62 @@ class ToolsetTest(AssistantTestCase):
                 event = {"channel": "C1", "ts": f"20{i}.1", "user": "U1", "report": True}
                 self.dispatch.run_turn(self.client, event, "実験結果の確認", alias, profile=self.profile_for())
         for profile in observed.values():
-            self.assertIsNotNone(profile.memory_file)
+            self.assertIsNone(profile.memory_file)
+            self.assertNotIn("slack_search_public", profile.prompt)
+            self.assertIn(prompts.research["report"], profile.prompt)
+            self.assertEqual(toolsets.tool_environment(profile, {"AGENT_THREAD": "C1:1.1"}), {"AGENT_THREAD": ""})
             self.assertIsNotNone(profile.outbox)
             self.assertNotIn(prompts.EXPERIMENT_GUIDE, profile.prompt)
             self.assertNotIn(prompts.EXPERIMENT_INSTRUCTIONS, profile.prompt)
             self.assertNotIn(prompts.PLAN_TOOL[profile.target.backend], profile.prompt)
-        self.assertEqual(set(toolsets.builtins(observed["opus"])), {
-            "Read", "Glob", "Grep", "Bash", "Edit", "Write", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList", "TodoWrite",
-        })
+        cmd = self.claude_command(observed["opus"], "old-session")
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertIn("--resume", cmd)
+        self.assertEqual(cmd[cmd.index("--system-prompt-snapshot") + 1], "off")
+        self.assertEqual(set(cmd[cmd.index("--tools") + 1].split(",")), {"Read", "Glob", "Grep", "Bash", "Edit", "Write"})
         config = tomllib.loads("\n".join(codex._config_overrides(observed["sol"])))
         self.assertEqual(config["web_search"], "disabled")
         self.assertFalse(config["features"]["apps"])
         self.assertEqual([r["toolset"] for r in self._read("traces.jsonl")], ["local", "local"])
+
+    def claude_command(self, profile, session=None):
+        with mock.patch.object(claude, "stream_json", return_value=(1, "")) as stream:
+            claude.run_claude("テスト", session, "opus", profile, lambda event: None)
+        return stream.call_args.args[0]
+
+    def test_scheduled_runs_keep_search_without_conversation_tools_or_persistence(self):
+        for mode in ("auto", "local"):
+            profile = toolsets.for_turn(self.profile_for(mode=mode), catalog.current()["opus"], role="scheduled")
+            cmd = self.claude_command(profile)
+            self.assertIn("--no-session-persistence", cmd)
+            self.assertEqual("--strict-mcp-config" in cmd, mode == "local")
+            tools = cmd[cmd.index("--tools") + 1].split(",")
+            self.assertIn("Bash", tools)
+            self.assertEqual("WebSearch" in tools, mode == "auto")
+            self.assertFalse({"Agent", "TaskCreate", "TodoWrite"} & set(tools))
+
+            profile = replace(profile, target=catalog.current()["sol"])
+            cmd = codex._command(profile, "sol", {}, None, self.folder / "plan", self.folder / "reply")
+            self.assertIn("--ephemeral", cmd)
+            config = tomllib.loads("\n".join(cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-c"))
+            self.assertEqual(config["web_search"], "live" if mode == "auto" else "disabled")
+            self.assertEqual("apps" in config, mode == "auto")
+            self.assertNotIn("update_plan", config["hooks"]["PreToolUse"][0]["matcher"])
+            self.assertFalse(config["features"]["image_generation"])
+
+    def test_report_keeps_usage_tracking_but_neither_cli_inherits_thread_operations(self):
+        env = {"AGENT_THREAD": "C1:1.1", "AGENT_USER": "U1", "AGENT_APPROVAL_DIR": "/work", "AGENT_EXPERIMENT_DIR": "/job"}
+        for alias, cli, run in (("sol", codex, codex.run_codex), ("opus", claude, claude.run_claude)):
+            profile = toolsets.for_turn(self.profile_for(), catalog.current()[alias], role="report")
+            with (mock.patch.object(cli, "stream_json", return_value=(1, "")) as stream,
+                  mock.patch.object(codex.sessions, "exchange_codex_usage") as exchange):
+                run("終了", "old-session", alias, profile, lambda event: None, env)
+            cmd, _, _, actual = stream.call_args.args[:4]
+            self.assertEqual(actual["AGENT_THREAD"], "")
+            self.assertNotIn("AGENT_EXPERIMENT_DIR", actual)
+            self.assertNotIn("C1:1.1", " ".join(cmd))
+            if cli is codex:
+                exchange.assert_called_once_with("C1:1.1", "old-session", None)
 
     def test_unknown_toolset_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -144,14 +193,13 @@ class ToolsetTest(AssistantTestCase):
             for i, mode in enumerate(("current", "local")):
                 self.request(ts=f"20{i}.1", profile=self.profile_for(mode=mode))
         original, local = observed
-        self.assertEqual(original.prompt, local.prompt)
+        self.assertIn(prompts.research["slack"], original.prompt)
+        self.assertNotIn(prompts.research["slack"], local.prompt)
         self.assertIn(prompts.EXPERIMENT_GUIDE, local.prompt)
         self.assertIn(prompts.PLAN_TOOL["claude"], local.prompt)
         self.assertIsNotNone(local.memory_file)
         self.assertIsNotNone(local.outbox)
-        with mock.patch.object(claude, "stream_json", return_value=(1, "")) as stream:
-            claude.run_claude("テスト", "old-session", "opus", local, lambda event: None)
-        cmd = stream.call_args.args[0]
+        cmd = self.claude_command(local, "old-session")
         self.assertEqual(cmd[cmd.index("--tools") + 1].split(","), list(toolsets.LOCAL_TOOLS))
         self.assertIn("--strict-mcp-config", cmd)
         self.assertIn("--resume", cmd)
@@ -161,7 +209,7 @@ class ToolsetTest(AssistantTestCase):
         first, second = self._read("traces.jsonl")
         self.assertEqual((first["toolset"], second["toolset"]), ("current", "local"))
         self.assertNotEqual(first["toolset_version"], second["toolset_version"])
-        self.assertEqual(first["prompt_version"], second["prompt_version"])
+        self.assertNotEqual(first["prompt_version"], second["prompt_version"])
 
     def test_local_codex_preserves_workspace_and_removes_hosted_tools(self):
         current, local = [tomllib.loads("\n".join(codex._config_overrides(self.profile_for(mode=mode)))) for mode in ("current", "local")]

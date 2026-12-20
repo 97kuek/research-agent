@@ -814,6 +814,7 @@ class ChannelJobTest(AssistantTestCase):
                 _, session, _, profile, _, env = cli.call_args.args
                 self.assertIsNone(session)
                 self.assertEqual(env, {"AGENT_THREAD": ""})
+                self.assertEqual(profile.role, "scheduled")
                 self.assertEqual(profile.guard_file, profiles.ACCESS_DIR / "research.guard.toml")
                 self.assertIn("%%NO_REPLY%%", profile.prompt)
                 self.assertIn("U1", profile.prompt)

@@ -106,7 +106,7 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     profile = _current(client, job)
     model = job.model or profile.model or catalog.default()
     target = catalog.current()[model]
-    profile = toolsets.for_turn(profile, target, report=False)
+    profile = toolsets.for_turn(profile, target, role="scheduled")
     context = prompts.executor["scheduled_job"]["instructions"].format(
         owner=job.owner, channel=job.channel, slot=slot.strftime("%Y-%m-%d %H:%M") + " " + time.strftime("%Z"))
     prompt = job.task

@@ -3,11 +3,13 @@
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from .models import DEFAULT_EFFORT, Model
 
 # CLI に渡す添付の保存先と MIME タイプ。
 Attachment = tuple[Path, str]
+TurnRole = Literal["executor", "report", "scheduled"]
 
 
 @dataclass
@@ -31,18 +33,11 @@ class Profile:
     research_owner: str | None = None
     auto_review: bool = False
     operations: bool = False
+    role: TurnRole = "executor"
 
     @property
     def is_research(self) -> bool:
         return self.name == "research" and self.guard_file is not None and self.builtin_tools is None
-
-    def toolset_for(self, *, report: bool) -> str:
-        """研究用の作業役は、実験の報告を準備する時だけ外部調査を省く。"""
-        if not self.is_research:
-            return "current"
-        if self.toolset == "auto":
-            return "local" if report else "current"
-        return self.toolset
 
 
 def normalize(name):
