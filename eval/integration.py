@@ -17,7 +17,7 @@ def measure(work: Path):
     from research_agent.domain.review import Review, evidence
     from research_agent.domain.sessions import Session
     from research_agent.infrastructure.cli import guard, runner
-    from research_agent.infrastructure.settings.contracts import REPORT_MATERIALS_FILE, ROOT_DIR
+    from research_agent.infrastructure.settings.contracts import ROOT_DIR
     from research_agent.infrastructure.slack import handoff
     from research_agent.infrastructure.storage import profiles, research, sessions
 
@@ -60,7 +60,7 @@ def measure(work: Path):
     ledger.write_text(f"<!-- research-agent:{key} -->\n成功率50%")
     folder = work / "outbox/100.1/.experiments/C1/201.1"
     folder.mkdir(parents=True)
-    path = folder / REPORT_MATERIALS_FILE
+    path = folder / "report.md"
     for rate in ("50%", "90%"):
         try:
             Review.parse(json.dumps({"finding": "成功率" + rate, "sources": [key]}), {key: "成功率50%"}, key)
@@ -68,6 +68,12 @@ def measure(work: Path):
         except ValueError:
             accepted = False
         checks["review_" + rate] = accepted == (rate == "50%")
+        if hasattr(runner, "check_report"):
+            answer = runner.check_report(folder, "成功率" + rate, key)
+            checks["report_" + rate] = "50%" in answer if rate == "50%" else "保留" in answer and "90%" not in answer
+            checks["fallback_" + rate] = not runner.check_report(folder, "" if rate == "50%" else "材料を書いた", key)
+            continue
+        # 旧版では報告役の出力と、報告役が応答しないときの材料を検査する。
         for fallback in (True, False):
             path.write_text("成功率" + (rate if fallback else "50%"))
             with patch.object(runner, "_read_only", return_value=None if fallback else "成功率" + rate):

@@ -9,7 +9,6 @@ from research_agent.domain.review import Review, find_entries, ledger_entries
 from research_agent.domain.sessions import research_context
 from research_agent.domain.verification import grounded
 from research_agent.infrastructure.cli import runner
-from research_agent.infrastructure.settings.contracts import REPORT_MATERIALS_FILE
 from research_agent.infrastructure.storage import manifests
 
 KEY = "C1:100.1:201.1"
@@ -59,8 +58,8 @@ class ResearchQualityTest(unittest.TestCase):
         folder.mkdir(parents=True)
         (work / "EXPERIMENTS.md").write_text(f"<!-- research-agent:{KEY} -->\nMAE=4")
         correct = f"[{KEY}] MAE=4"
-        self.assertEqual(runner.write_report(folder, correct, key=KEY), correct)
-        self.assertIn("保留", runner.write_report(folder, "[C1:100.1:202.1] MAE=4", key=KEY))
+        self.assertEqual(runner.check_report(folder, correct, key=KEY), correct)
+        self.assertIn("保留", runner.check_report(folder, "[C1:100.1:202.1] MAE=4", key=KEY))
 
     def test_arithmetic_requires_matching_operands(self):
         source = "base.test.MAE_ms=4 new.test.MAE_ms=3"
@@ -88,13 +87,12 @@ class ResearchQualityTest(unittest.TestCase):
         (folder / "metrics.json").write_text('{"base.test.MAE":4,"new.test.MAE":3}')
         manifests.finish(folder, {"channel": "C1", "thread_ts": "100.1", "status": "completed", "exit_code": 0})
         ledger = work / "EXPERIMENTS.md"
-        (folder / REPORT_MATERIALS_FILE).write_text("delta.test.MAE=-1")
         with patch.object(runner, "_read_only", return_value="delta.test.MAE=1") as ask:
             for a in (4, 5):
                 ledger.write_text(f"<!-- research-agent:{KEY} -->\nbase.test.MAE={a} new.test.MAE={a-1}")
-                answer = runner.write_report(folder, "", key=KEY)
+                answer = runner.check_report(folder, "delta.test.MAE=-1", key=KEY)
                 self.assertIn("delta.test.MAE=-1" if a == 4 else "保留", answer)
-            ask.assert_called_once()
+            ask.assert_not_called()
 
     def test_current_constraints_survive_long_decision_history(self):
         text = ("## 決めた方針と理由\n" + "過去\n"*1200 + "## 仮説・制約・評価条件\nGPU停止\n"

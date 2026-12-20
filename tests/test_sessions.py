@@ -10,7 +10,7 @@ from support import KEY, SESSION, AssistantTestCase
 from research_agent.application import turn
 from research_agent.application.ports import ModelResult, SessionNotFound
 from research_agent.application.usage import Tokens
-from research_agent.domain.sessions import MAX_NEW_TOKENS, renewal_due
+from research_agent.domain.sessions import renewal_due
 from research_agent.infrastructure.cli import runner
 from research_agent.infrastructure.storage import approvals, experiments, profiles, research, sessions, threadstate
 
@@ -52,18 +52,16 @@ class SessionTest(AssistantTestCase):
         for text in ("別の人の投稿", "現在の投稿"):
             self.assertNotIn(text, run["prompt"])
         self.assertEqual(sessions.get(KEY), SESSION)
-        self.assertEqual(sessions.load()[KEY]["replies"], {"claude": 1})
+        self.assertNotIn("replies", sessions.load()[KEY])
 
-    def test_reply_limit_is_per_session_and_backend(self):
+    def test_long_active_session_stays_with_the_cli(self):
         sessions.save(KEY, "other", "sol")
-        for i in range(1, 21):
+        for i in range(25):
             sessions.mark_seen(KEY, "opus", str(101 + i))
-            self.assertEqual(renewal_due(sessions.load()[KEY], "claude", "200"), i == 20)
-        self.assertFalse(renewal_due(sessions.load()[KEY], "codex", "200"))
+        self.assertFalse(renewal_due(sessions.load()[KEY], "claude", "200"))
         self.request()
-        self.assertIsNone(self.runs()[0]["session"])
+        self.assertEqual(self.runs()[0]["session"], "old")
         self.assertEqual(sessions.get(KEY, "sol"), "other")
-        self.assertEqual(sessions.load()[KEY]["replies"]["claude"], 1)
 
     def test_continuation_reads_session_once_and_rechecks_at_save(self):
         with mock.patch.object(research, "prompt_context", wraps=research.prompt_context) as encode:
@@ -72,7 +70,7 @@ class SessionTest(AssistantTestCase):
         with mock.patch.object(sessions, "load", wraps=sessions.load) as read:
             self.request(ts="201.1")
             self.assertEqual(read.call_count, 2)
-        self.assertEqual(sessions.load()[KEY]["replies"]["claude"], 2)
+        self.assertNotIn("replies", sessions.load()[KEY])
 
     def test_waiting_turn_uses_session_saved_by_the_turn_ahead(self):
         ready = Event()
@@ -116,7 +114,7 @@ class SessionTest(AssistantTestCase):
         self.assertIn('"rules": ""', removed)
         self.assertNotIn("現在の方針", sessions.SESSIONS_FILE.read_text())
 
-    def test_switch_backend_recovery_and_lost_session_restore_notes(self):
+    def test_switch_reuses_each_backends_notes_and_recovery_restores_them(self):
         self.request()
         with mock.patch.object(runner, "run_codex", return_value=ModelResult("回答", "codex")) as codex:
             self.request(model="sol")
@@ -124,7 +122,7 @@ class SessionTest(AssistantTestCase):
             self.assertIn("現在の方針", codex.call_args_list[0].args[0])
             self.assertNotIn("現在の方針", codex.call_args_list[1].args[0])
         self.request()
-        self.assertIn("現在の方針", self.runs()[-1]["prompt"])
+        self.assertNotIn("現在の方針", self.runs()[-1]["prompt"])
         self.request(resumed=True)
         self.assertIn("現在の方針", self.runs()[-1]["prompt"])
         with mock.patch.object(runner, "run_claude", side_effect=[SessionNotFound(), ModelResult("回答", "new")]) as cli:
@@ -132,6 +130,16 @@ class SessionTest(AssistantTestCase):
             self.assertNotIn("現在の方針", cli.call_args_list[0].args[0])
             self.assertIn("現在の方針", cli.call_args_list[1].args[0])
             self.assertIn("前回の結果", cli.call_args_list[1].args[0])
+
+    def test_switch_back_includes_changed_and_deleted_notes(self):
+        self.request()
+        with mock.patch.object(runner, "run_codex", return_value=ModelResult("回答", "codex")):
+            self.request(model="sol")
+        (self.profile.work_dir / "RESEARCH.md").write_text("## 今の問い\n新しい方針")
+        self.request()
+        prompt = self.runs()[-1]["prompt"]
+        self.assertIn("新しい方針", prompt)
+        self.assertIn('"research": ""', prompt)
 
     def test_missing_session_restores_own_replies_only_and_reuses_thread_read(self):
         self.client.conversations_replies.return_value[0]["messages"].extend([
@@ -163,22 +171,12 @@ class SessionTest(AssistantTestCase):
         self.request()
         self.assertIn("更新した問い", self.runs()[-1]["prompt"])
 
-    def test_large_session_ignores_cache_reads_and_waits_until_idle(self):
-        self.during_claude = lambda emit: emit({"type": "usage", "tokens": Tokens(MAX_NEW_TOKENS - 2, 1, 900000)})
+    def test_token_usage_does_not_force_new_sessions(self):
+        self.during_claude = lambda emit: emit({"type": "usage", "tokens": Tokens(130000, 1, 900000)})
         self.request()
-        self.assertFalse(renewal_due(sessions.load()[KEY], "claude", "201"))
-        self.during_claude = lambda emit: emit({"type": "usage", "tokens": Tokens(1, 0, 0)})
         self.request()
-        self.assertTrue(renewal_due(sessions.load()[KEY], "claude", "202"))
-        with mock.patch.object(approvals, "pending", return_value=[{"id": "1"}]):
-            self.request()
         self.assertEqual(self.runs()[-1]["session"], SESSION)
-        with mock.patch.object(runner, "run_claude", return_value=ModelResult("回答", "fresh")) as cli:
-            self.request()
-            self.assertIsNone(cli.call_args.args[1])
-            self.assertIn("現在の方針", cli.call_args.args[0])
-            self.assertIn("前回の結果", cli.call_args.args[0])
-        self.assertFalse(renewal_due(sessions.load()[KEY], "claude", "203"))
+        self.assertNotIn("new_tokens", sessions.load()[KEY])
 
     def check_continuation(self, **options):
         self.seed()
@@ -195,6 +193,11 @@ class SessionTest(AssistantTestCase):
         experiments.STATE_FILE.write_text("{}")
         threadstate.update(KEY, plan={"tasks": {"1": {"status": "in_progress", "subject": "調査"}}})
         self.check_continuation()
+
+    def test_remaining_steps_do_not_prevent_renewal(self):
+        threadstate.update(KEY, plan={"title": "残りの手順", "tasks": {"1": {"status": "pending", "subject": "確認"}}})
+        self.request(ts=WEEK_LATER)
+        self.assertIsNone(self.runs()[0]["session"])
 
     def test_preserves_session_without_notes_or_history(self):
         with mock.patch.object(research.Notes, "context", return_value={}):

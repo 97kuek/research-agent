@@ -82,13 +82,11 @@ class SlackConversation:
         # 作業場の絶対パス、利用者の好みを足す前の共通指示を版にする。
         request.trace.prompt_version = fingerprint(profile.prompt + "\n" + prompts.TEMPLATE_VERSION)
         fixed = [profile.prompt]
-        if profile.builtin_tools is None:
-            # 確定した実験の終了報告には元の監視先と再実行禁止を直接渡す。
-            if not (request.report and request.report_key):
-                fixed.append(prompts.EXPERIMENT_GUIDE if profile.is_research and profile.guard else prompts.EXPERIMENT_INSTRUCTIONS)
+        if profile.builtin_tools is None and not request.report:
+            fixed.append(prompts.EXPERIMENT_GUIDE if profile.is_research and profile.guard else prompts.EXPERIMENT_INSTRUCTIONS)
             fixed.append(prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend])
-        if profile.is_research and not request.report:
-            fixed.append(prompts.REVIEW_HINT)
+            if profile.is_research:
+                fixed.append(prompts.REVIEW_HINT)
         instructions = "\n\n".join(fixed)
         memory_file = memory.location(RUNTIME_DIR, request.channel, profile.work_dir) if profile.builtin_tools is None else None
         request.profile = replace(profile, outbox=outbox, prompt=instructions, memory_file=memory_file, attachments=files)
@@ -157,8 +155,8 @@ def _can_renew(request, state):
         return False
     if not request.session.renewal_due:
         return False
-    tasks = (state.get("plan") or {}).get("tasks", {})
-    if any(task["status"] != "completed" for task in tasks.values()) or approvals.pending(request.key):
+    plan = state.get("plan") or {}
+    if (plan.get("tasks") and plan.get("title") != PlanReporter.REMAINING) or approvals.pending(request.key):
         return False
     return not any(key.startswith(request.key + ":") and not record.get("notified")
                    for key, record in experiments.load().items())

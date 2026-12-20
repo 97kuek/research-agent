@@ -6,8 +6,6 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 IDLE_SECONDS = 7 * 86400
-MAX_REPLIES = 20
-MAX_NEW_TOKENS = 128_000
 
 
 def excerpt(text: str, limit: int) -> str:
@@ -78,14 +76,9 @@ class Session:
 
 
 def renewal_due(entry: dict, backend: str, ts: str) -> bool:
-    """キャッシュの読み直しを除いた処理量を、長い調査が続いたときの更新の目安にする。"""
-    if not entry.get(backend):
-        return False
+    """使用中の会話の圧縮は CLI に任せ、長く離れた場合だけ引き継ぐ。"""
     seen = entry.get("seen", {}).get(backend)
-    idle = seen is not None and Decimal(ts) - Decimal(seen) >= IDLE_SECONDS
-    replies = entry.get("replies", {}).get(backend, 0)
-    tokens = entry.get("new_tokens", {}).get(backend, 0)
-    return idle or replies >= MAX_REPLIES or tokens >= MAX_NEW_TOKENS
+    return bool(entry.get(backend)) and seen is not None and Decimal(ts) - Decimal(seen) >= IDLE_SECONDS
 
 
 def handoff_since(entry: dict, mine: str) -> tuple[bool, str | None]:

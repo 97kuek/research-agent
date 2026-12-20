@@ -17,7 +17,7 @@ from research_agent.infrastructure.cli import guard, runner as runner_module
 from research_agent.infrastructure.cli.activity import ClaudeProgress
 from research_agent.infrastructure.entrypoints import notifications
 from research_agent.infrastructure.settings import prompts
-from research_agent.infrastructure.settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LEDGER_FILE, REPORT_MATERIALS_FILE
+from research_agent.infrastructure.settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LEDGER_FILE
 from research_agent.infrastructure.slack import replies
 from research_agent.infrastructure.storage import approvals, experiments, profiles, sessions, threadstate
 
@@ -176,7 +176,7 @@ class ExperimentTest(AssistantTestCase):
         self.start_assistant()
         (self.job_dir / "result.json").write_text('{"exit_code": 0}')
         self.notify()
-        self.assertEqual(self.reported(), ["【実験の終了】実験「実験 A」が終了コード 0 で終わった。確認した結果を報告役に渡す。"])
+        self.assertEqual(self.reported(), ["【実験の終了】実験「実験 A」が終了コード 0 で終わった。確認した結果をこのスレッドに直接報告する。"])
 
     def watch_failed_experiment(self):
         self.job_dir.mkdir(parents=True)
@@ -197,12 +197,10 @@ class ExperimentTest(AssistantTestCase):
 
     def test_misplaced_report_does_not_publish_the_old_acknowledgement(self):
         self.watch_failed_experiment()
-        (self.job_dir / REPORT_MATERIALS_FILE).write_text("古い結果")
+        (self.job_dir / "report.md").write_text("古い結果")
 
         def report(prompt, session, model, profile, on_event, env=None):
-            destination = Path(env[EXPERIMENT_DIR_ENV]) / REPORT_MATERIALS_FILE
-            self.assertNotEqual(destination.parent, self.job_dir)
-            self.assertIn(str(destination), prompt)
+            self.assertNotIn("report.md", prompt)
             self.assertNotIn("材料を書いた", prompt)
             return ModelResult("材料を書いた\n")
 
@@ -254,7 +252,7 @@ class ExperimentTest(AssistantTestCase):
         [(prompt, session, model)] = reports
         self.assertEqual((session, model), ("codex-session", "sol"))
         self.assertIn("【実験の終了】実験「実験 A」が終了コード 143", prompt)
-        self.assertIn("次のアクション", prompt)
+        self.assertIn("次の判断", prompt)
         self.assertIn("追加・訂正・未解決", prompt)
         self.assertEqual(self.posts()[-1], "結果・考察・次のアクション")
 

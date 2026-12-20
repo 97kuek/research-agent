@@ -28,7 +28,7 @@ class ModelResult:
 class Sessions(Protocol):
     def for_turn(self, key: str, model: Model, ts: str) -> Session: ...
     def save(self, key: str, session_id: str, model: Model) -> None: ...
-    def mark_seen(self, key: str, model: Model, ts: str, *, notes: dict[str, str] | None = None, new_tokens: int = 0) -> None: ...
+    def mark_seen(self, key: str, model: Model, ts: str, *, notes: dict[str, str] | None = None) -> None: ...
 
 
 class Threads(Protocol):
@@ -85,5 +85,5 @@ class TurnServices:
     pending: Callable[[str], list]
     run_model: Callable[[Request, str | None, Callable[[dict], None], Path], ModelResult]
     review: Callable[[Request, str, Callable[[dict], None]], None]
-    write_report: Callable[[Path, str, Model, Callable[[dict], None], str | None], str]
+    check_report: Callable[[Path, str, str], str]
     write_review: Callable[[Review, Model, Callable[[dict], None]], str]

@@ -172,7 +172,7 @@ def load(name: str, channel: dict | None = None) -> Profile:
         guard_file=guard_file if guard else None,
         toolset=toolset,
         research_owner=owner if name == "research" else None,
-        auto_review=channel.get("auto_review", True) is True,
+        auto_review=channel.get("auto_review") is True,
         builtin_tools=tuple(extra["builtin_tools"]) if "builtin_tools" in extra else None,
         research_history=channel.get("research_history") is True,
         operations=channel.get("operations") is True,

@@ -104,7 +104,7 @@ class ResumeTest(AssistantTestCase):
         self.during_claude = init
         self.start_assistant()
         self.assertEqual(self.posts(), [RESTART_NOTICE, RESTART_GIVE_UP])
-        self.assertEqual(threadstate.get(KEY)["plan"]["title"], "返事待ち")
+        self.assertEqual(threadstate.get(KEY)["plan"]["title"], "中断")
 
     def test_killed_before_the_session_is_known(self):
         self.during_claude = die

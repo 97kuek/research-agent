@@ -183,7 +183,9 @@ class ChannelJobTest(AssistantTestCase):
         with mock.patch.object(runner, "run", return_value=response) as run:
             self.assistant.on_mention({"channel": slack_channel, "ts": ts, "user": user, "text": f"<@BOT> {text}"}, self.client)
             if run.called:
-                self.assertIn("毎朝、何時にまとめますか？", run.call_args.args[0].profile.prompt)
+                profile = run.call_args.args[0].profile
+                self.assertIn("agent-help jobs" if profile.is_research else "[[job]]", profile.prompt)
+                self.assertEqual("[[job]]" in profile.prompt, not profile.is_research)
 
     def test_research_overview_is_scoped_and_shared_by_jobs(self):
         (self.profile.work_dir / "RESEARCH.md").write_text("## 今の問い\n室内実験\n## 未解決の課題\n測定精度")
@@ -851,7 +853,7 @@ class BuiltinTest(AssistantTestCase):
         self.dispatch.run_turn(self.client, event, "週報の予定", "opus")
 
     def propose(self, action, ts="200.1", **fields):
-        text = "[[tool]]builtin " + json.dumps({"id": "usage_dashboard", "action": action, **fields})
+        text = "[[job]]" + json.dumps({"id": "usage_dashboard", "action": action, **fields})
         with mock.patch.object(runner, "run", return_value=ModelResult(text)):
             self.ask(ts)
         if self.blocks:

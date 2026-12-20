@@ -5,7 +5,6 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -182,32 +181,21 @@ def _review(request: Request, services: TurnServices, question: str) -> ModelRes
             request.runs.append(usage)
 
 
-def _report(request: Request, services: TurnServices, job_dir: Path, materials: str) -> str:
+def _report(request: Request, services: TurnServices, job_dir: Path, text: str) -> str:
+    if request.report_key:
+        text = services.check_report(job_dir, text, request.report_key)
+        if request.profile.auto_review and request.profile.is_research and request.user:
+            _review(request, services, "")
+        return text
+    if not request.review:
+        return text
+    request.trace.advance("reporter")
     reporter = RunUsage(request.target.label, None, role="reporter")
-
-    def write():
-        started = time.monotonic()
-        try:
-            if request.report:
-                return services.write_report(job_dir, materials, request.target, reporter.observe, request.report_key)
-            if request.review:
-                return services.write_review(request.review, request.target, reporter.observe)
-            return materials
-        finally:
-            reporter.duration_ms = round((time.monotonic() - started) * 1000)
-
+    started = time.monotonic()
     try:
-        if request.report and request.report_key and request.profile.auto_review and request.profile.is_research and request.user:
-            # 報告役は確定した材料を読み、振り返り役は台帳から研究メモを更新する。
-            # 重なる時間は review に含め、各役の所要時間は runs に残す。
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                written = pool.submit(write)
-                _review(request, services, "")
-                request.trace.advance("reporter")
-                return written.result()
-        request.trace.advance("reporter")
-        return write()
+        return services.write_review(request.review, request.target, reporter.observe)
     finally:
+        reporter.duration_ms = round((time.monotonic() - started) * 1000)
         if reporter.started:
             request.runs.append(reporter)
 
@@ -222,7 +210,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
             services.watching.mark_read(key)
         # 返信を見てすぐに書かれたメモにも反応しないよう、投稿する前に止める
         result, unwatch = split_directive(result)
-        if unwatch:
+        if unwatch and not request.report:
             services.watching.pause(key, request.ts)
     if not is_error and (request.report or request.review):
         result = _report(request, services, job_dir, result)
@@ -252,10 +240,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
             chat.open_thread(request, *new_thread)
         # 返信までのやりとりは、この実行先のセッションに入っている
         if not (request.renew_session and is_error):
-            tokens = next((run.tokens for run in reversed(request.runs) if run.role == "assistant"), None)
-            services.sessions.mark_seen(key, request.target, f"{time.time():.6f}",
-                                        notes=None if is_error else request.notes,
-                                        new_tokens=tokens.input + tokens.output if tokens and request.profile.is_research else 0)
+            services.sessions.mark_seen(key, request.target, f"{time.time():.6f}", notes=None if is_error else request.notes)
         return not is_error
     except Exception:
         request.trace.failure_stage = "delivery"
