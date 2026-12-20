@@ -127,8 +127,8 @@ class Notes:
     def context(self) -> dict[str, str]:
         research, rules = self.snapshot()
         templates = prompts.research["templates"]
-        template = templates["RESEARCH.md"]
-        if research in (template, template.replace("## 研究テーマ\n\n", "")):
+        # 旧テンプレートも、見出しの順番や数に関係なく本文がなければ送らない。
+        if research.startswith("# 研究の現在地\n") and set(research.splitlines()) <= set(templates["RESEARCH.md"].splitlines()):
             research = ""
         if rules == templates["AGENTS.md"]:
             rules = ""

@@ -21,6 +21,8 @@ def excerpt(text: str, limit: int) -> str:
     return gap.join((text[:size], text[middle:middle + size], text[-size:]))
 
 
+RESOLVED = "<details><summary>整理済みの課題</summary>"
+
 # 旧メモの見出しだけを読み替える。本文や過去の決定は書き換えない。
 _LEGACY_HEADINGS = {
     "研究の問い": "今の問い",
@@ -38,6 +40,10 @@ def research_sections(text: str):
             continue
         title = heading[3:].strip()
         title = _LEGACY_HEADINGS.get(title, title)
+        if title == "未解決の課題" and RESOLVED in body:
+            before, _, archive = body.partition(RESOLVED)
+            if "</details>" in archive:
+                body = before + archive.partition("</details>")[2]
         yield title, f"## {title}{newline}{body}"
 
 
@@ -47,8 +53,10 @@ def research_context(text: str) -> dict[str, str]:
     for title, section in research_sections(text):
         if title in ("合意事項", "仮説・制約・評価条件"):
             constraints.append(section)
-        elif title in ("今の問い", "次の判断", "決めた方針と理由"):
+        elif title in ("今の問い", "分かったこと", "次の判断", "決めた方針と理由"):
             decisions.append(section)
+        elif title == "判断の履歴" and section.partition("\n")[2].lstrip().startswith("<details>"):
+            continue
         else:
             other.append(section)
     # 長い採否の履歴の途中にある現行の制約を埋もれさせない。

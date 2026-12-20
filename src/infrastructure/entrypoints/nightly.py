@@ -79,7 +79,7 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
     except Exception:
         notes.save_night(state)
         raise
-    state["digest"] = digest
+    state["digest"] = notes.digest(entries) if result and result.resolved else digest
     if result and (tokens or result.advice):
         with runner.measure(target, "reporter") as report_usage:
             text = runner.write_review(result, target, report_usage.observe)

@@ -211,6 +211,12 @@ class SessionTest(AssistantTestCase):
         with (work / "RESEARCH.md").open("a") as stream:
             stream.write("比較条件を決める")
         self.assertIn("比較条件を決める", notes.conversation_context()["research"])
+        notes.research.write_text("# 研究の現在地\n\n## 今の問い\n\n## 未解決の課題\n")
+        self.assertFalse(any(notes.conversation_context().values()))
+        notes.research.write_text("## 分かったこと\n結果あり\n## 判断の履歴\n\n<details>古い方針</details>")
+        context = notes.conversation_context()
+        self.assertIn("結果あり", context["decisions"])
+        self.assertNotIn("古い方針", context["research"])
 
     def test_long_context_shortens_only_history_and_not_decisions(self):
         note = "## 合意事項\n評価上限7回\n## その他\n" + "詳細\n"*2000

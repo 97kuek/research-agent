@@ -103,21 +103,24 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
     runs = data["rows"] + data["older"]
     index = {run["id"]: i for i, run in enumerate(runs)}
 
-    def link(key):
+    def link(key, label=None):
         if key not in index:
-            return escape(key)
+            return label or escape(key)
         i = index[key]
-        return f'<a href="#run-{i}">実験 {runs[i]["number"]}</a>'
+        title = label or f'実験 {runs[i]["number"]}'
+        return f'<a href="#run-{i}">{title}</a>'
 
     def prose(value):
-        return re.sub(ENTRY_ID, lambda match: link(match[0]), escape(value))
+        # 台帳のリンクだけを添付内の実験行に変換する。任意の URL は開かない。
+        pattern = rf"\[([^\]\n]+)\]\(EXPERIMENTS\.md#({ENTRY_ID})\)|({ENTRY_ID})"
+        return re.sub(pattern, lambda m: link(m[2] or m[3], m[1]), escape(value))
 
     def sources(keys):
         return "、".join(map(link, keys)) or "—"
 
     decision = "未解決の課題" if "次の判断" not in notes and "未解決の課題" in notes else "次の判断"
     context = ""
-    for title in (decision, "決めた方針と理由"):
+    for title in ("分かったこと", decision, "決めた方針と理由"):
         if title not in notes:
             continue
         value = prose(notes[title])
@@ -154,8 +157,6 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
     evidence = hypotheses(data["hypotheses"])
     for i, (title, items) in enumerate(data["questions"].items(), 1):
         evidence += f"<h3><span>RQ{i}</span>{escape(title)}</h3>" + hypotheses(items)
-    if data["truncated"]:
-        evidence += '<p class="note">続きは研究メモで確認してください。</p>'
     if evidence:
         heading = "研究の問いと仮説" if data["questions"] else "仮説と根拠"
         evidence = f'<section id="hypotheses"><h2>{heading}</h2>{evidence}</section>'
@@ -197,7 +198,7 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
     # 通知欄には研究メモや実験名を出さない。
     status = "、".join(f"{n}件が{label}" for label, n in counts.items())
     summary = f"実験は{status}です。" if status else ""
-    if decision in data["checks"] or "決めた方針と理由" in data["checks"]:
+    if data["checks"]:
         summary += "研究方針の根拠に確認が必要な箇所があります。添付の「要確認」をご覧ください。"
     elif not notes and not evidence and not reviews and not rows:
         summary += "研究メモと実験台帳には、まだ記録がありません。"

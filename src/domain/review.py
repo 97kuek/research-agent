@@ -5,7 +5,7 @@ import json
 import re
 from dataclasses import dataclass, replace
 
-from .sessions import excerpt
+from .sessions import RESOLVED, excerpt
 from .verification import ENTRY_ID, grounded
 
 REVIEW_DIRECTIVE = "[[review]]"
@@ -45,7 +45,7 @@ def ledger_entries(ledger: str, channel: str, *, corrected: set[str] | None = No
         if not key.startswith(channel + ":"):
             continue
         # 次の監視 ID より前に、監視外の集計や別の計画が追記されることがある。
-        body = body.strip()
+        body = body.strip().removeprefix(f'<a id="{key}"></a>\n')
         offset = 1 if body.startswith("## ") else 0
         if section := NEXT_SECTION.search(body, offset):
             body = body[:section.start()].rstrip()
@@ -102,6 +102,24 @@ def source_version(entries: dict[str, str], keys) -> str:
     return hashlib.sha256(json.dumps([(k, excerpt(entries[k], EVIDENCE_LIMIT)) for k in keys]).encode()).hexdigest()
 
 
+def _fold_resolved(text: str, resolved: tuple[str, ...]) -> str:
+    """夜間に照合できた単独の箇条書きだけを同じ節に折りたたむ。原文は残す。"""
+    section = re.search(r"(?ms)^## 未解決の課題\n(.*?)(?=^#|^<!--|\Z)", text)
+    if not section:
+        return text
+    current, marker, history = section[1].partition(RESOLVED)
+    lines = current.splitlines(keepends=True)
+    if (marker and "</details>" not in history) or any(line.strip() and not line.startswith("- ") for line in lines):
+        return text
+    moved = [line for line in lines if line.rstrip("\n") in resolved]
+    if not moved:
+        return text
+    kept = [line for line in lines if line not in moved]
+    archive = history.lstrip("\n") if marker else "\n</details>\n\n"
+    body = "".join(kept).rstrip() + "\n\n" + RESOLVED + "\n\n" + "".join(moved).rstrip() + "\n" + archive
+    return text[:section.start(1)] + body + text[section.end(1):]
+
+
 @dataclass(frozen=True)
 class Review:
     finding: str
@@ -113,9 +131,10 @@ class Review:
     progress: bool = False
     advice: str = ""
     basis: str = ""
+    resolved: tuple[str, ...] = ()
 
     @classmethod
-    def parse(cls, text: str, entries: dict[str, str], focus: str | None) -> "Review | None":
+    def parse(cls, text: str, entries: dict[str, str], focus: str | None, *, nightly: bool = False) -> "Review | None":
         if match := re.fullmatch(r"\s*```(?:json)?\s*(.*?)\s*```\s*", text, re.DOTALL):
             text = match[1]
         data = json.loads(text)
@@ -156,7 +175,9 @@ class Review:
         if len(set(sources)) < 2 or re.search(r"[/@#0-9０-９]|https?:|www\.", lesson, re.IGNORECASE):
             lesson = ""
         keys = tuple(dict.fromkeys(sources))
-        return cls(finding, field("caveat"), field("next"), keys, rule, lesson, basis=source_version(entries, keys))
+        lines = data.get("resolved") if nightly else None
+        resolved = tuple(s for s in lines if isinstance(s, str) and s.startswith("- ")) if isinstance(lines, list) else ()
+        return cls(finding, field("caveat"), field("next"), keys, rule, lesson, basis=source_version(entries, keys), resolved=resolved)
 
     def for_experiment(self) -> "Review":
         return replace(self, rule="", lesson="", progress=True)
@@ -178,6 +199,8 @@ class Review:
                 raise ValueError("RESEARCH.md の振り返り欄が不正です")
         if START in research and PROGRESS_START in research and not (research.index(END) < research.index(PROGRESS_START) or research.index(PROGRESS_END) < research.index(START)):
             raise ValueError("RESEARCH.md の振り返り欄が重複しています")
+        if self.resolved:
+            research = _fold_resolved(research, self.resolved)
         points = (("注意点", self.caveat), ("次の問い", self.next_step), ("比較するときの参考", self.advice))
         details = "".join(f"\n\n**{label}**　{text}" for label, text in points if text)
         sources = "\n".join(f"- `{key}`" for key in self.sources)
