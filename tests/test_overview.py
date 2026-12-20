@@ -173,12 +173,23 @@ class OverviewTest(unittest.TestCase):
         self.assertNotIn("承認待ち", main)
         self.assertIn(key, details)
 
-    def test_truncated_hypotheses_do_not_migrate_to_another_question(self):
-        self.note.write_text("## 仮説の検証状況\n### 問いA\n" + "あ" * 1100 + "\n### 問いB\n仮説B｜支持｜—")
+    def test_late_questions_and_qualified_states_keep_their_evidence(self):
+        key = self.record("later")
+        ref = f"[追試 <A>](EXPERIMENTS.md#{key})"
+        self.assertIn(f'<a id="{key}"></a>', self.log.read_text())
+        self.note.write_text("## 分かったこと\n" + ref + "で改善した。\n## 仮説の検証状況\n### 問いA\n"
+                             + "仮説A｜未検証｜—\n" * 120 + f"### 問いB\n仮説B｜支持（条件付き）｜{ref}\n仮説C｜保留｜—")
         data = self.snapshot()
-        self.assertTrue(data["truncated"])
-        self.assertEqual(data["questions"], {"問いA": []})
-        self.assertIn("続きは研究メモ", render(data)[1][1])
+        self.assertEqual(len(data["questions"]["問いA"]), 120)
+        self.assertEqual(data["questions"]["問いB"], [("仮説B", "支持（条件付き）", [key]), ("仮説C", "保留", [])])
+        html = render(data)[1][1].split('id="runs"')[0]
+        self.assertIn('<a href="#run-0">追試 &lt;A&gt;</a>', html)
+        self.assertIn("仮説B", html)
+        self.assertNotIn(key, html)
+        self.log.write_text(self.log.read_text().replace("score=4", "- 結果："))
+        data = self.snapshot()
+        self.assertIn("分かったこと", data["checks"])
+        self.assertEqual(data["questions"]["問いB"][0][1], "根拠を要確認")
 
     def test_cli_roundtrip_without_slack_or_model(self):
         def run(*args, text=""):

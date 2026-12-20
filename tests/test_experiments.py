@@ -152,6 +152,9 @@ class ExperimentTest(AssistantTestCase):
         self.assertIn("名前なし", ledger)
         self.assertIn("- スレッド：（リンクなし）", ledger)
         self.assertIn("終了コード 7\n- 結果：\n", ledger)
+        marker = "<!-- research-agent:C1:100.1:200.1 -->"
+        self.assertIn(marker, text)
+        self.assertEqual(ledger.count(marker), 1)
 
     def test_assistant_restart_saves_an_experiment_before_clearing_the_interrupted_request(self):
         def start_experiment_and_crash(on_event):

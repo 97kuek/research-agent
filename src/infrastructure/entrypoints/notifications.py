@@ -20,8 +20,8 @@ def confirm_report(key: str) -> None:
 def notify_ready(client, on_finish):
     def report(record, name, code):
         if code is None:
-            return on_finish(client, record, prompts.experiments["interrupted"].format(name=name))
-        return on_finish(client, record, prompts.REPORT_PROMPT.format(name=name, code=code))
+            return on_finish(client, record, prompts.experiments["interrupted"].format(name=name, key=record["key"]))
+        return on_finish(client, record, prompts.REPORT_PROMPT.format(name=name, code=code, key=record["key"]))
 
     notifications.notify_ready(experiments, partial(replies.permalink, client), report, partial(_redeliver, client),
                                defer=threadstate.watch_active_turns())

@@ -123,6 +123,25 @@ class ReviewTest(AssistantTestCase):
         for phrase in ("次の実験", "手法A", "速度を優先"):
             self.assertIn(phrase, self.notes.research.read_text())
 
+    def test_nightly_folds_only_exact_resolved_bullets_and_keeps_the_source(self):
+        self.configure_night()
+        self.notes.research.write_text("## 未解決の課題\n- 追試\n- 次の比較\n\n## 決めた方針と理由\n- 変更しない\n")
+        answer = result(resolved=["- 追試", "- 次", "- 変更しない"], rule="", lesson="")
+        reflect(self.notes, "100.1", lambda data: answer)
+        self.assertNotIn("整理済みの課題", self.notes.research.read_text())
+        with mock.patch.object(runner, "review", return_value=answer) as ask:
+            for day in ("2026-12-15", "2026-12-16"):
+                nightly.run_once(self.client, day, self.scope)
+            ask.assert_called_once()
+        text = self.notes.research.read_text()
+        self.assertIn("## 決めた方針と理由\n- 変更しない", text)
+        self.assertIn("整理済みの課題</summary>\n\n- 追試", text)
+        self.assertEqual(text.count("- 追試"), 1)
+        self.assertNotIn("- 追試", self.notes.context()["research"])
+        self.assertIn("- 次の比較", self.notes.context()["research"])
+        self.notes.research.write_text(text.replace("</details>", "</details>\n- 後から追加", 1))
+        self.assertIn("- 後から追加", self.notes.context()["research"])
+
     def test_nightly_reads_ledger_once_plus_a_final_check_before_saving(self):
         self.configure_night()
         with (mock.patch.object(research, "_read", wraps=research._read) as read,

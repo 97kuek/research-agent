@@ -30,7 +30,7 @@ def reflect(notes: ResearchNotes, thread: str, ask: Callable[[str], str], focus:
             return None, {}
         previous = notes.snapshot()
         payload = {**notes.context(), "nightly": nightly, "experiments": entries, "focus": focus, "question": question[:1500]}
-        result = Review.parse(ask(json.dumps(payload, ensure_ascii=False)), entries, focus)
+        result = Review.parse(ask(json.dumps(payload, ensure_ascii=False)), entries, focus, nightly=nightly)
         if not result:
             return None, {}
         if focus:

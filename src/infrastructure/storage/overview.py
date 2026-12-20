@@ -12,7 +12,7 @@ from . import ledger, manifests
 from .experiment_state import inspect_experiment
 from .files import read_note_with_time
 
-SECTIONS = ("研究テーマ", "今の問い", "仮説・制約・評価条件", "仮説の検証状況", "次の判断", "未解決の課題", "決めた方針と理由")
+SECTIONS = ("研究テーマ", "今の問い", "分かったこと", "仮説・制約・評価条件", "仮説の検証状況", "次の判断", "未解決の課題", "決めた方針と理由")
 LABELS = {"running": "実行中", "pending": "承認待ち", "unconfirmed": "起動未確認", "completed": "完了", "failed": "失敗", "stopped": "停止"}
 
 
@@ -76,9 +76,9 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
             body = section.partition("\n")[2]
             body = body.split("<!--", 1)[0].strip()
             if body:
-                # 仮説の途中を抜くと別の問いに結び付くので、先頭から行単位で扱う。
+                # 仮説は本文全体の読み込み上限内で、問いごとに全行を扱う。
                 sections[title] = body if title == "仮説の検証状況" else excerpt(body, 1000)
-                if title in ("次の判断", "未解決の課題", "決めた方針と理由"):
+                if title in ("分かったこと", "次の判断", "未解決の課題", "決めた方針と理由"):
                     decisions[title] = re.findall(ENTRY_ID, body)
     if "次の判断" in decisions:
         decisions.pop("未解決の課題", None)
@@ -100,7 +100,7 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
         return indexed[key]
 
     def reliable(key):
-        return key in entries and row(key)["status"] in ("完了", "CLI 申告")
+        return key in entries and not entries[key].endswith("- 結果：") and row(key)["status"] in ("完了", "CLI 申告")
 
     def needs_check(keys):
         return any(key in corrected or not reliable(key) for key in keys)
@@ -124,9 +124,6 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
     questions = {}
     group = hypotheses
     lines = sections.pop("仮説の検証状況", "")
-    truncated = len(lines) > 1000
-    if truncated:
-        lines = lines[:1001].rpartition("\n")[0]
     for line in lines.splitlines():
         if line.startswith("### ") and line[4:].strip():
             group = questions.setdefault(line[4:].strip(), [])
@@ -136,10 +133,11 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
             continue
         question, state, source = fields
         ids = re.findall(ENTRY_ID, source)
-        if state not in ("支持", "支持されず", "検証中", "未検証"):
+        status = re.split(r"[（(]", state, maxsplit=1)[0].strip()
+        if status not in ("支持", "支持されず", "検証中", "未検証", "保留"):
             state = "未確認"
         cited.update(ids)
-        if state in ("支持", "支持されず") and (not ids or needs_check(ids)):
+        if status in ("支持", "支持されず") and (not ids or needs_check(ids)):
             stale = True
             state = "根拠を要確認"
         group.append((question, state, [k for k in ids if k in entries]))
@@ -161,7 +159,7 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
         return {**row(key), "title": title, "corrected": key in corrected, "number": number}
 
     older = [display(key, len(entries) - i) for i, key in enumerate(reversed(entries)) if key in cited and key not in recent]
-    return {"sections": sections, "reviews": reviews, "hypotheses": hypotheses, "questions": questions, "truncated": truncated,
+    return {"sections": sections, "reviews": reviews, "hypotheses": hypotheses, "questions": questions,
             "active": dict(active), "count": len(entries),
             "rows": [display(key, len(entries) - i) for i, key in enumerate(recent)], "older": older, "checks": checks,
             "sources": {title: list(dict.fromkeys(k for k in ids if k in entries)) for title, ids in decisions.items()},
