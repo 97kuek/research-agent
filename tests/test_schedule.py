@@ -187,6 +187,15 @@ class ChannelJobTest(AssistantTestCase):
                 self.assertIn("agent-help jobs" if profile.is_research else "[[job]]", profile.prompt)
                 self.assertEqual("[[job]]" in profile.prompt, not profile.is_research)
 
+    def test_schedule_time_is_separate_even_when_an_action_fails(self):
+        self.mention("毎朝", action="create", at="08:00", task="要約", weekday=None)
+        self.mention("時刻変更", ts="901.1", action="update", at="80:00", id="bad")
+        success, failure = self._read("traces.jsonl")
+        for record in (success, failure):
+            self.assertIn("schedule", record["stages_ms"])
+            self.assertEqual(sum(record["stages_ms"].values()), record["duration_ms"])
+        self.assertEqual(failure["failure_stage"], "schedule")
+
     def test_research_overview_is_scoped_and_shared_by_jobs(self):
         (self.profile.work_dir / "RESEARCH.md").write_text("## 今の問い\n室内実験\n## 未解決の課題\n測定精度")
         self.mention("研究の現在地は？", answer="[[tool]]overview")
@@ -215,6 +224,19 @@ class ChannelJobTest(AssistantTestCase):
         self.client.files_upload_v2.assert_not_called()
         with mock.patch.object(channels, "current_entry", side_effect=[dict(profiles.entries())["lab"], None]), self.assertRaises(PermissionError):
             channel_jobs.research_report(self.client, "C1", "U1", self.profile)
+
+    def test_scheduled_and_interactive_research_receive_the_same_compact_notes(self):
+        (self.profile.work_dir / "RESEARCH.md").write_text("## 今の問い\n比較条件\n## 詳細\n" + "記録" * 3000)
+        self.mention("毎日報告", action="create", weekday=None, at="08:00", task="比較を報告")
+        job, = self.store.registered()
+        notes = research.Notes(self.profile, "C1", "U1").conversation_context()
+        with mock.patch.object(runner, "run_scheduled", return_value=ModelResult("%%NO_REPLY%%")) as run:
+            self.assertEqual(channel_jobs.execute(self.client, self.store, job, datetime.now()), Delivery.SILENT)
+        prompt, _, profile = run.call_args.args
+        self.assertEqual(prompt, job.task + "\n\n" + research.prompt_context(notes))
+        self.assertNotIn("agent-help jobs", profile.prompt)
+        self.assertNotIn("[[tool]]request", profile.prompt)
+        self.assertNotIn("[[tool]]history", profile.prompt)
 
     def test_personal_schedule_pauses_and_resumes_without_backfill(self):
         self.mention("登録", action="create", weekday="月", at="08:00", task="要約")

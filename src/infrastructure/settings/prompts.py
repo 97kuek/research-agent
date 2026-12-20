@@ -60,7 +60,7 @@ reviewer = _read("reviewer.toml")
 reporter = _read("reporter.toml")
 REVIEW_HINT = Template(research["hint"]).substitute(directive=REVIEW_DIRECTIVE)
 workflow = executor["workflow"]
-TOOL_HELP = {f"agent-help {name}": workflow[name] for name in ("jobs", "feedback")}
+INLINE_HELP = "\n\n".join((workflow["jobs"], workflow["feedback"]))
 OUTBOX_HINT = workflow["outbox_hint"]
 PLAN_HINT = workflow["plan_hint"]
 PLAN_TOOL = workflow["plan_tool"]
@@ -79,7 +79,12 @@ NEW_THREAD_HINT = Template(experiments["suggest_new_thread"]).substitute(directo
 NEW_THREAD_PROMPT = experiments["start_new_thread"]
 REPORT_PROMPT = Template(experiments["prepare_report"]).substitute(ledger=LEDGER_FILE)
 REPORTER_INSTRUCTIONS = reporter["instructions"]
-EXPERIMENT_COMMANDS_HINT = experiments["monitor_experiments"]
+EXPERIMENT_COMMANDS_HINT = experiments["monitor_hint"]
+TOOL_HELP = {
+    "agent-help jobs": workflow["jobs"],
+    "agent-help feedback": workflow["feedback"],
+    "agent-help experiments": experiments["monitor_experiments"],
+}
 
 
 approvals = executor["approvals"]

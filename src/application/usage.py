@@ -1,6 +1,8 @@
 """1 回のモデル実行で CLI が報告した使用量。入力・出力・キャッシュは互いに重ならない。"""
 
+import time
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 SLACK_TOOLS = frozenset({"slack_read_channel", "slack_read_thread", "slack_search_public", "slack_search_channels"})
@@ -55,3 +57,19 @@ class RunUsage:
             self.failed = True
         if event.get("type") == "usage":
             self.tokens = event["tokens"]
+
+
+@contextmanager
+def measure_run(model: str, role: str, effort: str | None = None, *, runs: list[RunUsage] | None = None):
+    """開始から記録の検査までを1回として計測する。台帳が空で省いた振り返りは数えない。"""
+    usage = RunUsage(model, effort, role=role)
+    started = time.monotonic()
+    try:
+        yield usage
+    except Exception as error:
+        usage.record_failure(error)
+        raise
+    finally:
+        usage.duration_ms = round((time.monotonic() - started) * 1000)
+        if runs is not None and (role != "reviewer" or usage.started or usage.failed):
+            runs.append(usage)

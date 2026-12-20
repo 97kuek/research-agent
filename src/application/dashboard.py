@@ -66,10 +66,14 @@ class Week:
         counts = self.interactions
         if not counts:
             return "未計測"
-        total = sum(counts[k] for k in ("approved", "rejected", "answer", "correction"))
+        decisions = f"承認 {counts['approved']}・却下 {counts['rejected']}"
         classified = counts["answer"] + counts["correction"] + counts["other"]
-        return (f"介入 {total} 件（承認 {counts['approved']}・却下 {counts['rejected']}・確認への回答 {counts['answer']}・"
-                f"修正依頼 {counts['correction']}）　追加投稿の分類済み {classified} 件・未分類 {counts['unclassified']} 件")
+        followups = f"追加投稿 {classified + counts['unclassified']} 件（未分類 {counts['unclassified']} 件）"
+        if not classified and counts["unclassified"]:
+            return f"{decisions}　{followups}　確認への回答・修正依頼は未計測"
+        total = sum(counts[k] for k in ("approved", "rejected", "answer", "correction"))
+        return (f"確認できた介入 {total} 件（{decisions}・確認への回答 {counts['answer']}・"
+                f"修正依頼 {counts['correction']}）　{followups}")
 
     @property
     def response_time(self) -> str:

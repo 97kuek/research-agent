@@ -14,7 +14,7 @@ from ..domain.review import REVIEW_DIRECTIVE
 from ..domain.watching import split_directive
 from .ports import Conversation, ModelResult, SessionNotFound, TurnServices
 from .request import Request
-from .usage import RunUsage
+from .usage import measure_run
 
 log = logging.getLogger(__name__)
 
@@ -125,23 +125,15 @@ def _run_model(request: Request, chat: Conversation, services: TurnServices, job
         listener(event)
 
     def execute(session_id: str | None) -> ModelResult:
-        usage = RunUsage(request.target.label, request.profile.effort)
-        request.runs.append(usage)
-
         def collect(event):
             usage.observe(event)
             if event.get("type") != "usage":
                 on_event(event)
 
-        started = time.monotonic()
-        usage.failed = True
-        try:
+        with measure_run(request.target.label, "assistant", request.profile.effort, runs=request.runs) as usage:
             output = services.run_model(request, session_id, collect, job_dir)
-            usage.failed = output.failed
-            usage.failure_kind = output.failure_kind
+            usage.failed, usage.failure_kind = output.failed, output.failure_kind
             return output
-        finally:
-            usage.duration_ms = round((time.monotonic() - started) * 1000)
 
     try:
         saved_session = request.session.id
@@ -166,19 +158,13 @@ def _run_model(request: Request, chat: Conversation, services: TurnServices, job
 def _review(request: Request, services: TurnServices, question: str) -> ModelResult:
     """手動と実験終了時に同じ振り返りを使う。失敗しても元の実験報告は届ける。"""
     request.trace.advance("review")
-    usage = RunUsage(request.target.label, None, role="reviewer")
-    started = time.monotonic()
     try:
-        services.review(request, question, usage.observe)
+        with measure_run(request.target.label, "reviewer", runs=request.runs) as usage:
+            services.review(request, question, usage.observe)
         return ModelResult("" if request.review else "台帳から新たに記録できる知見はありませんでした。")
     except Exception as error:
-        usage.record_failure(error)
         log.warning("research review failed (%s)", type(error).__name__)
         return ModelResult("研究の振り返りを完了できませんでした。", failed=True)
-    finally:
-        usage.duration_ms = round((time.monotonic() - started) * 1000)
-        if usage.started or usage.failed:
-            request.runs.append(usage)
 
 
 def _report(request: Request, services: TurnServices, job_dir: Path, text: str) -> str:
@@ -190,14 +176,8 @@ def _report(request: Request, services: TurnServices, job_dir: Path, text: str) 
     if not request.review:
         return text
     request.trace.advance("reporter")
-    reporter = RunUsage(request.target.label, None, role="reporter")
-    started = time.monotonic()
-    try:
-        return services.write_review(request.review, request.target, reporter.observe)
-    finally:
-        reporter.duration_ms = round((time.monotonic() - started) * 1000)
-        if reporter.started:
-            request.runs.append(reporter)
+    with measure_run(request.target.label, "reporter", runs=request.runs) as usage:
+        return services.write_review(request.review, request.target, usage.observe)
 
 
 def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir, unread_included, received):

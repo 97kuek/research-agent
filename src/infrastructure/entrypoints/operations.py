@@ -12,7 +12,7 @@ from ...application.request import Request
 from ...application.trace import recent_requests
 from ...domain.experiments import Status, activity
 from ...domain.models import Model
-from ...domain.profile import select_entry
+from ...domain.profile import Profile, select_entry
 from ...domain.schedule import DIRECTIVE as JOB_DIRECTIVE, Delivery, Schedule
 from ..cli import health, runner, toolsets
 from ..settings import prompts
@@ -24,10 +24,13 @@ log = logging.getLogger(__name__)
 DIRECTIVE = "[[tool]]"
 
 
-def instructions(active: dict[str, Schedule]) -> str:
-    parts = [prompts.workflow["tools"]]
-    if "usage_dashboard" in active:
-        parts.append(prompts.workflow["dashboard_now"])
+def instructions(profile: Profile, active: dict[str, Schedule]) -> str:
+    """会話と定期実行に共通の読み取り機能だけを案内する。"""
+    parts = [prompts.research["overview"]] if profile.is_research else []
+    if profile.operations:
+        parts.append(prompts.workflow["tools"])
+        if "usage_dashboard" in active:
+            parts.append(prompts.workflow["dashboard_now"])
     return "\n\n".join(parts)
 
 

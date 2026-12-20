@@ -93,6 +93,14 @@ class ListExperimentsTest(HookTestCase):
         self.assertIn("再起動しない", guide)
         self.assertIsNone(self.hook("agent-experiments --help", thread=""))
 
+    def test_monitor_help_does_not_list_or_stop_experiments(self):
+        with mock.patch.object(experiment_commands, "answer") as command:
+            guide = self.hook("agent-help experiments")
+            self.assertIn("agent-stop-experiment", guide)
+            self.assertIn("--compare", guide)
+            self.assertIsNone(self.hook("agent-help experiments", thread=""))
+            command.assert_not_called()
+
     def test_compound_call_points_back_to_the_guarded_guide(self):
         command = "true && agent-experiments"
         self.assertIsNone(self.hook(command))

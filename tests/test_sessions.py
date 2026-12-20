@@ -131,6 +131,29 @@ class SessionTest(AssistantTestCase):
             self.assertIn("現在の方針", cli.call_args_list[1].args[0])
             self.assertIn("前回の結果", cli.call_args_list[1].args[0])
 
+    def test_first_switch_sends_history_once_and_preserves_attachments(self):
+        from research_agent.infrastructure.slack import attachments, handoff
+        self.client.conversations_replies.return_value = [{"messages": [
+            {"ts": "100.2", "user": "U1", "text": "以前の条件"},
+            {"ts": "100.3", "user": "U1", "text": "この表を使う", "files": [{"id": "F1", "name": "a.csv"}]},
+            {"ts": "100.4", "user": "U2", "text": "権限のない投稿"},
+            {"ts": "100.5", "bot_id": "B1", "text": "以前の返信"},
+        ]}]
+        with (mock.patch.object(attachments, "ALLOWED_USER_IDS", {"U1"}),
+              mock.patch.object(attachments, "ATTACHMENTS_DIR", self.folder),
+              mock.patch.object(handoff, "ALLOWED_USER_IDS", {"U1"}),
+              mock.patch.object(runner, "run_codex", return_value=ModelResult("回答", "codex")) as cli):
+            path = attachments.saved_path("C1", "100.3", {"id": "F1", "name": "a.csv"})
+            path.parent.mkdir(parents=True)
+            path.touch()
+            self.request(model="sol")
+        prompt, _, _, profile, *_ = cli.call_args.args
+        for line in ("以前の条件", "この表を使う", "以前の返信", str(path)):
+            self.assertEqual(prompt.count(line), 1, line)
+        self.assertIn(path, profile.attachment_access)
+        self.assertNotIn("権限のない投稿", prompt)
+        self.client.conversations_replies.assert_called_once()
+
     def test_switch_back_includes_changed_and_deleted_notes(self):
         self.request()
         with mock.patch.object(runner, "run_codex", return_value=ModelResult("回答", "codex")):
