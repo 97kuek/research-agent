@@ -49,6 +49,16 @@ def research_report(client, channel: str, user: str, profile: Profile):
     return report
 
 
+def read_tool(client, store: Jobs, channel: str, user: str, profile: Profile, active: dict[str, Schedule],
+              text: str, question: str, *, request: Request | None = None):
+    """両方の入口で同じ権限を確認する。本人の診断情報は対話時だけ渡す。"""
+    if text == OVERVIEW:
+        return research_report(client, channel, user, profile)
+    if not profile.operations or not profile.target:
+        raise PermissionError
+    return operations.read(client, store, channel, active, text, target=profile.target, question=question, request=request)
+
+
 def change(client, store: Jobs, request: Request, action: JobAction, before: ChannelJob | None,
            model: str | None, effort: str | None) -> ModelResult:
     channel, owner = request.channel, request.user
@@ -100,11 +110,10 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     context = prompts.executor["scheduled_job"]["instructions"].format(
         owner=job.owner, channel=job.channel, slot=slot.strftime("%Y-%m-%d %H:%M") + " " + time.strftime("%Z"))
     prompt = job.task
-    if profile.operations:
-        context += "\n\n" + operations.instructions(builtins or {})
-    if profile.is_research:
-        context += "\n" + prompts.research["overview"]
-        notes = research.Notes(profile, job.channel, job.owner).context()
+    active = builtins or {}
+    if guide := operations.instructions(profile, active):
+        context += "\n\n" + guide
+    if notes := research.execution_notes(profile, job.channel, job.owner):
         if any(notes.values()):
             prompt += "\n\n" + research.prompt_context(notes)
     profile = replace(profile, prompt=profile.prompt + "\n\n" + context, effort=job.effort or profile.effort)
@@ -115,12 +124,10 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     if text.startswith(DIRECTIVE):
         raise ValueError("定期実行からの登録はできません")
     attachment = None
-    if text == OVERVIEW and store.current(job):
-        text, attachment = research_report(client, job.channel, job.owner, profile)
-    elif text.startswith(operations.DIRECTIVE):
-        if not profile.operations or not store.current(job):
-            raise PermissionError
-        text, attachment = operations.read(client, store, job.channel, builtins or {}, text, target=target, question=job.task)
+    if text.startswith(operations.DIRECTIVE):
+        if not store.current(job):
+            return Delivery.NO_TARGET
+        text, attachment = read_tool(client, store, job.channel, job.owner, profile, active, text, job.task)
     if text and text != "%%NO_REPLY%%":
         current = _current(client, job)
         if profile.operations and not current.operations:

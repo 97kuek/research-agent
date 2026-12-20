@@ -71,8 +71,14 @@ class SlackConversation:
             new_session = not request.resumed and not request.session.id
             known = (*threadstate.get(request.key).get("attachment_paths", ()), *(str(path) for path, _ in saved_attachments))
             if found := attachments.earlier_posts(self.client, request.channel, request.thread_ts, request.ts, new_session, known_paths=known):
-                request.add_prompt(attachments.describe_earlier_posts(found))
-                saved.extend(file for _, files in found for file in files)
+                previous = [file for _, files in found for file in files]
+                if request.session.handoff[0]:
+                    # 本文は引き継ぎで渡す。添付の保存先と読み取り権限は別途必要。
+                    if previous:
+                        request.add_prompt(attachments.describe(previous))
+                else:
+                    request.add_prompt(attachments.describe_earlier_posts(found))
+                saved.extend(previous)
         return tuple(dict.fromkeys([*saved_attachments, *saved]))
 
     def prepare(self, request, files):
@@ -114,15 +120,12 @@ class SlackConversation:
         if paths != known:
             threadstate.update(key, attachment_paths=paths)
         request.profile = replace(request.profile, attachment_access=tuple(Path(path) for path in paths))
-        renew = False
-        if request.profile.is_research and request.user:
-            try:
-                request.notes = research.Notes(request.profile, request.channel, request.user).conversation_context()
-                if any(request.notes.values()):
-                    renew = _can_renew(request, state)
-            except (OSError, ValueError):
-                log.warning("could not read research notes")
-                request.add_prompt(prompts.research["unavailable"])
+        try:
+            request.notes = research.execution_notes(request.profile, request.channel, request.user)
+        except (OSError, ValueError):
+            log.warning("could not read research notes")
+            request.add_prompt(prompts.research["unavailable"])
+        renew = bool(request.notes and any(request.notes.values())) and _can_renew(request, state)
         unread_included = False
         if unread_from := watching.unread_from(state, request.ts):
             try:
@@ -145,8 +148,6 @@ class SlackConversation:
                                "結果はここにある manifest.json、metrics.json、run.log などから必要なものだけ確認する。")
         elif not request.report:
             request.prompt += _feature_hints(request)
-        if request.trace.interaction == "unclassified":
-            request.add_instructions(prompts.workflow["interaction_hint"])
         return unread_included
 
 

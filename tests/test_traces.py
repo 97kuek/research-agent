@@ -33,7 +33,8 @@ class TraceTest(AssistantTestCase):
             with mock.patch.object(runner, "_execute", return_value=ModelResult(text)) as execute:
                 self.dispatch.run_turn(self.client, post, "private-request", model)
                 execute.assert_called_once()
-                self.assertIn("[[interaction:correction]]", execute.call_args.args[4].prompt)
+                self.assertIn("[[interaction:correction]]", execute.call_args.args[1])
+                self.assertNotIn("[[interaction:", execute.call_args.args[4].prompt)
         self.assertEqual(self.posts(), ["返答"] * 4)
         self.assertEqual([r["interaction"] for r in self.records()], ["correction", "answer", "other", "unclassified"])
         self.assertNotIn("private-request", json.dumps(self.records()))
@@ -76,6 +77,7 @@ class TraceTest(AssistantTestCase):
         self.assertEqual(record["outcome"], "success")
         self.assertEqual(record["pending_approvals"], 1)
         self.assertEqual(record["history"], {"status": "success", "hits": 2, "kept": 1})
+        self.assertIn("tool", record["stages_ms"])
         self.assertEqual(sum(record["stages_ms"].values()), record["duration_ms"])
         run, extra = record["runs"]
         self.assertEqual(extra["role"], "tool")

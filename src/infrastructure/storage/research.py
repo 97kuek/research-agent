@@ -84,6 +84,13 @@ def report_source(folder: Path, key: str, claims: str) -> str:
     return entries[key]
 
 
+def execution_notes(profile: Profile, channel: str, user: str | None) -> dict[str, str] | None:
+    """対話と定期実行で同じ範囲を読む。項目の削除も伝えるため空の値を保つ。"""
+    if not profile.is_research or not user:
+        return None
+    return Notes(profile, channel, user).conversation_context()
+
+
 class Notes:
     def __init__(self, profile: Profile, channel: str, user: str):
         work = profile.work_dir.resolve()

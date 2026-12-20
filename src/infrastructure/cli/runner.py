@@ -4,7 +4,6 @@ import json
 import logging
 import subprocess
 import tempfile
-import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -13,7 +12,7 @@ from pathlib import Path
 from ...application.ports import ModelResult
 from ...application.request import Request
 from ...application.trace import run_record
-from ...application.usage import RunUsage
+from ...application.usage import measure_run
 from ...domain.models import Model
 from ...domain.profile import Profile
 from ...domain.review import Review, UnverifiedMeasurement
@@ -52,24 +51,20 @@ def run(request: Request, resume: str | None, on_event: Callable[[dict], None], 
         request.trace.notes_sent_chars = len(text)
         if text:
             prompt += "\n\n" + text
+    if request.trace.interaction == "unclassified":
+        # 継続セッションでも今回の追加投稿を分類できるよう、依頼と一緒に渡す。
+        prompt += "\n\n" + prompts.workflow["interaction_hint"]
     return _execute(request.target, prompt, resume, request.model, request.profile, on_event, env)
 
 
 @contextmanager
 def measure(target: Model, role: str, effort: str | None = None, *, request: Request | None = None):
     """会話中の呼び出しは依頼にまとめ、定期実行は単独で記録する。"""
-    usage = RunUsage(target.label, effort, role=role)
-    started = time.monotonic()
     try:
-        yield usage
-    except Exception as error:
-        usage.record_failure(error)
-        raise
+        with measure_run(target.label, role, effort, runs=request.runs if request else None) as usage:
+            yield usage
     finally:
-        usage.duration_ms = round((time.monotonic() - started) * 1000)
-        if request is not None:
-            request.runs.append(usage)
-        else:
+        if request is None:
             try:
                 traces.append({"schema": 1, "background": True, "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
                                "outcome": "failed" if usage.failed else "success", "runs": [run_record(usage, target)]})

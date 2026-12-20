@@ -37,6 +37,15 @@ class UsageTest(unittest.TestCase):
         self.assertNotIn("private", html)
         self.assertEqual(operations._week(week, {})["自動報告の処理時間中央値"], week.report_time)
 
+    def test_missing_labels_are_not_zero_corrections(self):
+        end = datetime(2026, 12, 21)
+        row = {"finished_at": (end - timedelta(days=1)).astimezone().isoformat(), "outcome": "success"}
+        week, _ = compare(end.date(), [{**row, "interaction": k} for k in ("approved", "unclassified", "unclassified")])
+        self.assertIn("追加投稿 2 件", week.intervention_summary)
+        self.assertIn("承認 1", week.intervention_summary)
+        self.assertIn("未計測", week.intervention_summary)
+        self.assertNotIn("修正依頼 0", week.intervention_summary)
+
     def test_legacy_approval_is_counted_once_without_inferring_other_interactions(self):
         base = {"finished_at": datetime(2026, 12, 20).astimezone().isoformat(), "outcome": "success", "approval": "approved"}
         rows = [base, {**base, "approval": "rejected"}, {**base, "interaction": "approved"},

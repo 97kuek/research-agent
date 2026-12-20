@@ -73,7 +73,8 @@ class ExperimentTest(AssistantTestCase):
             self.assertNotIn(claude_plan, observed[1][1])
             self.assertEqual(observed[0][1], observed[1][1].replace(codex_plan, claude_plan))
             for prompt, system in observed:
-                self.assertIn("agent-experiments", prompt)
+                self.assertIn("agent-help experiments", prompt)
+                self.assertNotIn("--compare", prompt)
                 self.assertIn("開始・進捗", system)
                 self.assertIn("詳しい結果は自動報告", system)
                 self.assertIn("日本時間", system)

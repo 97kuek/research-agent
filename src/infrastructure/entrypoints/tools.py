@@ -34,30 +34,27 @@ class Tools:
         if not channels.authorized(request.channel, request.user):
             return
         self.started = datetime.now()
-        if request.profile.is_research:
-            request.add_instructions(prompts.research["overview"])
-        guide = prompts.workflow["help"] if request.profile.is_research else "\n\n".join(prompts.TOOL_HELP.values())
+        if shared := operations.instructions(request.profile, self.builtins):
+            request.add_instructions(shared)
+        guide = prompts.workflow["help"] if request.profile.is_research else prompts.INLINE_HELP
         request.add_instructions(f"定期実行の時刻は {self.started.astimezone():%Z}。\n{guide}")
         if request.profile.research_history and self.action_token:
             request.add_instructions(prompts.HISTORY_HINT)
         if request.profile.operations:
-            request.add_instructions(operations.instructions(self.builtins))
             request.add_instructions(prompts.workflow["diagnostics"])
 
     def answer(self, request: Request, text: str, question: str) -> ModelResult | None:
         if not text.startswith((operations.DIRECTIVE, DIRECTIVE)):
             return None
+        scheduled = text in LOOKUPS or operations.DIRECTIVE not in text
+        stage = "schedule" if scheduled else "tool"
+        request.trace.advance(stage)
         if not self.started or not request.user or not channels.authorized(request.channel, request.user):
-            request.trace.failure_stage = "tool"
-            return ModelResult("この依頼では運用情報や定期実行を操作できません。", failed=True)
-        if text in LOOKUPS or operations.DIRECTIVE not in text:
-            result = self._schedule(request, text, question)
-            if result.failed:
-                request.trace.failure_stage = "schedule"
-            return result
-        result = self._read(request, text, question)
+            result = ModelResult("この依頼では運用情報や定期実行を操作できません。", failed=True)
+        else:
+            result = self._schedule(request, text, question) if scheduled else self._read(request, text, question)
         if result.failed:
-            request.trace.failure_stage = "tool"
+            request.trace.failure_stage = stage
         return result
 
     def _read(self, request: Request, text: str, question: str) -> ModelResult:
@@ -68,13 +65,11 @@ class Tools:
                 return feedback.draft(self.client, request, text.removeprefix(operations.DIRECTIVE + "feedback "))
             if text.startswith(HISTORY):
                 return self._history(request, text.removeprefix(HISTORY), question)
-            if text == channel_jobs.OVERVIEW and request.user:
-                result, request.reply_file = channel_jobs.research_report(self.client, request.channel, request.user, request.profile)
-                return ModelResult(result)
-            if not request.profile.operations:
+            if not request.user:
                 raise PermissionError
-            result, request.reply_file = operations.read(self.client, self.store, request.channel, self.builtins, text,
-                                                         target=request.target, question=question, request=request)
+            result, request.reply_file = channel_jobs.read_tool(
+                self.client, self.store, request.channel, request.user, request.profile, self.builtins, text, question, request=request,
+            )
             return ModelResult(result)
         except PermissionError:
             if text == channel_jobs.OVERVIEW:

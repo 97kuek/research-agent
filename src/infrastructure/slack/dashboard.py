@@ -115,7 +115,7 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
 <p>自動報告の処理時間の中央値　対象週 {week.report_time}　前週 {previous.report_time}</p>
 <small>終了を検知した日で集計。手動停止と終了日時のない旧記録は含みません。</small></section>
 <section><h2>人の介入</h2><p>対象週　{week.intervention_summary}</p><p>前週　{previous.intervention_summary}</p>
-<small>コマンドの承認・却下と、会話中にモデルが判定した回答・修正依頼の合計です。新しい依頼、進捗確認、未分類の返信は含みません。計測開始前の投稿は対象外です。</small></section>
+<small>追加投稿は自動で数えます。介入は承認・却下と、モデルが確認への回答・修正依頼と判定した分です。未分類の投稿は介入に含めません。</small></section>
 <section><h2>トークン使用量</h2><div class="grid">
 <div>入力<strong>{tokens['input']:,}</strong></div><div>出力<strong>{tokens['output']:,}</strong></div>
 <div>キャッシュ<strong>{tokens['cache']:,}</strong></div><div>計測できた実行<strong>{week.measured_runs:,} / {week.models.total():,}</strong></div>
