@@ -110,7 +110,7 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
 <section><h2>ツール別の呼び出し回数</h2>{_ranking(week.tools)}</section></div>
 <section style="overflow-x:auto"><h2>モデルごとの処理結果</h2>
 <table><thead><tr><th>モデル</th><th>回数</th><th>成功時の中央値（秒）</th><th>失敗率（失敗/計測）</th><th>トークン</th></tr></thead>
-<tbody>{_models(week)}</tbody></table><small>再試行・報告役・定期実行も1回ずつ計測。トークンはキャッシュを含みます。</small></section>
+<tbody>{_models(week)}</tbody></table><small>再試行や定期実行もモデルの起動ごとに計測します。トークンはキャッシュを含みます。</small></section>
 <section><h2>実験の終了結果</h2><p>対象週　{completed}</p><p>前週　{_experiments(previous)}</p>
 <p>自動報告の処理時間の中央値　対象週 {week.report_time}　前週 {previous.report_time}</p>
 <small>終了を検知した日で集計。手動停止と終了日時のない旧記録は含みません。</small></section>
@@ -128,6 +128,6 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
 <div>結果不明・実行中<strong>{jobs.get('unknown', 0) + jobs.get('running', 0):,} 件</strong></div>
 </div></section>
 <footer>全チャンネルの実行記録を集計しています。会話と自動報告は終了日、定期実行は予定日で数えます。
-処理成功は返信処理の成否を示します。モデルとツールには再試行・報告役も含みます。
+処理成功は返信処理の成否を示します。モデルとツールの集計には、再試行と定期実行も含みます。
 記録のない日や未取得の使用量は集計に含みません。導入直後やログ退避後は一部の期間しか比較できません。</footer></html>"""
     return text, html

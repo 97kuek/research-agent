@@ -10,7 +10,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..domain.profile import Attachment
-from ..domain.review import REVIEW_DIRECTIVE
+from ..domain.review import REVIEW_DIRECTIVE, ReviewConflict
 from ..domain.watching import split_directive, strip_legacy_tag
 from .ports import Conversation, ModelResult, SessionNotFound, TurnServices
 from .request import Request
@@ -82,8 +82,12 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
                 result = ModelResult("ツールの結果に監視を止める指示が含まれていたため、回答を保留しました。", failed=True)
             else:
                 result = answer
-        elif request.profile.is_research and request.user and not request.report and result.text.strip() == REVIEW_DIRECTIVE:
-            result = _review(request, services, question)
+        elif REVIEW_DIRECTIVE in result.text:
+            prefix, _, payload = result.text.partition(REVIEW_DIRECTIVE)
+            if prefix.strip() or not request.profile.is_research or not request.user or request.report:
+                result = ModelResult("振り返りの形式または対象を確認できませんでした。", failed=True)
+            else:
+                result = _review(request, services, payload.strip())
             if result.failed:
                 request.trace.failure_stage = "review"
         completed = _deliver(request, chat, services, result, status, plan, job_dir, unread_included, received)
@@ -154,25 +158,17 @@ def _run_model(request: Request, chat: Conversation, services: TurnServices, job
     return result
 
 
-def _review(request: Request, services: TurnServices, question: str) -> ModelResult:
-    """手動と実験終了時に同じ振り返りを使う。失敗しても元の実験報告は届ける。"""
+def _review(request: Request, services: TurnServices, text: str) -> ModelResult:
+    """この応答を照合して保存する。非公開の候補や制御用の文字列は投稿しない。"""
     request.trace.advance("review")
     try:
-        with measure_run(request.target.label, "reviewer", runs=request.runs) as usage:
-            services.review(request, question, usage.observe)
-        return ModelResult("" if request.review else "台帳から新たに記録できる知見はありませんでした。")
+        services.review(request, text)
+        return ModelResult(request.review.summary if request.review else "台帳から新たに記録できる知見はありませんでした。")
+    except ReviewConflict:
+        return ModelResult("振り返りの資料が一致しないため、研究メモの更新を見送りました。", failed=True)
     except Exception as error:
         log.warning("research review failed (%s)", type(error).__name__)
         return ModelResult("研究の振り返りを完了できませんでした。", failed=True)
-
-
-def _report(request: Request, services: TurnServices, job_dir: Path, text: str) -> str:
-    if request.report_key:
-        text = services.check_report(job_dir, text, request.report_key)
-        if request.profile.auto_review and request.profile.is_research and request.user:
-            _review(request, services, "")
-        return text
-    return request.review.summary if request.review else text
 
 
 def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir, unread_included, received):
@@ -187,8 +183,11 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         result, unwatch = split_directive(result)
         if unwatch and not request.report:
             services.watching.pause(key, request.ts)
-    if not is_error and (request.report or request.review):
-        result = _report(request, services, job_dir, result)
+    if not is_error and request.report_key:
+        checked = services.check_report(job_dir, result, request.report_key)
+        if checked and checked == result and request.profile.auto_review and request.profile.is_research and request.user:
+            _review(request, services, checked)
+        result = checked
     request.trace.advance("delivery")
     approval_ids = None
     approval_pending = True

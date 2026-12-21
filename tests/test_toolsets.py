@@ -79,7 +79,7 @@ class ToolsetTest(AssistantTestCase):
         self.assertNotIn(heading, self.profile_for("custom").prompt)
 
     def test_skill_index_is_research_only_and_omits_the_file_contents(self):
-        self.assertEqual(len(prompts.skill_files()), 3)
+        self.assertIn("research-review", {path.parent.name for path in prompts.skill_files()})
         for name in ("custom", "research"):
             profile = self.profile_for(name)
             config = tomllib.loads("\n".join(codex._config_overrides(profile)))

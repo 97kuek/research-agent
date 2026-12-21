@@ -68,7 +68,7 @@ class TraceTest(AssistantTestCase):
         self.during_claude = generate
         with (mock.patch.object(channels, "ALLOWED_USER_IDS", {"U1"}),
               mock.patch("support.REPLY", "[[tool]]history private-query"),
-              mock.patch.object(runner, "_read_only", return_value="回答")):
+              mock.patch.object(runner, "read_only", return_value="回答")):
             self.dispatch.run_turn(self.client, event, "private-prompt", "opus")
         [record] = self.records()
         self.assertNotIn("private", json.dumps(record))
@@ -89,7 +89,7 @@ class TraceTest(AssistantTestCase):
     def test_background_usage_does_not_count_as_reply_or_clear_delivery_failure(self):
         from datetime import date, timedelta
 
-        with runner.measure(catalog.current()["opus"], "reviewer") as usage:
+        with runner.measure(catalog.current()["opus"], "nightly_review") as usage:
             usage.observe({"type": "usage", "tokens": Tokens(11, 7, 3)})
         records = self.records()
         week, _ = compare(date.today() + timedelta(days=1), records)

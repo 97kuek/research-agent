@@ -9,6 +9,7 @@ from pathlib import Path
 from ...application.ports import ModelResult
 from ...application.request import Request
 from ...domain.profile import Profile
+from ...domain.review import REVIEW_DIRECTIVE
 from ...domain.schedule import DIRECTIVE, ChannelJob, Delivery, JobAction, Schedule
 from ..cli import runner, toolsets
 from ..settings import prompts
@@ -129,6 +130,8 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
         if not store.current(job):
             return Delivery.NO_TARGET
         text, attachment = read_tool(client, store, job.channel, job.owner, profile, active, text, job.task)
+    if REVIEW_DIRECTIVE in text:
+        raise ValueError("振り返りの内部データは定期投稿できません")
     if text and text != "%%NO_REPLY%%":
         current = _current(client, job)
         if profile.operations and not current.operations:

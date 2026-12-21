@@ -70,7 +70,7 @@ def grounded(text: str, source: str | dict[str, str]) -> bool:
         sources = list(source.values())
         source = "\n".join(sources)
     else:
-        # 報告役が実験 ID と測定値の組を入れ替えたら、確認済みの材料に戻す。
+        # 実験 ID と測定値の組が引用元と一致することを確かめる。
         if citations and not citations <= _citations(source):
             return False
         sources = [source]

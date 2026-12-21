@@ -8,13 +8,12 @@ import tomllib
 from pathlib import Path
 from string import Template
 
-from ...domain.review import REVIEW_DIRECTIVE
 from ...domain.watching import UNWATCH_DIRECTIVE
 from .contracts import AGENTS_DIR, EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LAB_SEMINAR_TEMPLATE, LEDGER_FILE, NEW_THREAD_FILE, PROMPTS_DIR
 
 
 def common_instructions() -> str:
-    """実行役と報告役で口調を共有し、この環境だけの補足を末尾に加える。"""
+    """会話と定期実行で口調を共有し、この環境だけの補足を末尾に加える。"""
     configured = os.environ.get("AGENT_INSTRUCTIONS_FILE")
     if configured and (path := Path(configured).expanduser()).is_file():
         return path.read_text(encoding="utf-8")
@@ -56,9 +55,7 @@ def _read(filename):
 
 executor = _read("executor.toml")
 research = executor["research"]
-reviewer = _read("reviewer.toml")
-reporter = _read("reporter.toml")
-REVIEW_HINT = Template(research["hint"]).substitute(directive=REVIEW_DIRECTIVE)
+REVIEW_SKILL = (AGENTS_DIR / "skills" / "research-review" / "SKILL.md").read_text(encoding="utf-8")
 workflow = executor["workflow"]
 INLINE_HELP = "\n\n".join((workflow["jobs"], workflow["feedback"]))
 OUTBOX_HINT = workflow["outbox_hint"]
@@ -78,7 +75,6 @@ EXPERIMENT_INSTRUCTIONS = Template(experiments["start_experiment"]).substitute(d
 NEW_THREAD_HINT = Template(experiments["suggest_new_thread"]).substitute(directory_env=EXPERIMENT_DIR_ENV, thread_file=NEW_THREAD_FILE)
 NEW_THREAD_PROMPT = experiments["start_new_thread"]
 REPORT_PROMPT = Template(experiments["prepare_report"]).substitute(ledger=LEDGER_FILE)
-REPORTER_INSTRUCTIONS = reporter["instructions"]
 EXPERIMENT_COMMANDS_HINT = experiments["monitor_hint"]
 TOOL_HELP = {
     "agent-help jobs": workflow["jobs"],
@@ -95,4 +91,4 @@ APPROVED = approvals["approved"]
 REJECTED = approvals["rejected"]
 UNANSWERED_APPROVAL = approvals["continue_without_approval"]
 
-TEMPLATE_VERSION = hashlib.sha256(json.dumps([executor, reviewer, reporter], sort_keys=True).encode()).hexdigest()
+TEMPLATE_VERSION = hashlib.sha256(json.dumps([executor, REVIEW_SKILL], sort_keys=True).encode()).hexdigest()

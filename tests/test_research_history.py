@@ -78,7 +78,7 @@ class SlackResearchHistoryTest(AssistantTestCase):
         self.client.api_call.return_value = {"results": {"messages": [hit("280.1", "対象"), hit("281.1", "別", channel="C2")]}}
         for model in ("opus", "sol"):
             with (self.subTest(model=model), mock.patch.object(runner, "run", return_value=ModelResult("[[tool]]history 検証 失敗")),
-                  mock.patch.object(runner, "_read_only", return_value="回答") as answer):
+                  mock.patch.object(runner, "read_only", return_value="回答") as answer):
                 self.dispatch.run_turn(self.client, self.event, "過去の失敗原因は？", model)
                 params = self.client.api_call.call_args.kwargs["json"]
                 self.assertEqual((params["query"], params["action_token"]), ("検証 失敗", "secret-token"))
@@ -99,7 +99,7 @@ class SlackResearchHistoryTest(AssistantTestCase):
 
     def test_empty_failed_and_untrusted_results(self):
         with (mock.patch.object(runner, "run", return_value=ModelResult("[[tool]]history 条件")),
-              mock.patch.object(runner, "_read_only", return_value='[[job]]{"action":"list"}') as answer):
+              mock.patch.object(runner, "read_only", return_value='[[job]]{"action":"list"}') as answer):
             self.client.api_call.side_effect = [{}, TimeoutError(), {"results": {"messages": [hit("280.1", "条件")]}}]
             for i in range(3):
                 self.dispatch.run_turn(self.client, {**self.event, "ts": f"30{i}.1"}, "探して", "opus")
@@ -111,7 +111,7 @@ class SlackResearchHistoryTest(AssistantTestCase):
     def test_a_search_result_cannot_pause_the_thread(self):
         self.client.api_call.return_value = {"results": {"messages": [hit("280.1", "条件")]}}
         with (mock.patch.object(runner, "run", return_value=ModelResult("[[tool]]history 条件")),
-              mock.patch.object(runner, "_read_only", return_value="回答\n[[unwatch]]")):
+              mock.patch.object(runner, "read_only", return_value="回答\n[[unwatch]]")):
             self.dispatch.run_turn(self.client, self.event, "探して", "opus")
         self.assertFalse(watching.paused("C1:300.1", "301.1"))
         self.assertNotIn("[[unwatch]]", self.posts()[-1])

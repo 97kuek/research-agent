@@ -24,7 +24,6 @@ class RunUsage:
     model: str
     effort: str | None
     tokens: Tokens | None = None
-    started: bool = False
     reported: bool = False
     tools: Counter[str] = field(default_factory=Counter)
     role: str = "assistant"
@@ -34,11 +33,10 @@ class RunUsage:
 
     def record_failure(self, error: Exception) -> None:
         self.failed = True
-        if self.role == "reviewer" and not self.failure_kind and isinstance(error, (ValueError, TypeError)):
+        if self.role == "nightly_review" and not self.failure_kind and isinstance(error, (ValueError, TypeError)):
             self.failure_kind = "review"
 
     def observe(self, event: dict) -> None:
-        self.started = True
         if name := event.get("model_name"):
             self.model = name
             self.reported = True
@@ -53,15 +51,13 @@ class RunUsage:
         if event.get("type") == "model_failed":
             self.failure_kind = event.get("failure_kind")
             self.failed = True
-        if event.get("type") == "report_failed":
-            self.failed = True
         if event.get("type") == "usage":
             self.tokens = event["tokens"]
 
 
 @contextmanager
 def measure_run(model: str, role: str, effort: str | None = None, *, runs: list[RunUsage] | None = None):
-    """開始から記録の検査までを1回として計測する。台帳が空で省いた振り返りは数えない。"""
+    """開始から記録の検査までを1回として計測する。"""
     usage = RunUsage(model, effort, role=role)
     started = time.monotonic()
     try:
@@ -71,5 +67,5 @@ def measure_run(model: str, role: str, effort: str | None = None, *, runs: list[
         raise
     finally:
         usage.duration_ms = round((time.monotonic() - started) * 1000)
-        if runs is not None and (role != "reviewer" or usage.started or usage.failed):
+        if runs is not None:
             runs.append(usage)

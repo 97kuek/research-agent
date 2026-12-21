@@ -112,7 +112,7 @@ def _run_summary(run: dict) -> dict:
              if (name in TOOLS or name in SLACK_TOOLS or name in ("other", "mcp")) and type(n) is int and n > 0}
     role, cause = run.get("role"), run.get("failure_kind")
     return {
-        "役割": role if role in ("assistant", "tool", "reviewer", "reporter") else None,
+        "役割": role if role in ("assistant", "tool", "scheduled", "nightly_review", "usage_dashboard", "reviewer", "reporter") else None,
         "モデル": model_id(run.get("model") or ""), "トークン": counts, "ツール回数": tools,
         "失敗": run.get("failed") is True, "分類": cause if cause in ("auth", "limit", "context", "model") else None,
     }

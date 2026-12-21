@@ -75,7 +75,7 @@ def agent_turn(folder, alias, model, prompt, history, call, step, *, native=Fals
         return ModelResult(reply, session_id=result.get("session_id"), failed=bool(result["verdict"]))
 
     # 外部の操作、別エージェントの起動と2回目以降の推論は比較対象外。
-    with (patch.object(runner, "_execute", execute), patch.object(runner, "_read_only", side_effect=RuntimeError),
+    with (patch.object(runner, "_execute", execute), patch.object(runner, "read_only" if hasattr(runner, "read_only") else "_read_only", side_effect=RuntimeError),
           patch.object(dispatch, "open_experiment_thread", side_effect=RuntimeError),
           patch.object(conversation.SlackConversation, "deliver_files_and_approvals"),
           patch.object(replies, "reply", return_value="300.1") as post):

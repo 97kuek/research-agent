@@ -46,7 +46,7 @@ uv run --locked python -m eval.report runtime/eval/check.jsonl
 
 - 全構成で同じ初期資料、課題、モデル ID、推論設定 high、ローカル用ツール、1ターン1回の CLI 起動、各100秒の制限を使う。試行ごとに新しい作業場を使う。CLI 内のモデル呼び出し数やキャッシュの状態は固定できない。先に実行する構成を課題・周回ごとに入れ替える。
 - `cli` は課題と資料を直接渡す。共通の評価上の制約と JSON の回答形式だけを指定する。`baseline` と `candidate` は対象コミットの [dispatch.run_turn](../src/infrastructure/entrypoints/dispatch.py) から [turn.run](../src/application/turn.py)、文脈の構築、CLI への入力、実験の監視登録判定、返信とトレースまでを通す。実際に指定スレッドへ渡された返信を採点する。
-- Slack クライアントと配送先は模擬する。実モデルでも CLI の起動部分は両構成とも評価用の制限付き設定を使う。サーバーでの直接実行、実際の承認操作、添付、長時間実験の終了通知、別の推論を伴う振り返りと報告は対象外。[承認](../tests/test_guard.py)、[復旧](../tests/test_restart.py)、[振り返り](../tests/test_review.py)、[報告](../tests/test_reporter.py)のテストで別に確認する。
+- Slack クライアントと配送先は模擬する。実モデルでも CLI の起動部分は両構成とも評価用の制限付き設定を使う。サーバーでの直接実行、実際の承認操作、添付、長時間実験の終了通知、振り返りの保存と週報の要約は対象外。[承認](../tests/test_guard.py)、[復旧](../tests/test_restart.py)、[振り返り](../tests/test_review.py)、[報告](../tests/test_reporter.py)のテストで別に確認する。
 - Git から各版の `src`、`.agents`、`bin` を一時展開する。実運用の設定や Slack の認証情報を読み込まない。対象コミットの Python コードは実行されるため、自分が信頼できる版を指定する。評価コードと依存関係は比較全体で共通。後続の変更で内部 API が変わったら評価側の接続も再確認する。
 
 ## 課題と採点

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from ..domain.review import Review, ReviewConflict
+from ..domain.review import Review, ReviewConflict, review_version
 
 _locks: dict[Path, threading.Lock] = defaultdict(threading.Lock)
 
@@ -21,7 +21,7 @@ class ResearchNotes(Protocol):
     def save(self, previous: tuple[str, str], review: Review, thread: str, entries: dict[str, str]) -> dict[str, str]: ...
 
 
-def reflect(notes: ResearchNotes, thread: str, ask: Callable[[str], str], focus: str | None = None, question: str = "",
+def reflect(notes: ResearchNotes, thread: str, response: str | Callable[[str], str], focus: str | None = None,
             *, nightly_entries: dict[str, str] | None = None) -> tuple[Review | None, dict[str, str]]:
     with _locks[notes.work]:
         nightly = nightly_entries is not None
@@ -29,8 +29,17 @@ def reflect(notes: ResearchNotes, thread: str, ask: Callable[[str], str], focus:
         if not entries:
             return None, {}
         previous = notes.snapshot()
-        payload = {**notes.context(), "nightly": nightly, "experiments": entries, "focus": focus, "question": question[:1500]}
-        result = Review.parse(ask(json.dumps(payload, ensure_ascii=False)), entries, focus, nightly=nightly)
+        if not isinstance(response, str):
+            payload = {**notes.context(), "nightly": nightly, "experiments": entries}
+            text = response(json.dumps(payload, ensure_ascii=False))
+        elif focus:
+            # 実験終了時は照合済みの報告だけを「直近の実験」に残す。
+            text = json.dumps({"finding": response, "sources": [focus]}, ensure_ascii=False)
+        else:
+            version, _, text = response.strip().partition(" ")
+            if version != review_version(previous, entries):
+                raise ReviewConflict("振り返りの資料を再取得してください")
+        result = Review.parse(text, entries, focus, nightly=nightly)
         if not result:
             return None, {}
         if focus:

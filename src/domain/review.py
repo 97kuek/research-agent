@@ -98,6 +98,11 @@ def evidence(ledger: str, channel: str, focus: str | None, *, nightly: bool = Fa
             for key, body in recent.items()}
 
 
+def review_version(snapshot: tuple[str, str], entries: dict[str, str]) -> str:
+    """手動で取得した資料が保存時にも同じかを確かめる。"""
+    return hashlib.sha256(json.dumps([snapshot, entries]).encode()).hexdigest()[:16]
+
+
 def source_version(entries: dict[str, str], keys) -> str:
     return hashlib.sha256(json.dumps([(k, excerpt(entries[k], EVIDENCE_LIMIT)) for k in keys]).encode()).hexdigest()
 

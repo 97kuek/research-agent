@@ -93,6 +93,17 @@ class ListExperimentsTest(HookTestCase):
         self.assertIn("再起動しない", guide)
         self.assertIsNone(self.hook("agent-experiments --help", thread=""))
 
+    def test_review_materials_are_scoped_to_the_guarded_thread(self):
+        (self.folder / "EXPERIMENTS.md").write_text("<!-- research-agent:C1:1.1:2.1 -->\n比較\n<!-- research-agent:C2:1.1:2.1 -->\n別テーマ")
+        event = {"tool_name": "Bash", "tool_input": {"command": "agent-experiments --review"}}
+        self.assertIsNone(guard.pre_tool_use(event, GUARD_FILE, "", work=self.folder))
+        self.assertIsNone(guard.pre_tool_use(event, None, THREAD, work=self.folder))
+        answer = guard.pre_tool_use(event, GUARD_FILE, THREAD, work=self.folder)
+        command = answer["hookSpecificOutput"]["updatedInput"]["command"]
+        data = json.loads(subprocess.check_output(["/bin/sh", "-c", command], text=True, cwd=self.folder))
+        self.assertEqual(data["experiments"], {"C1:1.1:2.1": "比較"})
+        self.assertTrue(data["version"])
+
     def test_monitor_help_does_not_list_or_stop_experiments(self):
         with mock.patch.object(experiment_commands, "answer") as command:
             guide = self.hook("agent-help experiments")

@@ -71,9 +71,9 @@ class ModelCatalog:
             raise ValueError("AGENT_DEFAULT_MODEL を .agents/models.toml の別名に合わせてください")
         return alias
 
-    def reporter(self) -> Model:
+    def resolve(self, alias: str | None = None) -> Model:
         models = self.current()
-        return models[self.default(models)]
+        return models[alias or self.default(models)]
 
     def current(self) -> Mapping[str, Model]:
         # 読み取りから入れ替えまでを直列化し、並行する依頼が古い版を後から有効にするのを防ぐ。

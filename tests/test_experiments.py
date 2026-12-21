@@ -203,7 +203,7 @@ class ExperimentTest(AssistantTestCase):
             self.assertNotIn("材料を書いた", prompt)
             return ModelResult("材料を書いた\n")
 
-        with mock.patch.object(runner_module, "run_claude", report), mock.patch.object(runner_module, "_read_only") as rewrite:
+        with mock.patch.object(runner_module, "run_claude", report), mock.patch.object(runner_module, "read_only") as rewrite:
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             notifications.notifications._running["C1:100.1:200.1"].join(5)
             notifications.notify_ready(self.client, self.dispatch.report_experiment)

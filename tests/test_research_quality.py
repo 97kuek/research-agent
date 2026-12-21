@@ -85,7 +85,7 @@ class ResearchQualityTest(unittest.TestCase):
         (folder / "metrics.json").write_text('{"base.test.MAE":4,"new.test.MAE":3}')
         manifests.finish(folder, {"channel": "C1", "thread_ts": "100.1", "status": "completed", "exit_code": 0})
         ledger = work / "EXPERIMENTS.md"
-        with patch.object(runner, "_read_only", return_value="delta.test.MAE=1") as ask:
+        with patch.object(runner, "read_only", return_value="delta.test.MAE=1") as ask:
             for a in (4, 5):
                 ledger.write_text(f"<!-- research-agent:{KEY} -->\nbase.test.MAE={a} new.test.MAE={a-1}")
                 answer = runner.check_report(folder, "delta.test.MAE=-1", key=KEY)
