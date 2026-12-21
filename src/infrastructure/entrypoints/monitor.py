@@ -2,6 +2,7 @@
 
 import logging
 import time
+from functools import lru_cache
 
 from ...application import polling
 from ...application.health import assess
@@ -9,6 +10,7 @@ from ..cli import health
 from ..settings.config import RUNTIME_DIR
 from ..slack import replies
 from ..storage import experiments, profiles, traces
+from ..storage.files import file_version
 from ..storage.jobs import Jobs
 from . import operations
 
@@ -42,13 +44,18 @@ def _notify(client, store: Jobs, state: dict, reconnected: bool) -> None:
     store.save_monitor(state)
 
 
+@lru_cache(maxsize=1)
+def _recent(since: float, trace_version: tuple, experiment_version: tuple) -> tuple[dict, dict]:
+    return assess(traces.records(), experiments.load().values(), since)
+
+
 def check(client, store: Jobs, socket) -> None:
     if not any(entry.get("operations") is True for _, entry in profiles.entries()):
         return
     now = int(time.time())
     state = store.monitor_state() or {"since": now, "threads": {}}
     values, issues = health.sample()
-    recent, failures = assess(traces.records(), experiments.load().values(), state["since"])
+    recent, failures = _recent(state["since"], file_version(traces.TRACE_FILE), file_version(experiments.STATE_FILE))
     values = values | recent
     issues = issues | failures
     jobs = store.unresolved(state["since"])

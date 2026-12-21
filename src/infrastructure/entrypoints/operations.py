@@ -29,7 +29,12 @@ def instructions(profile: Profile, active: dict[str, Schedule]) -> str:
     """会話と定期実行に共通の読み取り機能だけを案内する。"""
     parts = [prompts.research["overview"]] if profile.is_research else []
     if profile.operations:
-        parts.append(prompts.workflow["tools"])
+        if profile.is_research and profile.role == "executor":
+            parts.append(prompts.workflow["operations_help"])
+        else:
+            parts.append(prompts.workflow["tools"])
+            if profile.role == "executor":
+                parts.append(prompts.workflow["diagnostics"])
         if "usage_dashboard" in active:
             parts.append(prompts.workflow["dashboard_now"])
     return "\n\n".join(parts)

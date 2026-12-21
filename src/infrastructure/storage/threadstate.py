@@ -2,7 +2,7 @@
 
 1 つのスレッドで研究を進めると、ターンがいくつも続く。ターンをまたいで要るものをここに置く。
 - plan: 段取りのメッセージ（plan.py）
-- brief: スレッドの題と URL（conversation.thread_brief）
+- brief: スレッドの題（conversation.thread_brief）
 - attachment_paths: Codex が後のターンで読み返せる、このスレッドの添付
 - turns: 受けたのに、まだ終わっていない依頼（順番待ちも含む）。assistant が途中で止まるとここに残り、次の起動で続きをさせる（assistant.resume_thread）
 - approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、Claude が取り下げたときに消す（approval_messages.clear）

@@ -81,7 +81,7 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
 
 def _review(request: Request, text: str) -> None:
     notes = research.Notes(request.profile, request.channel, request.user or "")
-    request.review, request.proposals = review.reflect(notes, request.thread_ts, text, request.report_key)
+    request.review, request.proposals = review.reflect(notes, request.thread_ts, text, request.report_key, version=request.lookups.get("review"))
 
 
 def start_in_background(client: WebClient, channel: str, thread_ts: str, user: str | None, prompt: str, name: str, model: str | None = None,

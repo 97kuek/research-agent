@@ -9,6 +9,15 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
+def file_version(path: Path) -> tuple:
+    """追記とアトミックな置換をどちらも検出する。"""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return (path,)
+    return path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def append_json(path: Path, record: dict) -> None:
     line = json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)

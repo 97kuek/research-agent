@@ -112,6 +112,18 @@ class MonitorTest(AssistantTestCase):
     def check(self):
         monitor.check(self.client, self.store, mock.Mock())
 
+    def test_check_reuses_unchanged_records_but_samples_live_health(self):
+        with mock.patch.object(traces, "records", wraps=traces.records) as records:
+            self.check()
+            self.check()
+            self.assertEqual(records.call_count, 1)
+            traces.append({"schema": 1})
+            self.check()
+            experiments.STATE_FILE.write_text("{}")
+            self.check()
+            self.assertEqual(records.call_count, 3)
+            self.assertEqual(self.sample.call_count, 4)
+
     def test_existing_alert_migrates_to_sqlite_without_resending(self):
         old = self.folder / "operations.json"
         old.write_text(json.dumps({"since": 1, "threads": {"C1": {"GPU": "old.thread"}}}))

@@ -77,7 +77,8 @@ NEW_THREAD_PROMPT = experiments["start_new_thread"]
 REPORT_PROMPT = Template(experiments["prepare_report"]).substitute(ledger=LEDGER_FILE)
 EXPERIMENT_COMMANDS_HINT = experiments["monitor_hint"]
 TOOL_HELP = {
-    "agent-help jobs": workflow["jobs"],
+    "agent-help operations": workflow["tools"] + "\n" + workflow["diagnostics"],
+    "agent-help jobs": workflow["jobs"] + "\n" + workflow["job_lookup"],
     "agent-help feedback": workflow["feedback"],
     "agent-help experiments": experiments["monitor_experiments"] + "\n" + NEW_THREAD_HINT,
 }

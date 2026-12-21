@@ -1,6 +1,7 @@
 """実験後の見直し、テーマ内の原則、本人の研究間で共有する教訓を確かめる。"""
 
 import json
+import os
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -298,23 +299,29 @@ class ReviewTest(AssistantTestCase):
         self.assertTrue(self.notes.withdraw(first["lesson"]))
         self.assertNotIn(LESSON, self.notes.context()["lessons"])
 
-    def materials(self):
-        return json.loads(experiment_commands.answer("agent-experiments --review", "C1:100.1", self.notes.work))
+    def materials(self, env):
+        with mock.patch.dict(os.environ, env):
+            return json.loads(experiment_commands.answer("agent-experiments --review", "C1:100.1", self.notes.work))
 
-    def manual(self, data, **changes):
-        return runner.ModelResult(f"{REVIEW_DIRECTIVE} {data['version']} {result(**changes)}", "original")
+    def manual(self, **changes):
+        return runner.ModelResult(f"{REVIEW_DIRECTIVE} {result(**changes)}", "original")
 
     def test_fresh_review_shares_only_the_approved_sentence(self):
         ledger = self.ledger.read_text()
         question = "今期を振り返って、どこが課題になってる？"
-        data = self.materials()
-        with mock.patch.object(runner, "read_only") as ask, mock.patch.object(runner, "run_claude", return_value=self.manual(data)) as primary:
+        data = {}
+
+        def execute(*args):
+            data.update(self.materials(args[-1]))
+            return self.manual()
+
+        with mock.patch.object(runner, "read_only") as ask, mock.patch.object(runner, "run_claude", side_effect=execute) as primary:
             self.assistant.route(self.client, self.event, question, None)
         primary.assert_called_once()
         self.assertIn(question, primary.call_args.args[0])
         self.assertIn("research-review/SKILL.md", primary.call_args.args[3].prompt)
         self.assertNotIn(prompts.REVIEW_SKILL, primary.call_args.args[3].prompt)
-        self.assertNotIn(data["version"], primary.call_args.args[0])
+        self.assertNotIn("version", data)
         self.assertNotIn(REVIEW_DIRECTIVE, self.posts()[0])
         self.assertEqual(self.posts(), [SUMMARY])
         self.writer.assert_not_called()
@@ -419,9 +426,19 @@ class ReviewTest(AssistantTestCase):
         self.assertIn(LAST, self.notes.research.read_text())
         self.assertEqual(len(self.blocks), 0)
 
+    def test_manual_review_requires_materials_from_this_run(self):
+        before = self.notes.snapshot()
+        with mock.patch.object(runner, "run_claude", return_value=self.manual()):
+            self.request("研究を振り返って")
+        self.assertEqual(before, self.notes.snapshot())
+        self.assertEqual(self._read("traces.jsonl")[-1]["failure_stage"], "review")
+
     def test_review_can_end_with_the_finding(self):
-        reply = self.manual(self.materials(), caveat="", next="", rule="", lesson="")
-        with mock.patch.object(runner, "run", return_value=reply):
+        def execute(*args):
+            self.materials(args[-1])
+            return self.manual(caveat="", next="", rule="", lesson="")
+
+        with mock.patch.object(runner, "run_claude", side_effect=execute):
             self.request("研究を振り返って")
         self.assertEqual(self.posts(), ["手法Aの改善は再現できない"])
         text = self.notes.research.read_text()
@@ -431,19 +448,24 @@ class ReviewTest(AssistantTestCase):
 
     def test_manual_review_rejects_stale_materials_and_invalid_output_privately(self):
         for i, path in enumerate((self.ledger, self.notes.research, self.notes.rules, None, None, None)):
-            data = self.materials()
-            reply = self.manual(data, finding="MAE=900" if i == 3 else "結論")
-            if path:
-                path.write_text(path.read_text() + "訂正\n")
-            if i == 4:
-                reply = runner.ModelResult(REVIEW_DIRECTIVE)
-            if i == 5:
-                reply = runner.ModelResult("前置き\n" + reply.text)
+            def execute(*args, path=path, index=i):
+                self.materials(args[-1])
+                reply = self.manual(finding="MAE=900" if index == 3 else "結論")
+                if path:
+                    path.write_text(path.read_text() + "訂正\n")
+                if index == 4:
+                    return runner.ModelResult(REVIEW_DIRECTIVE)
+                if index == 5:
+                    return runner.ModelResult("前置き\n" + reply.text)
+                return reply
+
             previous = self.notes.snapshot()
-            with mock.patch.object(runner, "run", return_value=reply), mock.patch.object(runner, "read_only") as secondary:
+            with mock.patch.object(runner, "run_claude", side_effect=execute), mock.patch.object(runner, "read_only") as secondary:
                 self.request("研究を振り返って", ts=f"29{i}.1")
                 secondary.assert_not_called()
-            self.assertEqual(previous, self.notes.snapshot())
+            current = self.notes.snapshot()
+            self.assertEqual(tuple(value + ("訂正\n" if path == file else "") for value, file in
+                                   zip(previous, (self.notes.research, self.notes.rules))), current)
             self.assertFalse(self.blocks)
             self.assertNotIn(LESSON, self.posts()[-1])
             self.assertNotIn(REVIEW_DIRECTIVE, self.posts()[-1])

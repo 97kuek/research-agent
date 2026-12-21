@@ -17,6 +17,7 @@ assistant の実験ラッパー（bin/agent-experiment）で包んだ起動は�
 """
 
 import json
+import os
 import re
 import shlex
 import tomllib
@@ -25,7 +26,6 @@ from pathlib import Path
 from ...domain import commands
 from ..settings.contracts import EXPERIMENT_WRAPPER
 from ..storage import approvals
-from . import experiment_commands
 
 ACTIONS = {"deny", "approve"}
 
@@ -41,11 +41,11 @@ def load_rules(path: str | Path) -> list[dict]:
 
 def decide(command: str, rules: list[dict], thread: str) -> tuple[str, dict | None, str | None]:
     """(判定, 当たった規則, CLI に返す理由) を返す。判定は allow・approved・pending・deny。"""
-    from ..settings import prompts
-
     rule = commands.match(command, rules, str(EXPERIMENT_WRAPPER) if thread else None)
     if rule is None:
         return "allow", None, None
+    from ..settings import prompts
+
     if rule["action"] == "deny":
         return "deny", rule, prompts.DENY_MESSAGE.format(reason=rule["reason"])
     if not thread:
@@ -77,19 +77,44 @@ def answer_output(message: str) -> dict:
     }}
 
 
+def _jobs(intent: str, thread: str, work: Path | None) -> str:
+    from ..storage.files import append_json
+    from ..storage.jobs import Jobs
+
+    owner = os.environ.get("AGENT_USER")
+    journal = os.environ.get("AGENT_LOOKUP")
+    channel = thread.partition(":")[0]
+    path = approvals.RUNTIME_DIR / "state" / "jobs.sqlite3"
+    if not (owner and channel and work and journal and path.is_file()):
+        return "予定を取得できません。今回の投稿で対象の ID を確認してください。"
+    jobs = [job for job in Jobs(path).registered(channel, owner)
+            if job.profile == "research" and job.work_dir == str(work.resolve())]
+    append_json(Path(journal), {"intent": intent, "jobs": {job.id: job.created.isoformat() for job in jobs}})
+    return json.dumps([{"id": job.id, "at": job.schedule.at, "weekday": job.schedule.weekday,
+                        "paused": job.paused, "task": job.task[:160]} for job in jobs], ensure_ascii=False)
+
+
 def pre_tool_use(event: dict, guard_file: str | Path | None, thread: str, memory_file: Path | None = None, work: Path | None = None) -> dict | None:
     if event.get("tool_name") != "Bash":
         return None
-    from ..settings import prompts
     from ..storage import memory
 
     command = event.get("tool_input", {}).get("command", "")
     private = approvals.RUNTIME_DIR / memory.DIRECTORY
     if str(private) in command or f"runtime/{memory.DIRECTORY}" in command:
+        from ..settings import prompts
+
         return deny_output(prompts.approvals["protect_memory"])
-    if guard_file and thread and (guide := prompts.TOOL_HELP.get(command.strip())):
-        return answer_output(guide)
-    if memory_file:
+    if guard_file and thread and command.lstrip().startswith("agent-help "):
+        from ..settings import prompts
+
+        if lookup := re.fullmatch(r"agent-help jobs (update|pause|resume|cancel)", command.strip()):
+            return answer_output(_jobs(lookup[1], thread, work))
+        if guide := prompts.TOOL_HELP.get(command.strip()):
+            return answer_output(guide)
+    if memory_file and command.lstrip().startswith("agent-memory"):
+        from ..settings import prompts
+
         try:
             if message := memory.answer(command, memory_file):
                 return answer_output(message)
@@ -100,8 +125,11 @@ def pre_tool_use(event: dict, guard_file: str | Path | None, thread: str, memory
     if guard_file and (reason := _decide_and_log(command, guard_file, thread)):
         return deny_output(reason)
     # 実験の一覧と停止は、ガードのあるスレッドでだけ扱う
-    if guard_file and thread and (message := experiment_commands.answer(command, thread, work)):
-        return answer_output(message)
+    if guard_file and thread and command.lstrip().startswith(("agent-experiments", "agent-stop-experiment")):
+        from . import experiment_commands
+
+        if message := experiment_commands.answer(command, thread, work):
+            return answer_output(message)
     return None
 
 
@@ -119,13 +147,13 @@ def _plan(journal, plan):
 
 
 def dispatch(event: dict, thread: str, guard_file: Path | None, journal: Path | None, memory_file: Path | None = None, work: Path | None = None) -> dict | None:
-    from ..settings import prompts
-
     tool = event["tool_name"]
     args = event["tool_input"]
     if tool == "apply_patch":
         paths = re.findall(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", args["command"], re.MULTILINE)
         if not work or not paths or not all(_editable(work, path) for path in paths):
+            from ..settings import prompts
+
             return deny_output(prompts.approvals["protect_edit"])
     elif journal and tool == "update_plan":
         _plan(journal, args["plan"])

@@ -447,11 +447,11 @@ class ThreadBriefTest(StateTestCase):
         client.chat_getPermalink.return_value = {"permalink": "https://slack/p1001"}
         return client
 
-    def test_title_and_url_are_kept_after_the_first_read(self):
+    def test_title_is_kept_without_fetching_a_link(self):
         client = self.client()
         brief = conversation.thread_brief(client, "C1", "100.1", self.KEY)
         self.assertIn("題：前処理の実装", brief)
-        self.assertIn("URL：https://slack/p1001", brief)
+        client.chat_getPermalink.assert_not_called()
         self.assertIn("番号：100.1", brief)
         # システムプロンプトを変えないよう、題を編集しても最初の値を使う
         client.conversations_replies.return_value = {"messages": [{"user": "test", "text": "別の題"}]}

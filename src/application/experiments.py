@@ -11,7 +11,7 @@ log = logging.getLogger(__name__)
 
 
 class ExperimentStore(Protocol):
-    def load(self) -> dict: ...
+    def pending(self) -> dict: ...
     def refresh(self, key: str, record: dict) -> dict: ...
     def append_ledger(self, record, name, code, stopped, link) -> None: ...
     def mark_notified(self, key: str) -> bool: ...
@@ -30,8 +30,8 @@ class Notifications:
 
     def notify_ready(self, store: ExperimentStore, permalink, report, redeliver, *, defer: set[str] | None = None) -> None:
         self._running = {key: worker for key, worker in self._running.items() if worker.is_alive()}
-        for key, record in store.load().items():
-            if record.get("notified") or key in self._running or (defer and key in defer):
+        for key, record in store.pending().items():
+            if key in self._running or (defer and key in defer):
                 continue
             if key not in self._posted:
                 try:

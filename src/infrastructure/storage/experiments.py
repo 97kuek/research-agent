@@ -20,6 +20,7 @@ import logging
 import re
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from ...domain.experiments import Status
@@ -27,7 +28,7 @@ from ..settings.config import RUNTIME_DIR
 from ..settings.contracts import LEDGER_FILE, NEW_THREAD_FILE
 from . import ledger, manifests
 from .experiment_state import cancel_pending, inspect_experiment, marker
-from .files import write_atomic
+from .files import file_version, write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +45,16 @@ def load():
         return json.loads(STATE_FILE.read_text())
     except FileNotFoundError:
         return {}
+
+
+@lru_cache(maxsize=1)
+def _pending(version: tuple) -> dict:
+    return {key: record for key, record in load().items() if not record.get("notified")}
+
+
+def pending() -> dict:
+    """一覧だけを再利用し、各実験の終了記録はポーリングごとに確認する。"""
+    return {key: record.copy() for key, record in _pending(file_version(STATE_FILE)).items()}
 
 
 def report_outcome(key: str) -> str:

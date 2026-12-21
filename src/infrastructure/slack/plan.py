@@ -12,12 +12,13 @@ log = logging.getLogger(__name__)
 class PlanReporter:
     REMAINING = "残りの手順"
 
-    def __init__(self, client: WebClient, channel: str, thread_ts: str, key: str) -> None:
+    def __init__(self, client: WebClient, channel: str, thread_ts: str, key: str, *, saved: dict | None = None) -> None:
         self.client = client
         self.channel = channel
         self.thread_ts = thread_ts
         self.key = key
-        saved = threadstate.get(key).get("plan", {})
+        if saved is None:
+            saved = threadstate.get(key).get("plan", {})
         # 手順の ID → {"subject": 手順名, "status": pending・in_progress・completed}（登録順）
         self.tasks = saved.get("tasks", {})
         self._session = saved.get("session")

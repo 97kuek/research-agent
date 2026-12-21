@@ -102,7 +102,7 @@ class ListExperimentsTest(HookTestCase):
         command = answer["hookSpecificOutput"]["updatedInput"]["command"]
         data = json.loads(subprocess.check_output(["/bin/sh", "-c", command], text=True, cwd=self.folder))
         self.assertEqual(data["experiments"], {"C1:1.1:2.1": "比較"})
-        self.assertTrue(data["version"])
+        self.assertNotIn("version", data)
 
     def test_monitor_help_does_not_list_or_stop_experiments(self):
         with mock.patch.object(experiment_commands, "answer") as command:

@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 class SlackConversation:
     def __init__(self, client: WebClient, event: dict, start_experiment_thread):
         self.event = event
+        self._state = {}
         self.client = client
         self.start_experiment_thread = start_experiment_thread
 
@@ -30,7 +31,7 @@ class SlackConversation:
         return StatusReporter(self.client, request.channel, request.thread_ts)
 
     def plan(self, request):
-        return PlanReporter(self.client, request.channel, request.thread_ts, request.key)
+        return PlanReporter(self.client, request.channel, request.thread_ts, request.key, saved=self._state.get("plan", {}))
 
     def reply(self, request, text, seconds):
         if not request.report_key:
@@ -107,14 +108,19 @@ class SlackConversation:
             if not profile.guard:
                 fixed.append(prompts.NEW_THREAD_HINT)
             fixed.append(prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend])
+        if not request.report and profile.guard:
+            fixed.extend((prompts.WATCHING_HINT, prompts.EXPERIMENT_COMMANDS_HINT))
         instructions = "\n\n".join(fixed)
         request.profile = replace(profile, outbox=outbox, prompt=instructions, memory_file=memory_file, attachments=files)
-        # ガードのあるチャンネルでは、スレッドを 1 つの作業の単位として進める
-        if request.profile.guard and not request.resumed:
-            request.add_prompt(thread_brief(self.client, request.channel, request.thread_ts, request.key))
         return outbox / experiments.DIRECTORY / request.channel / (request.experiment_ts or request.ts)
 
+    def _add_brief(self, request):
+        root = self.event if self.event.get("ts") == request.thread_ts and "text" in self.event else None
+        request.add_prompt(thread_brief(self.client, request.channel, request.thread_ts, request.key, root=root, state=self._state))
+
     def restore_history(self, request):
+        if request.profile.guard and not request.report and not (request.resumed or request.session.handoff[0]):
+            self._add_brief(request)
         # 実行先の切り替え時に渡した差分も含め、同じ履歴から一度だけ組み直す。
         if not handoff.transcript(self.client, request) and request.profile.is_research:
             request.add_prompt(prompts.workflow["handoff_missing"])
@@ -127,7 +133,7 @@ class SlackConversation:
         # スレッドごとに異なる保存先は、共通指示の後ろに置いてキャッシュ可能な先頭を保つ。
         if request.profile.builtin_tools is None:
             request.add_instructions(prompts.OUTBOX_HINT.format(dir=request.profile.outbox))
-        state = threadstate.get(key)
+        self._state = state = threadstate.get(key)
         known = state.get("attachment_paths", [])
         paths = list(dict.fromkeys([*known, *(str(path) for path, _ in files)]))
         if paths != known:
@@ -149,6 +155,8 @@ class SlackConversation:
                 log.warning("could not read unwatched posts in %s (%s)", key, type(error).__name__)
                 request.add_prompt(prompts.UNREAD_FAILED)
         needed, since = (True, None) if renew else request.session.handoff
+        if request.profile.guard and not request.report and (needed or not request.session.id or request.resumed):
+            self._add_brief(request)
         if needed:
             if handoff.transcript(self.client, request, since):
                 request.renew_session = renew
@@ -157,10 +165,9 @@ class SlackConversation:
         if request.report_key:
             origin = request.report_key.rsplit(":", 1)[-1]
             source = request.profile.outbox / experiments.DIRECTORY / request.channel / origin
-            request.add_prompt(f"今回の実験 ID は {request.report_key}。元の監視フォルダは `{source}`。"
-                               "結果はここにある manifest.json、metrics.json、run.log などから必要なものだけ確認する。")
-        elif not request.report:
-            request.prompt += _feature_hints(request)
+            request.add_prompt(f"実験 ID {request.report_key} の監視フォルダは `{source}`。")
+        elif not request.report and not request.profile.guard:
+            request.prompt += "\n\n" + prompts.WATCHING_HINT
         return unread_included
 
 
@@ -176,25 +183,18 @@ def _can_renew(request, state):
                    for key, record in experiments.load().items())
 
 
-def _feature_hints(request):
-    hints = [prompts.WATCHING_HINT]
-    if request.profile.guard:
-        hints.append(prompts.EXPERIMENT_COMMANDS_HINT)
-    return "".join("\n\n" + hint for hint in hints)
-
-
-def thread_brief(client: WebClient, channel: str, thread_ts: str, key: str) -> str:
-    """スレッドの題と URL。最初に取得した値を threadstate に残して使い回す。"""
-    brief = threadstate.get(key).get("brief")
+def thread_brief(client: WebClient, channel: str, thread_ts: str, key: str, *, root=None, state=None) -> str:
+    """最初の題を使う。投稿へのリンクは実験台帳などで必要なときだけ取得する。"""
+    brief = (state if state is not None else threadstate.get(key)).get("brief")
     if not brief:
         try:
-            root = thread_root(client, channel, thread_ts)
+            root = root or thread_root(client, channel, thread_ts)
         except Exception:
             log.warning("could not read the first message of %s:%s", channel, thread_ts)
-            return prompts.THREAD_BRIEF.format(title="分からない", url="分からない", thread_ts=thread_ts)
+            return prompts.THREAD_BRIEF.format(title="分からない", thread_ts=thread_ts)
         # ほかの人が立てたスレッドの本文は、モデルに渡さない
         text = root.get("text", "") if root.get("user") in ALLOWED_USER_IDS else ""
         text = parse_mention(text)[2] if text.lstrip().startswith("<@") else strip_user_mentions(text)
-        brief = {"title": (text.splitlines() or [""])[0][:100], "url": replies.permalink(client, channel, thread_ts)}
+        brief = {"title": (text.splitlines() or [""])[0][:100]}
         threadstate.update(key, brief=brief)
-    return prompts.THREAD_BRIEF.format(title=brief["title"] or "分からない", url=brief["url"] or "分からない", thread_ts=thread_ts)
+    return prompts.THREAD_BRIEF.format(title=brief["title"] or "分からない", thread_ts=thread_ts)

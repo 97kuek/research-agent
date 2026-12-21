@@ -12,6 +12,7 @@ from research_agent.application.ports import ModelResult, SessionNotFound
 from research_agent.application.usage import Tokens
 from research_agent.domain.sessions import renewal_due
 from research_agent.infrastructure.cli import runner
+from research_agent.infrastructure.settings import prompts
 from research_agent.infrastructure.storage import approvals, experiments, profiles, research, sessions, threadstate
 
 WEEK_LATER = "604900.1"
@@ -35,6 +36,20 @@ class SessionTest(AssistantTestCase):
     def seed(self):
         sessions.SESSIONS_FILE.write_text(json.dumps({KEY: {"backend": "claude", "claude": "old", "seen": {"claude": "100.1"}}}))
 
+    def test_first_post_supplies_the_title_and_continuation_skips_it(self):
+        event = {"channel": "C1", "user": "U1", "ts": "900.1", "text": "<@BOT> 相談"}
+        with mock.patch("research_agent.infrastructure.slack.conversation.ALLOWED_USER_IDS", {"U1"}):
+            self.dispatch.run_turn(self.client, event, "相談", "opus")
+            self.dispatch.run_turn(self.client, {**event, "ts": "900.2", "thread_ts": "900.1"}, "続けて", "opus")
+        first, second = self.runs()
+        self.assertIn("題：相談", first["prompt"])
+        self.assertNotIn("題：", second["prompt"])
+        self.assertIn(prompts.WATCHING_HINT, second["system"])
+        self.assertIn(prompts.EXPERIMENT_COMMANDS_HINT, second["system"])
+        self.assertNotIn(prompts.EXPERIMENT_COMMANDS_HINT, second["prompt"])
+        self.client.conversations_replies.assert_not_called()
+        self.client.chat_getPermalink.assert_not_called()
+
     def test_turn_start_and_end_each_read_state_once(self):
         with mock.patch.object(threadstate, "_load", wraps=threadstate._load) as read:
             with threadstate.record_turn(KEY, "202.1", user="U1"):
@@ -47,7 +62,7 @@ class SessionTest(AssistantTestCase):
         self.request(ts=WEEK_LATER)
         run = self.runs()[0]
         self.assertIsNone(run["session"])
-        for text in ("前回の結果", "現在の方針", "元の依頼"):
+        for text in ("前回の結果", "現在の方針", "元の依頼", "題：試験"):
             self.assertIn(text, run["prompt"])
         for text in ("別の人の投稿", "現在の投稿"):
             self.assertNotIn(text, run["prompt"])

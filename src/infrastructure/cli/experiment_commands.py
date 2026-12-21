@@ -27,7 +27,7 @@ from ..settings.contracts import LEDGER_FILE
 from ..storage import manifests, overview
 from ..storage.approvals import RUNTIME_DIR
 from ..storage.experiment_state import inspect_experiment
-from ..storage.files import read_note
+from ..storage.files import append_json, read_note
 
 EXPERIMENTS_FILE = RUNTIME_DIR / "state" / "experiments.json"
 # 実験の終了見込みと同じ時刻で、開始と進捗確認の基準をモデルに渡す。
@@ -153,7 +153,9 @@ def answer(command: str, thread: str, work: Path | None = None) -> str | None:
             try:
                 entries = evidence(read_note(work / LEDGER_FILE, 16_000_000), channel, None)
                 snapshot = read_note(work / "RESEARCH.md"), read_note(work / "AGENTS.md")
-                return json.dumps({"version": review_version(snapshot, entries), "experiments": entries}, ensure_ascii=False)
+                if journal := os.environ.get("AGENT_LOOKUP"):
+                    append_json(Path(journal), {"review": review_version(snapshot, entries)})
+                return json.dumps({"experiments": entries}, ensure_ascii=False)
             except (OSError, ValueError):
                 return "振り返りの資料を取得できません。台帳と研究メモを確認してください。"
         if work and keys[:1] == ["--compare"]:
