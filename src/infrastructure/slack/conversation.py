@@ -107,8 +107,6 @@ class SlackConversation:
             if not profile.guard:
                 fixed.append(prompts.NEW_THREAD_HINT)
             fixed.append(prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend])
-            if profile.is_research:
-                fixed.append(prompts.REVIEW_HINT)
         instructions = "\n\n".join(fixed)
         request.profile = replace(profile, outbox=outbox, prompt=instructions, memory_file=memory_file, attachments=files)
         # ガードのあるチャンネルでは、スレッドを 1 つの作業の単位として進める

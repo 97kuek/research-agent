@@ -16,6 +16,7 @@ from ...domain.profile import Profile, select_entry
 from ...domain.schedule import DIRECTIVE as JOB_DIRECTIVE, Delivery, Schedule
 from ..cli import health, runner, toolsets
 from ..settings import prompts
+from ..settings.models import catalog
 from ..slack import channels, dashboard, replies, schedules
 from ..storage import experiments, profiles, research, threadstate, traces
 from ..storage.jobs import Jobs
@@ -151,6 +152,14 @@ def _week(week: Week, jobs: dict) -> dict:
     }
 
 
+def weekly_summary(evidence: dict) -> str:
+    try:
+        return runner.interpret(catalog.resolve(), prompts.workflow["weekly"], evidence, prompts.common_instructions(), role="usage_dashboard")
+    except Exception as error:
+        log.warning("weekly summary failed (%s)", type(error).__name__)
+        return "振り返りを生成できませんでした。集計結果は添付の HTML で確認できます。"
+
+
 def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, tuple[str, str], str]:
     """定期配信は前日まで、今すぐの依頼は今日の途中までを含めて7日間集計する。"""
     end = slot.date() + timedelta(days=1) if live else slot.date()
@@ -161,7 +170,7 @@ def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, tup
     if not live:
         if week.days or week.experiments or jobs:
             evidence = {"対象週": _week(week, jobs), "前週": _week(previous, store.outcomes(previous.start, week.start))}
-            review = runner.write_weekly(evidence, "振り返りを生成できませんでした。集計結果は添付の HTML で確認できます。")
+            review = weekly_summary(evidence)
         else:
             review = "今週は集計できる記録がありません。"
     return text, (f"research-agent-{week.start}.html", html), review

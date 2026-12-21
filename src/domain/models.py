@@ -15,7 +15,6 @@ class Model:
 DEFAULT_MODEL = "opus"
 DEFAULT_EFFORT = "high"
 DEFAULT_CODEX_MODEL = "sol"
-REPORTER_MODEL = DEFAULT_MODEL
 
 
 def select_alias(models: Mapping[str, Model], backend: str | None, requested: str | None, channel_default: str | None, default: str = DEFAULT_MODEL) -> str:

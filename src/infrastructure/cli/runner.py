@@ -1,4 +1,4 @@
-"""依頼で決定したモデルの実行と、報告役への引き渡し。"""
+"""会話・定期実行のモデル起動と、操作権限を持たない資料の読み取り。"""
 
 import json
 import logging
@@ -20,7 +20,6 @@ from ...domain.verification import grounded
 from ..settings import prompts
 from ..settings.config import TIMEOUT_MESSAGE, TIMEOUT_SEC
 from ..settings.contracts import EXPERIMENT_DIR_ENV
-from ..settings.models import catalog
 from ..storage import experiments, research, sessions, traces
 from .claude import run_claude, write_without_tools
 from .codex import run_codex
@@ -107,41 +106,21 @@ def check_report(job_dir: Path, text: str, key: str) -> str:
     return text
 
 
-def write_weekly(evidence: dict, fallback: str) -> str:
-    """報告役には会話や実験名を含まない週次集計だけを渡す。"""
-    prompt = prompts.reporter["weekly"].format(materials=json.dumps(evidence, ensure_ascii=False))
-    instructions = prompts.common_instructions() + "\n\n" + prompts.REPORTER_INSTRUCTIONS
-    target = catalog.reporter()
-    with measure(target, "reporter") as usage:
-        try:
-            if text := _read_only(prompt, instructions, target, usage.observe):
-                return text
-        except Exception as error:
-            log.warning("the reporter failed (%s)", type(error).__name__)
-        usage.observe({"type": "report_failed"})
-        return fallback
-
-
-def review(prompt: str, target: Model, on_event: Callable[[dict], None]) -> str:
-    """会話を引き継がず、作業場から離れて渡された根拠だけを読む。"""
-    return _read_only(prompt, prompts.reviewer["instructions"], target, on_event)
-
-
-def interpret(target: Model, question: str, data: object, instructions: str, *, request: Request | None = None) -> str:
+def interpret(target: Model, question: str, data: object, instructions: str, *, request: Request | None = None, role: str = "tool") -> str:
     """取得したデータを同じモデルに一度だけ渡す。作業場や他の操作へのアクセスは与えない。"""
     prompt = json.dumps({"question": question, "data": data}, ensure_ascii=False)
-    with measure(target, "tool", request=request) as usage:
-        result = _read_only(prompt, instructions, target, usage.observe).strip()
+    with measure(target, role, request=request) as usage:
+        result = read_only(prompt, instructions, target, usage.observe).strip()
         if not result:
             raise ValueError("ツールの結果を解釈できませんでした")
         return result
 
 
-def _read_only(prompt: str, instructions: str, target: Model, on_event: Callable[[dict], None]) -> str:
+def read_only(prompt: str, instructions: str, target: Model, on_event: Callable[[dict], None]) -> str:
     if target.backend == "claude":
         return write_without_tools(prompt, instructions, target.id, on_event=on_event) or ""
     with tempfile.TemporaryDirectory() as folder:
-        profile = Profile("review", instructions, '{"permissions":{"deny":["Edit","Write","Bash"]}}',
+        profile = Profile("read_only", instructions, '{"permissions":{"deny":["Edit","Write","Bash"]}}',
                           Path(folder), target=target, builtin_tools=(), toolset="local")
         result = run_codex(prompt, None, target.id, profile, on_event, timeout=600, ephemeral=True)
         if result.failed:

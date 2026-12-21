@@ -21,7 +21,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ...domain.experiments import Status, activity
-from ...domain.review import find_entries
+from ...domain.review import evidence, find_entries, review_version
 from ...domain.verification import check
 from ..settings.contracts import LEDGER_FILE
 from ..storage import manifests, overview
@@ -149,6 +149,13 @@ def answer(command: str, thread: str, work: Path | None = None) -> str | None:
             from ..settings import prompts
 
             return prompts.EXPERIMENT_INSTRUCTIONS
+        if work and keys == ["--review"]:
+            try:
+                entries = evidence(read_note(work / LEDGER_FILE, 16_000_000), channel, None)
+                snapshot = read_note(work / "RESEARCH.md"), read_note(work / "AGENTS.md")
+                return json.dumps({"version": review_version(snapshot, entries), "experiments": entries}, ensure_ascii=False)
+            except (OSError, ValueError):
+                return "振り返りの資料を取得できません。台帳と研究メモを確認してください。"
         if work and keys[:1] == ["--compare"]:
             try:
                 return json.dumps(overview.compare(work, channel, keys[1:]), ensure_ascii=False)

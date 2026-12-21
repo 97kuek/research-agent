@@ -9,6 +9,7 @@ from ...application.review import reflect
 from ...domain.profile import Profile, normalize
 from ...domain.schedule import Delivery, review_id
 from ..cli import runner
+from ..settings import prompts
 from ..settings.models import catalog
 from ..slack import replies, review
 from ..storage import experiments, profiles, research
@@ -64,16 +65,18 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
     sent = _deliver(client, notes, state)
     if not due:
         return sent
-    models = catalog.current()
-    target = models[profile.model or catalog.default(models)]
+    target = catalog.resolve(profile.model)
 
     # 実行権は失敗時も保持する。検査や保存が失敗したら前回の digest を維持する。
     state.pop("running", None)
     state["day"] = day
     notes.save_night({**state, "running": True})
     try:
-        with runner.measure(target, "reviewer") as usage:
-            result, tokens = reflect(notes, thread, lambda data: runner.review(data, target, usage.observe), nightly_entries=entries)
+        with runner.measure(target, "nightly_review") as usage:
+            def summarize(data: str) -> str:
+                return runner.read_only(data, prompts.REVIEW_SKILL, target, usage.observe)
+
+            result, tokens = reflect(notes, thread, summarize, nightly_entries=entries)
     except (TimeoutError, ConnectionError):
         raise  # 結果不明のときは開始記録を残す。
     except Exception:

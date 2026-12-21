@@ -12,7 +12,7 @@ from support import AssistantTestCase
 from research_agent.application.review import reflect
 from research_agent.domain.review import REVIEW_DIRECTIVE, Review, evidence
 from research_agent.domain.schedule import Delivery, review_id
-from research_agent.infrastructure.cli import codex, runner
+from research_agent.infrastructure.cli import codex, experiment_commands, runner
 from research_agent.infrastructure.entrypoints import nightly, notifications, schedule
 from research_agent.infrastructure.settings import prompts
 from research_agent.infrastructure.settings.models import catalog
@@ -77,7 +77,7 @@ class ReviewTest(AssistantTestCase):
         write.assert_not_called()
         system = self.runs()[0]["system"]
         self.assertIn(prompts.common_instructions(), system)
-        self.assertNotIn("## 報告役", system)
+        self.assertNotIn(prompts.workflow["weekly"], system)
 
     def configure_night(self):
         self.scope = review_id(str(self.notes.work.resolve()))
@@ -97,7 +97,7 @@ class ReviewTest(AssistantTestCase):
         def tick(value):
             schedule.tick(self.client, jobs, datetime.fromisoformat(value), lambda run: run())
 
-        with mock.patch.object(runner, "review", return_value=result()) as ask:
+        with mock.patch.object(runner, "read_only", return_value=result()) as ask:
             tick("2026-12-14 23:59")
             ask.assert_not_called()
             tick("2026-12-15 00:00")
@@ -106,6 +106,7 @@ class ReviewTest(AssistantTestCase):
             ask.assert_called_once()
             data = json.loads(ask.call_args.args[0])
             self.assertTrue(data["nightly"])
+            self.assertEqual(ask.call_args.args[1], prompts.REVIEW_SKILL)
             self.assertIn("今回の記録", data["research"])
             self.assertIn("試行のルール", data["rules"])
             self.assertEqual(self.posts(), [SUMMARY])
@@ -131,7 +132,7 @@ class ReviewTest(AssistantTestCase):
         answer = result(resolved=["- 追試", "- 次", "- 変更しない"], rule="", lesson="")
         reflect(self.notes, "100.1", lambda data: answer)
         self.assertNotIn("整理済みの課題", self.notes.research.read_text())
-        with mock.patch.object(runner, "review", return_value=answer) as ask:
+        with mock.patch.object(runner, "read_only", return_value=answer) as ask:
             for day in ("2026-12-15", "2026-12-16"):
                 nightly.run_once(self.client, day, self.scope)
             ask.assert_called_once()
@@ -147,7 +148,7 @@ class ReviewTest(AssistantTestCase):
     def test_nightly_reads_ledger_once_plus_a_final_check_before_saving(self):
         self.configure_night()
         with (mock.patch.object(research, "_read", wraps=research._read) as read,
-              mock.patch.object(runner, "review", return_value=result()) as ask):
+              mock.patch.object(runner, "read_only", return_value=result()) as ask):
             for day, reads in (("2026-12-15", 2), ("2026-12-16", 1)):
                 read.reset_mock()
                 self.assertEqual(nightly.run_once(self.client, day, self.scope), Delivery.DELIVERED if reads == 2 else Delivery.SILENT)
@@ -162,7 +163,7 @@ class ReviewTest(AssistantTestCase):
             self.ledger.write_text(self.ledger.read_text() + "<!-- research-agent:C2:1.1:2.1 -->\n別テーマ\n")
             return result()
 
-        with mock.patch.object(runner, "review", side_effect=append_other_channel) as ask:
+        with mock.patch.object(runner, "read_only", side_effect=append_other_channel) as ask:
             with self.assertRaisesRegex(ValueError, "台帳が更新"):
                 nightly.run_once(self.client, "2026-12-15", self.scope)
             self.assertEqual(nightly.run_once(self.client, "2026-12-16", self.scope), Delivery.SILENT)
@@ -174,7 +175,7 @@ class ReviewTest(AssistantTestCase):
         self.configure_night()
         day = "2026-12-15"
         previous = self.notes.snapshot()
-        with mock.patch.object(runner, "review", return_value=result(finding="private MAE=123")) as ask:
+        with mock.patch.object(runner, "read_only", return_value=result(finding="private MAE=123")) as ask:
             with self.assertRaises(ValueError) as exc:
                 nightly.run_once(self.client, day, self.scope)
             self.assertEqual(nightly.run_once(self.client, day, self.scope), Delivery.SILENT)
@@ -214,7 +215,7 @@ class ReviewTest(AssistantTestCase):
             self.assertEqual(self.notes.read_night()["day"], day)
             raise TimeoutError
 
-        with mock.patch.object(runner, "review", side_effect=interrupt) as ask:
+        with mock.patch.object(runner, "read_only", side_effect=interrupt) as ask:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 list(pool.map(lambda _: nightly.run_once(self.client, day, self.scope), range(2)))
             nightly.run_once(self.client, day, self.scope)
@@ -229,7 +230,7 @@ class ReviewTest(AssistantTestCase):
 
     def test_nightly_does_not_repeat_an_unconfirmed_post(self):
         self.configure_night()
-        with mock.patch.object(runner, "review", return_value=result()) as ask:
+        with mock.patch.object(runner, "read_only", return_value=result()) as ask:
             with mock.patch("research_agent.infrastructure.slack.replies.reply", side_effect=TimeoutError):
                 self.assertEqual(nightly.run_once(self.client, "2026-12-15", self.scope), Delivery.UNKNOWN)
             nightly.run_once(self.client, "2026-12-16", self.scope)
@@ -241,7 +242,7 @@ class ReviewTest(AssistantTestCase):
 
     def test_nightly_requires_an_unambiguous_owner_workspace_and_destination(self):
         self.configure_night()
-        with mock.patch.object(runner, "review") as ask:
+        with mock.patch.object(runner, "read_only") as ask:
             config = profiles.CHANNELS_FILE.read_text()
             for extra in ('nightly_review=false', 'research_owner="U2"', config.replace("[lab]", "[other]")):
                 profiles.CHANNELS_FILE.write_text(config + extra)
@@ -297,22 +298,29 @@ class ReviewTest(AssistantTestCase):
         self.assertTrue(self.notes.withdraw(first["lesson"]))
         self.assertNotIn(LESSON, self.notes.context()["lessons"])
 
+    def materials(self):
+        return json.loads(experiment_commands.answer("agent-experiments --review", "C1:100.1", self.notes.work))
+
+    def manual(self, data, **changes):
+        return runner.ModelResult(f"{REVIEW_DIRECTIVE} {data['version']} {result(**changes)}", "original")
+
     def test_fresh_review_shares_only_the_approved_sentence(self):
         ledger = self.ledger.read_text()
         question = "今期を振り返って、どこが課題になってる？"
-        reply = runner.ModelResult(REVIEW_DIRECTIVE, "original")
-        with mock.patch.object(runner, "review", return_value=result()) as ask, mock.patch.object(runner, "run_claude", return_value=reply) as primary:
+        data = self.materials()
+        with mock.patch.object(runner, "read_only") as ask, mock.patch.object(runner, "run_claude", return_value=self.manual(data)) as primary:
             self.assistant.route(self.client, self.event, question, None)
+        primary.assert_called_once()
         self.assertIn(question, primary.call_args.args[0])
-        self.assertIn(REVIEW_DIRECTIVE, primary.call_args.args[3].prompt)
+        self.assertIn("research-review/SKILL.md", primary.call_args.args[3].prompt)
+        self.assertNotIn(prompts.REVIEW_SKILL, primary.call_args.args[3].prompt)
+        self.assertNotIn(data["version"], primary.call_args.args[0])
         self.assertNotIn(REVIEW_DIRECTIVE, self.posts()[0])
         self.assertEqual(self.posts(), [SUMMARY])
         self.writer.assert_not_called()
-        ask.assert_called_once()
+        ask.assert_not_called()
         for private in (RULE, LESSON, FIRST, LAST, "速度を優先"):
             self.assertNotIn(private, self.posts()[0])
-        data = json.loads(ask.call_args.args[0])
-        self.assertEqual(data["question"], question)
         self.assertEqual(set(data["experiments"]), {FIRST, LAST})
         self.assertNotIn("別テーマ", str(data))
         self.assertEqual(self.ledger.read_text(), ledger)
@@ -354,7 +362,7 @@ class ReviewTest(AssistantTestCase):
         (folder / "watch.json").write_text('{"name":"確認"}')
         (folder / "result.json").write_text('{"exit_code":0}')
         experiments.watch(channel="C1", thread_ts="100.1", ts="200.1", user="U1", folder=folder)
-        with mock.patch.object(runner, "_read_only") as ask:
+        with mock.patch.object(runner, "read_only") as ask:
             self.dispatch.run_turn(self.client, {**self.event, "report": True, "report_key": LAST}, "報告", "opus", profile=self.profile)
             ask.assert_not_called()
         [run] = self.runs()
@@ -371,6 +379,19 @@ class ReviewTest(AssistantTestCase):
         self.assertEqual(sum(trace["stages_ms"].values()), trace["duration_ms"])
         self.assertIsNone(trace["interaction"])
 
+    def test_held_report_does_not_replace_progress(self):
+        profile = replace(self.profile, auto_review=True)
+        previous = self.notes.snapshot()
+        folder = self.notes.work / "outbox/100.1/.experiments/C1/200.1"
+        folder.mkdir(parents=True)
+        (folder / "watch.json").write_text('{"name":"確認"}')
+        (folder / "result.json").write_text('{"exit_code":0}')
+        experiments.watch(channel="C1", thread_ts="100.1", ts="200.1", user="U1", folder=folder)
+        with mock.patch.object(runner, "run", return_value=runner.ModelResult("成功率99%")):
+            self.dispatch.run_turn(self.client, {**self.event, "report": True, "report_key": LAST}, "報告", "opus", profile=profile)
+        self.assertIn("保留", self.posts()[0])
+        self.assertEqual(previous, self.notes.snapshot())
+
     def test_opt_in_review_once_even_when_slack_retries(self):
         self.profile = replace(self.profile, auto_review=True)
         self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n観測あり\n")
@@ -381,32 +402,52 @@ class ReviewTest(AssistantTestCase):
         experiments.watch(channel="C1", thread_ts="100.1", ts="200.1", user="U1", folder=folder)
         self.client.conversations_replies.return_value = {"messages": []}
         self.client.chat_getPermalink.return_value = {"permalink": "https://example.org"}
-        with mock.patch.object(runner, "review", return_value=result()) as ask:
+        with mock.patch.object(runner, "read_only", return_value=result()) as ask:
             with mock.patch("research_agent.infrastructure.slack.replies.reply", side_effect=RuntimeError("Slack")):
                 notifications.notify_ready(self.client, self.dispatch.report_experiment)
                 notifications.notifications._running[LAST].join(5)
             self.assertNotIn("blocks", experiments.load()[LAST]["report"])
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
-            ask.assert_called_once()
-            self.assertEqual(json.loads(ask.call_args.args[0])["focus"], LAST)
+            ask.assert_not_called()
         self.assertNotIn("report", experiments.load()[LAST])
         self.assertEqual(len(self.runs()), 1)
         self.assertNotIn("研究の振り返り", self.posts()[0])
         self.assertNotIn("手法A", self.posts()[0])
         self.writer.assert_not_called()
-        self.assertIn("手法A", self.notes.research.read_text())
+        self.assertIn(self.posts()[0], self.notes.research.read_text())
+        self.assertIn(LAST, self.notes.research.read_text())
         self.assertEqual(len(self.blocks), 0)
 
     def test_review_can_end_with_the_finding(self):
-        with mock.patch.object(runner, "run", return_value=runner.ModelResult(REVIEW_DIRECTIVE, "original")), \
-                mock.patch.object(runner, "review", return_value=result(caveat="", next="", rule="", lesson="")):
+        reply = self.manual(self.materials(), caveat="", next="", rule="", lesson="")
+        with mock.patch.object(runner, "run", return_value=reply):
             self.request("研究を振り返って")
         self.assertEqual(self.posts(), ["手法Aの改善は再現できない"])
         text = self.notes.research.read_text()
         self.assertIn("手法A", text)
         self.assertNotIn("注意点", text)
         self.assertNotIn("次の問い", text)
+
+    def test_manual_review_rejects_stale_materials_and_invalid_output_privately(self):
+        for i, path in enumerate((self.ledger, self.notes.research, self.notes.rules, None, None, None)):
+            data = self.materials()
+            reply = self.manual(data, finding="MAE=900" if i == 3 else "結論")
+            if path:
+                path.write_text(path.read_text() + "訂正\n")
+            if i == 4:
+                reply = runner.ModelResult(REVIEW_DIRECTIVE)
+            if i == 5:
+                reply = runner.ModelResult("前置き\n" + reply.text)
+            previous = self.notes.snapshot()
+            with mock.patch.object(runner, "run", return_value=reply), mock.patch.object(runner, "read_only") as secondary:
+                self.request("研究を振り返って", ts=f"29{i}.1")
+                secondary.assert_not_called()
+            self.assertEqual(previous, self.notes.snapshot())
+            self.assertFalse(self.blocks)
+            self.assertNotIn(LESSON, self.posts()[-1])
+            self.assertNotIn(REVIEW_DIRECTIVE, self.posts()[-1])
+            self.assertEqual(self._read("traces.jsonl")[-1]["failure_stage"], "review")
 
     def test_correction_expires_pending_approval_but_new_unrelated_entries_do_not(self):
         self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n最初\n" + "長い記録" * 800 + f"\n<!-- research-agent:{LAST} -->\n比較\n")
@@ -441,7 +482,7 @@ class ReviewTest(AssistantTestCase):
     def test_nightly_advice_stays_in_the_review_without_rewriting(self):
         self.configure_night()
         self.writer.side_effect = RuntimeError
-        with mock.patch.object(runner, "review", return_value=result(lesson="")):
+        with mock.patch.object(runner, "read_only", return_value=result(lesson="")):
             nightly.run_once(self.client, "2026-12-15", self.scope)
         self.assertEqual(self.posts(), [SUMMARY])
         self.writer.assert_not_called()
@@ -507,12 +548,12 @@ class ReviewTest(AssistantTestCase):
         self.profile = replace(self.profile, auto_review=False)
         event = {**self.event, "report": True, "report_key": LAST}
         experiments.STATE_FILE.write_text(json.dumps({LAST: {"name": "実験"}}))
-        with mock.patch.object(runner, "review") as ask:
+        with mock.patch.object(runner, "read_only") as ask:
             self.dispatch.run_turn(self.client, event, "報告", "opus", profile=self.profile)
             ask.assert_not_called()
 
     def test_manual_intent_comes_from_the_assistant_not_a_keyword(self):
-        with mock.patch.object(runner, "review") as ask:
+        with mock.patch.object(runner, "read_only") as ask:
             self.assistant.route(self.client, self.event, "研究を振り返って", None)
             self.assertIn("研究を振り返って", self.runs()[0]["prompt"])
             ask.assert_not_called()
@@ -552,7 +593,7 @@ class ReviewTest(AssistantTestCase):
             return runner.ModelResult("ok")
 
         with mock.patch.object(runner, "run_codex", execute):
-            self.assertEqual(runner.review("資料", catalog.current()["sol"], mock.Mock()), "ok")
+            self.assertEqual(runner.read_only("資料", prompts.REVIEW_SKILL, catalog.current()["sol"], mock.Mock()), "ok")
         with mock.patch.object(runner, "write_without_tools", return_value="ok") as ask:
-            self.assertEqual(runner.review("資料", catalog.current()["opus"], mock.Mock()), "ok")
+            self.assertEqual(runner.read_only("資料", prompts.REVIEW_SKILL, catalog.current()["opus"], mock.Mock()), "ok")
             ask.assert_called_once()

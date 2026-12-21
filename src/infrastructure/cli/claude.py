@@ -124,8 +124,7 @@ def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile
     return ModelResult(result.get("result") or "(返答なし)", session_id)
 
 
-# 報告役は材料を読んで書くだけなので、ここまでで終わらなければ、作業役の材料をそのまま出す
-REPORTER_TIMEOUT_SEC = 600
+READ_ONLY_TIMEOUT_SEC = 600
 
 
 def write_without_tools(prompt: str, system_prompt: str, model: str, *, on_event: Callable[[dict], None] | None = None) -> str | None:
@@ -159,7 +158,7 @@ def write_without_tools(prompt: str, system_prompt: str, model: str, *, on_event
         log.info("run claude without tools (model=%s)", model)
         if on_event:
             on_event({"type": "model_started"})
-        code, stderr = stream_json(cmd, prompt, Path(cwd), CLAUDE_ENV, collect, REPORTER_TIMEOUT_SEC,
+        code, stderr = stream_json(cmd, prompt, Path(cwd), CLAUDE_ENV, collect, READ_ONLY_TIMEOUT_SEC,
                                    finished=lambda event: event.get("type") == "result")
     if result is None or result.get("is_error") or not (text := (result.get("result") or "").strip()):
         failure = _failure(progress, result, stderr, model, code)

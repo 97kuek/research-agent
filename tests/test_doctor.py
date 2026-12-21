@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from research_agent.infrastructure.cli import health, runner
-from research_agent.infrastructure.entrypoints import cli, schedule
+from research_agent.infrastructure.entrypoints import cli, operations, schedule
 from research_agent.infrastructure.settings import config, models
 from research_agent.infrastructure.storage import profiles, sessions
 
@@ -41,21 +41,21 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("AGENT_ADMIN_IDS", self.output.getvalue())
         self.assertNotIn("U2", self.output.getvalue())
 
-    def test_provider_selection_and_reporter(self):
+    def test_provider_selection_and_weekly_summary(self):
         for binaries, alias in (({config.CLAUDE_BIN}, "opus"), ({config.CODEX_BIN}, "sol"),
                                 ({config.CLAUDE_BIN, config.CODEX_BIN}, "opus")):
             with self.subTest(alias=alias):
                 self.which.side_effect = {"bwrap": "bwrap", **{k: k for k in binaries}}.get
                 self.assertTrue(cli.check(doctor=True))
                 self.assertEqual(sessions.select_model(str(binaries), None), alias)
-                self.assertEqual(models.catalog.reporter(), models.catalog.current()[alias])
+                self.assertEqual(models.catalog.resolve(), models.catalog.current()[alias])
         with mock.patch.object(models, "PREFERRED_MODEL", "sol"):
             self.assertEqual(sessions.select_model("new", None), "sol")
             self.assertEqual(sessions.select_model("new", None, "opus"), "sol")
             self.assertEqual(sessions.select_model("new", "sonnet"), "sonnet")
             self.assertEqual(sessions.select_model("other", None, "opus"), "opus")
-            with mock.patch.object(runner, "_read_only", return_value="要約") as read, mock.patch.object(runner.traces, "append"):
-                runner.write_weekly({}, "予備")
+            with mock.patch.object(runner, "read_only", return_value="要約") as read, mock.patch.object(runner.traces, "append"):
+                operations.weekly_summary({})
                 self.assertEqual(read.call_args.args[2].backend, "codex")
 
     def test_only_one_backend_in_catalog(self):

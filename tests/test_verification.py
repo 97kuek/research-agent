@@ -30,7 +30,7 @@ class VerificationTest(unittest.TestCase):
         folder = work / "outbox/100.1/.experiments/C1/201.1"
         folder.mkdir(parents=True)
         (work / "EXPERIMENTS.md").write_text(f"<!-- research-agent:{KEY} -->\n成功率50%")
-        with mock.patch.object(runner, "_read_only") as ask:
+        with mock.patch.object(runner, "read_only") as ask:
             self.assertEqual(runner.check_report(folder, "成功率50%", key=KEY), "成功率50%")
             self.assertIn("保留", runner.check_report(folder, "成功率90%", key=KEY))
             self.assertIn("保留", runner.check_report(folder, "成功率50%", key="C2:100.1:101.1"))

@@ -79,11 +79,9 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
         replies.react(client.reactions_add, channel, reaction_ts, "white_check_mark", "already_reacted")
 
 
-def _review(request: Request, question: str, on_event) -> None:
+def _review(request: Request, text: str) -> None:
     notes = research.Notes(request.profile, request.channel, request.user or "")
-    request.review, request.proposals = review.reflect(
-        notes, request.thread_ts, lambda data: runner.review(data, request.target, on_event), request.report_key, question,
-    )
+    request.review, request.proposals = review.reflect(notes, request.thread_ts, text, request.report_key)
 
 
 def start_in_background(client: WebClient, channel: str, thread_ts: str, user: str | None, prompt: str, name: str, model: str | None = None,

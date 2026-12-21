@@ -32,7 +32,7 @@ def instructions(backend):
     return "\n\n".join((
         (ROOT_DIR / ".agents/prompts/assistant.md").read_text(),
         prompts.executor_instructions("research"),
-        prompts.EXPERIMENT_INSTRUCTIONS, prompts.PLAN_HINT + prompts.PLAN_TOOL[backend], prompts.REVIEW_HINT,
+        prompts.EXPERIMENT_INSTRUCTIONS, prompts.PLAN_HINT + prompts.PLAN_TOOL[backend],
     ))
 
 
