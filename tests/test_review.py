@@ -331,7 +331,7 @@ class ReviewTest(AssistantTestCase):
         text = "<!-- review:start --><!-- progress:start -->本文<!-- progress:end --><!-- review:end -->"
         self.notes.research.write_text(text)
         with self.assertRaises(ValueError):
-            reflect(self.notes, "100.1", lambda data: result())
+            reflect(self.notes, "100.1", lambda data: result(save=True))
         self.assertEqual(self.notes.research.read_text(), text)
 
     def test_research_selects_skills_from_descriptions(self):
@@ -344,7 +344,7 @@ class ReviewTest(AssistantTestCase):
         self.assertEqual(["seminar-slides/SKILL.md" in run["system"] for run in self.runs()], [True, True, True, False])
 
     def test_duplicate_proposals_only_confirm_the_token_that_wrote_the_lesson(self):
-        first, second = [reflect(self.notes, "100.1", lambda data: result())[1] for _ in range(2)]
+        first, second = [reflect(self.notes, "100.1", lambda data: result(save=True))[1] for _ in range(2)]
         for kind in ("lesson", "rule"):
             self.assertTrue(self.notes.approve(first[kind], kind, "100.1"))
             self.assertFalse(self.notes.approve(second[kind], kind, "100.1"))
@@ -358,14 +358,49 @@ class ReviewTest(AssistantTestCase):
     def manual(self, **changes):
         return runner.ModelResult(f"{REVIEW_DIRECTIVE} {result(**changes)}", "original")
 
+    def test_summary_checks_the_sources_without_editing_notes_or_proposing_rules(self):
+        # 保存用の節が壊れていても、台帳で確認できた回答は返せる。
+        self.notes.research.write_text("研究の方針\n<!-- review:start -->")
+        before = self.notes.snapshot()
+        ledger = self.ledger.read_bytes()
+        for index, fields in enumerate(({}, {"save": False}, {"save": "true"}, {"save": 1})):
+            def execute(*args, fields=fields):
+                self.materials(args[-1])
+                return self.manual(**fields)
+
+            with mock.patch.object(runner, "run_claude", side_effect=execute) as primary, \
+                    mock.patch.object(runner, "read_only") as secondary, mock.patch.object(research, "write_atomic") as write:
+                self.request("複数の比較で分かった点を教えて", ts=f"40{index}.1")
+                primary.assert_called_once()
+                secondary.assert_not_called()
+                write.assert_not_called()
+            self.assertEqual(self.posts()[-1], SUMMARY)
+            self.assertFalse(self.blocks)
+        self.assertEqual(before, self.notes.snapshot())
+        self.assertEqual(ledger, self.ledger.read_bytes())
+
+    def test_summary_still_checks_the_original_measurements(self):
+        def execute(*args):
+            self.materials(args[-1])
+            return self.manual(save=False)
+
+        with mock.patch.object(runner, "run_codex", side_effect=execute), \
+                mock.patch.object(research, "check_metrics", side_effect=research.UnverifiedMeasurement("private")) as check:
+            self.request("総括して", model="sol")
+        check.assert_called_once()
+        self.assertIn("数値", self.posts()[-1])
+        self.assertNotIn("private", self.posts()[-1])
+        self.assertNotIn(SUMMARY, self.posts()[-1])
+        self.assertFalse(self.blocks)
+
     def test_fresh_review_shares_only_the_approved_sentence(self):
         ledger = self.ledger.read_text()
-        question = "今期を振り返って、どこが課題になってる？"
+        question = "今期の課題を振り返って研究メモにも残して"
         data = {}
 
         def execute(*args):
             data.update(self.materials(args[-1]))
-            return self.manual()
+            return self.manual(save=True)
 
         with mock.patch.object(runner, "read_only") as ask, mock.patch.object(runner, "run_claude", side_effect=execute) as primary:
             self.assistant.route(self.client, self.event, question, None)
@@ -488,10 +523,10 @@ class ReviewTest(AssistantTestCase):
     def test_review_can_end_with_the_finding(self):
         def execute(*args):
             self.materials(args[-1])
-            return self.manual(caveat="", next="", rule="", lesson="")
+            return self.manual(save=True, caveat="", next="", rule="", lesson="")
 
         with mock.patch.object(runner, "run_claude", side_effect=execute):
-            self.request("研究を振り返って")
+            self.request("振り返りを研究メモに記録して")
         self.assertEqual(self.posts(), ["手法Aの改善は再現できない"])
         text = self.notes.research.read_text()
         self.assertIn("手法A", text)
@@ -499,16 +534,20 @@ class ReviewTest(AssistantTestCase):
         self.assertNotIn("次の問い", text)
 
     def test_manual_review_rejects_stale_materials_and_invalid_output_privately(self):
-        for i, path in enumerate((self.ledger, self.notes.research, self.notes.rules, None, None, None)):
-            def execute(*args, path=path, index=i):
+        cases = [
+            (self.ledger, self.manual(save=True), "最新版"),
+            (self.notes.research, self.manual(save=True), "最新版"),
+            (self.notes.rules, self.manual(), "最新版"),
+            (None, self.manual(save=True, finding="MAE=900"), "数値"),
+            (None, self.manual(sources=["C2:102.1:201.1"]), "引用した実験"),
+            (None, runner.ModelResult(REVIEW_DIRECTIVE), "振り返り"),
+            (None, runner.ModelResult("前置き\n" + self.manual().text), "形式"),
+        ]
+        for i, (path, reply, reason) in enumerate(cases):
+            def execute(*args, path=path, reply=reply):
                 self.materials(args[-1])
-                reply = self.manual(finding="MAE=900" if index == 3 else "結論")
                 if path:
                     path.write_text(path.read_text() + "訂正\n")
-                if index == 4:
-                    return runner.ModelResult(REVIEW_DIRECTIVE)
-                if index == 5:
-                    return runner.ModelResult("前置き\n" + reply.text)
                 return reply
 
             previous = self.notes.snapshot()
@@ -521,11 +560,14 @@ class ReviewTest(AssistantTestCase):
             self.assertFalse(self.blocks)
             self.assertNotIn(LESSON, self.posts()[-1])
             self.assertNotIn(REVIEW_DIRECTIVE, self.posts()[-1])
+            self.assertIn(reason, self.posts()[-1])
+            if reason != "形式":
+                self.assertIn("再実行せず", self.posts()[-1])
             self.assertEqual(self._read("traces.jsonl")[-1]["failure_stage"], "review")
 
     def test_correction_expires_pending_approval_but_new_unrelated_entries_do_not(self):
         self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n最初\n" + "長い記録" * 800 + f"\n<!-- research-agent:{LAST} -->\n比較\n")
-        _, tokens = reflect(self.notes, "100.1", lambda data: result())
+        _, tokens = reflect(self.notes, "100.1", lambda data: result(save=True))
         with self.ledger.open("a") as f:
             f.write("<!-- research-agent:C1:100.1:300.1 -->\n追試\n")
         self.assertTrue(self.notes.approve(tokens["rule"], "rule", "100.1"))
@@ -570,7 +612,7 @@ class ReviewTest(AssistantTestCase):
     def test_review_cannot_replace_decisions_or_overwrite_a_concurrent_edit(self):
         self.notes.research.write_text("F1を主指標とする")
         for i in range(2):
-            reflect(self.notes, "100.1", lambda data, i=i: result(finding=f"観測{i}"))
+            reflect(self.notes, "100.1", lambda data, i=i: result(save=True, finding=f"観測{i}"))
         text = self.notes.research.read_text()
         self.assertEqual(text.count("F1を主指標とする"), 1)
         self.assertNotIn("観測0", text)
@@ -586,12 +628,12 @@ class ReviewTest(AssistantTestCase):
 
     def test_optional_fields_do_not_prevent_saving_the_finding(self):
         finding = "結果" * 210
-        raw = result(finding=finding, rule="規" * 301, lesson="line\nline", next=None)
+        raw = result(save=True, finding=finding, rule="規" * 301, lesson="line\nline", next=None)
         review, tokens = reflect(self.notes, "100.1", lambda data: raw)
         self.assertIn(finding, self.notes.research.read_text())
         self.assertEqual((review.rule, review.lesson, review.next_step), ("", "", ""))
         self.assertEqual(tokens, {})
-        review, tokens = reflect(self.notes, "100.1", lambda data: result(rule="規" * 300, lesson="<@U1>"))
+        review, tokens = reflect(self.notes, "100.1", lambda data: result(save=True, rule="規" * 300, lesson="<@U1>"))
         self.assertEqual(set(tokens), {"rule"})
 
     def test_bad_evidence_unchanged_and_expired_proposals(self):
@@ -601,7 +643,7 @@ class ReviewTest(AssistantTestCase):
                 reflect(self.notes, "100.1", lambda data, raw=raw: raw, LAST)
         self.assertEqual(reflect(self.notes, "100.1", lambda data: '{"unchanged":true}'), (None, {}))
         self.assertEqual(original, self.notes.snapshot())
-        _, tokens = reflect(self.notes, "100.1", lambda data: result())
+        _, tokens = reflect(self.notes, "100.1", lambda data: result(save=True))
         with mock.patch.object(research.time, "time", return_value=9999999999):
             self.assertFalse(self.notes.approve(tokens["lesson"], "lesson", "100.1"))
         for changes in ({"sources": [LAST]}, {"lesson": "https://example.org"}, {"lesson": "実験値は0.8"}):
@@ -636,7 +678,7 @@ class ReviewTest(AssistantTestCase):
 
     def test_normal_conversation_never_confirms_a_lesson(self):
         self.client.conversations_replies.return_value = {"messages": []}
-        _, tokens = reflect(self.notes, "100.1", lambda data: result())
+        _, tokens = reflect(self.notes, "100.1", lambda data: result(save=True))
         self.assistant.route(self.client, self.event, "OK", None)
         self.assertFalse(self.notes.shared.exists())
         self.assertTrue(self.notes.approve(tokens["lesson"], "lesson", "100.1"))

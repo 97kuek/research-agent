@@ -137,6 +137,7 @@ class Review:
     advice: str = ""
     basis: str = ""
     resolved: tuple[str, ...] = ()
+    save: bool = False
 
     @property
     def summary(self) -> str:
@@ -178,10 +179,12 @@ class Review:
         source = {key: entries[key] for key in sources}
         if not grounded(finding + "\n" + field("caveat"), source):
             raise UnverifiedMeasurement("引用した実験で確認できない数値です")
-        rule = proposal("rule")
+        # 手動の総括は回答だけが既定。夜間と実験終了時の保存は呼び出し側の設定に従う。
+        save = nightly or focus is not None or data.get("save") is True
+        rule = proposal("rule") if save else ""
         if not grounded(rule, source):
             rule = ""
-        lesson = proposal("lesson")
+        lesson = proposal("lesson") if save else ""
         if len(set(sources)) < 2 or re.search(r"[/@#0-9０-９]|https?:|www\.", lesson, re.IGNORECASE):
             lesson = ""
         keys = tuple(dict.fromkeys(sources))
@@ -189,7 +192,7 @@ class Review:
         resolved = tuple(s for s in lines if isinstance(s, str) and s.startswith("- ")) if isinstance(lines, list) else ()
         next_step = field("next")
         return cls(finding, field("caveat"), next_step if grounded(next_step, source) else "", keys, rule, lesson,
-                   basis=source_version(entries, keys), resolved=resolved)
+                   basis=source_version(entries, keys), resolved=resolved, save=save)
 
     def for_experiment(self) -> "Review":
         return replace(self, rule="", lesson="", progress=True)

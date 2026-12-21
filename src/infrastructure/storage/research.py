@@ -158,13 +158,15 @@ class Notes:
     def snapshot(self) -> tuple[str, str]:
         return _read(self.research), _read(self.rules)
 
-    def save(self, previous: tuple[str, str], review: Review, thread: str, entries: dict[str, str]) -> dict[str, str]:
+    def verify_and_save(self, previous: tuple[str, str], review: Review, thread: str, entries: dict[str, str]) -> dict[str, str]:
         with _LOCK:
             if previous != self.snapshot():
                 raise ReviewConflict("振り返り中に研究メモが更新されました")
             for key in review.sources:
                 claims = f"{review.summary}\n{review.rule}" if len(review.sources) == 1 else ""
                 check_metrics(self.work, self.channel, key, claims + "\n" + entries[key])
+            if not review.save:
+                return {}
             write_atomic(self.research, review.update(previous[0], time.strftime("%Y-%m-%d")))
             tokens = {}
             for kind, text in (("rule", review.rule), ("lesson", review.lesson)):

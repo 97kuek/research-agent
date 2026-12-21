@@ -10,7 +10,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..domain.profile import Attachment
-from ..domain.review import REVIEW_DIRECTIVE, ReviewConflict
+from ..domain.review import REVIEW_DIRECTIVE, InvalidReviewSource, ReviewConflict, UnverifiedMeasurement
 from ..domain.watching import paused, split_directive, strip_legacy_tag
 from .ports import Conversation, ModelResult, SessionNotFound, TurnServices
 from .request import Request
@@ -167,11 +167,17 @@ def _review(request: Request, services: TurnServices, text: str) -> ModelResult:
     try:
         services.review(request, text)
         return ModelResult(request.review.summary if request.review else "台帳から新たに記録できる知見はありませんでした。")
-    except ReviewConflict:
-        return ModelResult("振り返りの資料が一致しないため、研究メモの更新を見送りました。", failed=True)
     except Exception as error:
         log.warning("research review failed (%s)", type(error).__name__)
-        return ModelResult("研究の振り返りを完了できませんでした。", failed=True)
+        if isinstance(error, ReviewConflict):
+            reason = "振り返りに使った資料が最新版か確認できませんでした。"
+        elif isinstance(error, InvalidReviewSource):
+            reason = "引用した実験を今回の台帳で確認できませんでした。"
+        elif isinstance(error, UnverifiedMeasurement):
+            reason = "振り返りの数値を台帳や測定結果と照合できませんでした。"
+        else:
+            reason = "振り返りの処理中にエラーが発生し、原因を特定できませんでした。"
+        return ModelResult(reason + "このスレッドで「再実行せず、最新の台帳から総括だけ教えて」と頼めます。", failed=True)
 
 
 def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir, unread_included, received):
