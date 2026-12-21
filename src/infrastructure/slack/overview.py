@@ -1,26 +1,13 @@
 """会話・予約・手元のプレビューで共通の研究レポート。"""
 
 import re
-from base64 import b64encode
 from datetime import datetime
 from html import escape
-from pathlib import Path
 
 from ...domain.verification import ENTRY_ID
+from . import report_fonts
 
 FILENAME = "research-overview.html"
-
-FONTS = Path(__file__).with_name("fonts")
-
-
-def _fonts():
-    # 研究資料を開いたときに外部への通信が発生しないようにする。
-    faces = []
-    for weight in (400, 700):
-        data = b64encode((FONTS / f"noto-sans-jp-{weight}.woff2").read_bytes()).decode("ascii")
-        faces.append(f'@font-face{{font-family:"Noto Sans JP";font-weight:{weight};src:url(data:font/woff2;base64,{data}) format("woff2")}}')
-    return "".join(faces)
-
 
 STYLE = """
 :root{--ink:#252236;--accent:#513ca3;--muted:#625e73;--line:#e2dfed;--wash:#f6f5fb;color-scheme:light}
@@ -206,11 +193,11 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
     theme = notes.get("研究テーマ")
     html = f"""<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>研究の現在地</title>
-<style>{_fonts()}{STYLE}</style>
+<style>{report_fonts.faces(400, 700)}{STYLE}</style>
 <header><div><b>{"研究の現在地" if theme else ""}</b><span>{freshness}</span></div>
 <h1>{prose(theme) if theme else "研究の現在地"}</h1>{stats}</header>
 <main>{evidence}{context}{reviews}{history}</main>
-<template id="font-license"><pre lang="en">{escape((FONTS / "OFL.txt").read_text(encoding="utf-8"))}</pre></template></html>"""
+{report_fonts.license_html()}</html>"""
     # 通知欄には研究メモや実験名を出さない。
     status = "、".join(f"{n}件が{label}" for label, n in counts.items())
     summary = f"実験は{status}です。" if status else ""

@@ -119,7 +119,7 @@ def confirm_delivery(key: str) -> None:
         delivery = record.get("delivery")
         if delivery != "held" and not (delivery in ("partial", "unknown", "attachments") and record.get("report")):
             raise ValueError
-        if not experiments.mark_notified(key):
+        if not experiments.mark_notified(key, manual=True):
             raise OSError
 
 

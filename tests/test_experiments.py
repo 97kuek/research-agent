@@ -325,6 +325,7 @@ class ExperimentTest(AssistantTestCase):
         self.assertIn("終了コード 7", text)
         self.assertIn("保留", text)
         self.assertNotIn("90%", text)
+        self.assertIn("再実行せず", text)
         self.assertEqual(len(list((outbox / "unsent").rglob("incorrect.png"))), 1)
         self.assertEqual(len(list((old / "unsent").rglob("stale.png"))), 1)
         self.request()
@@ -431,6 +432,54 @@ class ExperimentTest(AssistantTestCase):
         confirm_delivery(key)
         self.assertTrue(experiments.load()[key]["notified"])
         self.assertFalse(self.posts())
+
+    def test_report_receipt_survives_retry_and_drops_private_fields(self):
+        self.watch_failed_experiment()
+        key = "C1:100.1:200.1"
+        records = experiments.load()
+        records[key].update(started=100, finished=900)
+        experiments.STATE_FILE.write_text(json.dumps(records))
+        experiments.stage_report(key, "private result", "private footer", verified=True)
+        folder = workspace.report_dir(self.job_dir.parents[2], key)
+        folder.mkdir()
+        for name in ("a.png", "b.PNG", "notes.txt"):
+            (folder / name).write_bytes(b"data")
+        with mock.patch.object(replies.channels, "current_entry", side_effect=TimeoutError):
+            self.notify()
+        self.assertNotIn("receipt", experiments.load()[key])
+        with mock.patch.object(replies, "reply", replies.post), mock.patch.object(replies, "SLACK_CHUNK", 8):
+            self.notify()
+            self.notify()
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.assertEqual(self.client.files_upload_v2.call_count, 3)
+        saved = experiments.load()[key]
+        self.assertEqual(saved["receipt"], {"mentioned": True, "png": True, "verified": True})
+        for value in ("private", "a.png", "U1", "folder", "thread_ts"):
+            self.assertNotIn(value, str(saved))
+
+    def test_failed_upload_and_manual_confirmation_do_not_claim_automatic_delivery(self):
+        self.watch_failed_experiment()
+        key = "C1:100.1:200.1"
+        experiments.stage_report(key, "結果", "", verified=True)
+        folder = workspace.report_dir(self.job_dir.parents[2], key)
+        folder.mkdir()
+        (folder / "plot.png").write_bytes(b"data")
+        self.client.files_upload_v2.side_effect = TimeoutError()
+        with mock.patch.object(replies, "reply", replies.post):
+            self.notify()
+            self.notify()
+        self.assertEqual(experiments.load()[key]["delivery"], "partial")
+        self.client.files_upload_v2.assert_called_once()
+        experiments.mark_notified(key, manual=True)
+        self.assertNotIn("receipt", experiments.load()[key])
+
+    def test_unverified_text_without_artifacts_is_counted_once(self):
+        self.watch_failed_experiment()
+        key = "C1:100.1:200.1"
+        with mock.patch.object(replies, "reply", replies.post), mock.patch.object(runner_module, "run", return_value=ModelResult("成功率90%")):
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            notifications.notifications._running[key].join(5)
+        self.assertEqual(experiments.load()[key]["receipt"], {"mentioned": False, "png": False, "verified": False})
 
     def test_report_mentions_only_the_requester_once_after_ten_minutes(self):
         key = "C1:100.1:200.1"

@@ -6,11 +6,12 @@ from html import escape
 
 from ...application.dashboard import Week
 from ...domain.schedule import DAYS
+from . import report_fonts
 
 STYLE = """
 :root{--ink:#163e48;--mid:#306d79;--light:#94bcc4}
 *{box-sizing:border-box}
-body{margin:auto;padding:32px 5%;max-width:1080px;background:white;font:14px/1.6 system-ui,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+body{margin:auto;padding:32px 5%;max-width:1080px;background:white;font:14px/1.6 "Noto Sans JP",system-ui,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
 header{padding:0 0 20px;border-bottom:2px solid var(--ink)}
 h1,h2,p{margin:0}h1{font-size:clamp(21px,4vw,29px);letter-spacing:-.02em}h2{font-size:18px;margin-bottom:12px}
 header p{margin-top:6px}small,footer,header p{color:var(--mid)}
@@ -63,6 +64,11 @@ def _experiments(week: Week) -> str:
     return "・".join(f"{label} {week.experiments[label]} 件" for label in ("完了", "中断", "失敗"))
 
 
+def _report_rows(week: Week, previous: Week) -> str:
+    now, before = week.report_summary, previous.report_summary
+    return "".join(f'<tr><td>{k}</td><td>{now.get(k, "—")}</td><td>{before.get(k, "—")}</td></tr>' for k in now | before)
+
+
 def _models(week: Week) -> str:
     rows = []
     for name, count in week.models.most_common():
@@ -95,7 +101,7 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
             f"実験　{completed}\n定期実行 {sum(jobs.values()):,} 件・失敗 {job_failures:,} 件")
     html = f"""<!doctype html>
 <html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title><style>{STYLE}</style>
+<title>{title}</title><style>{report_fonts.faces(400)}{STYLE}</style>
 <header><h1>Research Agent 利用ダッシュボード</h1><p>{period}　比較期間　{_period(previous)}{stamp}</p></header>
 <section class="grid">
 <div>会話と自動報告<strong>{total:,} 件</strong><small>{comparison}</small></div>
@@ -112,8 +118,11 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
 <table><thead><tr><th>モデル</th><th>回数</th><th>成功時の中央値（秒）</th><th>失敗率（失敗/計測）</th><th>トークン</th></tr></thead>
 <tbody>{_models(week)}</tbody></table><small>再試行や定期実行もモデルの起動ごとに計測します。トークンはキャッシュを含みます。</small></section>
 <section><h2>実験の終了結果</h2><p>対象週　{completed}</p><p>前週　{_experiments(previous)}</p>
-<p>自動報告の処理時間の中央値　対象週 {week.report_time}　前週 {previous.report_time}</p>
 <small>終了を検知した日で集計。手動停止と終了日時のない旧記録は含みません。</small></section>
+<section><h2>実験の自動報告</h2>
+<table style="table-layout:fixed;white-space:normal"><thead><tr><th>項目</th><th>対象週</th><th>前週</th></tr></thead><tbody>{_report_rows(week, previous)}
+<tr style="word-break:keep-all;text-wrap:balance"><td>時間の中央値</td><td>{week.report_time}</td><td>{previous.report_time}</td></tr></tbody></table>
+<small>終了した実験のうち、自動配信を確認できた報告を計測。図が不要な報告も含みます。</small></section>
 <section><h2>承認と追加投稿</h2><p>対象週　{week.intervention_summary}</p><p>前週　{previous.intervention_summary}</p>
 <small>追加投稿は会話を続けた回数です。承認・却下や自動報告は含みません。</small></section>
 <section><h2>トークン使用量</h2><div class="grid">
@@ -129,5 +138,5 @@ def render(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime 
 </div></section>
 <footer>全チャンネルの実行記録を集計しています。会話と自動報告は終了日、定期実行は予定日で数えます。
 処理成功は返信処理の成否を示します。モデルとツールの集計には、再試行と定期実行も含みます。
-記録のない日や未取得の使用量は集計に含みません。導入直後やログ退避後は一部の期間しか比較できません。</footer></html>"""
+記録のない日や未取得の使用量は集計に含みません。導入直後やログ退避後は一部の期間しか比較できません。</footer>{report_fonts.license_html()}</html>"""
     return text, html

@@ -35,9 +35,9 @@ def experiment_results(records: Iterable[dict]):
         if not isinstance(stamp, (float, int)) or isinstance(stamp, bool) or not 0 < stamp < 2**34:
             continue
         if item.get("status") == Status.COMPLETED:
-            yield stamp, "完了"
+            yield stamp, "完了", item
         elif item.get("status") == Status.FAILED:
-            yield stamp, "中断" if item.get("exit_code") is None else "失敗"
+            yield stamp, "中断" if item.get("exit_code") is None else "失敗", item
 
 
 @dataclass
@@ -52,10 +52,33 @@ class Week:
     tools: Counter[str] = field(default_factory=Counter)
     tokens: Counter[str] = field(default_factory=Counter)
     durations: list[int] = field(default_factory=list)
+    receipts: Counter[str] = field(default_factory=Counter)
     reports: int = 0
     measured_runs: int = 0
     report_ms: list[int] = field(default_factory=list)
     interactions: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def report_summary(self) -> dict[str, str]:
+        counts = self.receipts
+        measured = counts["measured"]
+        total = self.experiments.total()
+        coverage = f"{measured} / {total} 件" if measured else "未計測" if total else "対象なし"
+        summary = {"計測した報告": coverage}
+        for label, metric in (("PNG添付", "png"), ("メンション", "mentioned"), ("照合未完了", "held")):
+            summary[label] = f"{counts[metric]} 件" if measured else "—"
+        if counts["pending"]:
+            summary["配信未確認"] = f"{counts['pending']} 件"
+        return summary
+
+    def add_experiment(self, outcome: str, item: dict) -> None:
+        self.experiments[outcome] += 1
+        receipt = item.get("receipt")
+        if item.get("notified") is not True:
+            if item.get("delivery"):
+                self.receipts["pending"] += 1
+        elif isinstance(receipt, dict) and all(type(receipt.get(k)) is bool for k in ("verified", "mentioned", "png")):
+            self.receipts.update(measured=1, held=int(not receipt["verified"]), mentioned=int(receipt["mentioned"]), png=int(receipt["png"]))
 
     @property
     def report_time(self) -> str:
@@ -125,10 +148,10 @@ class Week:
 
 def compare(end: date, records: Iterable[dict], experiments: Iterable[dict] = ()) -> tuple[Week, Week]:
     current, previous = Week(end - timedelta(days=7)), Week(end - timedelta(days=14))
-    for stamp, outcome in experiment_results(experiments):
+    for stamp, outcome, item in experiment_results(experiments):
         day = datetime.fromtimestamp(stamp).date()
         if previous.start <= day < end:
-            (current if day >= current.start else previous).experiments[outcome] += 1
+            (current if day >= current.start else previous).add_experiment(outcome, item)
     for record in records:
         if record.get("outcome") not in ("success", "failed", "skipped") or not isinstance(record.get("runs", []), list):
             continue
