@@ -160,7 +160,7 @@ rules は原則、decisions は問いと合意、research は旧メモの抜粋�
 "CLAUDE.md" = "@AGENTS.md\n"
 
 [research.skills]
-research-review = "研究全体・複数実験の振り返りと研究メモへの記録（agent-experiments --review）"
+research-review = "研究全体・複数実験の振り返りと総括。研究メモへの保存は依頼時だけ（agent-experiments --review）"
 experiment-design = "比較実験の設計、分割・実測・予算・再開案の照合（agent-experiments --check）"
 literature-review = "先行研究の調査、新規性の検討"
 experiment-figures = "実測値の可視化、終了報告や論文用の図"
