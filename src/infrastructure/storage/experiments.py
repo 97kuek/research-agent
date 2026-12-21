@@ -216,31 +216,42 @@ def recover(unfinished: dict[str, dict[str, dict]]) -> None:
                             _save(records)
 
 
-def stage_report(key: str, text: str, footer: str, *, blocks: tuple[dict, ...] = ()) -> None:
+def stage_report(key: str, text: str, footer: str, *, blocks: tuple[dict, ...] = (), verified: bool | None = None) -> None:
     """配送に失敗しても、モデルに再度報告を書かせずに済むようにする。"""
     with _lock:
         records = load()
         records[key]["report"] = {"text": text, "footer": footer}
+        if verified is not None:
+            records[key]["report"]["verified"] = verified
         if blocks:
             records[key]["report"]["blocks"] = blocks
         _save(records)
 
 
-def delivery(key: str, status: str) -> dict:
+def delivery(key: str, status: str, *, mentioned: bool | None = None, png: bool = False) -> dict:
     """送信開始後の強制終了は結果不明として扱い、同じ本文を自動再送しない。"""
     with _lock:
         records = load()
         records[key]["delivery"] = status
+        if mentioned is not None:
+            records[key]["mentioned"] = mentioned
+        if png:
+            records[key]["png"] = True
         _save(records)
         return records[key]
 
 
-def mark_notified(key: str) -> bool:
+def mark_notified(key: str, *, manual: bool = False) -> bool:
     try:
         with _lock:
             records = load()
             record = records[key]
             records[key] = {"notified": True, **{field: record[field] for field in ("name", "status", "exit_code", "finished", "approval_ts") if field in record}}
+            # 送信完了後は本文やファイル名を残さない。旧記録と手動確認を未計測として扱う。
+            verified = record.get("report", {}).get("verified")
+            mentioned = record.get("mentioned")
+            if not manual and record.get("delivery") == "attachments" and type(verified) is bool and type(mentioned) is bool:
+                records[key]["receipt"] = {"verified": verified, "mentioned": mentioned, "png": record.get("png") is True}
             _save(records)
     except OSError:
         log.exception("could not save experiment notification %s", key)

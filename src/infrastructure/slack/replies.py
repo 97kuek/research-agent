@@ -97,7 +97,7 @@ def post(client: WebClient, channel: str, thread_ts: str | None, text: str, bloc
             res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback)
         posted.append(res["ts"])
         if report_key:
-            experiments.delivery(report_key, "attachments" if last else "partial")
+            experiments.delivery(report_key, "attachments" if last else "partial", mentioned=bool(mention))
     return posted
 
 
@@ -172,6 +172,8 @@ def upload_outbox(client: WebClient, channel: str, thread_ts: str, outbox: Path,
             workspace.finish_upload(held, outbox, "sent")
             sent += 1
     if sent == len(files):
+        if report_key and any(path.suffix.lower() == ".png" for path in files):
+            experiments.delivery(report_key, "attachments", png=True)
         return
     if report_key:
         experiments.delivery(report_key, "partial")
@@ -181,6 +183,7 @@ def upload_outbox(client: WebClient, channel: str, thread_ts: str, outbox: Path,
     if rejected:
         lines.append(f"{rejected} 件は容量上限または Slack の拒否で未送信です。")
     if len(files) > MAX_UPLOADS:
-        lines.append(f"1 回の上限を超えた {len(files) - MAX_UPLOADS} 件は次の返信で送ります。")
+        remaining = len(files) - MAX_UPLOADS
+        lines.append(f"1 回の上限を超えた {remaining} 件は未送信です。" if report_key else f"1 回の上限を超えた {remaining} 件は次の返信で送ります。")
     reply(client, channel, thread_ts, "\n".join(lines))
     raise RuntimeError("添付の配送が完了していません")

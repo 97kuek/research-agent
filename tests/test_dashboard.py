@@ -35,6 +35,38 @@ class UsageTest(unittest.TestCase):
         self.assertNotIn("private", html)
         self.assertEqual(operations._week(week, {})["自動報告の処理時間中央値"], week.report_time)
 
+    def test_report_receipts_count_experiments_not_turns_or_files(self):
+        end = datetime(2026, 12, 21)
+        base = {"status": "completed", "finished": (end - timedelta(days=1)).timestamp(), "notified": True}
+        receipt = {"png": True, "mentioned": True, "verified": True}
+        rows = [
+            {**base, "receipt": receipt},
+            {**base, "receipt": dict.fromkeys(receipt, False), "status": "failed", "exit_code": 1},
+            {**base, "receipt": {**receipt, "verified": "private"}},
+            {**base, "receipt": receipt, "notified": False, "delivery": "partial"},
+            {**base, "receipt": receipt, "status": "stopped"},
+            {**base, "finished": (end - timedelta(days=8)).timestamp()},
+        ]
+        week, previous = compare(end.date(), [], iter(rows))
+        self.assertEqual(week.report_summary, {"計測した報告": "2 / 4 件", "PNG添付": "1 件", "メンション": "1 件",
+                                               "照合未完了": "1 件", "配信未確認": "1 件"})
+        self.assertEqual(previous.report_summary["計測した報告"], "未計測")
+        self.assertEqual(operations._week(week, {})["自動報告の配信"], week.report_summary)
+        _, html = dashboard.render(week, previous, {})
+        self.assertIn("<td>計測した報告</td><td>2 / 4 件</td><td>未計測</td>", html)
+        self.assertIn("<td>PNG添付</td><td>1 件</td><td>—</td>", html)
+        self.assertIn("data:font/woff2;base64,", html)
+        self.assertIn("font-license", html)
+        self.assertNotIn("private", html)
+
+    def test_no_image_is_distinct_from_no_measurement(self):
+        now = datetime(2026, 12, 21)
+        item = {"status": "completed", "finished": now.timestamp(), "notified": True,
+                "receipt": {"verified": True, "mentioned": False, "png": False}}
+        week, previous = compare((now + timedelta(days=1)).date(), [], [item])
+        self.assertEqual(week.report_summary["PNG添付"], "0 件")
+        self.assertEqual(previous.report_summary["計測した報告"], "対象なし")
+
     def test_missing_labels_are_not_zero_corrections(self):
         end = datetime(2026, 12, 21)
         row = {"finished_at": (end - timedelta(days=1)).astimezone().isoformat(), "outcome": "success"}
