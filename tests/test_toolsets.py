@@ -113,12 +113,21 @@ class ToolsetTest(AssistantTestCase):
 
         def run(prompt, session, model, profile, on_event, env):
             observed[model] = profile
+            self.assertIn("experiment-figures", prompt)
+            self.assertIn("PNG", prompt)
+            self.assertIn(str(profile.outbox), profile.prompt)
+            profile.outbox.mkdir(parents=True, exist_ok=True)
+            (profile.outbox / "comparison.png").write_bytes(b"\x89PNG\r\n\x1a\n")
             return ModelResult("確認完了")
 
         with mock.patch.object(runner, "run_claude", run), mock.patch.object(runner, "run_codex", run):
             for i, alias in enumerate(("opus", "sol")):
                 event = {"channel": "C1", "ts": f"20{i}.1", "user": "U1", "report": True}
-                self.dispatch.run_turn(self.client, event, "実験結果の確認", alias, profile=self.profile_for())
+                report = prompts.REPORT_PROMPT.format(name="2条件の比較", code=0, key=f"C1:20{i}.1:21{i}.1")
+                self.dispatch.run_turn(self.client, event, report, alias, profile=self.profile_for())
+        uploads = [call.kwargs for call in self.client.files_upload_v2.call_args_list]
+        self.assertEqual([(item["thread_ts"], item["filename"]) for item in uploads],
+                         [("200.1", "comparison.png"), ("201.1", "comparison.png")])
         for profile in observed.values():
             self.assertIsNone(profile.memory_file)
             self.assertNotIn("slack_search_public", profile.prompt)
