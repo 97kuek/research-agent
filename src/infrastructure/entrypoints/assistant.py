@@ -155,21 +155,24 @@ def answer_approval(client: WebClient, event: dict, model: str | None, effort: s
         return
     models = models or catalog.current()
     model = sessions.select_model(key, model, profile.model, models=models)
-    approval_messages.clear(client, event["channel"], key, ids)
-    if not approve:
-        if withdrawn := approvals.withdraw(key, ids):
-            experiments.withdraw_pending(key, {item["id"] for item in withdrawn})
-            dispatch.run_turn(client, event, prompts.REJECTED, model, effort, profile=profile, models=models, approval="rejected")
+    items = approvals.approve(key, ids) if approve else approvals.withdraw(key, ids)
+    if not items:
         return
-    if not (items := approvals.approve(key, ids)):
-        return
-    waited = int((time.time() - min(item["at"] for item in items)) // 60)
-    commands = "\n".join(f"```\n{item['command']}\n```" for item in items)
-    prompt = prompts.APPROVED.format(time=time.strftime("%H:%M"), waited=waited, commands=commands)
-    origin = experiments.approval_origin(key, items[0]["id"])
-    if origin:
-        event = {**event, "experiment_ts": origin}
-    dispatch.run_turn(client, event, prompt, model, effort, profile=profile, models=models, approval="approved")
+    # 同時に届いた操作のうち、決定を記録できた側だけが表示を更新する。
+    event = {**event, "approval_message": shown}
+    try:
+        if approve:
+            waited = int((time.time() - items[0]["at"]) // 60)
+            commands = f"```\n{items[0]['command']}\n```"
+            prompt = prompts.APPROVED.format(time=time.strftime("%H:%M"), waited=waited, commands=commands)
+            if origin := experiments.approval_origin(key, items[0]["id"]):
+                event["experiment_ts"] = origin
+        else:
+            experiments.withdraw_pending(key, set(ids))
+            prompt = prompts.REJECTED
+        dispatch.run_turn(client, event, prompt, model, effort, profile=profile, models=models, approval="approved" if approve else "rejected")
+    finally:
+        approval_messages.clear(client, event["channel"], key, ids)
 
 
 def on_approval_button(client: WebClient, body: dict, approve: bool) -> None:

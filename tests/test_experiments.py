@@ -616,6 +616,40 @@ class ExperimentTest(AssistantTestCase):
         self.assertEqual(counter.read_text(), "once\n")
         self.assertEqual(json.loads(result.read_text()), {"exit_code": 7})
 
+    def test_button_receipt_follows_recording_and_is_removed_after_reply(self):
+        key = "C1:100.1"
+        approval_id = approvals.request(key, "train", "実験")
+        self.request()
+        events = []
+
+        def receipt(**kwargs):
+            turn = threadstate.get(key)["turns"]["201.1"]
+            events.append((turn["approval"], len(approvals.pending(key)), kwargs))
+
+        self.client.chat_update.side_effect = receipt
+        self.client.chat_delete.side_effect = lambda **kwargs: events.append(("deleted", kwargs["ts"]))
+        self.during_claude = lambda _: events.append("model")
+        with mock.patch.object(replies, "reply", side_effect=lambda *args, **kwargs: events.append("reply")):
+            self.assistant.answer_approval(self.client, {**self.event, "ts": "201.1"}, "opus", None, False, [approval_id])
+        self.assertEqual(events, [
+            ("rejected", 0, {"channel": "C1", "ts": "300.1", "text": "却下を受け付けました。", "blocks": []}),
+            "model", "reply", ("deleted", "300.1"),
+        ])
+        self.client.chat_postMessage.assert_called_once()
+        self.assertFalse(approvals.consume(key, "train"))
+        self.assertFalse(threadstate.get(key)["approval_messages"])
+
+    def test_failed_receipt_removes_buttons_without_losing_the_decision(self):
+        key = "C1:100.1"
+        approval_id = approvals.request(key, "train", "実験")
+        self.request()
+        self.client.chat_update.side_effect = TimeoutError
+        self.assistant.answer_approval(self.client, {**self.event, "ts": "201.1"}, "opus", None, True, [approval_id])
+        self.client.chat_delete.assert_called_once_with(channel="C1", ts="300.1")
+        self.assertEqual(len(self.runs()), 2)
+        self.assertTrue(approvals.consume(key, "train"))
+        self.assertFalse(approvals.consume(key, "train"))
+
     def test_approval_keeps_original_directory_and_one_record(self):
         self.job_dir.mkdir(parents=True)
         (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')

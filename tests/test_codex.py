@@ -107,6 +107,8 @@ class CodexTest(AssistantTestCase):
         self.mention("astra 実験を回して")
         self.assertEqual(decisions, ["pending"])
         self.assistant.answer_approval(self.client, {"channel":"C1","thread_ts":"100.1","ts":"101.1","user":"U1"}, None, None, True, [approvals.pending(KEY)[0]["id"]])
+        self.client.chat_update.assert_called_once_with(channel="C1", ts="300.1", text="承認を受け付けました。", blocks=[])
+        self.client.chat_delete.assert_called_once_with(channel="C1", ts="300.1")
         self.assertEqual(decisions, ["pending", "approved"])
         self.assertEqual([(r["model"], r["session"]) for r in self._read("codex.jsonl")],
                          [("astra", None), ("astra", "codex-session")])

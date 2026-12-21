@@ -1,4 +1,4 @@
-"""ガードが止めた操作の承認の依頼を、ボタン付きでスレッドに出し、答えが出たら消す。
+"""ガードが止めた操作の承認の依頼を、ボタン付きでスレッドに出し、受付を表示して返信後に消す。
 
 承認待ちの状態そのものは approvals.py が持つ。ここは Slack に見せる部分だけ。
 モデルはこのメッセージを読まない（コマンドはガードの返事と【承認】の依頼で受け取る）ので、消しても文脈は変わらない。
@@ -71,6 +71,17 @@ def _review_message(item):
 def displayed(key, request_id, message_ts=None, *, require_full=True):
     return any((not require_full or m.get("full")) and m["ids"] == [request_id] and (message_ts is None or message_ts in m["ts"])
                for m in threadstate.get(key).get("approval_messages", []))
+
+
+def acknowledge(client: WebClient, channel: str, key: str, shown: dict, decision: str) -> None:
+    """再開する依頼の保存後に、元のボタンを受付表示に替える。"""
+    text = "承認を受け付けました。" if decision == "approved" else "却下を受け付けました。"
+    try:
+        for ts in shown["ts"]:
+            client.chat_update(channel=channel, ts=ts, text=text, blocks=[])
+    except Exception as error:
+        log.warning("could not update the approval message (%s)", type(error).__name__)
+        clear(client, channel, key, shown["ids"])
 
 
 def clear(client: WebClient, channel: str, key: str, ids: Collection[str] | None = None) -> None:

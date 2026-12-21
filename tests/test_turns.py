@@ -406,10 +406,13 @@ class ApprovalMessagesTest(StateTestCase):
 
     def test_approve_button_continues_once(self):
         self.ask()
+        shown, = threadstate.get(self.KEY)["approval_messages"]
         self.press(self.assistant.APPROVE_ACTION, "201.1")
         self.assertEqual(self.deleted(), ["201.1"])
         self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
-        self.assertEqual(self.handle.call_args.args[1], {"channel": "C1", "ts": "400.1", "thread_ts": "100.1", "user": "test"})
+        self.assertEqual(self.handle.call_args.args[1], {
+            "channel": "C1", "ts": "400.1", "thread_ts": "100.1", "user": "test", "approval_message": shown,
+        })
         self.assertTrue(approvals.consume(self.KEY, "bash train.sh"))
 
     def test_reject_button_runs_nothing(self):
@@ -432,6 +435,15 @@ class ApprovalMessagesTest(StateTestCase):
         self.press(self.assistant.APPROVE_ACTION, "202.1")
         self.assertEqual(self.deleted(), ["201.1", "202.1"])
         self.assertTrue(approvals.consume(self.KEY, "bash b.sh"))
+
+    def test_failed_resume_only_clears_the_selected_command(self):
+        self.ask("bash a.sh")
+        self.ask("bash b.sh")
+        self.handle.side_effect = RuntimeError("interrupted")
+        with self.assertRaises(RuntimeError):
+            self.press(self.assistant.APPROVE_ACTION, "201.1")
+        self.assertEqual(self.deleted(), ["201.1"])
+        self.assertEqual([item["command"] for item in approvals.pending(self.KEY)], ["bash b.sh"])
 
     def test_pressing_twice_runs_once(self):
         self.ask()
