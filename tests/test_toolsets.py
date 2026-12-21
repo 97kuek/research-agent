@@ -123,6 +123,8 @@ class ToolsetTest(AssistantTestCase):
             self.assertIsNone(profile.memory_file)
             self.assertNotIn("slack_search_public", profile.prompt)
             self.assertIn(prompts.research["report"], profile.prompt)
+            self.assertIn("experiment-figures/SKILL.md", profile.prompt)
+            self.assertNotIn("seminar-slides/", profile.prompt)
             self.assertEqual(toolsets.tool_environment(profile, {"AGENT_THREAD": "C1:1.1"}), {"AGENT_THREAD": ""})
             self.assertIsNotNone(profile.outbox)
             self.assertNotIn(prompts.EXPERIMENT_GUIDE, profile.prompt)

@@ -47,7 +47,7 @@ class OverviewTest(unittest.TestCase):
         self.assertIn("差は &lt;5% か", html)
         self.assertEqual(html.count('href="#run-0"'), 2)
         self.assertIn('id="run-0"', html)
-        self.assertIn("C1:local:older", html)
+        self.assertNotIn("C1:local:older", html)
         self.assertNotIn('href="#run-1"', html)
         self.assertIn("data:font/woff2;base64,", html)
         self.assertNotIn("url(https:", html)
@@ -121,7 +121,7 @@ class OverviewTest(unittest.TestCase):
         self.assertNotIn(key, message)
         self.assertIn("次の判断（要確認）", html)
         self.assertNotIn("決めた方針と理由（要確認）", html)
-        self.assertIn('<summary>記録時の内容</summary><a href="#run-1">実験 1</a> を採用', html)
+        self.assertIn('<summary>記録時の内容</summary><a href="#run-1">訂正・撤回の記録</a> を採用', html)
         self.assertEqual(self.note.read_bytes(), before)
 
     def test_unlinked_memo_and_changed_ledger_are_not_certified_by_file_time(self):
@@ -167,11 +167,61 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual(data["questions"]["条件 <A> は有効か"], [("再現率が上がる", "支持", [key])])
         html = render(data)[1][1]
         main, details = html.split('id="runs"', 1)
-        labels = ["検索の高速化", "何を変えるか", "帰属未定", "条件 &lt;A&gt; は有効か", "再現率が上がる", "応答は速いか", "待ち時間が減る"]
+        labels = ["検索の高速化", "条件 &lt;A&gt; は有効か", "再現率が上がる", "応答は速いか", "待ち時間が減る", "帰属未定", "何を変えるか"]
         self.assertEqual(sorted(labels, key=main.index), labels)
         self.assertNotIn(key, main)
         self.assertNotIn("承認待ち", main)
-        self.assertIn(key, details)
+        self.assertNotIn(key, details)
+        self.assertEqual(main.count("仮説1</span>"), 3)
+        self.assertIn("score=4", main)
+        self.assertIn("CLI 申告", main)
+        self.assertIn("記載なし", main)
+
+    def test_overview_puts_comparisons_in_context_and_links_by_name(self):
+        for i in range(2):
+            folder = self.work / f"outbox/1.0/.experiments/C1/{i}.0"
+            folder.mkdir(parents=True)
+            (folder / "result.json").write_text(json.dumps({"exit_code": i}))
+            ledger.append(self.log, f"C1:1.0:{i}.0", f"## 12/03 10:00 評価{i}\n- 結果：差を確認\n"
+                          f"- 比較条件：基準と <方式{i}>\n- 主な数値：Recall={80+i}% F1=0.5\nseed=42")
+        self.note.write_text("""## 研究テーマ
+検索
+## 仮説の検証状況
+### 精度は上がるか
+- 検索が改善する｜支持｜C1:1.0:0.0 C1:1.0:0.0
+- 別の条件でも改善する｜支持｜C1:1.0:1.0
+### 未評価の問い
+- 速度も上がる｜未検証｜—
+""")
+        html = render(self.snapshot())[1][1]
+        main, detail = html.partition("</style>")[2].split('id="runs"', 1)
+        self.assertLess(main.index("研究メモ"), main.index("<h1>"))
+        self.assertNotIn("書体　", html)
+        self.assertIn("font-license", html)
+        self.assertEqual(main.count('href="#run-1"'), 1)
+        labels = ["RQ1", "仮説1", "実験名", "比較条件", "主な数値", 'href="#run-1">評価0</a>',
+                  "基準と &lt;方式0&gt;", "Recall=80%", "F1=0.5", "仮説2", "根拠を要確認", "失敗", "RQ2"]
+        self.assertEqual(labels, sorted(labels, key=main.index))
+        self.assertIn("仮説1", main.split("RQ2")[1])
+        self.assertNotIn("seed=42", main)
+        self.assertIn("seed=42", detail)
+        self.assertNotIn("Recall=81%", html)
+        self.assertNotIn("12/03 10:00", main)
+        self.assertNotIn("C1:1.0:", html)
+
+    def test_priority_over_large_ledger_and_ambiguous_metrics(self):
+        note = " ".join(f"extra{i}={i}" for i in range(21))
+        key = self.record("baseline", note + "\n- 主な数値：z=0% y=2 y=3 x=1 w=4\n- 期間：10分")
+        self.note.write_text(f"## 仮説の検証状況\n性能が上がる｜検証中｜{key}\n## 次の判断\n[実験 1](EXPERIMENTS.md#{key}) を確認")
+        main, details = render(self.snapshot())[1][1].split('id="runs"', 1)
+        self.assertIn('>baseline</a> を確認', main)
+        self.assertLess(main.index("z=0%"), main.index("y=要確認"))
+        self.assertIn("x=1", main)
+        self.assertNotIn("w=4", main)
+        self.assertNotIn("extra0=0", main)
+        self.assertIn("extra0=0", details)
+        self.assertIn("10分", details)
+        self.assertIn("ほか5項目", details)
 
     def test_late_questions_and_qualified_states_keep_their_evidence(self):
         key = self.record("later")
