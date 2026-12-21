@@ -1,4 +1,4 @@
-"""Slack のスレッド投稿の取得と、利用者メンションの除去。"""
+"""Slack のスレッド投稿の取得と、メンション・リンクの整形。"""
 
 import re
 from contextlib import contextmanager
@@ -13,6 +13,16 @@ from ..settings.models import catalog
 
 _EFFORT = re.compile(rf"(?:--|－－|[—–])({'|'.join(EFFORTS)})", re.IGNORECASE)
 _USER_MENTION = re.compile(r"<@[A-Z0-9]+>")
+
+# コード例はそのまま残す。Slack で開けない作業場の Markdown リンクは表示名だけを使う。
+_LOCAL_LINK = re.compile(
+    r"```[\s\S]*?```|`[^`\n]*`|"
+    r"!?\[([^\[\]\n]+)\]\((?:file:///|(?!//)[^:/.\s()<>#]*[/.])[^()\s<>]*\)"
+)
+
+
+def unwrap_local_links(text: str) -> str:
+    return _LOCAL_LINK.sub(lambda match: match[1] or match[0], text)
 
 
 def strip_user_mentions(text: str) -> str:
