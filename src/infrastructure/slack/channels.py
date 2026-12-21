@@ -4,7 +4,7 @@ import logging
 
 from slack_sdk import WebClient
 
-from ...domain.profile import normalize, select_entry
+from ...domain.profile import Profile, normalize, select_entry
 from ..settings.config import ALLOWED_USER_IDS
 from ..storage import profiles
 
@@ -47,6 +47,15 @@ def current_entry(client: WebClient, channel: str) -> dict | None:
     if current := current_names(client, channel):
         return select_entry(current, profiles.entries())
     return None
+
+
+def current_profile(client, channel: str, owner: str) -> Profile:
+    if not authorized(channel, owner):
+        raise PermissionError
+    entry = current_entry(client, channel)
+    if not entry or not entry.get("work_dir"):
+        raise PermissionError
+    return profiles.load(entry["profile"], entry)
 
 
 def channel_names(client: WebClient, channel_id: str) -> set[str]:

@@ -37,6 +37,7 @@ SUMMARY = "手法Aの改善は再現できない\n試行不足\n評価条件を�
 class ReviewTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
+        self.report_channel()
         for module, attr, value in ((research, "RUNTIME_DIR", self.folder), (self.assistant, "ALLOWED_USER_IDS", {"U1", "U2"}),
                                     (profiles, "ALLOWED_USER_IDS", {"U1"})):
             patcher = mock.patch.object(module, attr, value)
@@ -620,7 +621,9 @@ class ReviewTest(AssistantTestCase):
     def test_disabled_review_skips_automatic_runs(self):
         self.profile = replace(self.profile, auto_review=False)
         event = {**self.event, "report": True, "report_key": LAST}
-        experiments.STATE_FILE.write_text(json.dumps({LAST: {"name": "実験"}}))
+        folder = self.notes.work / "outbox/100.1/.experiments/C1/200.1"
+        experiments.STATE_FILE.write_text(json.dumps({LAST: {"name": "実験", "user": "U1", "channel": "C1",
+                                                              "thread_ts": "100.1", "folder": str(folder)}}))
         with mock.patch.object(runner, "read_only") as ask:
             self.dispatch.run_turn(self.client, event, "報告", "opus", profile=self.profile)
             ask.assert_not_called()

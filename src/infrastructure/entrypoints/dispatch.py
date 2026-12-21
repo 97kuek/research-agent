@@ -41,7 +41,6 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
     token = retry.attempts.set(0)
     request = None
     try:
-        replies.react(client.reactions_add, channel, reaction_ts, "eyes", "already_reacted")
         with ExitStack() as cleanup, messages.turn_history():
             profile = profile or channels.for_channel(client, channel)
             if effort:
@@ -90,8 +89,9 @@ def start_in_background(client: WebClient, channel: str, thread_ts: str, user: s
     key = sessions.thread_key(channel, thread_ts)
     event = {"channel": channel, "ts": f"{time.time():.6f}", "thread_ts": thread_ts, "user": user, "report": report_key is not None, "report_key": report_key}
     models = catalog.current()
-    model = sessions.select_model(key, model, channels.for_channel(client, channel).model, models=models)
-    worker = threading.Thread(target=run_turn, args=(client, event, prompt, model), kwargs={"models": models}, daemon=True, name=f"{name}-{key}")
+    profile = replies.report_profile(client, report_key, channel, thread_ts, user) if report_key else channels.for_channel(client, channel)
+    model = sessions.select_model(key, model, profile.model, models=models)
+    worker = threading.Thread(target=run_turn, args=(client, event, prompt, model), kwargs={"models": models, "profile": profile}, daemon=True, name=f"{name}-{key}")
     worker.start()
     return worker
 

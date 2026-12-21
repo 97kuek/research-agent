@@ -47,6 +47,8 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         thread_reply=request.thread_reply, report=request.report, report_key=request.report_key,
     )
     with record as state, ExitStack() as stack:
+        # 履歴回収は受付済みの投稿を飛ばす。先に復旧用の記録を確定する。
+        chat.acknowledge(request)
         request.trace.advance("queue")
         if not started:
             _take_turn(key, status, received, stack, wait=True)
@@ -186,7 +188,8 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
             services.watching.pause(key, request.ts)
     if not is_error and request.report_key:
         checked = services.check_report(job_dir, result, request.report_key)
-        if checked and checked == result and request.profile.auto_review and request.profile.is_research and request.user:
+        request.report_verified = bool(checked and checked == result)
+        if request.report_verified and request.profile.auto_review and request.profile.is_research and request.user:
             _review(request, services, checked)
         result = checked
     request.trace.advance("delivery")

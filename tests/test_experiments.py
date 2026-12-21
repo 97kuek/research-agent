@@ -19,12 +19,13 @@ from research_agent.infrastructure.entrypoints import notifications
 from research_agent.infrastructure.settings import prompts
 from research_agent.infrastructure.settings.contracts import EXPERIMENT_DIR_ENV, EXPERIMENT_WRAPPER, LEDGER_FILE
 from research_agent.infrastructure.slack import replies
-from research_agent.infrastructure.storage import approvals, experiments, profiles, sessions, threadstate
+from research_agent.infrastructure.storage import approvals, experiments, profiles, sessions, threadstate, workspace
 
 
 class ExperimentTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
+        self.report_channel()
         self.event = {"channel": "C1", "ts": "200.1", "thread_ts": "100.1", "user": "U1"}
         self.job_dir = self.profile.work_dir.resolve() / "outbox" / "100.1" / ".experiments" / "C1" / "200.1"
         self.reports = []
@@ -126,6 +127,14 @@ class ExperimentTest(AssistantTestCase):
         self.assertEqual(experiments.load()[key]["finished"], ended)
         self.assertEqual(self.ledger().count(key + " -->"), 1)
 
+    def test_accepted_correction_in_the_same_thread_precedes_automatic_report(self):
+        self.watch_failed_experiment()
+        with threadstate.record_turn("C1:100.1", "300.1", user="U1", job_dir=str(self.job_dir.parent / "300.1")):
+            self.notify()
+            self.assertFalse(self.reports)
+        self.notify()
+        self.assertEqual(len(self.reports), 1)
+
     def test_pending_without_a_linked_approval_is_distinct_and_still_monitored(self):
         from research_agent.infrastructure.entrypoints import operations
 
@@ -200,6 +209,77 @@ class ExperimentTest(AssistantTestCase):
         (self.job_dir / "result.json").write_text('{"exit_code":7}')
         experiments.watch(**self.event, folder=self.job_dir)
 
+    def test_revoked_before_reporting_does_not_run_or_repeat(self):
+        self.watch_failed_experiment()
+        with mock.patch.object(replies.channels, "ALLOWED_USER_IDS", set()):
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+        self.notify()
+        self.assertEqual(experiments.load()["C1:100.1:200.1"]["delivery"], "held")
+        self.assertFalse(self.runs() or self.posts() or self.reports)
+        from research_agent.application.health import assess
+        _, issues = assess([], experiments.load().values(), 0)
+        self.assertIn("1件", issues["実験報告の保留"])
+
+    def test_report_checks_the_workspace_again_after_inference(self):
+        self.watch_failed_experiment()
+        channel = {"profile": "default", "work_dir": str(self.profile.work_dir)}
+        changed = {**channel, "work_dir": str(self.folder / "other")}
+        with mock.patch.object(replies.channels, "current_entry", side_effect=[channel, changed]):
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            notifications.notifications._running["C1:100.1:200.1"].join(5)
+        self.notify()
+        self.assertEqual(len(self.runs()), 1)
+        self.assertFalse(self.posts())
+        self.assertEqual(experiments.load()["C1:100.1:200.1"]["delivery"], "held")
+
+    def test_mismatched_monitor_folder_is_held_before_inference(self):
+        self.watch_failed_experiment()
+        records = experiments.load()
+        key = "C1:100.1:200.1"
+        records[key]["folder"] = str(self.job_dir.parent / "201.1")
+        experiments.STATE_FILE.write_text(json.dumps(records))
+        with self.assertRaises(PermissionError):
+            replies.report_profile(self.client, key, "C1", "100.1", "U1")
+        self.assertEqual(experiments.load()[key]["delivery"], "held")
+
+    def test_delivery_rechecks_before_upload_and_never_reposts(self):
+        self.watch_failed_experiment()
+        key = "C1:100.1:200.1"
+        experiments.stage_report(key, "結果", "")
+        files = workspace.report_dir(self.job_dir.parents[2], key)
+        files.mkdir()
+        (files / "plot.png").write_bytes(b"test")
+        channel = {"profile": "default", "work_dir": str(self.profile.work_dir)}
+        with mock.patch.object(replies.channels, "current_entry", side_effect=[channel, None]):
+            self.notify()
+        self.notify()
+        self.assertEqual(self.posts(), ["結果"])
+        self.assertEqual(experiments.load()[key]["delivery"], "held")
+        self.request()
+        self.client.files_upload_v2.assert_not_called()
+
+    def test_saved_report_requires_the_original_workspace(self):
+        self.watch_failed_experiment()
+        key = "C1:100.1:200.1"
+        experiments.stage_report(key, "結果", "")
+        with mock.patch.object(replies.channels, "current_entry", return_value={
+            "profile": "default", "work_dir": str(self.folder / "other"),
+        }):
+            self.notify()
+        self.assertEqual(experiments.load()[key]["delivery"], "held")
+        self.assertFalse(self.posts() or self.runs())
+
+    def test_temporary_lookup_failure_retries_without_regenerating_the_report(self):
+        self.watch_failed_experiment()
+        experiments.stage_report("C1:100.1:200.1", "結果", "")
+        with mock.patch.object(replies.channels, "current_entry", side_effect=TimeoutError):
+            self.notify()
+        self.assertFalse(self.posts())
+        self.notify()
+        self.notify()
+        self.assertEqual(self.posts(), ["結果"])
+        self.assertFalse(self.runs())
+
     def test_failed_report_still_delivers_the_exit_code_once(self):
         self.watch_failed_experiment()
         with mock.patch.object(runner_module, "run", return_value=ModelResult("モデルの実行失敗", failed=True)) as run:
@@ -233,6 +313,11 @@ class ExperimentTest(AssistantTestCase):
 
     def test_unverified_report_keeps_the_exit_status_without_the_claim(self):
         self.watch_failed_experiment()
+        outbox = self.job_dir.parents[2]
+        (outbox / "incorrect.png").write_bytes(b"test")
+        old = workspace.report_dir(outbox, "C1:100.1:200.1")
+        old.mkdir()
+        (old / "stale.png").write_bytes(b"test")
         with mock.patch.object(runner_module, "run", return_value=ModelResult("成功率90%")):
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             notifications.notifications._running["C1:100.1:200.1"].join(5)
@@ -240,6 +325,10 @@ class ExperimentTest(AssistantTestCase):
         self.assertIn("終了コード 7", text)
         self.assertIn("保留", text)
         self.assertNotIn("90%", text)
+        self.assertEqual(len(list((outbox / "unsent").rglob("incorrect.png"))), 1)
+        self.assertEqual(len(list((old / "unsent").rglob("stale.png"))), 1)
+        self.request()
+        self.client.files_upload_v2.assert_not_called()
 
     def test_finished_experiment_is_reported_by_the_thread_model_once(self):
         # 実験を始めたのは Codex。終わったら、終わったことだけを投稿し、その投稿を依頼として同じセッションにまとめさせる
@@ -306,8 +395,9 @@ class ExperimentTest(AssistantTestCase):
         self.assertIn("確認できません", self.posts()[-1])
         self.assertEqual(self.client.files_upload_v2.call_count, 3)
         self.assertEqual(len(self.runs()), 1)
-        self.assertEqual(len(list((self.job_dir.parents[2] / "sent").iterdir())), 2)
-        self.assertEqual(len(list((self.job_dir.parents[2] / "unknown").rglob("b.txt"))), 1)
+        files = workspace.report_dir(self.job_dir.parents[2], key)
+        self.assertEqual(len(list((files / "sent").iterdir())), 2)
+        self.assertEqual(len(list((files / "unknown").rglob("b.txt"))), 1)
 
     def test_write_failure_keeps_the_previous_state(self):
         from research_agent.infrastructure.storage import files
@@ -337,6 +427,9 @@ class ExperimentTest(AssistantTestCase):
         self.assertTrue(experiments.load()[key]["notified"])
         with self.assertRaises(ValueError):
             confirm_delivery(key)
+        experiments.STATE_FILE.write_text(json.dumps({key: {"delivery": "held"}}))
+        confirm_delivery(key)
+        self.assertTrue(experiments.load()[key]["notified"])
         self.assertFalse(self.posts())
 
     def test_report_mentions_only_the_requester_once_after_ten_minutes(self):
@@ -397,15 +490,21 @@ class ExperimentTest(AssistantTestCase):
         (self.job_dir / "result.json").write_text('{"exit_code": 0}')
         experiments.watch(**self.event, folder=self.job_dir)
         key = "C1:100.1:200.1"
+        outbox = self.job_dir.parents[2]
+        (outbox / "plot.png").write_bytes(b"plot")
         with mock.patch("research_agent.infrastructure.slack.replies.reply", side_effect=RuntimeError("Slack")):
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             notifications.notifications._running[key].join(5)
         self.assertIn("report", experiments.load()[key])
+        (outbox / "later.txt").write_text("later")
         self.assertEqual(len(self.runs()), 1)
         with mock.patch.object(notifications, "notifications", notifications.Notifications()):
             self.notify()
             self.notify()
         self.assertEqual(self.posts(), ["返答"])
+        self.client.files_upload_v2.assert_called_once()
+        self.assertEqual(self.client.files_upload_v2.call_args.kwargs["filename"], "plot.png")
+        self.assertEqual(workspace.unsent(outbox), [outbox / "later.txt"])
         self.assertEqual(self.reports, [])
         self.assertTrue(experiments.load()[key]["notified"])
         self.assertNotIn("report", experiments.load()[key])
