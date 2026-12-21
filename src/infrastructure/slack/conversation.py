@@ -120,6 +120,7 @@ class SlackConversation:
             if not profile.guard:
                 fixed.append(prompts.NEW_THREAD_HINT)
             fixed.append(prompts.PLAN_HINT + prompts.PLAN_TOOL[request.target.backend])
+            fixed.append(prompts.MEMORY_HINT)
         if not request.report and profile.guard:
             fixed.extend((prompts.WATCHING_HINT, prompts.EXPERIMENT_COMMANDS_HINT))
         instructions = "\n\n".join(fixed)
@@ -140,8 +141,13 @@ class SlackConversation:
     def add_context(self, request, files, state):
         """順番が来てから足す文脈。監視していなかった投稿を渡せたかを返す（渡せたら、返信のあとで既読にする）。"""
         key = request.key
-        if request.profile.memory_file:
-            request.add_instructions(memory.instructions(request.profile.memory_file))
+        if request.report and request.profile.is_research:
+            # 報告には参考情報だけを渡し、編集用のフックには保存先を渡さない。
+            path = memory.location(RUNTIME_DIR, request.channel, request.profile.work_dir)
+            if preferences := memory.instructions(path):
+                request.add_prompt(preferences)
+        elif request.profile.memory_file and (preferences := memory.instructions(request.profile.memory_file)):
+            request.add_instructions(preferences)
         # スレッドごとに異なる保存先は、共通指示の後ろに置いてキャッシュ可能な先頭を保つ。
         if request.profile.builtin_tools is None:
             request.add_instructions(prompts.OUTBOX_HINT.format(dir=request.profile.outbox))

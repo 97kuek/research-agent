@@ -49,12 +49,12 @@ def instructions(path: Path) -> str:
 
     try:
         notes = _notes(path)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         log.warning("could not read workspace preferences (%s)", type(error).__name__)
-        return prompts.MEMORY_HINT
+        return ""
     if not notes:
-        return prompts.MEMORY_HINT
-    return prompts.MEMORY_HINT + "\n\n" + prompts.workflow["saved_preferences"] + "\n" + json.dumps(notes, ensure_ascii=False)
+        return ""
+    return prompts.workflow["saved_preferences"] + "\n" + json.dumps(notes, ensure_ascii=False)
 
 
 def answer(text: str, path: Path) -> str | None:
@@ -75,4 +75,6 @@ def answer(text: str, path: Path) -> str | None:
         if args[1] == "--remember":
             filtered.append(note)
         write_atomic(path, json.dumps(filtered[-MAX_NOTES:], ensure_ascii=False))
-    return "好みを保存した。" if args[1] == "--remember" else "好みの記録を削除した。"
+    if args[1] == "--remember":
+        return "好みを保存した。同じチャンネルと作業場での会話と実験終了報告に適用される。"
+    return "好みの記録を削除した。"
