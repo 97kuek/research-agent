@@ -11,12 +11,12 @@ import time
 from pathlib import Path
 
 from ...domain.profile import Profile
-from ...domain.review import END, MARKER, START, Review, ReviewConflict, UnverifiedMeasurement, evidence, ledger_entries, source_version
+from ...domain.review import END, START, Review, ReviewConflict, UnverifiedMeasurement, evidence, ledger_entries, source_version
 from ...domain.sessions import excerpt, research_context
 from ..settings import prompts
 from ..settings.config import ROOT_DIR, RUNTIME_DIR
 from ..settings.contracts import LEDGER_FILE
-from . import manifests, memory
+from . import ledger, manifests, memory
 from .files import exclusive, read_note as _read, write_atomic
 
 _LOCK = threading.Lock()
@@ -42,15 +42,6 @@ def initialize(work_dir: Path) -> None:
                 os.link(temp.name, path)
             except FileExistsError:
                 pass
-
-
-def nightly_entries(work: Path) -> dict[str, str]:
-    """宛先の確認と振り返りに同じ台帳を使い、別チャンネルの記録が混ざっていれば見送る。"""
-    ledger = _read(work / LEDGER_FILE, 16_000_000)
-    channels = {key.partition(":")[0] for key in MARKER.findall(ledger)}
-    if len(channels) != 1:
-        return {}
-    return evidence(ledger, channels.pop(), None, nightly=True)
 
 
 def last_night() -> str:
@@ -88,7 +79,7 @@ def report_source(folder: Path, key: str, claims: str) -> str:
     if not report_target(folder, key):
         raise ValueError("実験の対象が異なります")
     channel, work = folder.parent.name, folder.parents[4]
-    entries = ledger_entries(_read(work / LEDGER_FILE, 16_000_000), channel)
+    entries = ledger_entries(ledger.read(work), channel)
     if key not in entries:
         raise ValueError("対象の実験が台帳にありません")
     check_metrics(work, channel, key, claims + "\n" + entries[key])
@@ -161,8 +152,8 @@ class Notes:
 
     def experiments(self, focus: str | None, *, nightly: bool = False) -> dict[str, str]:
         if nightly:
-            return nightly_entries(self.work)
-        return evidence(_read(self.work / LEDGER_FILE, 16_000_000), self.channel, focus)
+            return ledger.nightly_entries(self.work)
+        return evidence(ledger.read(self.work), self.channel, focus)
 
     def snapshot(self) -> tuple[str, str]:
         return _read(self.research), _read(self.rules)
@@ -210,7 +201,7 @@ class Notes:
                 return False
             if proposal.get("basis"):
                 keys = proposal["sources"]
-                entries = ledger_entries(_read(self.work / LEDGER_FILE, 16_000_000), self.channel)
+                entries = ledger_entries(ledger.read(self.work), self.channel)
                 if not all(key in entries for key in keys):
                     return False
                 if proposal["basis"] != source_version(entries, keys):

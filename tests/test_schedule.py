@@ -805,7 +805,7 @@ class ChannelJobTest(AssistantTestCase):
                 self.assertIn("%%NO_REPLY%%", profile.prompt)
                 self.assertIn("U1", profile.prompt)
             reply.assert_called_once_with(self.client, "C1", None, "進捗です")
-        self.assertTrue(sessions.is_registered("C1:900.1"))
+        self.assertIsNotNone(sessions.registered_backend("C1:900.1"))
 
     def test_check_identity_workspace_and_cancellation_before_delivery(self):
         self.mention("毎日8時に概要をまとめて", action="create", weekday=None, at="08:00", task="概要")

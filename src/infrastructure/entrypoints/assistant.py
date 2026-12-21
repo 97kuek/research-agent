@@ -85,21 +85,25 @@ def register_channel(client: WebClient, channel: str, thread_ts: str | None = No
         log.exception("failed to register channel %s", channel)
 
 
-def route(client: WebClient, event: dict, prompt: str, model: str | None, effort: str | None = None, *, models=None) -> None:
+def route(client: WebClient, event: dict, prompt: str, model: str | None, effort: str | None = None, *,
+          models=None, active_backend: str | None = None) -> None:
     """承認と分けて会話を進める。"""
     event = {**event, "received_at": time.monotonic()}
     channel = event["channel"]
     thread_ts = event.get("thread_ts") or event["ts"]
-    # 招待の通知を受け取れなかったチャンネルも、最初の依頼で登録する
-    register_channel(client, channel, thread_ts)
     models = models or catalog.current()
     key = sessions.thread_key(channel, thread_ts)
-    if approvals.pending(key):
+    if pending := approvals.pending(key):
         # 本文では許可も取り下げもしない。配送に失敗したボタンがあれば再掲する。
-        approval_messages.post_new(client, channel, thread_ts, key)
+        approval_messages.post_new(client, channel, thread_ts, key, items=pending)
         prompt = prompts.UNANSWERED_APPROVAL.format(prompt=prompt)
     try:
-        profile = channels.for_channel(client, channel)
+        try:
+            profile = channels.for_channel(client, channel)
+        except profiles.UnknownChannel:
+            # 招待通知を取りこぼした初回だけ登録し、並行登録も含めて設定を読み直す。
+            register_channel(client, channel, thread_ts)
+            profile = channels.for_channel(client, channel)
     except (ValueError, OSError):
         log.exception("could not load workspace for %s", channel)
         replies.reply(client, channel, thread_ts, "作業場を確認できません。管理者に research-agent doctor での確認を依頼してください。")
@@ -109,7 +113,10 @@ def route(client: WebClient, event: dict, prompt: str, model: str | None, effort
         return
     requested_model = model
     try:
-        model = sessions.select_model(key, model, profile.model, models=models)
+        if active_backend is not None:
+            model = sessions.choose_model(models, active_backend, None, profile.model)
+        else:
+            model = sessions.select_model(key, model, profile.model, models=models)
     except ValueError:
         replies.reply(client, channel, thread_ts, "モデル設定を確認できません。管理者に research-agent doctor での確認を依頼してください。")
         return
@@ -242,13 +249,14 @@ def on_thread_message(event: dict, client: WebClient, context) -> None:
     if f"<@{context.bot_user_id}>" in event.get("text", ""):
         return
     key = sessions.thread_key(event["channel"], thread_ts)
-    if not sessions.is_registered(key) or watching.paused(key, event["ts"]):
+    active = sessions.registered_backend(key)
+    if not active or watching.paused(key, event["ts"]):
         return
     if not accept(event):
         return
     prompt = event.get("text", "").strip()
     if prompt or event.get("files"):
-        route(client, {**event, "reaction_ts": event["ts"], "thread_reply": True}, prompt, None)
+        route(client, {**event, "reaction_ts": event["ts"], "thread_reply": True}, prompt, None, active_backend=active)
 
 
 # 履歴の再生でも同じ関数を直接呼び出す。

@@ -7,7 +7,7 @@ from support import AssistantTestCase
 from research_agent.application.ports import ModelResult, SessionNotFound
 from research_agent.infrastructure.cli import runner as runner_module
 from research_agent.infrastructure.slack import channels
-from research_agent.infrastructure.storage import profiles, sessions
+from research_agent.infrastructure.storage import approvals, profiles, sessions, threadstate
 
 FOR_CHANNEL = channels.for_channel
 
@@ -106,6 +106,20 @@ class ChannelDefaultsTest(ChannelTestCase):
                 profile = profiles.load(entry["profile"], {**entry, "model": model})
                 self.assertEqual(profile.model, model)
                 self.assertTrue(profile.is_research)
+
+    def test_reply_reuses_settings_and_turn_state_until_delivery(self):
+        self.channel_file.write_text(f'[research]\nwork_dir="{self.folder / "lab"}"\nmodel="opus"\n')
+        self.mention("最初の依頼")
+        with (mock.patch.object(profiles, "_mapping", wraps=profiles._mapping) as config,
+              mock.patch.object(sessions, "load", wraps=sessions.load) as session,
+              mock.patch.object(threadstate, "_load", wraps=threadstate._load) as thread,
+              mock.patch.object(approvals, "pending", wraps=approvals.pending) as pending):
+            self.follow_up()
+        self.assertEqual(len(self.runs()), 2)
+        self.assertEqual(config.call_count, 1)
+        self.assertLessEqual(session.call_count, 3)
+        self.assertLessEqual(thread.call_count, 5)
+        self.assertEqual(pending.call_count, 2)
 
     def test_global_defaults_and_one_turn_overrides(self):
         self.channel_file.write_text('[research]\nprofile = "default"\n')

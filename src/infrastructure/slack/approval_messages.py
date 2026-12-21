@@ -37,9 +37,9 @@ def buttons(request_id: str, *, can_approve: bool, approve: str = APPROVE_ACTION
     return {"type": "actions", "elements": elements}
 
 
-def post_new(client: WebClient, channel: str, thread_ts: str, key: str, *, model=None, effort=None) -> None:
+def post_new(client: WebClient, channel: str, thread_ts: str, key: str, *, model=None, effort=None, items: list[dict] | None = None) -> None:
     """操作ごとに全文を表示し、表示できた操作だけに承認ボタンを付ける。"""
-    pending = {item["id"]: item for item in approvals.pending(key)}
+    pending = {item["id"]: item for item in (approvals.pending(key) if items is None else items)}
     shown = threadstate.get(key).get("approval_messages", [])
     stale = {i for message in shown for i in message["ids"] if i not in pending or "full" not in message}
     if stale:

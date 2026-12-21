@@ -52,8 +52,9 @@ class SlackConversation:
             experiments.stage_report(request.report_key, text, footer, blocks=blocks)
         replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer, blocks=blocks, report_key=request.report_key)
 
-    def deliver_files_and_approvals(self, request):
-        if not request.report:
+    def deliver_files_and_approvals(self, request, *, check_approvals):
+        # 表示する操作か古いボタンがあるときは、送信中の承認・取り下げも反映する。
+        if not request.report and (check_approvals or self._state.get("approval_messages")):
             approval_messages.post_new(self.client, request.channel, request.thread_ts, request.key, model=request.model, effort=request.profile.effort)
         replies.upload_outbox(self.client, request.channel, request.thread_ts, request.profile.outbox, report_key=request.report_key)
 
@@ -125,7 +126,7 @@ class SlackConversation:
         if not handoff.transcript(self.client, request) and request.profile.is_research:
             request.add_prompt(prompts.workflow["handoff_missing"])
 
-    def add_context(self, request, files):
+    def add_context(self, request, files, state):
         """順番が来てから足す文脈。監視していなかった投稿を渡せたかを返す（渡せたら、返信のあとで既読にする）。"""
         key = request.key
         if request.profile.memory_file:
@@ -133,7 +134,7 @@ class SlackConversation:
         # スレッドごとに異なる保存先は、共通指示の後ろに置いてキャッシュ可能な先頭を保つ。
         if request.profile.builtin_tools is None:
             request.add_instructions(prompts.OUTBOX_HINT.format(dir=request.profile.outbox))
-        self._state = state = threadstate.get(key)
+        self._state = state
         known = state.get("attachment_paths", [])
         paths = list(dict.fromkeys([*known, *(str(path) for path, _ in files)]))
         if paths != known:

@@ -87,16 +87,21 @@ class SessionTest(AssistantTestCase):
             self.assertEqual(read.call_count, 2)
         self.assertNotIn("replies", sessions.load()[KEY])
 
-    def test_waiting_turn_uses_session_saved_by_the_turn_ahead(self):
+    def test_waiting_turn_uses_session_and_attachments_saved_by_the_turn_ahead(self):
         ready = Event()
+        path = self.folder / "pending.txt"
+        path.touch()
+        cli = self.enterContext(mock.patch.object(runner, "run_claude", wraps=self.fake_claude))
         with ThreadPoolExecutor(max_workers=1) as pool:
             with turn.thread_lock(KEY):
                 self.enterContext(mock.patch.object(sessions, "for_turn", side_effect=lambda *args, read=sessions.for_turn: ready.set() or read(*args)))
                 waiting = pool.submit(self.request)
                 self.assertTrue(ready.wait(timeout=5))
                 sessions.save(KEY, "latest")
+                threadstate.update(KEY, attachment_paths=[str(path)])
             waiting.result(timeout=5)
         self.assertEqual(self.runs()[0]["session"], "latest")
+        self.assertIn(path, cli.call_args.args[3].attachment_access)
 
     def test_unchanged_backend_is_not_rewritten(self):
         with mock.patch.object(sessions, "_write", wraps=sessions._write) as write:

@@ -11,8 +11,8 @@ from ...domain.schedule import Delivery, review_id
 from ..cli import runner
 from ..settings import prompts
 from ..settings.models import catalog
-from ..slack import replies, review
-from ..storage import experiments, profiles, research
+from ..slack import channels, replies, review
+from ..storage import experiments, ledger, profiles, research
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ def _deliver(client, notes: research.Notes, state: dict) -> bool:
 def _review(client, name: str, profile: Profile, records: dict, day: str) -> bool:
     if not profile.is_research or not profile.research_owner:
         return False
-    entries = research.nightly_entries(profile.work_dir.resolve())
+    entries = ledger.nightly_entries(profile.work_dir.resolve())
     if not entries:
         return False
     # 直接 CLI には Slack の返信先がない。最新の監視実験を引き続き使う。
@@ -59,8 +59,7 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
         return False
 
     # 台帳内の宛先だけを信用せず、現在の Slack の名前と設定を照合する。
-    info = client.conversations_info(channel=notes.channel)["channel"]
-    if info.get("is_archived") or normalize(name) not in {normalize(info[k]) for k in ("name", "name_normalized") if info.get(k)}:
+    if not _still_current(client, name, notes):
         return False
     sent = _deliver(client, notes, state)
     if not due:
@@ -86,9 +85,18 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
     if result and (tokens or result.advice):
         state["pending"] = {"text": result.summary, "blocks": review.choices(result, tokens), "thread": thread, "at": time.time()}
     notes.save_night(state)
-    sent = _deliver(client, notes, state) or sent
+    # 推論中に退出・設定変更があった場合は送らず、未送信の記録を残す。
+    if state.get("pending") and _still_current(client, name, notes):
+        sent = _deliver(client, notes, state) or sent
     log.info("nightly review completed model=%s updated=%s proposals=%d", target.label, bool(result), len(tokens))
     return sent
+
+
+def _still_current(client, name: str, notes: research.Notes) -> bool:
+    current = targets().get(review_id(str(notes.work)))
+    return (current is not None and current[0] == name
+            and profiles.research_owner(current[1]) == notes.user
+            and normalize(name) in channels.current_names(client, notes.channel))
 
 
 def targets():
