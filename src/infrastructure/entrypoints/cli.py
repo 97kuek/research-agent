@@ -116,7 +116,8 @@ def confirm_delivery(key: str) -> None:
     with (RUNTIME_DIR / "assistant.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         record = experiments.load().get(key, {})
-        if record.get("delivery") not in ("partial", "unknown", "attachments") or not record.get("report"):
+        delivery = record.get("delivery")
+        if delivery != "held" and not (delivery in ("partial", "unknown", "attachments") and record.get("report")):
             raise ValueError
         if not experiments.mark_notified(key):
             raise OSError

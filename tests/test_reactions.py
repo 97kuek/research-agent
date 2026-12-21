@@ -67,7 +67,7 @@ class RequestReactionTest(AssistantTestCase):
         self.assertEqual([call.kwargs["status"] for call in calls], ["processing","active"])
         self.assertEqual(self.posts(), ["返答"])
 
-    def test_attachment_preparation_error_releases_the_thread_and_clears_eyes(self):
+    def test_attachment_preparation_error_never_acknowledges_the_request(self):
         with (
             mock.patch.object(conversation, "StatusReporter") as status,
             mock.patch.object(conversation.attachments, "download", side_effect=OSError),
@@ -76,7 +76,20 @@ class RequestReactionTest(AssistantTestCase):
             self.mention()
         status.return_value.stop.assert_called_once()
         self.assertFalse(self.dispatch.turn.thread_lock("C1:100.1").locked())
-        self.assertEqual([item[0] for item in self._read("reactions.jsonl")], ["add", "remove"])
+        self.assertNotIn("add", [item[0] for item in self._read("reactions.jsonl")])
+
+    def test_crash_on_acknowledgement_recovers_the_request_once(self):
+        def crash(**kwargs):
+            if kwargs["name"] == "eyes":
+                die()
+
+        with mock.patch.object(self.client, "reactions_add", side_effect=crash):
+            self.killed_in(self.mention)
+        self.assertEqual(self.runs(), [])
+        self.start_assistant()
+        self.start_assistant()
+        self.assertEqual(len(self.runs()), 1)
+        self.assertIn("元の依頼", self.runs()[0]["prompt"])
 
     def test_restart_finishes_reactions_on_the_original_message(self):
         self.during_claude = die

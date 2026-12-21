@@ -46,6 +46,9 @@ def assess(records: Iterable[dict], experiments: Iterable[dict], since: float) -
             issues[key] = f"{provider} の実行が{outcome}しました。サーバーで該当時刻のCLIの記録を確認してください。"
     experiments = list(experiments)
     pending = sum(not item.get("notified") and item.get("delivery") in ("partial", "unknown", "attachments") for item in experiments)
+    held = sum(not item.get("notified") and item.get("delivery") == "held" for item in experiments)
+    if held:
+        issues["実験報告の保留"] = f"送信先を確認できない実験報告が{held}件あります。依頼者の権限と作業場を確認してください。"
     if pending:
         issues["実験報告"] = f"到達を確認できない実験報告が{pending}件あります。元スレッドと添付の記録を照合してください。"
     results = sorted((stamp, status) for stamp, status in experiment_results(experiments) if stamp >= since)

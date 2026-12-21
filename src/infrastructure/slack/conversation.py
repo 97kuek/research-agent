@@ -27,6 +27,9 @@ class SlackConversation:
         self.client = client
         self.start_experiment_thread = start_experiment_thread
 
+    def acknowledge(self, request):
+        replies.react(self.client.reactions_add, request.channel, request.reaction_ts, "eyes", "already_reacted")
+
     def status(self, request):
         return StatusReporter(self.client, request.channel, request.thread_ts)
 
@@ -49,14 +52,19 @@ class SlackConversation:
         if request.report_key:
             if request.trace.failure_stage == "model" or not text.strip():
                 text = f"{experiments.report_outcome(request.report_key)}結果の分析は完了していません。\n{text}".strip()
+            workspace.stage_files(request.profile.outbox, request.report_key, verified=request.report_verified)
             experiments.stage_report(request.report_key, text, footer, blocks=blocks)
-        replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer, blocks=blocks, report_key=request.report_key)
+            replies.deliver_report(self.client, request.report_key)
+            return
+        replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer, blocks=blocks)
 
     def deliver_files_and_approvals(self, request, *, check_approvals):
         # 表示する操作か古いボタンがあるときは、送信中の承認・取り下げも反映する。
+        if request.report_key:
+            return
         if not request.report and (check_approvals or self._state.get("approval_messages")):
             approval_messages.post_new(self.client, request.channel, request.thread_ts, request.key, model=request.model, effort=request.profile.effort)
-        replies.upload_outbox(self.client, request.channel, request.thread_ts, request.profile.outbox, report_key=request.report_key)
+        replies.upload_outbox(self.client, request.channel, request.thread_ts, request.profile.outbox)
 
     def open_thread(self, request, title, brief):
         self.start_experiment_thread(self.client, request.channel, request.thread_ts, request.user, request.model, title, brief)

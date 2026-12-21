@@ -19,16 +19,6 @@ from ..storage import experiments, overview as progress, profiles, research
 from ..storage.jobs import Jobs
 from . import operations
 
-
-def _profile(client, channel: str, owner: str) -> Profile:
-    if not channels.authorized(channel, owner):
-        raise PermissionError
-    entry = channels.current_entry(client, channel)
-    if not entry or not entry.get("work_dir"):
-        raise PermissionError
-    return profiles.load(entry["profile"], entry)
-
-
 OVERVIEW = operations.DIRECTIVE + "overview"
 
 
@@ -36,7 +26,7 @@ def research_report(client, channel: str, user: str, profile: Profile):
     work = profile.work_dir.resolve()
 
     def validate():
-        current = _profile(client, channel, user)
+        current = channels.current_profile(client, channel, user)
         if not profile.is_research or not current.is_research or current.work_dir.resolve() != work:
             raise PermissionError
         # 研究メモは作業場単位。台帳にまだ記録のない共有作業場も除外する。
@@ -67,7 +57,7 @@ def change(client, store: Jobs, request: Request, action: JobAction, before: Cha
         raise PermissionError
     now = datetime.now()
     if action.action == "create" and action.task and action.schedule:
-        profile = _profile(client, channel, owner)
+        profile = channels.current_profile(client, channel, owner)
         if profile.name != request.profile.name or profile.work_dir.resolve() != request.profile.work_dir.resolve():
             raise PermissionError
         job_id = hashlib.sha256(f"{channel}:{owner}:{request.ts}".encode()).hexdigest()[:12]
@@ -95,7 +85,7 @@ def change(client, store: Jobs, request: Request, action: JobAction, before: Cha
 
 
 def _current(client, job: ChannelJob) -> Profile:
-    profile = _profile(client, job.channel, job.owner)
+    profile = channels.current_profile(client, job.channel, job.owner)
     if profile.name != job.profile or str(profile.work_dir.resolve()) != job.work_dir:
         raise PermissionError
     return profile

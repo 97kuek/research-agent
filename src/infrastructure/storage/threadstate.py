@@ -114,7 +114,7 @@ def watch_active_turns() -> set[str]:
         turns = list(_active.values())
     active = set()
     for key, origin, user, folder in turns:
-        active.add(f"{key}:{origin}")
+        active.add(key)
         try:
             if (folder / "started.json").exists() or (folder / "result.json").exists():
                 channel, thread_ts = key.split(":", 1)

@@ -9,11 +9,44 @@ from slack_sdk.errors import SlackApiError
 
 from ...application.usage import RunUsage
 from ..settings.config import MAX_ATTACHMENT_BYTES, MAX_UPLOADS, SLACK_CHUNK
-from ..storage import experiments, workspace
+from ..storage import experiments, manifests, workspace
 from . import channels
 from .messages import strip_user_mentions
 
 log = logging.getLogger(__name__)
+
+
+def report_profile(client, key, channel, thread_ts, user):
+    """実験開始時の依頼者・監視先と、現在の許可・作業場を照合する。"""
+    record = experiments.pending().get(key, {})
+    try:
+        profile = channels.current_profile(client, channel, user)
+        folder = Path(record.get("folder", ""))
+        outbox = workspace.outbox_dir(profile.work_dir, thread_ts)
+        if (not manifests.ID.fullmatch(key) or key != f"{channel}:{thread_ts}:{folder.name}"
+                or (record.get("channel"), record.get("thread_ts"), record.get("user")) != (channel, thread_ts, user)
+                or folder != outbox / experiments.DIRECTORY / channel / folder.name
+                or folder.resolve() != folder):
+            raise PermissionError
+        return profile
+    except PermissionError:
+        # Slack への問い合わせ自体の一時障害は、次の監視で再確認する。
+        if record:
+            experiments.delivery(key, "held")
+        raise
+
+
+def deliver_report(client, key: str) -> None:
+    """初回も復旧時も保存済みの報告を同じ経路で送る。"""
+    record = experiments.pending()[key]
+    channel, thread_ts, user = record["channel"], record["thread_ts"], record["user"]
+    report = record["report"]
+    profile = report_profile(client, key, channel, thread_ts, user)
+    reply(client, channel, thread_ts, report["text"], footer=report["footer"], blocks=report.get("blocks", ()), report_key=key)
+    outbox = workspace.report_dir(workspace.outbox_dir(profile.work_dir, thread_ts), key)
+    if workspace.unsent(outbox):
+        report_profile(client, key, channel, thread_ts, user)
+        upload_outbox(client, channel, thread_ts, outbox, report_key=key)
 
 
 def _report_mention(record: dict, channel: str, thread_ts: str | None) -> str:

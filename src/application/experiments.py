@@ -31,14 +31,14 @@ class Notifications:
     def notify_ready(self, store: ExperimentStore, permalink, report, redeliver, *, defer: set[str] | None = None) -> None:
         self._running = {key: worker for key, worker in self._running.items() if worker.is_alive()}
         for key, record in store.pending().items():
-            if key in self._running or (defer and key in defer):
+            if key in self._running or (defer and key.rpartition(":")[0] in defer):
                 continue
             if key not in self._posted:
                 try:
-                    if record.get("delivery") in ("unknown", "partial", "attachments"):
+                    if record.get("delivery"):
                         continue
                     if "report" in record:
-                        redeliver({**record, "key": key})
+                        redeliver(key)
                     elif not self._notify(key, record, store, permalink, report):
                         continue
                 except Exception:

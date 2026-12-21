@@ -114,6 +114,12 @@ class AssistantTestCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def report_channel(self):
+        self.enterContext(mock.patch.object(channels, "ALLOWED_USER_IDS", {"U1"}))
+        self.enterContext(mock.patch.object(channels, "current_entry", side_effect=lambda *_: {
+            "profile": self.profile.name, "work_dir": str(self.profile.work_dir), "auto_review": self.profile.auto_review,
+        }))
+
     def fake_claude(self, prompt, session, model, profile, on_event, env=None):
         run = {"prompt": prompt.removesuffix(HINT_SUFFIX), "session": session, "model": model, "effort": profile.effort, "system": profile.prompt}
         self._append("claude.jsonl", run)

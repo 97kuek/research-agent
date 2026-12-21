@@ -43,6 +43,26 @@ def hold(path: Path, category: str) -> Path:
     return path.rename(target)
 
 
+def report_dir(outbox: Path, key: str) -> Path:
+    return outbox / f"report-{key.rsplit(':', 1)[-1]}"
+
+
+def stage_files(outbox: Path, key: str, *, verified: bool) -> None:
+    """保存済み報告の再送で、後の会話のファイルを拾わない。"""
+    folder = report_dir(outbox, key)
+    # 本文の保存前に止まった前回の図は、今回の結果と対応する保証がない。
+    for path in unsent(folder):
+        hold(path, "unsent")
+    files = unsent(outbox)
+    if files and verified:
+        prepare_outbox(folder)
+    for path in files:
+        if verified:
+            path.rename(folder / path.name)
+        else:
+            hold(path, "unsent")
+
+
 def finish_upload(path: Path, outbox: Path, category: str) -> None:
     directory = outbox / category
     if directory.is_symlink():
