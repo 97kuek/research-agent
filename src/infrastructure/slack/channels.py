@@ -35,34 +35,39 @@ def names(info: dict) -> set[str]:
     return {normalize(info[k]) for k in ("name", "name_normalized") if info.get(k)}
 
 
-def current_entry(client: WebClient, channel: str) -> dict | None:
-    """権限や投稿先の確認には初回の名前キャッシュを使わない。"""
+def current_names(client: WebClient, channel: str) -> set[str]:
+    """送信先や権限を確かめるときは、参加中のチャンネルの現在名だけを使う。"""
     info = client.conversations_info(channel=channel)["channel"]
     if info.get("is_archived") or info.get("is_member") is not True:
-        return None
-    return select_entry(names(info), profiles.entries())
+        return set()
+    return names(info)
+
+
+def current_entry(client: WebClient, channel: str) -> dict | None:
+    if current := current_names(client, channel):
+        return select_entry(current, profiles.entries())
+    return None
 
 
 def channel_names(client: WebClient, channel_id: str) -> set[str]:
     """チャンネルの名前の候補（name と name_normalized）を返す。"""
     if channel_id not in _channel_names:
         try:
-            info = client.conversations_info(channel=channel_id)["channel"]
+            current = current_names(client, channel_id)
         except Exception as e:
             log.warning("could not resolve channel name for %s: %s", channel_id, e)
             return set()
-        if info.get("is_archived") or info.get("is_member") is not True:
+        if not current:
             return set()
-        _channel_names[channel_id] = names(info)
+        _channel_names[channel_id] = current
     return _channel_names[channel_id]
 
 
 def refresh(client: WebClient, channel_id: str):
     """承認や再開の直前に現在の参加状態と設定を取り直す。"""
-    info = client.conversations_info(channel=channel_id)["channel"]
-    if info.get("is_archived") or info.get("is_member") is not True or not names(info):
+    if not (current := current_names(client, channel_id)):
         raise PermissionError
-    _channel_names[channel_id] = names(info)
+    _channel_names[channel_id] = current
     return for_channel(client, channel_id)
 
 

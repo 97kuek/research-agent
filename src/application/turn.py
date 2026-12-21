@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..domain.profile import Attachment
 from ..domain.review import REVIEW_DIRECTIVE, ReviewConflict
-from ..domain.watching import split_directive, strip_legacy_tag
+from ..domain.watching import paused, split_directive, strip_legacy_tag
 from .ports import Conversation, ModelResult, SessionNotFound, TurnServices
 from .request import Request
 from .usage import measure_run
@@ -46,15 +46,16 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         job_dir=str(job_dir), experiment_ts=request.experiment_ts, target=asdict(request.target),
         thread_reply=request.thread_reply, report=request.report, report_key=request.report_key,
     )
-    with record, ExitStack() as stack:
+    with record as state, ExitStack() as stack:
         request.trace.advance("queue")
         if not started:
             _take_turn(key, status, received, stack, wait=True)
-            # 順番待ちの間に直前の依頼がセッションを更新している。
+            # 順番待ちの間はセッション・監視・添付・進捗が変わり得る。
+            state = services.threads.get(key)
             request.session = services.sessions.for_turn(key, request.target, request.ts)
         request.trace.advance("context")
         # 監視を止める判断を待つあいだに届いた返信は、メモとして残し、再開したときに渡す
-        if request.thread_reply and services.watching.paused(key, request.ts):
+        if request.thread_reply and paused(state, request.ts):
             status.stop()
             request.trace.outcome = "skipped"
             return False
@@ -66,7 +67,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
                 request.trace.interaction = "followup" if continuation else "initial"
                 if question.strip():
                     services.tools.prepare(request)
-        unread_included = chat.add_context(request, files)
+        unread_included = chat.add_context(request, files, state)
         plan = chat.plan(request)
         plan.start()
         request.trace.advance("model")
@@ -208,7 +209,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
             seconds = int(time.monotonic() - received)
             chat.reply(request, result, seconds)
         log.info("turn latency model=%s reply_posted_ms=%d", request.model, (time.monotonic() - received) * 1000)
-        chat.deliver_files_and_approvals(request)
+        chat.deliver_files_and_approvals(request, check_approvals=approval_ids != ())
         if request.report_key:
             services.confirm_report(request.report_key)
         if not is_error and not request.report and (new_thread := services.experiments.new_thread_request(job_dir)):

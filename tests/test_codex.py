@@ -82,7 +82,7 @@ class CodexTest(AssistantTestCase):
         self.assertIn("assistant: Claude の返答", codex["prompt"])
         self.assertNotIn("許可していない人", codex["prompt"])
         self.assertTrue(codex["prompt"].endswith("【今回の依頼】\n関連研究を集めて"))
-        self.assertTrue(sessions.uses_codex(KEY))
+        self.assertEqual(sessions.registered_backend(KEY), "codex")
 
         thread += [{"ts": "101.1", "user": "U1", "text": "sol 関連研究を集めて"},
                    {"ts": "101.5", "bot_id": "B1", "text": "論文を 5 本見つけました"}]
@@ -97,7 +97,7 @@ class CodexTest(AssistantTestCase):
         self.assertIn("assistant: 論文を 5 本見つけました", claude["prompt"])
         self.assertIn("assistant: 整理しました", claude["prompt"])
         self.assertEqual(sessions.get(KEY, "sol"), "codex-session")
-        self.assertFalse(sessions.uses_codex(KEY))
+        self.assertEqual(sessions.registered_backend(KEY), "claude")
 
     def test_codex_execution_waits_for_slack_approval_and_reuses_its_session(self):
         rules = guard.load_rules(profiles.ACCESS_DIR / "research.guard.toml")

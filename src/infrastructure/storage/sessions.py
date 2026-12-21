@@ -46,12 +46,9 @@ def _entry(raw):
     return {**(raw or {}), "seen": dict((raw or {}).get("seen") or {})}
 
 
-def is_registered(key: str) -> bool:
-    return key in load()
-
-
-def uses_codex(key: str) -> bool:
-    return key in (sessions := load()) and _entry(sessions[key])["backend"] == "codex"
+def registered_backend(key: str) -> str | None:
+    """メンションのない返信では、登録の確認と同時に実行先を取得する。"""
+    return load().get(key, {}).get("backend")
 
 
 def get(key: str, model: str | Model | None = None) -> str | None:
@@ -93,15 +90,20 @@ def exchange_codex_usage(key: str, session: str, totals: list[int] | None = None
         return previous
 
 
+def choose_model(models, active: str | None, requested: str | None, channel_default: str | None) -> str:
+    selected = select_alias(models, active, requested, channel_default, catalog.default(models))
+    if selected not in models:
+        raise ValueError("このスレッドのモデルは未設定です。モデル名を指定して再開してください。")
+    return selected
+
+
 def select_model(key: str, model: str | None, channel_default: str | None = None, *, models=None) -> str:
     """このターンのモデルを決めて記録する。指定があればその実行先に切り替え、なければスレッドのモデルを引き継ぐ。"""
     with _lock:
         sessions = load()
         entry = _entry(sessions.get(key))
         models = models or catalog.current()
-        selected = select_alias(models, entry.get("backend"), model, channel_default, catalog.default(models))
-        if selected not in models:
-            raise ValueError("このスレッドのモデルは未設定です。モデル名を指定して再開してください。")
+        selected = choose_model(models, entry.get("backend"), model, channel_default)
         if entry.get("backend") != models[selected].backend:
             sessions[key] = {**entry, "backend": models[selected].backend}
             _write(sessions)

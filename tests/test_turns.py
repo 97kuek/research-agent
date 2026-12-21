@@ -161,6 +161,18 @@ class TurnsInAThreadTest(StateTestCase):
         self.client.chat_postMessage.assert_not_called()
         self.assertEqual(threadstate.get(self.KEY)["plan"], before)
 
+    def test_last_withdrawn_approval_clears_the_existing_button(self):
+        request_id = approvals.request(self.KEY, "bash train.sh", "GPU")
+        approval_messages.post_new(self.client, "C1", "100.1", self.KEY)
+        shown, = threadstate.get(self.KEY)["approval_messages"]
+
+        def withdraw():
+            approvals.withdraw(self.KEY, [request_id])
+
+        self.take_turn(withdraw)
+        self.assertFalse(threadstate.get(self.KEY)["approval_messages"])
+        self.client.chat_delete.assert_called_once_with(channel="C1", ts=shown["ts"][0])
+
     def test_a_request_withdrawn_in_the_turn_is_not_shown(self):
         # 作業用に広げたファイルを消そうとして止まり、消さずに済ませたターン。承認の案内を出さない
         def blocked_then_withdrawn():
@@ -225,6 +237,13 @@ class ApprovalMessagesTest(StateTestCase):
             self.assistant.on_approval_button(self.client, body, action == self.assistant.APPROVE_ACTION)
         for call in thread.call_args_list:
             call.kwargs["target"](*call.kwargs["args"])
+
+    def test_reminding_about_pending_approval_uses_one_read(self):
+        self.ask()
+        with mock.patch.object(approvals, "pending", wraps=approvals.pending) as read:
+            self.reply("続けて")
+        read.assert_called_once_with(self.KEY)
+        self.assertEqual(self.client.chat_postMessage.call_count, 1)
 
     def test_text_never_changes_pending_approval(self):
         self.ask()

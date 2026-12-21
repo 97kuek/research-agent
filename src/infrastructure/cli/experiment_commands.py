@@ -23,8 +23,7 @@ from zoneinfo import ZoneInfo
 from ...domain.experiments import Status, activity
 from ...domain.review import evidence, find_entries, review_version
 from ...domain.verification import check
-from ..settings.contracts import LEDGER_FILE
-from ..storage import manifests, overview
+from ..storage import ledger, manifests, overview
 from ..storage.approvals import RUNTIME_DIR
 from ..storage.experiment_state import inspect_experiment
 from ..storage.files import append_json, read_note
@@ -151,7 +150,7 @@ def answer(command: str, thread: str, work: Path | None = None) -> str | None:
             return prompts.EXPERIMENT_INSTRUCTIONS
         if work and keys == ["--review"]:
             try:
-                entries = evidence(read_note(work / LEDGER_FILE, 16_000_000), channel, None)
+                entries = evidence(ledger.read(work), channel, None)
                 snapshot = read_note(work / "RESEARCH.md"), read_note(work / "AGENTS.md")
                 if journal := os.environ.get("AGENT_LOOKUP"):
                     append_json(Path(journal), {"review": review_version(snapshot, entries)})
@@ -165,8 +164,7 @@ def answer(command: str, thread: str, work: Path | None = None) -> str | None:
                 return "比較できません。同じチャンネルの台帳にある異なる実験 ID を2〜12件指定してください。"
         if work and len(keys) == 2 and keys[0] == "--find":
             try:
-                ledger = read_note(work / LEDGER_FILE, 16_000_000)
-                return json.dumps(find_entries(ledger, channel, keys[1]), ensure_ascii=False)
+                return json.dumps(find_entries(ledger.read(work), channel, keys[1]), ensure_ascii=False)
             except (OSError, ValueError):
                 return "実験台帳を検索できません。検索語と台帳の状態を確認してください。"
         if not work or len(keys) not in (1, 2):

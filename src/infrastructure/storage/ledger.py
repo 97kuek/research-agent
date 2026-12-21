@@ -3,11 +3,24 @@
 import re
 from pathlib import Path
 
-from ...domain.review import MARKER, ledger_entries
+from ...domain.review import MARKER, evidence, ledger_entries
 from ..settings.contracts import LEDGER_FILE
 from .files import exclusive, read_note, read_note_with_time, write_atomic
 
 LIMIT = 16_000_000
+
+
+def read(work: Path) -> str:
+    return read_note(work / LEDGER_FILE, LIMIT)
+
+
+def nightly_entries(work: Path) -> dict[str, str]:
+    """返信先を特定できる単一チャンネルの台帳だけを棚卸しする。"""
+    raw = read(work)
+    channels = {key.partition(":")[0] for key in MARKER.findall(raw)}
+    if len(channels) != 1:
+        return {}
+    return evidence(raw, channels.pop(), None, nightly=True)
 
 
 def entries(work: Path, channel: str, *, corrected: set[str] | None = None) -> dict[str, str]:

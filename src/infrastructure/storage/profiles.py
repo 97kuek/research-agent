@@ -43,11 +43,15 @@ def entries() -> Iterator[tuple[str, dict]]:
             yield channel, entry
 
 
+class UnknownChannel(ValueError):
+    """自動登録できる未設定のチャンネル。既存設定の不備とは区別する。"""
+
+
 def find(names: set[str]) -> Profile:
     if entry := select_entry(names, entries()):
         _prepare_workspace(entry)
         return load(entry["profile"], entry)
-    raise ValueError("チャンネルの作業場を確認できません")
+    raise UnknownChannel("チャンネルの作業場を確認できません")
 
 
 def _prepare_workspace(entry: dict) -> None:
@@ -113,6 +117,15 @@ def base_settings() -> dict:
     return settings
 
 
+def research_owner(channel: dict) -> str | None:
+    owner = channel.get("research_owner")
+    if owner is None and len(ALLOWED_USER_IDS) == 1:
+        owner = next(iter(ALLOWED_USER_IDS))
+    if not isinstance(owner, str) or owner not in ALLOWED_USER_IDS or not re.fullmatch(r"[UW][A-Z0-9]+", owner):
+        owner = None
+    return owner
+
+
 def load(name: str, channel: dict | None = None) -> Profile:
     """権限プロファイルと channels.toml のチャンネル設定を組み合わせる。"""
     channel = channel or {}
@@ -156,11 +169,6 @@ def load(name: str, channel: dict | None = None) -> Profile:
     toolset = channel.get("toolset", "auto")
     if toolset not in ("auto", "current", "local"):
         raise ValueError("toolset は auto, current, local のいずれかを指定してください")
-    owner = channel.get("research_owner")
-    if owner is None and len(ALLOWED_USER_IDS) == 1:
-        owner = next(iter(ALLOWED_USER_IDS))
-    if not isinstance(owner, str) or owner not in ALLOWED_USER_IDS or not re.fullmatch(r"[UW][A-Z0-9]+", owner):
-        owner = None
     return Profile(
         name,
         "\n\n".join(prompt),
@@ -171,7 +179,7 @@ def load(name: str, channel: dict | None = None) -> Profile:
         effort,
         guard_file=guard_file if guard else None,
         toolset=toolset,
-        research_owner=owner if name == "research" else None,
+        research_owner=research_owner(channel) if name == "research" else None,
         auto_review=channel.get("auto_review") is True,
         builtin_tools=tuple(extra["builtin_tools"]) if "builtin_tools" in extra else None,
         research_history=channel.get("research_history") is True,

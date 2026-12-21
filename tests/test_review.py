@@ -17,7 +17,7 @@ from research_agent.infrastructure.cli import codex, experiment_commands, runner
 from research_agent.infrastructure.entrypoints import nightly, notifications, schedule
 from research_agent.infrastructure.settings import prompts
 from research_agent.infrastructure.settings.models import catalog
-from research_agent.infrastructure.storage import experiments, profiles, research, sessions
+from research_agent.infrastructure.storage import experiments, ledger, profiles, research, sessions
 from research_agent.infrastructure.storage.jobs import Jobs
 
 FIRST = "C1:100.1:101.1"
@@ -61,8 +61,6 @@ class ReviewTest(AssistantTestCase):
         self.assistant.on_research_choice(mock.Mock(), body, self.client)
 
     def test_cli_records_never_provide_a_slack_destination(self):
-        from research_agent.infrastructure.storage import ledger
-
         self.ledger.write_text("# 実験台帳\n")
         ledger.record(self.notes.work, "C1", "trial", "score=1")
         self.assertFalse(nightly._review(self.client, "lab", self.profile, {}, "2026-12-18"))
@@ -84,7 +82,7 @@ class ReviewTest(AssistantTestCase):
         self.scope = review_id(str(self.notes.work.resolve()))
         self.ledger.write_text(f"<!-- research-agent:{FIRST} -->\n初回のみ改善\n<!-- research-agent:{LAST} -->\n再現せず\n")
         experiments.STATE_FILE.write_text(json.dumps({LAST: {"notified": True}}))
-        self.client.conversations_info.return_value = {"channel": {"name": "lab"}}
+        self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
         profiles.CHANNELS_FILE.write_text(f'[lab]\nprofile="research"\nwork_dir="{self.notes.work}"\n')
 
     def test_only_changed_themes_are_reviewed_once_at_midnight_or_after_downtime(self):
@@ -148,12 +146,12 @@ class ReviewTest(AssistantTestCase):
 
     def test_nightly_reads_ledger_once_plus_a_final_check_before_saving(self):
         self.configure_night()
-        with (mock.patch.object(research, "_read", wraps=research._read) as read,
+        with (mock.patch.object(ledger, "read", wraps=ledger.read) as read,
               mock.patch.object(runner, "read_only", return_value=result()) as ask):
             for day, reads in (("2026-12-15", 2), ("2026-12-16", 1)):
                 read.reset_mock()
                 self.assertEqual(nightly.run_once(self.client, day, self.scope), Delivery.DELIVERED if reads == 2 else Delivery.SILENT)
-                self.assertEqual(sum(c.args[0] == self.ledger for c in read.call_args_list), reads)
+                self.assertEqual(read.call_count, reads)
             ask.assert_called_once()
 
     def test_nightly_rejects_a_mixed_ledger_even_if_changed_during_review(self):
@@ -241,6 +239,59 @@ class ReviewTest(AssistantTestCase):
         self.writer.assert_not_called()
         self.assertEqual(self.notes.read_night()["unconfirmed"]["text"], SUMMARY)
 
+    def test_nightly_skips_departed_archived_and_unknown_membership(self):
+        self.configure_night()
+        with mock.patch.object(runner, "read_only") as ask:
+            for info in ({"is_member": False}, {"is_member": True, "is_archived": True}, {}):
+                self.client.conversations_info.return_value = {"channel": {"name": "lab", **info}}
+                self.assertEqual(nightly.run_once(self.client, "2026-12-15", self.scope), Delivery.SILENT)
+            ask.assert_not_called()
+        self.assertFalse(self.posts())
+
+    def test_nightly_rechecks_membership_and_only_retries_unsent_posts(self):
+        self.configure_night()
+        day = "2026-12-15"
+
+        def leave(*args):
+            self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": False}}
+            return result()
+
+        with mock.patch.object(runner, "read_only", side_effect=leave) as ask:
+            self.assertEqual(nightly.run_once(self.client, day, self.scope), Delivery.SILENT)
+            self.assertIn("pending", self.notes.read_night())
+            self.assertEqual(nightly.run_once(self.client, day, self.scope), Delivery.SILENT)
+            self.assertFalse(self.posts())
+            self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
+            self.assertEqual(nightly.run_once(self.client, day, self.scope), Delivery.DELIVERED)
+            self.assertEqual(nightly.run_once(self.client, day, self.scope), Delivery.SILENT)
+            ask.assert_called_once()
+        self.assertEqual(self.posts(), [SUMMARY])
+
+    def test_nightly_does_not_post_after_workspace_reassignment(self):
+        self.configure_night()
+
+        def change(*args):
+            profiles.CHANNELS_FILE.write_text(f'[lab]\nwork_dir="{self.folder / "moved"}"\n')
+            return result()
+
+        with mock.patch.object(runner, "read_only", side_effect=change) as ask:
+            self.assertEqual(nightly.run_once(self.client, "2026-12-15", self.scope), Delivery.SILENT)
+            ask.assert_called_once()
+        self.assertFalse(self.posts())
+
+    def test_nightly_does_not_post_after_owner_changes(self):
+        self.configure_night()
+
+        def change(*args):
+            with profiles.CHANNELS_FILE.open("a") as settings:
+                settings.write('research_owner="U2"\n')
+            return result()
+
+        with mock.patch.object(runner, "read_only", side_effect=change) as ask:
+            self.assertEqual(nightly.run_once(self.client, "2026-12-15", self.scope), Delivery.SILENT)
+            ask.assert_called_once()
+        self.assertFalse(self.posts())
+
     def test_nightly_requires_an_unambiguous_owner_workspace_and_destination(self):
         self.configure_night()
         with mock.patch.object(runner, "read_only") as ask:
@@ -249,9 +300,9 @@ class ReviewTest(AssistantTestCase):
                 profiles.CHANNELS_FILE.write_text(config + extra)
                 nightly.run_once(self.client, "2026-12-15", self.scope)
             profiles.CHANNELS_FILE.write_text(config)
-            self.client.conversations_info.return_value = {"channel": {"name": "elsewhere"}}
+            self.client.conversations_info.return_value = {"channel": {"name": "elsewhere", "is_member": True}}
             nightly.run_once(self.client, "2026-12-15", self.scope)
-            self.client.conversations_info.return_value = {"channel": {"name": "lab"}}
+            self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": True}}
             experiments.STATE_FILE.write_text("{}")
             nightly.run_once(self.client, "2026-12-15", self.scope)
             ask.assert_not_called()

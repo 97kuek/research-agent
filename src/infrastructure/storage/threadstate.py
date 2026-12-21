@@ -45,7 +45,7 @@ def get(key: str) -> dict:
         return _load().get(key, {})
 
 
-def change(key: str, fields: Callable[[dict], dict]) -> None:
+def change(key: str, fields: Callable[[dict], dict]) -> dict:
     """同じロック内で最新の記録を一度読み、指定された項目だけを書き戻す。"""
     with _lock:
         state = _load()
@@ -53,6 +53,7 @@ def change(key: str, fields: Callable[[dict], dict]) -> None:
         if changes := fields(entry):
             entry.update(changes)
             _write(state)
+        return entry
 
 
 def update(key: str, **fields: object) -> None:
@@ -60,18 +61,18 @@ def update(key: str, **fields: object) -> None:
 
 
 @contextmanager
-def record_turn(key: str, ts: str, **record: object) -> Generator[None, None, None]:
+def record_turn(key: str, ts: str, **record: object) -> Generator[dict, None, None]:
     """依頼を受けてから終わるまで、記録を残す。ts はその依頼のメッセージ。
 
     プロセスの停止と監視登録の失敗では、次回の起動で実験と照合できるように記録を残す。
     """
-    change(key, lambda entry: {"turns": {**entry.get("turns", {}), ts: record}})
+    entry = change(key, lambda entry: {"turns": {**entry.get("turns", {}), ts: record}})
     folder, user = record.get("job_dir"), record.get("user")
     if isinstance(folder, str) and isinstance(user, str) and not record.get("report"):
         with _lock:
             _active[key, ts] = key, str(record.get("experiment_ts") or ts), user, Path(folder)
     try:
-        yield
+        yield entry
     except RegistrationError:
         raise
     except BaseException:
