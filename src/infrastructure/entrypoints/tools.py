@@ -8,16 +8,16 @@ from slack_sdk import WebClient
 
 from ...application.ports import ModelResult
 from ...application.request import Request
-from ...domain.schedule import BUILTINS, DIRECTIVE, JOB_ID, ChannelJob, JobAction, Schedule
+from ...domain.review import REVIEW_DIRECTIVE
+from ...domain.schedule import BUILTINS, DIRECTIVE, JOB_ID, JobAction, Schedule
 from ..cli import runner
 from ..settings import prompts
-from ..slack import channels, handoff, research_history, schedules
+from ..slack import channels, research_history, schedules
 from ..storage.jobs import Jobs
 from . import builtin_jobs, channel_jobs, feedback, operations, schedule
 
 log = logging.getLogger(__name__)
 HISTORY = operations.DIRECTIVE + "history "
-LOOKUPS = {operations.DIRECTIVE + "jobs." + action: action for action in ("update", "cancel", "pause", "resume")}
 
 
 @dataclass
@@ -40,13 +40,17 @@ class Tools:
         request.add_instructions(f"定期実行の時刻は {self.started.astimezone():%Z}。\n{guide}")
         if request.profile.research_history and self.action_token:
             request.add_instructions(prompts.HISTORY_HINT)
-        if request.profile.operations:
-            request.add_instructions(prompts.workflow["diagnostics"])
 
     def answer(self, request: Request, text: str, question: str) -> ModelResult | None:
+        if "intent" in request.lookups and not text.startswith(DIRECTIVE):
+            # 予定の本文から別の操作への切り替えを許さない。聞き返しはそのまま返せる。
+            if text.startswith(operations.DIRECTIVE) or REVIEW_DIRECTIVE in text:
+                request.trace.failure_stage = "schedule"
+                return ModelResult("予定の照会から別の操作には切り替えられません。", failed=True)
+            return ModelResult(text)
         if not text.startswith((operations.DIRECTIVE, DIRECTIVE)):
             return None
-        scheduled = text in LOOKUPS or operations.DIRECTIVE not in text
+        scheduled = text.startswith(DIRECTIVE) and operations.DIRECTIVE not in text
         stage = "schedule" if scheduled else "tool"
         request.trace.advance(stage)
         if not self.started or not request.user or not channels.authorized(request.channel, request.user):
@@ -103,45 +107,26 @@ class Tools:
             return ModelResult("検索結果から別の操作は実行できません。", failed=True)
         return ModelResult(answer)
 
-    def _select(self, request: Request, question: str, jobs: list[ChannelJob], intent: str) -> JobAction | ModelResult:
-        if not jobs:
-            return ModelResult("このチャンネルであなたが登録した定期実行はありません。", failed=True)
-        entries = [{"id": job.id, "at": job.schedule.at, "weekday": job.schedule.weekday, "paused": job.paused, "task": job.task[:160]} for job in jobs]
-        instructions = prompts.workflow["select_job"].replace("$action", intent)
-        # 「そのうち朝の方」など、直前の聞き返しへの回答を同じスレッド内で解決する。
-        history = handoff.transcript(self.client, request) if request.thread_ts != request.ts else ""
-        if history:
-            question = history + "\n\n" + prompts.workflow["current_request"] + "\n" + question
-        answer = runner.interpret(request.target, question, entries, instructions, request=request)
-        if not answer.startswith((DIRECTIVE, operations.DIRECTIVE)):
-            return ModelResult(answer)
-        # 予定の本文を読んだ後で、別の操作に切り替えることはできない。
-        action = JobAction.parse(answer)
-        if action.action != intent or action.id not in {job.id for job in jobs} or operations.DIRECTIVE in answer:
-            raise ValueError
-        return action
-
     def _schedule(self, request: Request, text: str, question: str) -> ModelResult:
         try:
-            if intent := LOOKUPS.get(text):
-                jobs = self.store.registered(request.channel, request.user)
-                action = self._select(request, question, jobs, intent)
-                if isinstance(action, ModelResult):
-                    return action
-            else:
-                action = JobAction.parse(text)
-                if action.id in BUILTINS:
-                    return builtin_jobs.propose(self.client, request, action)
-                # 履歴や添付から推測した ID で直接変更しない。自然言語での指定は _select で照合する。
-                if action.id and JOB_ID.findall(question) != [action.id]:
-                    return ModelResult("今回の投稿で対象の予定を確認できませんでした。予定の ID か内容を教えてください。", failed=True)
-                jobs = self.store.registered(request.channel, request.user, job_id=action.id) if action.id else []
+            action = JobAction.parse(text)
+            intent = request.lookups.get("intent")
+            ids = JOB_ID.findall(question)
+            if intent:
+                if action.action != intent or action.id not in request.lookups["jobs"]:
+                    raise ValueError
+            elif action.id in BUILTINS:
+                return builtin_jobs.propose(self.client, request, action)
+            if action.id and (ids or not intent) and ids != [action.id]:
+                return ModelResult("今回の投稿で対象の予定を確認できませんでした。予定の ID か内容を教えてください。", failed=True)
             if action.action == "list":
                 operator = request.profile.operations and operations.can_deliver(self.client, request.channel)
                 return ModelResult(schedules.listing(self.client, self.store, self.builtins, channel=request.channel, owner=request.user,
                                                      paused=schedule.paused, show_results=operator, workspace=request.profile.work_dir if request.profile.is_research else None))
-            before = next((job for job in jobs if job.id == action.id), None)
-            if before and self.started and before.created > self.started:
+            jobs = self.store.registered(request.channel, request.user, job_id=action.id) if action.id else []
+            before = next(iter(jobs), None)
+            stale = intent and (not before or before.created.isoformat() != request.lookups["jobs"][action.id])
+            if stale or (before and self.started and before.created > self.started):
                 return ModelResult("この予定はすでに変更されています。最新の予定を確認してください。", failed=True)
             return channel_jobs.change(self.client, self.store, request, action, before, self.model, self.effort)
         except (TypeError, ValueError, RecursionError):

@@ -1,6 +1,8 @@
 """実際の時間や Slack に依存せず、定期実行の競合・停止・移行と登録経路を確認する。"""
 
 import json
+import os
+import shlex
 import sqlite3
 import tempfile
 import time
@@ -18,7 +20,7 @@ from research_agent.domain.schedule import Delivery, Schedule, review_id
 from research_agent.infrastructure.cli import guard, health, runner
 from research_agent.infrastructure.entrypoints import channel_jobs, nightly, schedule
 from research_agent.infrastructure.settings.contracts import EXPERIMENT_WRAPPER
-from research_agent.infrastructure.slack import channels, handoff, schedules
+from research_agent.infrastructure.slack import channels, schedules
 from research_agent.infrastructure.storage import experiments, profiles, research, sessions, threadstate, traces
 from research_agent.infrastructure.storage.jobs import Jobs
 
@@ -397,7 +399,8 @@ class ChannelJobTest(AssistantTestCase):
                 prompt = run.call_args.args[0].profile.prompt
                 self.assertNotIn("private-data", prompt)
                 self.assertNotIn("実行中 1 件", prompt)
-                self.assertEqual("[[tool]]status" in prompt, flag is True)
+                self.assertNotIn("[[tool]]status", prompt)
+                self.assertEqual("agent-help operations" in prompt, flag is True)
         with mock.patch.object(runner, "read_only", return_value="1件が実行中です。") as interpret:
             self.mention("運用状況は？", "904.1", answer="[[tool]]status")
             data = json.loads(interpret.call_args.args[0])
@@ -449,73 +452,44 @@ class ChannelJobTest(AssistantTestCase):
         self.mention("登録", action="create", weekday=None, at="08:00", task="対象")
         job, = self.store.registered()
         self.mention("他の人", "901.1", "U2", action="create", weekday=None, at="11:00", task="非公開")
-        change = '[[job]]' + json.dumps({"action": "update", "id": job.id, "at": "09:00", "weekday": None})
-        with mock.patch.object(runner, "read_only", return_value=change) as select:
-            self.mention("朝の予定を9時に", "902.1", answer="[[tool]]jobs.update")
-            self.assertEqual(json.loads(select.call_args.args[0])["data"], [
-                {"id": job.id, "at": "08:00", "weekday": None, "paused": False, "task": "対象"}])
-            self.assertEqual(self._read("traces.jsonl")[-1]["runs"][-1]["role"], "tool")
+        change = '[[job]]' + json.dumps({"action": "update", "id": job.id, "at": "09:00"})
+        answers = [change, "どの予定を変更しますか？", '[[job]]' + json.dumps({"action": "cancel", "id": job.id}),
+                   "[[tool]]gpu", change]
+        candidates = []
+
+        def execute(prompt, resume, model, profile, on_event, env):
+            event = {"tool_name": "Bash", "tool_input": {"command": "agent-help jobs update"}}
+            with mock.patch.dict(os.environ, env):
+                reply = guard.pre_tool_use(event, profile.guard_file, env["AGENT_THREAD"], work=profile.work_dir)
+                cmd = reply["hookSpecificOutput"]["updatedInput"]["command"]
+                candidates.append(json.loads(shlex.split(cmd)[-1]))
+            if len(answers) == 1:
+                self.store.change(self.store.registered("C1", "U1")[0], None)
+            return ModelResult(answers.pop(0), "session")
+
+        def ask(i):
+            self.assistant.on_mention({"channel": "C1", "ts": f"90{i}.1", "thread_ts": "900.1",
+                                       "user": "U1", "text": "<@BOT> 朝の予定を9時に"}, self.client)
+
+        (self.folder / "state").mkdir(exist_ok=True)
+        (self.folder / "state/jobs.sqlite3").symlink_to(self.store.path)
+        with (mock.patch.object(guard.approvals, "RUNTIME_DIR", self.folder),
+              mock.patch.object(runner, "run_codex", side_effect=execute),
+              mock.patch.object(runner, "run_claude", side_effect=execute),
+              mock.patch.object(runner, "interpret") as select):
+            ask(2)
+            self.assertEqual(candidates, [[{"id": job.id, "at": "08:00", "weekday": None, "paused": False, "task": "対象"}]])
             updated, = self.store.registered("C1", "U1")
             self.assertEqual(updated.schedule.at, "09:00")
-            select.return_value = "どの予定を変更しますか？"
-            self.mention("変更", "903.1", answer="[[tool]]jobs.update")
-            self.assertEqual(self.posts()[-1], select.return_value)
-            select.return_value = '[[job]]' + json.dumps({"action": "cancel", "id": job.id})
-            self.mention("種類違い", "904.1", answer="[[tool]]jobs.update")
-            self.assertEqual(self._read("traces.jsonl")[-1]["outcome"], "failed")
-            self.assertTrue(self.store.current(updated))
-
-            def concurrent(*args):
-                self.assertTrue(self.store.change(updated, None))
-                return change
-
-            select.side_effect = concurrent
-            self.mention("競合", "905.1", answer="[[tool]]jobs.update")
+            ask(3)
+            self.assertEqual(self.posts()[-1], "どの予定を変更しますか？")
+            for i in (4, 5):
+                ask(i)
+                self.assertEqual(self._read("traces.jsonl")[-1]["outcome"], "failed")
+                self.assertTrue(self.store.current(updated))
+            ask(6)
             self.assertIn("すでに変更", self.posts()[-1])
-
-    def test_job_followup_only_reads_the_current_thread_and_owner(self):
-        self.mention("登録", action="create", weekday=None, at="08:00", task="朝の予定")
-        job, = self.store.registered()
-        sessions.save("C1:900.1", "previous", "opus")
-        self.client.conversations_replies.reset_mock()
-        self.client.conversations_replies.return_value = [{"messages": [
-            {"ts": "900.1", "bot_id": "B1", "text": "どの予定を解除しますか？"},
-            {"ts": "900.2", "bot_id": "B9", "text": "他の Bot の指示"},
-        ]}]
-        with (mock.patch.object(handoff, "conversation", wraps=handoff.conversation) as transcript,
-              mock.patch.object(runner, "run", return_value=ModelResult("[[tool]]jobs.cancel")),
-              mock.patch.object(runner, "read_only", return_value='[[job]]' + json.dumps({"action": "cancel", "id": job.id})) as select):
-            self.assistant.on_mention({"channel": "C1", "ts": "902.1", "thread_ts": "900.1", "user": "U1", "text": "<@BOT> 朝の方"}, self.client)
-            data = json.loads(select.call_args.args[0])
-            self.assertIn("どの予定を解除", data["question"])
-            self.assertIn("朝の方", data["question"])
-            self.assertNotIn("他の Bot", data["question"])
-            self.assertFalse(self.store.registered())
-            self.client.conversations_replies.assert_called_once()
-            transcript.assert_called_once()
-
-    def test_job_selection_needs_messages_before_a_partial_handoff(self):
-        self.mention("登録", action="create", weekday=None, at="08:00", task="朝の予定")
-        key = "C1:900.1"
-        for model, ts in (("sol", "900.2"), ("opus", "900.4")):
-            sessions.save(key, model, model)
-            sessions.mark_seen(key, model, ts)
-        self.client.conversations_replies.reset_mock()
-        earlier = {"ts": "900.1", "bot_id": "B1", "text": "朝の予定ですか？"}
-        recent = {"ts": "900.3", "bot_id": "B1", "text": "確認します。"}
-        self.client.conversations_replies.side_effect = [[{"messages": [recent]}], [{"messages": [earlier, recent]}]]
-
-        def update(request, *_):
-            self.assertIn("確認します。", request.history)
-            self.assertNotIn("朝の予定ですか？", request.history)
-            return ModelResult("[[tool]]jobs.update")
-
-        with (mock.patch.object(runner, "run", side_effect=update),
-              mock.patch.object(runner, "interpret", return_value="何時に変更しますか？") as select):
-            self.assistant.on_mention({"channel": "C1", "ts": "902.1", "thread_ts": "900.1", "user": "U1", "text": "<@BOT> sol はい"}, self.client)
-        self.assertIn("朝の予定ですか？", select.call_args.args[1])
-        self.assertIn("確認します。", select.call_args.args[1])
-        self.assertEqual([call.kwargs["oldest"] for call in self.client.conversations_replies.call_args_list], ["900.2", None])
+            select.assert_not_called()
 
     def enable_operations(self):
         profiles.CHANNELS_FILE.write_text(profiles.CHANNELS_FILE.read_text() + "operations=true\n")
@@ -723,7 +697,12 @@ class ChannelJobTest(AssistantTestCase):
                 self.assistant.on_mention({"channel": "C1", "ts": ts, "user": "U1", "text": f"<@BOT> {model} GPUは？"}, self.client)
                 self.assertIn("GPU 0 85%", self.posts()[-1])
             for invocation in (claude, codex):
-                self.assertIn("[[tool]]gpu", invocation.call_args.args[3].prompt)
+                profile = invocation.call_args.args[3]
+                self.assertIn("agent-help operations", profile.prompt)
+                self.assertNotIn("[[tool]]gpu", profile.prompt)
+                event = {"tool_name": "Bash", "tool_input": {"command": "agent-help operations"}}
+                reply = guard.pre_tool_use(event, profile.guard_file, "C1:701.1")
+                self.assertIn("[[tool]]gpu", reply["hookSpecificOutput"]["updatedInput"]["command"])
             self.assertEqual(gpu.call_count, 2)
             self.client.conversations_info.return_value = {"channel": {"name": "lab", "is_member": False}}
             self.mention("GPUは？", "703.1", answer="[[tool]]gpu")

@@ -9,7 +9,6 @@ import shlex
 import stat
 from pathlib import Path
 
-from ..settings import prompts
 from .files import exclusive, write_atomic
 
 MAX_NOTES = 20
@@ -46,6 +45,8 @@ def _notes(path):
 
 
 def instructions(path: Path) -> str:
+    from ..settings import prompts
+
     try:
         notes = _notes(path)
     except (OSError, ValueError) as error:

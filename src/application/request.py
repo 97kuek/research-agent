@@ -26,6 +26,7 @@ class Request:
     thread_reply: bool
     trace: Trace
     approval: str | None = None
+    lookups: dict = field(default_factory=dict)
     session: Session = field(default_factory=Session)
     renew_session: bool = False
     history: str = ""

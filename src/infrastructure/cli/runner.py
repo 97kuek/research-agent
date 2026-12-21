@@ -52,7 +52,17 @@ def run(request: Request, resume: str | None, on_event: Callable[[dict], None], 
         request.trace.notes_sent_chars = len(text)
         if text:
             prompt += "\n\n" + text
-    return _execute(request.target, prompt, resume, request.model, request.profile, on_event, env)
+    request.lookups.clear()
+    if not request.profile.is_research or request.report:
+        return _execute(request.target, prompt, resume, request.model, request.profile, on_event, env)
+    # フックが参照した版だけを今回の起動に紐付ける。再試行・別スレッドには引き継がない。
+    with tempfile.NamedTemporaryFile(mode="r", encoding="utf-8") as journal:
+        env["AGENT_LOOKUP"] = journal.name
+        result = _execute(request.target, prompt, resume, request.model, request.profile, on_event, env)
+        for line in journal:
+            for key, value in json.loads(line).items():
+                request.lookups.setdefault(key, value)
+        return result
 
 
 @contextmanager

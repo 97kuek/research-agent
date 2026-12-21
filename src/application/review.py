@@ -22,7 +22,7 @@ class ResearchNotes(Protocol):
 
 
 def reflect(notes: ResearchNotes, thread: str, response: str | Callable[[str], str], focus: str | None = None,
-            *, nightly_entries: dict[str, str] | None = None) -> tuple[Review | None, dict[str, str]]:
+            *, version: str | None = None, nightly_entries: dict[str, str] | None = None) -> tuple[Review | None, dict[str, str]]:
     with _locks[notes.work]:
         nightly = nightly_entries is not None
         entries = nightly_entries if nightly_entries is not None else notes.experiments(focus)
@@ -36,8 +36,8 @@ def reflect(notes: ResearchNotes, thread: str, response: str | Callable[[str], s
             # 実験終了時は照合済みの報告だけを「直近の実験」に残す。
             text = json.dumps({"finding": response, "sources": [focus]}, ensure_ascii=False)
         else:
-            version, _, text = response.strip().partition(" ")
-            if version != review_version(previous, entries):
+            text = response
+            if not version or version != review_version(previous, entries):
                 raise ReviewConflict("振り返りの資料を再取得してください")
         result = Review.parse(text, entries, focus, nightly=nightly)
         if not result:

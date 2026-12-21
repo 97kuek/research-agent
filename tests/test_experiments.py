@@ -44,6 +44,22 @@ class ExperimentTest(AssistantTestCase):
         """実験の報告を頼んだ依頼の 1 行目（assistant は定型の通知を出さない）。"""
         return [report.splitlines()[0] for *_, report in self.reports]
 
+    def test_refreshes_active_experiments_without_reloading_unchanged_history(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        experiments.watch(**self.event, folder=self.job_dir)
+        with mock.patch.object(experiments, "load", wraps=experiments.load) as read:
+            self.notify()
+            self.notify()
+            self.assertEqual(read.call_count, 1)
+            self.assertFalse(self.reports)
+            (self.job_dir / "result.json").write_text('{"exit_code":0}')
+            self.notify()
+            self.assertEqual(len(self.reports), 1)
+            self.assertEqual(experiments.pending(), {})
+            experiments.STATE_FILE.unlink()
+            self.assertEqual(experiments.pending(), {})
+
     def test_both_clis_receive_the_same_instructions_and_notify_the_requester(self):
         self.profile = profiles.load("research", {"work_dir": str(self.profile.work_dir)})
         self.client.conversations_replies.return_value = {"messages": [{"ts": "100.1", "user": "U1", "text": "実験A"}]}
@@ -71,7 +87,8 @@ class ExperimentTest(AssistantTestCase):
             self.assertNotIn(claude_plan, observed[1][1])
             self.assertEqual(observed[0][1], observed[1][1].replace(codex_plan, claude_plan))
             for prompt, system in observed:
-                self.assertIn("agent-help experiments", prompt)
+                self.assertNotIn("agent-help experiments", prompt)
+                self.assertIn("agent-help experiments", system)
                 self.assertNotIn("--compare", prompt)
                 self.assertIn("開始・進捗", system)
                 self.assertIn("詳しい結果は自動報告", system)
