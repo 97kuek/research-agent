@@ -268,7 +268,8 @@ class ExperimentTest(AssistantTestCase):
         [(prompt, session, model)] = reports
         self.assertEqual((session, model), ("codex-session", "sol"))
         self.assertIn("【実験の終了】実験「実験 A」が終了コード 143", prompt)
-        self.assertIn("次の判断", prompt)
+        self.assertLess(prompt.index("*結果*"), prompt.index("*考察*"))
+        self.assertLess(prompt.index("*考察*"), prompt.index("*Next Action*"))
         self.assertIn("追加・訂正・未解決", prompt)
         self.assertEqual(self.posts()[-1], "結果・考察・次のアクション")
 

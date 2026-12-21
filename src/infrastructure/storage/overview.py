@@ -7,7 +7,7 @@ from pathlib import Path
 from ...domain.experiments import activity
 from ...domain.review import END, PROGRESS_END, PROGRESS_START, START, source_version
 from ...domain.sessions import excerpt, research_sections
-from ...domain.verification import ENTRY_ID, measurements
+from ...domain.verification import ENTRY_ID, measurement_items
 from . import ledger, manifests
 from .experiment_state import inspect_experiment
 from .files import read_note_with_time
@@ -16,7 +16,7 @@ SECTIONS = ("研究テーマ", "今の問い", "分かったこと", "仮説・�
 LABELS = {"running": "実行中", "pending": "承認待ち", "unconfirmed": "起動未確認", "completed": "完了", "failed": "失敗", "stopped": "停止"}
 
 
-def _row(work: Path, channel: str, key: str, body: str) -> dict:
+def _row(work: Path, channel: str, key: str, body: str, *, for_display=False) -> dict:
     if not body.strip():
         return {"id": key, "status": "有効な記録なし", "metrics": {}}
     local = ":local:" in key
@@ -42,11 +42,18 @@ def _row(work: Path, channel: str, key: str, body: str) -> dict:
     # 台帳の明示値に限る。同じ名前に複数の値がある場合は採用しない。
     if local or result.get("status") == "completed":
         values = {}
-        for percent in (False, True):
-            for name, number in measurements(body, percent=percent):
-                values.setdefault(name + ("%" if percent else ""), set()).add(number)
+        for name, number, percent in measurement_items(body):
+            values.setdefault(name + ("%" if percent else ""), set()).add(number)
         row["omitted"] = max(0, len(values) - 20)
-        row["metrics"] = {k: str(next(iter(v))) if len(v) == 1 else None for k, v in sorted(values.items())[:20]}
+        if for_display:
+            # まず主要な数値を台帳の順で載せ、同名指標の矛盾は本文全体で判定する。
+            main = re.search(r"^(?:- )?主な数値[：:](.+)$", body, re.MULTILINE)
+            names = dict.fromkeys(k + ("%" if pct else "") for k, _, pct in measurement_items(main[1])) if main else values
+            row["primary"] = [k for k in names if k in values][:3]
+            order = row["primary"] + [k for k in values if k not in row["primary"]]
+        else:
+            order = sorted(values)
+        row["metrics"] = {k: str(next(iter(values[k]))) if len(values[k]) == 1 else None for k in order[:20]}
     return row
 
 
@@ -96,7 +103,7 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
 
     def row(key):
         if key not in indexed:
-            indexed[key] = _row(work, channel, key, entries[key])
+            indexed[key] = _row(work, channel, key, entries[key], for_display=True)
         return indexed[key]
 
     def reliable(key):
@@ -140,7 +147,7 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
         if status in ("支持", "支持されず") and (not ids or needs_check(ids)):
             stale = True
             state = "根拠を要確認"
-        group.append((question, state, [k for k in ids if k in entries]))
+        group.append((question, state, list(dict.fromkeys(k for k in ids if k in entries))))
 
     # 明示された根拠を優先。出典のない旧メモは、影響範囲を断定せず確認を促す。
     checks = {}
@@ -151,16 +158,20 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
         elif not ids and (stale or corrected):
             checks[title] = "実験 ID の記載がなく、根拠を照合できません。"
 
-    def display(key, number):
+    def display(key):
         body = entries[key]
         title = body.partition("\n")[0].removeprefix("## ")[:100]
+        title = re.sub(r"^(?:\d\d/\d\d \d\d:\d\d |不明 |CLI 記録　)", "", title)
         if key in corrected and not body.startswith("## "):
             title = "訂正・撤回の記録"
-        return {**row(key), "title": title, "corrected": key in corrected, "number": number}
+        condition = re.search(r"^(?:- )?(?:比較条件|条件)[：:][ \t]*(.+)$", body, re.MULTILINE)
+        period = re.search(r"^- 期間：[ \t]*(.+)$", body, re.MULTILINE)
+        return {**row(key), "title": title, "corrected": key in corrected, "condition": condition[1].strip() if condition else "",
+                "period": period[1] if period else ""}
 
-    older = [display(key, len(entries) - i) for i, key in enumerate(reversed(entries)) if key in cited and key not in recent]
+    older = [display(key) for key in reversed(entries) if key in cited and key not in recent]
     return {"sections": sections, "reviews": reviews, "hypotheses": hypotheses, "questions": questions,
             "active": dict(active), "count": len(entries),
-            "rows": [display(key, len(entries) - i) for i, key in enumerate(recent)], "older": older, "checks": checks,
+            "rows": [display(key) for key in recent], "older": older, "checks": checks,
             "sources": {title: list(dict.fromkeys(k for k in ids if k in entries)) for title, ids in decisions.items()},
             "note_time": note_time, "ledger_time": ledger_time}

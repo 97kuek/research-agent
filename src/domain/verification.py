@@ -14,9 +14,15 @@ _CITED = re.compile(r"\[(" + ENTRY_ID + r")\]\s*" + _MEASURE.pattern)
 _LABEL = re.compile(r"([A-Za-z][A-Za-z0-9_.-]{0,63})[ \t]+$")
 
 
+def measurement_items(text: str):
+    """台帳に書かれた順で単位を区別する。"""
+    for name, value, unit in _MEASURE.findall(text.replace("−", "-")):
+        yield name, Decimal(value), bool(unit)
+
+
 def measurements(text: str, *, percent: bool = False):
     """単位変換を要さない「指標名=数値」の明示的な引用だけを照合する。"""
-    return {(name, Decimal(value)) for name, value, unit in _MEASURE.findall(text.replace("−", "-")) if bool(unit) == percent}
+    return {(name, value) for name, value, unit in measurement_items(text) if unit == percent}
 
 
 def _citations(text):
