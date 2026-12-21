@@ -131,6 +131,23 @@ def refresh(key: str, record: dict) -> dict:
     return current
 
 
+def change_progress_check(key: str, before: dict, check: dict | None) -> bool:
+    """登録・確保・送信の間に対象が変わったら、古い予定を使わない。"""
+    with _lock:
+        records = load()
+        record = records.get(key)
+        if not record or record != before or record.get("notified") or record.get("delivery"):
+            return False
+        if inspect_experiment(record)["status"] != Status.RUNNING or (Path(record["folder"]) / "stopped.json").exists():
+            return False
+        if check is None:
+            record.pop("progress_check", None)
+        else:
+            record["progress_check"] = check
+        _save(records)
+        return True
+
+
 def withdraw_pending(thread: str, ids: set[str]) -> None:
     """最後の承認依頼を却下した実験は、開始も終了報告もしない。"""
     if not ids:

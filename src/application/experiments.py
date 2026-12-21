@@ -28,7 +28,7 @@ class Notifications:
         if store.mark_notified(key):
             self._posted.discard(key)
 
-    def notify_ready(self, store: ExperimentStore, permalink, report, redeliver, *, defer: set[str] | None = None) -> None:
+    def notify_ready(self, store: ExperimentStore, permalink, report, redeliver, *, defer: set[str] | None = None, progress=None) -> None:
         self._running = {key: worker for key, worker in self._running.items() if worker.is_alive()}
         for key, record in store.pending().items():
             if key in self._running or (defer and key.rpartition(":")[0] in defer):
@@ -39,18 +39,22 @@ class Notifications:
                         continue
                     if "report" in record:
                         redeliver(key)
-                    elif not self._notify(key, record, store, permalink, report):
+                    elif not self._notify(key, record, store, permalink, report, progress):
                         continue
                 except Exception:
                     log.exception("failed to notify experiment %s", key)
                     continue
             self.confirm(store, key)
 
-    def _notify(self, key, record, store, permalink, report):
+    def _notify(self, key, record, store, permalink, report, progress):
         if key.startswith("plan:"):  # 旧版の未送信の完了通知は投稿せずに処理済みにする。
             return True
         record = store.refresh(key, record)
-        if record.get("notified") or record["status"] in (Status.PENDING, Status.RUNNING):
+        if record.get("notified") or record["status"] == Status.PENDING:
+            return False
+        if record["status"] == Status.RUNNING:
+            if progress and record.get("progress_check"):
+                progress(key, record)
             return False
         code, stopped = record["exit_code"], record["status"] == Status.STOPPED
         name = re.sub(r"<[@!#][^>]*>", "", record["name"]).strip() or "名前なし"

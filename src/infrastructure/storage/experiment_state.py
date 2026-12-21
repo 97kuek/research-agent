@@ -13,16 +13,32 @@ from ...domain.experiments import Status, classify
 MARKER_BYTES = 4096
 
 
-def marker(folder, name, limit=MARKER_BYTES):
-    # 作業場の symlink や FIFO を開かず、小さい JSON のみを受け付ける。
+def _regular(folder, name, limit, *, tail=False):
+    """監視フォルダ内の通常ファイルから必要な範囲だけ読む。"""
     try:
         if any(path.is_symlink() for path in (folder, *folder.parents[:4])):
             return None
         with open(folder / name, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
                 return None
-            data = handle.read(limit + 1)
-        if len(data) <= limit and isinstance(value := json.loads(data), dict):
+            if tail:
+                handle.seek(max(0, info.st_size - limit))
+                return handle.read(limit), info.st_mtime
+            return handle.read(limit + 1)
+    except OSError:
+        return None
+
+
+def progress_log(folder: Path) -> tuple[str, float]:
+    data, updated = _regular(folder, "run.log", 4096, tail=True) or (b"", 0)
+    return data.decode("utf-8", errors="replace").strip(), updated
+
+
+def marker(folder, name, limit=MARKER_BYTES):
+    try:
+        data = _regular(folder, name, limit)
+        if data and len(data) <= limit and isinstance(value := json.loads(data), dict):
             return value
     except (OSError, ValueError, RecursionError):
         pass
