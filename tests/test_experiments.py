@@ -339,6 +339,26 @@ class ExperimentTest(AssistantTestCase):
             confirm_delivery(key)
         self.assertFalse(self.posts())
 
+    def test_report_mentions_only_the_requester_once_after_ten_minutes(self):
+        key = "C1:100.1:200.1"
+        record = {**self.event, "status": "completed", "started": 100, "finished": 700}
+        with mock.patch.object(replies.channels, "ALLOWED_USER_IDS", {"U1"}), mock.patch.object(replies, "SLACK_CHUNK", 3):
+            for change, expected in (({}, True), ({"status": "failed"}, True), ({"finished": 699.9}, False),
+                                     ({"started": None}, False), ({"user": "U2"}, False), ({"channel": "C2"}, False),
+                                     ({"thread_ts": "other"}, False), ({"status": "stopped"}, False)):
+                with self.subTest(change=change):
+                    experiments.STATE_FILE.write_text(json.dumps({key: record | change}))
+                    self.client.chat_postMessage.reset_mock()
+                    replies.post(self.client, "C1", "100.1", "<@U2> <@U1> abcdef", footer="1m", report_key=key)
+                    first, last = [call.kwargs for call in self.client.chat_postMessage.call_args_list]
+                    self.assertEqual(first["text"], "<@U1>\nabc" if expected else "abc")
+                    self.assertEqual(last["text"], "def\n\n1m")
+                    self.assertEqual(first["blocks"][-1], {"type": "markdown", "text": "abc"})
+                    if expected:
+                        self.assertEqual(first["blocks"][0]["text"], {"type": "mrkdwn", "text": "<@U1>"})
+                    self.assertNotIn("<@", str(last["blocks"]))
+                    self.assertEqual(experiments.load()[key]["delivery"], "attachments")
+
     def test_split_report_does_not_resend_the_first_part_after_timeout(self):
         self.job_dir.mkdir(parents=True)
         (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')

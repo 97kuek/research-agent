@@ -10,8 +10,21 @@ from slack_sdk.errors import SlackApiError
 from ...application.usage import RunUsage
 from ..settings.config import MAX_ATTACHMENT_BYTES, MAX_UPLOADS, SLACK_CHUNK
 from ..storage import experiments, workspace
+from . import channels
+from .messages import strip_user_mentions
 
 log = logging.getLogger(__name__)
+
+
+def _report_mention(record: dict, channel: str, thread_ts: str | None) -> str:
+    """監視で確認した実行時間だけを使い、依頼者と送信先を台帳に照合する。"""
+    started, finished = record.get("started"), record.get("finished")
+    user = record.get("user")
+    if (thread_ts and (record.get("channel"), record.get("thread_ts")) == (channel, thread_ts)
+            and record.get("status") in ("completed", "failed") and channels.authorized(channel, user)
+            and type(started) is int and started > 0 and type(finished) in (int, float) and finished - started >= 600):
+        return f"<@{user}>"
+    return ""
 
 
 def post(client: WebClient, channel: str, thread_ts: str | None, text: str, blocks: Sequence[dict] = (), *, footer: str = "", report_key: str | None = None) -> list[str]:
@@ -20,12 +33,14 @@ def post(client: WebClient, channel: str, thread_ts: str | None, text: str, bloc
     blocks は最後のメッセージに足すブロック（ボタンなど）。
     """
     posted = []
+    mention = ""
+    if report_key:
+        text = strip_user_mentions(text)
+        mention = _report_mention(experiments.delivery(report_key, "unknown"), channel, thread_ts)
     # Slack が閲覧者ごとにチャンネル名を解決するリンクは mrkdwn で渡す。
     links = "<#" in text
     limit = min(SLACK_CHUNK, 3000) if links else SLACK_CHUNK
     chunks = [text[i : i + limit] for i in range(0, len(text), limit)] or [""]
-    if report_key:
-        experiments.delivery(report_key, "unknown")
     for index, chunk in enumerate(chunks):
         last = index == len(chunks) - 1
         extra = list(blocks) if last else []
@@ -36,7 +51,11 @@ def post(client: WebClient, channel: str, thread_ts: str | None, text: str, bloc
         try:
             # markdown ブロックなら、モデルの Markdown をそのまま表示できる
             body = {"type": "section", "text": {"type": "mrkdwn", "text": chunk}} if links else {"type": "markdown", "text": chunk}
-            res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback, blocks=[body, *extra])
+            parts = [body, *extra]
+            if not index and mention:
+                parts.insert(0, {"type": "section", "text": {"type": "mrkdwn", "text": mention}})
+                fallback = f"{mention}\n{fallback}"
+            res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback, blocks=parts)
         except SlackApiError as error:
             # 応答が途切れた投稿は既に届いた可能性がある。承認ボタンなども本文だけにはできない。
             if error.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"} or (last and blocks):

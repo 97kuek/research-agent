@@ -226,12 +226,13 @@ def stage_report(key: str, text: str, footer: str, *, blocks: tuple[dict, ...] =
         _save(records)
 
 
-def delivery(key: str, status: str) -> None:
+def delivery(key: str, status: str) -> dict:
     """送信開始後の強制終了は結果不明として扱い、同じ本文を自動再送しない。"""
     with _lock:
         records = load()
         records[key]["delivery"] = status
         _save(records)
+        return records[key]
 
 
 def mark_notified(key: str) -> bool:
