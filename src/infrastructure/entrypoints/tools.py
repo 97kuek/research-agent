@@ -14,7 +14,7 @@ from ..cli import runner
 from ..settings import prompts
 from ..slack import channels, research_history, schedules
 from ..storage.jobs import Jobs
-from . import builtin_jobs, channel_jobs, feedback, operations, schedule
+from . import builtin_jobs, channel_jobs, feedback, operations, progress, schedule
 
 log = logging.getLogger(__name__)
 HISTORY = operations.DIRECTIVE + "history "
@@ -62,6 +62,8 @@ class Tools:
         return result
 
     def _read(self, request: Request, text: str, question: str) -> ModelResult:
+        if text.startswith(operations.DIRECTIVE + "progress "):
+            return progress.change(self.client, request, text.removeprefix(operations.DIRECTIVE + "progress ").strip())
         try:
             if text.startswith(operations.DIRECTIVE + "issue "):
                 return feedback.issue(self.store, request, text.removeprefix(operations.DIRECTIVE + "issue "), question, "release_check" in self.builtins)

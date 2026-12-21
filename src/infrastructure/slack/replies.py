@@ -16,7 +16,7 @@ from .messages import strip_user_mentions
 log = logging.getLogger(__name__)
 
 
-def report_profile(client, key, channel, thread_ts, user):
+def report_profile(client, key, channel, thread_ts, user, *, hold=True):
     """実験開始時の依頼者・監視先と、現在の許可・作業場を照合する。"""
     record = experiments.pending().get(key, {})
     try:
@@ -31,7 +31,7 @@ def report_profile(client, key, channel, thread_ts, user):
         return profile
     except PermissionError:
         # Slack への問い合わせ自体の一時障害は、次の監視で再確認する。
-        if record:
+        if hold and record:
             experiments.delivery(key, "held")
         raise
 
