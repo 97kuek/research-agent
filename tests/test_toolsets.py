@@ -12,7 +12,7 @@ from research_agent.application.ports import ModelResult
 from research_agent.infrastructure.cli import claude, codex, runner, toolsets
 from research_agent.infrastructure.settings import prompts
 from research_agent.infrastructure.settings.models import catalog
-from research_agent.infrastructure.storage import profiles
+from research_agent.infrastructure.storage import memory, profiles
 
 
 class ToolsetTest(AssistantTestCase):
@@ -107,12 +107,37 @@ class ToolsetTest(AssistantTestCase):
                 self.assertNotIn(str(template), profile.prompt)
                 self.assertNotIn(str(template), config["permissions"]["slack"]["filesystem"])
 
+    def test_report_reads_only_current_workspace_preferences(self):
+        profile = self.profile_for()
+        path = memory.location(self.folder, "C1", profile.work_dir)
+        note = "図の軸に単位を書く"
+        memory.answer(f'agent-memory --remember "{note}"', path)
+
+        def report(channel, work_dir):
+            before = len(self.runs())
+            event = {"channel": channel, "ts": f"20{before}.1", "user": "U1", "report": True}
+            self.dispatch.run_turn(self.client, event, "終了", "opus", profile=replace(profile, work_dir=work_dir))
+            return self.runs()[before]["prompt"]
+
+        self.assertNotIn(note, report("C2", profile.work_dir))
+        self.assertNotIn(note, report("C1", self.folder / "other"))
+        self.assertIn(note, report("C1", profile.work_dir))
+        memory.answer(f'agent-memory --forget "{note}"', path)
+        self.assertNotIn(prompts.workflow["saved_preferences"], report("C1", profile.work_dir))
+        path.write_text("{")
+        self.assertNotIn(prompts.workflow["saved_preferences"], report("C1", profile.work_dir))
+
     def test_report_worker_uses_local_tools_with_both_clis(self):
+        path = memory.location(self.folder, "C1", self.profile.work_dir)
+        memory.answer('agent-memory --remember "図に凡例を付ける"', path)
         self.client.conversations_replies.return_value = {"messages": []}
         observed = {}
 
         def run(prompt, session, model, profile, on_event, env):
             observed[model] = profile
+            self.assertEqual(prompt.count("図に凡例を付ける"), 1)
+            self.assertNotIn("agent-memory", profile.prompt)
+            self.assertNotIn(str(path), prompt + profile.prompt)
             self.assertIn("experiment-figures", prompt)
             self.assertIn("PNG", prompt)
             self.assertIn(str(profile.outbox), profile.prompt)
@@ -147,6 +172,7 @@ class ToolsetTest(AssistantTestCase):
         config = tomllib.loads("\n".join(codex._config_overrides(observed["sol"])))
         self.assertEqual(config["web_search"], "disabled")
         self.assertFalse(config["features"]["apps"])
+        self.assertNotIn("図に凡例を付ける", (self.folder / "traces.jsonl").read_text())
         self.assertEqual([r["toolset"] for r in self._read("traces.jsonl")], ["local", "local"])
 
     def claude_command(self, profile, session=None):
