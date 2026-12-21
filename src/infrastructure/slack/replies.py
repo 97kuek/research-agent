@@ -11,7 +11,7 @@ from ...application.usage import RunUsage
 from ..settings.config import MAX_ATTACHMENT_BYTES, MAX_UPLOADS, SLACK_CHUNK
 from ..storage import experiments, manifests, workspace
 from . import channels
-from .messages import strip_user_mentions
+from .messages import strip_user_mentions, unwrap_local_links
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +70,7 @@ def post(client: WebClient, channel: str, thread_ts: str | None, text: str, bloc
     if report_key:
         text = strip_user_mentions(text)
         mention = _report_mention(experiments.delivery(report_key, "unknown"), channel, thread_ts)
+    text = unwrap_local_links(text)
     # Slack が閲覧者ごとにチャンネル名を解決するリンクは mrkdwn で渡す。
     links = "<#" in text
     limit = min(SLACK_CHUNK, 3000) if links else SLACK_CHUNK

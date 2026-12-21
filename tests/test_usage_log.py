@@ -138,6 +138,29 @@ class ReplyFooterTest(AssistantTestCase):
         self.assertEqual(last["blocks"], [{"type": "markdown", "text": "ef"}, {"type": "context", "elements": [{"type": "plain_text", "text": footer}]}])
         self.assertEqual(last["text"], "ef\n\n" + footer)
 
+    def test_workspace_links_are_labels_in_both_slack_views(self):
+        text = "[検証](/srv/example/plan.md:8)・[実測](EXPERIMENTS.md#run:1)・[表](out/table.csv)・![図](file:///tmp/plot.png)"
+        with mock.patch.object(replies, "SLACK_CHUNK", 20):
+            replies.post(self.client, "C1", "1.1", text, footer="2s")
+        self.client.chat_postMessage.assert_called_once()
+        post = self.client.chat_postMessage.call_args.kwargs
+        self.assertEqual(post["blocks"][0]["text"], "検証・実測・表・図")
+        self.assertEqual(post["text"], "検証・実測・表・図\n\n2s")
+        self.client.files_upload_v2.assert_not_called()
+
+    def test_real_links_and_literal_paths_stay_intact(self):
+        text = ("[論文](https://example.org/p.pdf) [投稿](<https://example.slack.com/archives/C1/p1>) "
+                "[公開](//example.org/doc) [節](#intro) `notes/a.md` `[例](a.md)`\n```md\n[例](b.md)\n```")
+        replies.post(self.client, "C1", "1.1", text)
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], text)
+
+    def test_workspace_link_in_channel_reply_and_plain_text_retry(self):
+        self.client.chat_postMessage.side_effect = [SlackApiError("bad", {"error": "invalid_blocks"}), {"ts": "1.2"}]
+        replies.post(self.client, "C1", "1.1", "<#C2> [条件](./plan.md)")
+        first, retry = self.client.chat_postMessage.call_args_list
+        self.assertEqual(first.kwargs["blocks"][0]["text"]["text"], "<#C2> 条件")
+        self.assertEqual(retry.kwargs["text"], "<#C2> 条件")
+
     def test_channel_links_use_slacks_viewer_permissions(self):
         replies.post(self.client, "C1", "1.1", "<#C2>　研究用")
         block, = self.client.chat_postMessage.call_args.kwargs["blocks"]
