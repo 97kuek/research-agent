@@ -94,7 +94,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
             if result.failed:
                 request.trace.failure_stage = "review"
         completed = _deliver(request, chat, services, result, status, plan, job_dir, unread_included, received)
-        if completed:
+        if completed and request.trace.failure_stage is None:
             request.trace.outcome = "success"
         return completed
 
@@ -193,9 +193,13 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         if unwatch and not request.report:
             services.watching.pause(key, request.ts)
     if not is_error and request.report_key:
+        request.trace.advance("reporter")
         checked = services.check_report(job_dir, result, request.report_key, request)
         request.report_verified = bool(checked and checked == result)
-        if request.report_verified and request.profile.auto_review and request.profile.is_research and request.user:
+        # 保留の通知は配信済みにするが、報告の照合は失敗として数える。
+        if not request.report_verified:
+            request.trace.failure_stage = "reporter"
+        elif request.profile.auto_review and request.profile.is_research and request.user:
             _review(request, services, checked)
         result = checked
     request.trace.advance("delivery")
