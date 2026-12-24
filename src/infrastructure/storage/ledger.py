@@ -1,4 +1,4 @@
-"""同じ作業場の台帳を監視処理と直接 CLI から更新する。Slack への送信は行わない。"""
+"""同じ作業場の実験記録を監視処理と直接 CLI から更新する。Slack への送信は行わない。"""
 
 import re
 from pathlib import Path
@@ -15,7 +15,7 @@ def read(work: Path) -> str:
 
 
 def nightly_entries(work: Path) -> dict[str, str]:
-    """返信先を特定できる単一チャンネルの台帳だけを棚卸しする。"""
+    """返信先を特定できる単一チャンネルの実験記録だけを棚卸しする。"""
     raw = read(work)
     channels = {key.partition(":")[0] for key in MARKER.findall(raw)}
     if len(channels) != 1:
@@ -48,9 +48,9 @@ def append(path: Path, key: str, body: str, *, local: bool = False) -> bool:
                 raise ValueError("同じ実験 ID に別の記録があります")
         if any(line.rstrip() == marker for line in raw.splitlines()):
             return False
-        updated = (raw or "# 実験台帳\n") + f'\n{marker}\n<a id="{key}"></a>\n{body}\n'
+        updated = (raw or "# 実験記録\n") + f'\n{marker}\n<a id="{key}"></a>\n{body}\n'
         if len(updated.encode()) > LIMIT:
-            raise ValueError("実験台帳の上限を超えます")
+            raise ValueError("実験記録の上限を超えます")
         write_atomic(path, updated)
         return True
 

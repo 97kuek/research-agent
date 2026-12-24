@@ -62,7 +62,7 @@ class ReviewTest(AssistantTestCase):
         self.assistant.on_research_choice(mock.Mock(), body, self.client)
 
     def test_cli_records_never_provide_a_slack_destination(self):
-        self.ledger.write_text("# 実験台帳\n")
+        self.ledger.write_text("# 実験記録\n")
         ledger.record(self.notes.work, "C1", "trial", "score=1")
         self.assertFalse(nightly._review(self.client, "lab", self.profile, {}, "2026-12-18"))
         self.ledger.write_text(f"<!-- research-agent:{LAST} -->\n比較\n" + self.ledger.read_text())
@@ -164,7 +164,7 @@ class ReviewTest(AssistantTestCase):
             return result()
 
         with mock.patch.object(runner, "read_only", side_effect=append_other_channel) as ask:
-            with self.assertRaisesRegex(ValueError, "台帳が更新"):
+            with self.assertRaisesRegex(ValueError, "実験記録が更新"):
                 nightly.run_once(self.client, "2026-12-15", self.scope)
             self.assertEqual(nightly.run_once(self.client, "2026-12-16", self.scope), Delivery.SILENT)
             ask.assert_called_once()
@@ -359,7 +359,7 @@ class ReviewTest(AssistantTestCase):
         return runner.ModelResult(f"{REVIEW_DIRECTIVE} {result(**changes)}", "original")
 
     def test_summary_checks_the_sources_without_editing_notes_or_proposing_rules(self):
-        # 保存用の節が壊れていても、台帳で確認できた回答は返せる。
+        # 保存用の節が壊れていても、実験記録で確認できた回答は返せる。
         self.notes.research.write_text("研究の方針\n<!-- review:start -->")
         before = self.notes.snapshot()
         ledger = self.ledger.read_bytes()

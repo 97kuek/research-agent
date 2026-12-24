@@ -29,7 +29,7 @@ def research_report(client, channel: str, user: str, profile: Profile):
         current = channels.current_profile(client, channel, user)
         if not profile.is_research or not current.is_research or current.work_dir.resolve() != work:
             raise PermissionError
-        # 研究メモは作業場単位。台帳にまだ記録のない共有作業場も除外する。
+        # 研究メモは作業場単位。実験記録がまだない共有作業場も除外する。
         if sum(1 for _, item in profiles.entries() if item.get("work_dir")
                and work == Path(item["work_dir"]).expanduser().resolve()) != 1:
             raise PermissionError

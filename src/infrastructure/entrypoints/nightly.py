@@ -58,7 +58,7 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
     if not due and not state.get("pending"):
         return False
 
-    # 台帳内の宛先だけを信用せず、現在の Slack の名前と設定を照合する。
+    # 記録された宛先だけを信用せず、現在の Slack の名前と設定を照合する。
     if not _still_current(client, name, notes):
         return False
     sent = _deliver(client, notes, state)

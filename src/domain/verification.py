@@ -15,7 +15,7 @@ _LABEL = re.compile(r"([A-Za-z][A-Za-z0-9_.-]{0,63})[ \t]+$")
 
 
 def measurement_items(text: str):
-    """台帳に書かれた順で単位を区別する。"""
+    """実験記録に書かれた順で単位を区別する。"""
     for name, value, unit in _MEASURE.findall(text.replace("−", "-")):
         yield name, Decimal(value), bool(unit)
 
@@ -63,7 +63,7 @@ def _derived(values):
 
 
 def _table_claims(text, source):
-    """台帳の指標と同名の列だけを、既存の「条件 指標=値」の照合に渡す。"""
+    """実験記録の指標と同名の列だけを、既存の「条件 指標=値」の照合に渡す。"""
     names = {name for name, _, _ in measurement_items(source)}
     previous, headers = [], []
     for line in text.splitlines():

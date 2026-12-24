@@ -125,12 +125,12 @@ def start(client) -> None:
         if initial is None:
             initial = initialize(client, now)
         elif current != changed:
-            # 再設定時には実行中の台帳を初期化しない。
+            # 再設定時には実行履歴を初期化しない。
             initial = configure(client, now)
         changed = current
         tick(client, initial, now, submit)
 
-    # 再起動直後の Slack 再配送より先に登録台帳を開く。失敗時も通常の会話は受け付ける。
+    # 再起動直後の Slack 再配送より先に予定のデータベースを開く。失敗時も通常の会話は受け付ける。
     try:
         initial = initialize(client, datetime.now())
     except Exception as error:

@@ -109,7 +109,7 @@ def end_turn(key: str, ts: str) -> None:
 
 
 def watch_active_turns() -> set[str]:
-    """元の返信を待たずに開始・終了を検知する。台帳への追記と報告は返信後に行う。"""
+    """元の返信を待たずに開始・終了を検知する。実験記録への追記と報告は返信後に行う。"""
     with _lock:
         turns = list(_active.values())
     active = set()

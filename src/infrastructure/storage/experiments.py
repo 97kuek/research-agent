@@ -8,7 +8,7 @@ started.json と result.json を書く。assistant は実験のコマンドや P
 agent-stop-experiment で止めた実験（監視フォルダに stopped.json がある）は、報告を頼まずに監視を終える。
 止めたターンのモデルが、そのことを伝えているため。
 
-終わった実験は、作業場の EXPERIMENTS.md（実験台帳）に 1 節ずつ足す。スレッドをまたいでも前の実験をたどれるようにするため。
+終わった実験は、作業場の EXPERIMENTS.md（実験記録）に 1 節ずつ足す。スレッドをまたいでも前の実験をたどれるようにするため。
 assistant は名前・スレッド・期間・終了コードを書き、結果と考察は報告のターンでモデルが書き込む。
 
 1 つのスレッドには 1 つの実験と、その結果・考察だけをまとめる。実験を登録したスレッドで別の実験を始めるときは、
@@ -281,7 +281,7 @@ def mark_notified(key: str, *, manual: bool = False) -> bool:
 
 
 def append_ledger(record, name, code, stopped, link):
-    """作業場の実験台帳に、終わった実験の節を足す。書けなくても報告は止めない。"""
+    """作業場の実験記録に、終わった実験の節を足す。書けなくても報告は止めない。"""
     # 監視フォルダは <作業場>/outbox/<スレッド>/.experiments/<チャンネル>/<依頼>（SlackConversation.prepare が作る）
     folder = Path(record["folder"])
     if len(folder.parents) < 5 or folder.parents[1].name != DIRECTORY or folder.parents[3].name != "outbox":
@@ -300,7 +300,7 @@ def append_ledger(record, name, code, stopped, link):
     except (OSError, ValueError):
         log.warning("could not save experiment manifest")
     try:
-        # 結果を台帳に書いた直後に再起動しても同じ節を増やさない。
+        # 結果を実験記録に書いた直後に再起動しても同じ節を増やさない。
         key = f"{folder.parent.name}:{folder.parents[2].name}:{folder.name}"
         body = f"## {ended} {name}\n- スレッド：{link}\n{reference}- 期間：{started}〜{ended}、{outcome}\n- 結果："
         ledger.append(path, key, body)

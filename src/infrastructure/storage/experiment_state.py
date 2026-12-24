@@ -77,7 +77,7 @@ def inspect_experiment(record: dict) -> dict:
         return record
     folder = Path(record["folder"])
     start = marker(folder, "started.json") or {}
-    # 承認を待つ間に対象を絞ることがある。開始時の名前を台帳と通知に使い、実行中は固定する。
+    # 承認を待つ間に対象を絞ることがある。開始時の名前を実験記録と通知に使い、実行中は固定する。
     if record.get("status") == Status.PENDING:
         name = (marker(folder, "watch.json") or {}).get("name")
         if isinstance(name, str) and name.strip():

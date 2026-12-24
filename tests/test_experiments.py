@@ -171,7 +171,7 @@ class ExperimentTest(AssistantTestCase):
         text = self.reports[0][3]
         self.assertNotIn("<@U2>", text)
         self.assertIn("終了コード 7", text)
-        # 報告を頼み直しても、台帳には 1 回だけ書く。リンクが取れなければ、そう書く
+        # 報告を頼み直しても、実験記録には 1 回だけ書く。リンクが取れなければ、そう書く
         ledger = self.ledger()
         self.assertEqual(ledger.count("\n## "), 1)
         self.assertIn("名前なし", ledger)
@@ -602,7 +602,7 @@ class ExperimentTest(AssistantTestCase):
             (folder / "result.json").write_text('{"exit_code": 0}')
             self.notify()
         ledger = self.ledger()
-        self.assertTrue(ledger.startswith("# 実験台帳\n"))
+        self.assertTrue(ledger.startswith("# 実験記録\n"))
         self.assertEqual(ledger.count("\n## "), 2)
         self.assertLess(ledger.index("実験 A"), ledger.index("実験 B"))
         self.assertIn("- スレッド：https://example.slack.com/archives/C1/p1001\n", ledger)

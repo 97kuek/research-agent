@@ -86,7 +86,7 @@ class OverviewTest(unittest.TestCase):
 
     def test_empty_report_does_not_suggest_that_experiments_were_found(self):
         summary, (_, html) = render(self.snapshot())
-        self.assertIn("まだ記録がありません", summary)
+        self.assertIn("研究メモも実験記録もまだありません", summary)
         self.assertNotIn('href="#reviews"', html)
         self.assertNotIn("<table>", html)
 
@@ -117,7 +117,7 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual(list(data["checks"]), ["次の判断"])
         self.assertEqual(data["rows"][1]["status"], "有効な記録なし")
         message, (_, html) = render(data)
-        self.assertIn("根拠に確認が必要", message)
+        self.assertIn("根拠を確認できない", message)
         self.assertNotIn(key, message)
         self.assertIn("次の判断（要確認）", html)
         self.assertNotIn("決めた方針と理由（要確認）", html)
@@ -132,12 +132,12 @@ class OverviewTest(unittest.TestCase):
         data = self.snapshot()
         self.assertEqual((data["note_time"], data["ledger_time"]), (1000, 2000))
         self.assertFalse(data["checks"])
-        self.assertIn("台帳が変わりました", render(data)[1][1])
+        self.assertIn("研究メモより新しい実験記録があります", render(data)[1][1])
         self.log.write_text(self.log.read_text() + "\n<!-- correction -->\nscore=2\n")
         os.utime(self.log, (500, 500))
         data = self.snapshot()
         self.assertEqual(set(data["checks"]), {"未解決の課題", "決めた方針と理由"})
-        self.assertNotIn("台帳が変わりました", render(data)[1][1])
+        self.assertNotIn("研究メモより新しい実験記録があります", render(data)[1][1])
         self.assertEqual(data["rows"][0]["metrics"], {"score": "2"})
 
     def test_missing_source_cannot_back_a_decision(self):
@@ -174,7 +174,7 @@ class OverviewTest(unittest.TestCase):
         self.assertNotIn(key, details)
         self.assertEqual(main.count("仮説1</span>"), 3)
         self.assertIn("score=4", main)
-        self.assertIn("CLI 申告", main)
+        self.assertIn("手動で追加", main)
         self.assertIn("記載なし", main)
 
     def test_overview_puts_comparisons_in_context_and_links_by_name(self):
@@ -323,7 +323,7 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual(runs[1]["changes"]["declared.dataset_version"], ["v0", "v1"])
         self.assertEqual(runs[2]["status"], "測定ファイル変更")
         self.assertFalse(runs[2]["metrics"])
-        self.assertEqual(runs[3]["status"], "CLI 申告")
+        self.assertEqual(runs[3]["status"], "手動で追加")
         self.assertNotIn("changes", runs[3])
 
     def test_pending_active_and_old_workspace(self):

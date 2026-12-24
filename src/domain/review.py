@@ -34,7 +34,7 @@ class UnverifiedMeasurement(ValueError):
 
 
 class ReviewConflict(ValueError):
-    """生成中に研究メモか台帳が変わった。"""
+    """生成中に研究メモか実験記録が変わった。"""
 
 
 def ledger_entries(ledger: str, channel: str, *, corrected: set[str] | None = None) -> dict[str, str]:
@@ -51,7 +51,7 @@ def ledger_entries(ledger: str, channel: str, *, corrected: set[str] | None = No
             body = body[:section.start()].rstrip()
         if key in entries:
             raise ValueError("実験 ID が重複しています")
-        # 訂正前の原文は台帳に残し、照合と検索には最後の訂正以降だけを使う。
+        # 訂正前の原文は実験記録に残し、照合と検索には最後の訂正以降だけを使う。
         revisions = CORRECTION.split(body)
         if corrected is not None and len(revisions) > 1:
             corrected.add(key)
@@ -91,7 +91,7 @@ def evidence(ledger: str, channel: str, focus: str | None, *, nightly: bool = Fa
     recent = dict(past + items[-20:])
     if focus:
         if focus not in entries:
-            raise InvalidReviewSource("対象の実験が台帳にありません")
+            raise InvalidReviewSource("対象の実験が実験記録にありません")
         recent[focus] = entries[focus]
     # 今回の測定値は途中の表にあることが多い。巨大な節だけは従来の版付き抜粋に戻す。
     return {key: body if key == focus and len(body) <= FOCUS_LIMIT else excerpt(body, EVIDENCE_LIMIT)
@@ -173,7 +173,7 @@ class Review:
             raise InvalidFinding("finding")
         sources = data.get("sources")
         if not isinstance(sources, list) or not 1 <= len(sources) <= len(entries) or not all(isinstance(k, str) and k in entries for k in sources):
-            raise InvalidReviewSource("台帳にない実験です")
+            raise InvalidReviewSource("実験記録にない実験です")
         if focus and focus not in sources:
             raise InvalidReviewSource("対象の実験が抜けています")
         source = {key: entries[key] for key in sources}

@@ -293,7 +293,7 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
     sending = {ts for ts, record in turns.items() if record.get("sending")}
     fresh = {ts: record for ts, record in turns.items() if not record.get("resumed") and ts not in sending}
     log.info("resuming %d of %d unfinished turns in %s", len(fresh), len(turns), key)
-    lines = ["返信中に停止しました。重複を避けるため再送しません。届いていない結果や添付をご確認ください。"] if sending else []
+    lines = ["返信の途中で停止しました。重複を避けるため再送しません。本文と添付が届いているか確認してください。"] if sending else []
     if len(fresh) + len(sending) < len(turns):
         lines.append(RESTART_GIVE_UP)
     if fresh:

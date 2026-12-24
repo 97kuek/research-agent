@@ -107,7 +107,7 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
         return f'<a href="#run-{i}">{title}</a>'
 
     def prose(value):
-        # 台帳のリンクだけを添付内の実験行に変換する。任意の URL は開かない。
+        # 実験記録のリンクだけを添付内の実験行に変換する。任意の URL は開かない。
         pattern = rf"\[([^\]\n]+)\]\(EXPERIMENTS\.md#({ENTRY_ID})\)|({ENTRY_ID})"
         return re.sub(pattern, lambda m: link(m[2] or m[3], m[1]), escape(value))
 
@@ -131,10 +131,10 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
         context += f"<div><dt>{label}</dt><dd>{value}</dd></div>"
 
     note_time, ledger_time = data["note_time"], data["ledger_time"]
-    stamps = (("研究メモ", note_time), ("実験台帳", ledger_time))
+    stamps = (("研究メモ", note_time), ("実験記録", ledger_time))
     freshness = "　".join(f"<time>{name} {datetime.fromtimestamp(t).astimezone():%Y/%m/%d %H:%M %Z}</time>" for name, t in stamps if t is not None)
     if data["count"] and note_time is not None and ledger_time is not None and int(ledger_time) > int(note_time):
-        stats += "　研究メモの更新後に台帳が変わりました。"
+        stats += "　研究メモより新しい実験記録があります。"
     if stats:
         stats = f"<p>{stats.strip()}</p>"
 
@@ -189,7 +189,7 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
         reviews = f'<details class="info"><summary>振り返り</summary>{reviews}</details>'
     empty = not (notes or evidence or reviews or runs or stats)
     if empty:
-        evidence = "<section>研究メモと実験台帳には、まだ記録がありません。</section>"
+        evidence = "<section>研究メモも実験記録もまだありません。</section>"
     theme = notes.get("研究テーマ")
     html = f"""<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>研究の現在地</title>
@@ -202,9 +202,9 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
     status = "、".join(f"{n}件が{label}" for label, n in counts.items())
     summary = f"実験は{status}です。" if status else ""
     if data["checks"]:
-        summary += "研究方針の根拠に確認が必要な箇所があります。添付の「要確認」をご覧ください。"
+        summary += "研究方針の根拠を確認できない箇所に「要確認」と付けました。"
     elif empty:
-        summary += "研究メモと実験台帳には、まだ記録がありません。"
+        summary += "研究メモも実験記録もまだありません。"
     else:
         summary += "研究の進み具合を添付にまとめました。"
     return f"*研究の現在地*\n{summary}", (FILENAME, html)

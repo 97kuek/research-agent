@@ -202,7 +202,7 @@ def _can_renew(request, state):
 
 
 def thread_brief(client: WebClient, channel: str, thread_ts: str, key: str, *, root=None, state=None) -> str:
-    """最初の題を使う。投稿へのリンクは実験台帳などで必要なときだけ取得する。"""
+    """最初の題を使う。投稿へのリンクは実験記録などで必要なときだけ取得する。"""
     brief = (state if state is not None else threadstate.get(key)).get("brief")
     if not brief:
         try:

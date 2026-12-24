@@ -117,7 +117,7 @@ class ExperimentThreadTest(AssistantTestCase):
                 self.dispatch.open_experiment_thread(self.client, "C1", "100.1", "U1", "sol", "比較", "条件A")
             self.client.chat_postMessage.assert_called_once()
             start.assert_not_called()
-            self.assertIn("不明", self.posts()[-1])
+            self.assertIn("作成できたか分かりません", self.posts()[-1])
 
     def test_handoff_and_local_execution_are_mutually_exclusive(self):
         folder = self.job_dir("100.1", "250.1")

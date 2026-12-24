@@ -117,7 +117,7 @@ def open_experiment_thread(client: WebClient, channel: str, thread_ts: str, user
             link = replies.permalink(client, channel, destination)
             message = f"「{title}」のスレッドは作成済みです。" + (f" {link}" if link else "")
         else:
-            message = "前回のスレッド作成結果が不明です。チャンネルで作成済みか確認してください。"
+            message = "新しいスレッドを作成できたか分かりません。もう一度依頼する前に、チャンネルを確認してください。"
         replies.reply(client, channel, thread_ts, message)
         return
     old_link = replies.permalink(client, channel, thread_ts)

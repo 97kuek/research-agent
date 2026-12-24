@@ -1,4 +1,4 @@
-"""作業場の現行メモと、訂正を反映した台帳だけを集計する。"""
+"""作業場の現行メモと、訂正を反映した実験記録だけを集計する。"""
 
 import re
 from collections import Counter
@@ -25,7 +25,7 @@ def _row(work: Path, channel: str, key: str, body: str, *, for_display=False) ->
     except (ValueError, ArithmeticError):
         return {"id": key, "status": "測定値を要確認", "metrics": {}}
     result = run["result"] if run else {}
-    status = LABELS.get(result.get("status"), "CLI 申告" if local else "未確認")
+    status = LABELS.get(result.get("status"), "手動で追加" if local else "未確認")
     row = {"id": key, "status": status, "metrics": {}}
     if result.get("source") == "markers":
         row["source"] = "markers"
@@ -39,14 +39,14 @@ def _row(work: Path, channel: str, key: str, body: str, *, for_display=False) ->
         if run["conflicts"]:
             row["status"] = "条件に矛盾"
             return row
-    # 台帳の明示値に限る。同じ名前に複数の値がある場合は採用しない。
+    # 記録に数値がある場合に限る。同じ名前に複数の値がある場合は採用しない。
     if local or result.get("status") == "completed":
         values = {}
         for name, number, percent in measurement_items(body):
             values.setdefault(name + ("%" if percent else ""), set()).add(number)
         row["omitted"] = max(0, len(values) - 20)
         if for_display:
-            # まず主要な数値を台帳の順で載せ、同名指標の矛盾は本文全体で判定する。
+            # まず主要な数値を実験記録の順で載せ、同名指標の矛盾は本文全体で判定する。
             main = re.search(r"^(?:- )?主な数値[：:](.+)$", body, re.MULTILINE)
             names = dict.fromkeys(k + ("%" if pct else "") for k, _, pct in measurement_items(main[1])) if main else values
             row["primary"] = [k for k in names if k in values][:3]
@@ -62,12 +62,12 @@ def compare(work: Path, channel: str, keys: list[str]) -> dict:
         raise ValueError("異なる実験 ID を2〜12件指定してください")
     entries = ledger.entries(work, channel)
     if not all(key in entries for key in keys):
-        raise ValueError("このチャンネルの台帳にない実験 ID です")
+        raise ValueError("このチャンネルの実験記録にない実験 ID です")
     rows = [_row(work, channel, key, entries[key]) for key in keys]
     for row in rows[1:]:
         if "observed" in rows[0] and "observed" in row:
             row["changes"] = manifests.difference(rows[0], row)
-    return {"baseline": keys[0], "runs": rows, "note": "台帳の明示値。欠測・複数値は未確認。条件差・不足・CLI 申告は原文を確認してから比較。"}
+    return {"baseline": keys[0], "runs": rows, "note": "実験記録にある数値だけを表示します。値がない場合や複数ある場合は未確認です。条件の違いや不足、手動で追加した結果は元の記録を確認してください。"}
 
 
 def snapshot(work: Path, channel: str, records: dict) -> dict:
@@ -107,7 +107,7 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
         return indexed[key]
 
     def reliable(key):
-        return key in entries and not entries[key].endswith("- 結果：") and row(key)["status"] in ("完了", "CLI 申告")
+        return key in entries and not entries[key].endswith("- 結果：") and row(key)["status"] in ("完了", "手動で追加")
 
     def needs_check(keys):
         return any(key in corrected or not reliable(key) for key in keys)

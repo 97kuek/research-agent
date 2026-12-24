@@ -84,7 +84,7 @@ class Tools:
         except Exception as error:
             log.warning("could not read tool data (%s)", type(error).__name__)
             if text == channel_jobs.OVERVIEW:
-                return ModelResult("研究レポートを作成できません。作業場と実験台帳の状態を確認してください。", failed=True)
+                return ModelResult("研究レポートを作成できません。作業場と実験記録の状態を確認してください。", failed=True)
             if text.startswith(operations.DIRECTIVE + "issue "):
                 return ModelResult("公式 Issue を確認できません。番号と公開状態を確認し、時間をおいてお試しください。", failed=True)
             if text.startswith(operations.DIRECTIVE + "feedback "):

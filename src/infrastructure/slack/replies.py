@@ -50,7 +50,7 @@ def deliver_report(client, key: str) -> None:
 
 
 def _report_mention(record: dict, channel: str, thread_ts: str | None) -> str:
-    """監視で確認した実行時間だけを使い、依頼者と送信先を台帳に照合する。"""
+    """監視で確認した実行時間だけを使い、依頼者と送信先を監視記録と照合する。"""
     started, finished = record.get("started"), record.get("finished")
     user = record.get("user")
     if (thread_ts and (record.get("channel"), record.get("thread_ts")) == (channel, thread_ts)
@@ -187,9 +187,9 @@ def upload_outbox(client: WebClient, channel: str, thread_ts: str, outbox: Path,
         experiments.delivery(report_key, "partial")
     lines = [f"添付 {len(files)} 件のうち、{sent} 件を送信しました。"]
     if unknown:
-        lines.append(f"{unknown} 件は到達を確認できません。重複を避けるため自動で再送しません。")
+        lines.append(f"{unknown} 件は届いたか確認できません。重複を避けるため自動で再送しません。")
     if rejected:
-        lines.append(f"{rejected} 件は容量上限または Slack の拒否で未送信です。")
+        lines.append(f"{rejected} 件は容量の上限を超えたか、Slack が受け付けなかったため送れませんでした。")
     if len(files) > MAX_UPLOADS:
         remaining = len(files) - MAX_UPLOADS
         lines.append(f"1 回の上限を超えた {remaining} 件は未送信です。" if report_key else f"1 回の上限を超えた {remaining} 件は次の返信で送ります。")

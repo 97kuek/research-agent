@@ -202,24 +202,24 @@ def answer(command: str, thread: str, work: Path | None = None) -> str | None:
                     append_json(Path(journal), {"review": review_version(snapshot, entries)})
                 return json.dumps({"experiments": entries}, ensure_ascii=False)
             except (OSError, ValueError):
-                return "振り返りの資料を取得できません。台帳と研究メモを確認してください。"
+                return "振り返りの資料を取得できません。実験記録と研究メモを確認してください。"
         if work and keys[:1] == ["--compare"]:
             try:
                 return json.dumps(overview.compare(work, channel, keys[1:]), ensure_ascii=False)
             except (ValueError, OSError):
-                return "比較できません。同じチャンネルの台帳にある異なる実験 ID を2〜12件指定してください。"
+                return "比較できません。同じチャンネルの実験記録にある異なる実験 ID を2〜12件指定してください。"
         if work and len(keys) == 2 and keys[0] == "--find":
             try:
                 return json.dumps(find_entries(ledger.read(work), channel, keys[1]), ensure_ascii=False)
             except (OSError, ValueError):
-                return "実験台帳を検索できません。検索語と台帳の状態を確認してください。"
+                return "実験記録を検索できません。検索語と EXPERIMENTS.md を確認してください。"
         if not work or len(keys) not in (1, 2):
             return "使い方: agent-experiments 実験ID [比較先ID]"
         records = []
         for key in keys:
             record = manifests.lookup(work, channel, key)
             if not record:
-                return "このチャンネルと作業場で実行記録を確認できません。実験台帳も確認してください。"
+                return "このチャンネルの作業場で実行履歴を確認できません。EXPERIMENTS.md も確認してください。"
             records.append(record)
         data = {"runs": records}
         if len(records) == 2:
