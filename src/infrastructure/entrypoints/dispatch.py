@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 
 def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: str | None = None, resumed: bool = False,
         saved_attachments: Sequence[Attachment] = (), profile: Profile | None = None, *, models=None, approval: str | None = None, restored: dict | None = None) -> None:
-    """依頼の投稿に受付（eyes）を付けてターンを動かし、成功したら完了（white_check_mark）に替える。
+    """Slack の依頼を実行する。実験の状態は終了監視が親投稿に表示する。
 
     effort は、メッセージで指定したときだけチャンネルの既定を上書きする。
     resumed は再起動で止まったターンの続きで、また止まっても、もう続けない。
@@ -64,7 +64,7 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
                 confirm_report=notifications.confirm_report, pending=approvals.pending, run_model=runner.run,
                 check_report=runner.check_report, review=_review,
             )
-            completed = turn.run(request, SlackConversation(client, event, open_experiment_thread), services, saved_attachments, cleanup)
+            turn.run(request, SlackConversation(client, event, open_experiment_thread), services, saved_attachments, cleanup)
     finally:
         try:
             traces.append(trace.finish(key=f"{channel}:{event['ts']}", resumed=resumed, approval=approval,
@@ -73,9 +73,6 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
             log.warning("could not record turn trace (%s)", type(error).__name__)
         finally:
             retry.attempts.reset(token)
-        replies.react(client.reactions_remove, channel, reaction_ts, "eyes", "no_reaction")
-    if completed:
-        replies.react(client.reactions_add, channel, reaction_ts, "white_check_mark", "already_reacted")
 
 
 def _review(request: Request, text: str) -> None:

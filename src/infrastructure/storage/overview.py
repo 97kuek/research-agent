@@ -1,5 +1,8 @@
 """作業場の現行メモと、訂正を反映した実験記録だけを集計する。"""
 
+import hashlib
+import json
+import logging
 import re
 from collections import Counter
 from pathlib import Path
@@ -10,7 +13,9 @@ from ...domain.sessions import excerpt, research_sections
 from ...domain.verification import ENTRY_ID, measurement_items
 from . import ledger, manifests
 from .experiment_state import inspect_experiment
-from .files import read_note_with_time
+from .files import read_note_with_time, write_atomic
+
+log = logging.getLogger(__name__)
 
 SECTIONS = ("研究テーマ", "今の問い", "分かったこと", "仮説・制約・評価条件", "仮説の検証状況", "次の判断", "未解決の課題", "決めた方針と理由")
 LABELS = {"running": "実行中", "pending": "承認待ち", "unconfirmed": "起動未確認", "completed": "完了", "failed": "失敗", "stopped": "停止"}
@@ -29,8 +34,8 @@ def _row(work: Path, channel: str, key: str, body: str, *, for_display=False) ->
     row = {"id": key, "status": status, "metrics": {}}
     if result.get("source") == "markers":
         row["source"] = "markers"
-        if result["status"] == "failed" and "exit_code" not in result:
-            row["status"] = "中断"
+    if result.get("status") == "failed" and "exit_code" not in result:
+        row["status"] = "中断"
     if run:
         row.update(observed=run["observed"], declared=run["declared"], missing=run["missing"], conflicts=run["conflicts"])
         if result.get("metrics_match") is False:
@@ -70,6 +75,42 @@ def compare(work: Path, channel: str, keys: list[str]) -> dict:
     return {"baseline": keys[0], "runs": rows, "note": "実験記録にある数値だけを表示します。値がない場合や複数ある場合は未確認です。条件の違いや不足、手動で追加した結果は元の記録を確認してください。"}
 
 
+def differences(state: Path, scope: str, data: dict):
+    """表示・配信に成功した時だけ比較元を進める。本文やファイル ID は保存しない。"""
+    path = state / "overviews" / hashlib.sha256(scope.encode()).hexdigest()
+
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, ensure_ascii=False, default=str).encode()).hexdigest()
+
+    sections = data["sections"]
+    runs = data["rows"] + data["older"]
+    current = {
+        "研究メモ": digest(({k: v for k, v in sections.items() if k not in ("次の判断", "未解決の課題")}, data["reviews"])),
+        "仮説": digest((data["questions"], data["hypotheses"])),
+        "次の判断": digest((sections.get("次の判断") or sections.get("未解決の課題"), data["checks"])),
+        "実験記録": [digest(row) for row in runs],
+        "稼働状況": digest(data["active"]),
+    }
+    try:
+        previous = json.loads(path.read_text())
+    except (OSError, ValueError):
+        previous = None
+
+    def save():
+        try:
+            write_atomic(path, json.dumps(current, ensure_ascii=False))
+        except OSError:
+            log.warning("could not save overview comparison")
+
+    if not isinstance(previous, dict):
+        return None, save
+    changed = {key: [] for key, value in current.items() if value != previous.get(key)}
+    if "実験記録" in changed and isinstance(previous.get("実験記録"), list):
+        before = {v for v in previous["実験記録"] if isinstance(v, str)}
+        changed["実験記録"] = [run["title"] for run, version in zip(runs, current["実験記録"]) if version not in before][:3]
+    return changed, save if changed else None
+
+
 def snapshot(work: Path, channel: str, records: dict, *, include=None) -> dict:
     corrected: set[str] = set()
     if not re.fullmatch(r"[CG][A-Z0-9]{1,30}", channel):
@@ -96,6 +137,12 @@ def snapshot(work: Path, channel: str, records: dict, *, include=None) -> dict:
                 and figure.get("basis") == ledger.figure_basis(work, key, body)
                 and isinstance(figure.get("id"), str) and re.fullmatch(r"F[A-Z0-9]+", figure["id"])):
             item["figure"] = figure["id"]
+        if item["status"] in ("中断", "失敗") and key not in corrected and manifests.ID.fullmatch(key):
+            # 実験メモに貼られた任意の URL をリンクとして使わない。
+            stamp = key.split(":")[1].replace(".", "")
+            link = re.search(rf"^- スレッド：https://[\w-]+\.slack\.com/archives/{channel}/p{stamp}$", body, re.MULTILINE)
+            if link:
+                item["thread_url"] = link[0].split("：", 1)[1]
         finding = ""
         if include is not None and item["status"] in ("完了", "手動で追加"):
             if result := re.search(r"^(?:- )?結果[：:][ \t]*(.+)$", body, re.MULTILINE):
@@ -183,7 +230,19 @@ def snapshot(work: Path, channel: str, records: dict, *, include=None) -> dict:
         elif not ids and (stale or corrected):
             checks[title] = "実験 ID の記載がなく、根拠を照合できません。"
 
-    older = [display(key) for key in reversed(entries) if key in cited and key not in recent]
+    # 直近の実験と仮説から外れても、送信済みの図を実験詳細から開けるようにする。
+    older = []
+    extra = 0
+    for key in reversed(entries):
+        if key in recent:
+            continue
+        if key in cited:
+            older.append(display(key))
+        elif extra < 12 and key not in corrected and records.get(key, {}).get("figure"):
+            run = display(key)
+            if run.get("figure"):
+                older.append(run)
+                extra += 1
     return {"sections": sections, "reviews": reviews, "hypotheses": hypotheses, "questions": questions,
             "active": dict(active), "count": len(entries),
             "rows": [display(key) for key in recent], "older": older, "checks": checks,

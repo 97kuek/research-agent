@@ -21,7 +21,7 @@ from ..cli import health, runner, toolsets
 from ..settings import prompts
 from ..settings.models import catalog
 from ..slack import channels, dashboard, overview, replies, schedules
-from ..storage import experiments, overview as progress, profiles, research, threadstate, traces
+from ..storage import approvals, experiments, overview as progress, profiles, research, threadstate, traces
 from ..storage.jobs import Jobs
 
 log = logging.getLogger(__name__)
@@ -173,7 +173,26 @@ def _usage(store: Jobs, end: date):
     return week, previous, store.outcomes(week.start, end)
 
 
-def research_snapshot(client, channel: str, user: str, key: str, refs=(), *, sharing=False) -> dict:
+def _waiting(client, channel, user, work):
+    from . import builtin_jobs
+
+    items = sorted(approvals.waiting(channel, user, work), key=lambda pair: pair[1]["at"], reverse=True)
+    waiting = []
+    for thread, label in builtin_jobs.waiting(client, channel, user):
+        url = replies.permalink(client, channel, thread) if len(waiting) < 5 else ""
+        waiting.append((label, url))
+    for thread, item in items:
+        url = ""
+        if len(waiting) < 5:
+            messages = threadstate.get(thread).get("approval_messages", ())
+            ts = next((m["ts"][0] for m in messages if m.get("ids") == [item["id"]] and m.get("ts")), None)
+            if ts:
+                url = replies.permalink(client, channel, ts)
+        waiting.append((item["reason"], url))
+    return waiting
+
+
+def research_snapshot(client, channel: str, user: str, key: str, refs=(), *, sharing=False, personal=False) -> dict:
     def validate():
         current = channels.current_profile(client, channel, user)
         work = current.work_dir.resolve()
@@ -189,6 +208,8 @@ def research_snapshot(client, channel: str, user: str, key: str, refs=(), *, sha
     work = validate()
     data = (progress.snapshot(work, channel, {}, include=lambda k: fingerprint(k) in refs)
             if refs else progress.snapshot(work, channel, experiments.load()))
+    if personal and not sharing:
+        data["waiting"] = _waiting(client, channel, user, work)
     validate()
     return data
 
@@ -202,14 +223,18 @@ def open_dashboard(client, store: Jobs, body: dict) -> None:
     is_research = kind in (overview.LATEST, overview.DETAILS, overview.EVIDENCE)
     title = "研究の現在地" if is_research else "利用ダッシュボード"
     # Slack の操作が期限切れになる前に枠だけ開き、権限の確認後に内容を表示する。
+    save = None
     opened = client.views_open(trigger_id=body["trigger_id"], view=dashboard.modal("読み込んでいます…", title))
     try:
         if is_research:
             key, *refs = action["value"].split("|")
             if bool(refs) != (kind == overview.EVIDENCE):
                 raise PermissionError
-            data = research_snapshot(client, channel, user, key, refs)
-            view = overview.view(data, details=kind == overview.DETAILS, cited=len(refs))
+            data = research_snapshot(client, channel, user, key, refs, personal=kind == overview.LATEST)
+            changed = None
+            if kind == overview.LATEST:
+                changed, save = progress.differences(experiments.STATE_FILE.parent, f"view:{key}:{user}", data)
+            view = overview.view(data, details=kind == overview.DETAILS, cited=len(refs), changed=changed, waiting=data.get("waiting"))
         else:
             now = datetime.now()
             live = kind == dashboard.LATEST
@@ -218,9 +243,11 @@ def open_dashboard(client, store: Jobs, body: dict) -> None:
                 raise PermissionError
             view = dashboard.view(*_usage(store, end), as_of=now if live else None)
     except PermissionError:
+        save = None
         message = "この研究を開けません。チャンネルの権限と作業場を確認してください。" if is_research else "利用状況は運用チャンネルでのみ確認できます。"
         view = dashboard.modal(message, title)
     except Exception as error:
+        save = None
         log.warning("could not open dashboard (%s)", type(error).__name__)
         view = dashboard.modal("読み込めませんでした。時間をおいて開き直してください。", title)
     try:
@@ -231,6 +258,8 @@ def open_dashboard(client, store: Jobs, body: dict) -> None:
         if len(text) == len(view["blocks"]) or error.response.get("error") not in {"invalid_blocks", "invalid_arguments", "invalid_view_payload", "file_not_found"}:
             raise
         client.views_update(view_id=opened["view"]["id"], view={**view, "blocks": text})
+    if save:
+        save()
 
 
 def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, list[dict], str]:

@@ -24,7 +24,8 @@ def notify_ready(client, on_finish):
         return on_finish(client, record, prompts.REPORT_PROMPT.format(name=name, code=code, key=record["key"]))
 
     notifications.notify_ready(experiments, partial(replies.permalink, client), report, partial(replies.deliver_report, client),
-                               defer=threadstate.watch_active_turns(), progress=partial(progress.due, client))
+                               defer=threadstate.watch_active_turns(), progress=partial(progress.due, client),
+                               on_status=partial(replies.experiment_reaction, client))
 
 
 def start(client, on_finish) -> None:

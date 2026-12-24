@@ -62,19 +62,21 @@ def answer(text: str, path: Path) -> str | None:
     if not re.match(r"^agent-memory(?:\s|$)", text.strip()):
         return None
     args = shlex.split(text)
-    if len(args) != 3 or args[1] not in ("--remember", "--forget"):
+    replace = len(args) == 4 and args[1] == "--replace"
+    if not replace and (len(args) != 3 or args[1] not in ("--remember", "--forget")):
         raise ValueError("agent-memory の引数が不正")
-    note = " ".join(args[2].split())
+    original = " ".join(args[2].split())
+    note = " ".join(args[-1].split())
     if not note or len(note) > MAX_NOTE_LENGTH:
         raise ValueError("agent-memory に保存できない長さ")
     with exclusive(path.with_suffix(".lock")):
         notes = _notes(path)
-        if args[1] == "--forget" and note not in notes:
+        if args[1] != "--remember" and original not in notes:
             return "一致する好みの記録はなかった。"
-        filtered = [item for item in notes if item != note]
-        if args[1] == "--remember":
+        filtered = [item for item in notes if item not in (original, note)]
+        if args[1] != "--forget":
             filtered.append(note)
         write_atomic(path, json.dumps(filtered[-MAX_NOTES:], ensure_ascii=False))
-    if args[1] == "--remember":
-        return "好みを保存した。同じチャンネルと作業場での会話と実験終了報告に適用される。"
+    if args[1] != "--forget":
+        return "好みを保存した。同じチャンネルと作業場の会話・実験終了報告・定期報告に適用される。"
     return "好みの記録を削除した。"

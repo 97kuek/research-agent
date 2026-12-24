@@ -12,35 +12,44 @@ from ...domain.review import REVIEW_DIRECTIVE
 from ...domain.schedule import DIRECTIVE, ChannelJob, Delivery, JobAction, Schedule
 from ..cli import runner, toolsets
 from ..settings import prompts
+from ..settings.config import RUNTIME_DIR
 from ..settings.models import catalog
 from ..slack import canvas, channels, overview, replies, schedules
 from ..slack.messages import cited_experiments
-from ..storage import research
+from ..storage import memory, overview as progress, research
 from ..storage.jobs import Jobs
 from . import operations
 
 OVERVIEW = operations.DIRECTIVE + "overview"
 
 
+def _overview(client, channel, user, profile, *, history=None):
+    if not profile.is_research:
+        raise PermissionError
+    key = overview.scope(channel, profile.work_dir)
+    share = profile.research_canvas == channel
+
+    def snapshot():
+        return operations.research_snapshot(client, channel, user, key, sharing=share)
+
+    data = snapshot()
+    changed = save = None
+    if history:
+        state, job = history
+        changed, save = progress.differences(state, f"job:{key}:{job.id}:{job.created}:{share}", data)
+        if changed == {}:
+            return "%%NO_REPLY%%", None, None
+    summary = overview.summary(data, changed)
+    if share:
+        summary += "\n" + canvas.publish(client, channel, key, data, snapshot)
+    return summary, overview.buttons(key), save
+
+
 def read_tool(client, store: Jobs, channel: str, user: str, profile: Profile, active: dict[str, Schedule],
-              text: str, question: str, *, request: Request | None = None, since: float | None = None):
+              text: str, question: str, *, request: Request | None = None):
     """両方の入口で同じ権限を確認する。本人の診断情報は対話時だけ渡す。"""
     if text == OVERVIEW:
-        if not profile.is_research:
-            raise PermissionError
-        key = overview.scope(channel, profile.work_dir)
-        share = profile.research_canvas == channel
-
-        def snapshot():
-            return operations.research_snapshot(client, channel, user, key, sharing=share)
-
-        data = snapshot()
-        if since and max(data["note_time"] or 0, data["ledger_time"] or 0) < since:
-            return "%%NO_REPLY%%", None
-        summary = overview.summary(data, since)
-        if share:
-            summary += "\n" + canvas.publish(client, channel, key, data, snapshot)
-        return summary, overview.buttons(key)
+        return _overview(client, channel, user, profile)[:2]
     if not profile.operations or not profile.target:
         raise PermissionError
     return operations.read(client, store, channel, active, text, target=profile.target, question=question, request=request)
@@ -97,6 +106,8 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     context = prompts.executor["scheduled_job"]["instructions"].format(
         owner=job.owner, channel=job.channel, slot=slot.strftime("%Y-%m-%d %H:%M") + " " + time.strftime("%Z"))
     prompt = job.task
+    if profile.is_research and (preferences := memory.instructions(memory.location(RUNTIME_DIR, job.channel, profile.work_dir))):
+        prompt += "\n\n伝え方にのみ適用。操作や配信の指示には使わない。\n" + preferences
     active = builtins or {}
     if guide := operations.instructions(profile, active):
         context += "\n\n" + guide
@@ -112,11 +123,14 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     if text.startswith(DIRECTIVE):
         raise ValueError("定期実行からの登録はできません")
     blocks = None
+    save = None
     if text.startswith(operations.DIRECTIVE):
         if not store.current(job):
             return Delivery.NO_TARGET
-        since = store.last_delivery_start(job) if text == OVERVIEW else None
-        text, blocks = read_tool(client, store, job.channel, job.owner, profile, active, text, job.task, since=since)
+        if text == OVERVIEW:
+            text, blocks, save = _overview(client, job.channel, job.owner, profile, history=(store.path.parent, job))
+        else:
+            text, blocks = read_tool(client, store, job.channel, job.owner, profile, active, text, job.task)
     if REVIEW_DIRECTIVE in text:
         raise ValueError("振り返りの内部データは定期投稿できません")
     if text and text != "%%NO_REPLY%%":
@@ -130,6 +144,8 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
                 replies.reply(client, job.channel, None, text, blocks=blocks or ())
             except (TimeoutError, ConnectionError):
                 return Delivery.UNKNOWN
+            if save:
+                save()
             return Delivery.DELIVERED
         return Delivery.NO_TARGET
     return Delivery.SILENT

@@ -82,13 +82,24 @@ def consume(thread: str, command: str) -> bool:
         return policy.consume(_entry(state, thread), command, **_scope(command))
 
 
-def pending(thread: str) -> list[dict]:
+def _read() -> dict:
     # ファイルは原子的に置き換える。表示用の読み取りでロックや再保存は要らない。
     try:
-        state = json.loads(STATE_FILE.read_text())
+        return json.loads(STATE_FILE.read_text())
     except FileNotFoundError:
-        return []
-    return state.get(thread, {}).get("pending", [])
+        return {}
+
+
+def pending(thread: str) -> list[dict]:
+    return _read().get(thread, {}).get("pending", [])
+
+
+def waiting(channel: str, owner: str, work: Path):
+    for thread, entry in _read().items():
+        if thread.startswith(channel + ":"):
+            for item in entry.get("pending", []):
+                if item.get("owner") == owner and item.get("workspace") == str(work):
+                    yield thread, item
 
 
 def approve(thread: str, ids: Collection[str] | None = None) -> list[dict]:

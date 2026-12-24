@@ -1,6 +1,5 @@
-"""依頼の投稿に受け付けと完了のリアクションが付くことを確かめる。"""
+"""状態を示すリアクションは実験スレッドの親だけに付ける。"""
 
-import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -9,7 +8,9 @@ from unittest import mock
 from slack_sdk.errors import SlackApiError
 from support import AssistantTestCase, die
 
+from research_agent.infrastructure.entrypoints import notifications
 from research_agent.infrastructure.slack import conversation
+from research_agent.infrastructure.storage import experiments
 
 
 class RequestReactionTest(AssistantTestCase):
@@ -25,26 +26,61 @@ class RequestReactionTest(AssistantTestCase):
     def mention(self):
         self.assistant.on_mention({"channel": "C1", "ts": "100.1", "user": "U1", "text": "<@BOT> 元の依頼"}, self.client)
 
-    def test_reactions_move_from_eyes_to_green_check_on_the_request_message(self):
+    def test_normal_conversation_uses_status_only(self):
         self.mention()
-        self.during_claude = lambda _: self.assertEqual(
-            self._read("reactions.jsonl")[-1], ["add", {"channel": "C1", "timestamp": "200.1", "name": "eyes"}],
-        )
         reply = {"channel": "C1", "ts": "200.1", "thread_ts": "100.1", "user": "U1", "text": "続きの依頼"}
         self.assistant.on_thread_message(reply, self.client, mock.Mock(bot_user_id="BOT"))
-        self.assertEqual(self._read("reactions.jsonl"), [
-            [action, {"channel": "C1", "timestamp": ts, "name": name}]
-            for ts in ("100.1", "200.1")
-            for action, name in (("add", "eyes"), ("remove", "eyes"), ("add", "white_check_mark"))
-        ])
+        self.assertEqual(self._read("reactions.jsonl"), [])
+        self.assertTrue(self.client.agents_sessions_setStatus.called)
 
-    def test_failed_request_clears_eyes_without_adding_a_check(self):
-        def fail(on_event):
-            raise subprocess.TimeoutExpired("claude", 1800)
+    def experiment(self):
+        self.report_channel()
+        folder = self.profile.work_dir / "outbox/100.1/.experiments/C1/200.1"
+        folder.mkdir(parents=True)
+        (folder / "started.json").write_text('{"started":1234}')
+        experiments.watch(channel="C1", thread_ts="100.1", ts="200.1", user="U1", folder=folder)
+        return folder
 
-        self.during_claude = fail
-        self.mention()
-        self.assertEqual([item[0] for item in self._read("reactions.jsonl")], ["add", "remove"])
+    def test_reactions_follow_only_experiment_transitions(self):
+        folder = self.experiment()
+        notifications.notify_ready(self.client, lambda *_: None)
+        running = self._read("reactions.jsonl")
+        self.assertEqual([r["name"] for action, r in running if action == "add"], ["eyes"])
+        notifications.notify_ready(self.client, lambda *_: None)
+        self.assertEqual(self._read("reactions.jsonl"), running)
+        (folder / "result.json").write_text('{"exit_code":0}')
+        notifications.notify_ready(self.client, lambda *_: None)
+        changes = self._read("reactions.jsonl")[len(running):]
+        self.assertIn(("remove", "eyes"), [(a, r["name"]) for a, r in changes])
+        self.assertEqual([r["name"] for a, r in changes if a == "add"], ["white_check_mark"])
+        self.assertTrue(all(r["timestamp"] == "100.1" for _, r in running + changes))
+
+    def test_failure_warns_even_if_the_run_was_short(self):
+        folder = self.experiment()
+        (folder / "result.json").write_text('{"exit_code":1}')
+        notifications.notify_ready(self.client, lambda *_: None)
+        self.client.reactions_add.assert_called_once_with(channel="C1", timestamp="100.1", name="warning")
+
+    def test_interruption_after_restart_warns_and_does_not_relaunch(self):
+        folder = self.experiment()
+        notifications.notify_ready(self.client, lambda *_: None)
+        (folder / "started.json").write_text('{"started":1234,"locked":true}')
+        report = mock.Mock(return_value=None)
+        with mock.patch.object(notifications, "notifications", notifications.Notifications()):
+            for _ in range(2):
+                notifications.notify_ready(self.client, report)
+        report.assert_called_once()
+        self.assertIn("実験の中断", report.call_args.args[2])
+        self.client.reactions_add.assert_called_with(channel="C1", timestamp="100.1", name="warning")
+        self.assertFalse(self.runs())
+
+    def test_manual_stop_only_removes_reactions(self):
+        folder = self.experiment()
+        (folder / "stopped.json").write_text('{"stopped":1}')
+        (folder / "result.json").write_text('{"exit_code":143}')
+        notifications.notify_ready(self.client, lambda *_: None)
+        self.client.reactions_add.assert_not_called()
+        self.client.reactions_remove.assert_any_call(channel="C1", timestamp="100.1", name="eyes")
 
     def test_queued_request_waits_to_show_status_but_is_recorded_for_restart(self):
         recorded = threading.Event()
@@ -64,7 +100,7 @@ class RequestReactionTest(AssistantTestCase):
                 self.assertEqual(self.runs(), [])
             request.result(timeout=3)
         calls = self.client.agents_sessions_setStatus.call_args_list
-        self.assertEqual([call.kwargs["status"] for call in calls], ["processing","active"])
+        self.assertEqual([call.kwargs["status"] for call in calls], ["processing", "active"])
         self.assertEqual(self.posts(), ["返答"])
 
     def test_attachment_preparation_error_never_acknowledges_the_request(self):
@@ -79,11 +115,7 @@ class RequestReactionTest(AssistantTestCase):
         self.assertNotIn("add", [item[0] for item in self._read("reactions.jsonl")])
 
     def test_crash_on_acknowledgement_recovers_the_request_once(self):
-        def crash(**kwargs):
-            if kwargs["name"] == "eyes":
-                die()
-
-        with mock.patch.object(self.client, "reactions_add", side_effect=crash):
+        with mock.patch.object(conversation.SlackConversation, "acknowledge", side_effect=die):
             self.killed_in(self.mention)
         self.assertEqual(self.runs(), [])
         self.start_assistant()
@@ -91,19 +123,18 @@ class RequestReactionTest(AssistantTestCase):
         self.assertEqual(len(self.runs()), 1)
         self.assertIn("元の依頼", self.runs()[0]["prompt"])
 
-    def test_restart_finishes_reactions_on_the_original_message(self):
+    def test_restart_resumes_the_recorded_request_without_a_reaction(self):
         self.during_claude = die
         self.killed_in(self.mention)
         self.during_claude = lambda _: None
         self.start_assistant()
-        last = self._read("reactions.jsonl")[-2:]
-        self.assertEqual(last, [
-            ["remove", {"channel": "C1", "timestamp": "100.1", "name": "eyes"}],
-            ["add", {"channel": "C1", "timestamp": "100.1", "name": "white_check_mark"}],
-        ])
+        self.assertIn("元の依頼", self.runs()[-1]["prompt"])
+        self.assertEqual(self._read("reactions.jsonl"), [])
 
-    def test_missing_reaction_scope_does_not_block_the_reply(self):
+    def test_missing_reaction_scope_does_not_block_the_report(self):
+        folder = self.experiment()
+        (folder / "result.json").write_text('{"exit_code":0}')
         self.client.reactions_add.side_effect = SlackApiError("scope missing", {"error": "missing_scope"})
-        self.mention()
-        self.assertEqual(len(self.runs()), 1)
-        self.assertEqual(self.posts(), ["返答"])
+        report = mock.Mock(return_value=None)
+        notifications.notify_ready(self.client, report)
+        report.assert_called_once()

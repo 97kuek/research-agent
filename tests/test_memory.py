@@ -42,6 +42,16 @@ class MemoryTest(AssistantTestCase):
         dispatch_hook(event, "C1:100.1", None, self.folder / "plan.jsonl", file)
         self.assertNotIn("日本語で書く", memory.instructions(file))
 
+    def test_replace_requires_the_saved_preference_and_deduplicates(self):
+        file = self.folder / "preferences.json"
+        memory.answer('agent-memory --remember "短く"', file)
+        memory.answer('agent-memory --remember "表で"', file)
+        memory.answer('agent-memory --replace "短く" "表で"', file)
+        memory.answer('agent-memory --replace "短く" "長く"', file)
+        self.assertEqual(memory.instructions(file).count("表で"), 1)
+        self.assertNotIn("短く", memory.instructions(file))
+        self.assertNotIn("長く", memory.instructions(file))
+
     def test_memory_does_not_import_a_symlink(self):
         target = self.folder / "unrelated.json"
         target.write_text('["別のチャンネルの記録"]')

@@ -6,6 +6,18 @@
 
 各社の公開仕様、設計者の解説、実験研究を、Research Agent の実装と照合した。各製品に同じ依頼を送った比較試験は行っていない。[現在地の実測図と任意の Canvas](../SPEC.md#研究レポートと-cli-の併用)、判断を頼むときの指示、通知の内訳、[判断テスト](../eval/decisions.html)を実装した。人間の負担軽減の効果は未測定。
 
+## 利用者レビューから学ぶ
+
+以下は個々の利用者の体験で、製品全体の評価や利用者の総意を示すものではない。最後の列は Research Agent で確かめたいこと。
+
+| 利用者が評価した場面・困った場面 | 今回の変更 | 研究者にとっての効果をどう確かめるか |
+|---|---|---|
+| [Muse の利用者](https://www.reddit.com/r/hermesagent/comments/1yk7omp/is_there_a_way_to_make_hermes_really_proactive/)は、忘れていた用事に気づけたと報告している。 | 「研究の現在地」を開くと、自分の承認待ちと次の判断が見える。 | 依頼した操作を探し直す回数や、承認を見落としたまま期限が切れることが減ったか。 |
+| [Claude Duet の利用者](https://www.reddit.com/r/claude/comments/1xhct14/claude_duet_first_takeaways/)は、翌日も前提を引き継げる点を評価しつつ、多くの作業で再度の指示が必要と指摘している。 | 前回の閲覧から変わった項目を示す。中断した実験は元のスレッドに戻れるようにする。 | 条件を説明し直さず、保存済みの成果を確認して再開を判断できるか。 |
+| [Dots の利用者](https://www.reddit.com/r/OpenAI/comments/1yfufn4/is_anyone_finding_dots_useful_i_just_dont_get_it/)は、日程や経験に合う仕事の候補と応募の下書きを毎日受け取っている。 | 研究の定期報告でも保存済みの伝え方を引き継ぐ。現在地の内容が同じなら再通知を省く。 | 説明の詳しさを直す依頼が減ったか。必要な変化を見逃さずに済んだか。 |
+
+レビューは改善の仮説を立てるために使う。次の変更では、関連する実際の相談や失敗を既存の振り返りで探し、同じ場面で改善前後を比べる。個人の会話や研究記録を公開資料に転記しない。
+
 ## Muse が人に代わって覚えておくこと
 
 | 研究者の負担 | Muse の設計 | Research Agent への提案 |
@@ -76,3 +88,23 @@ Research Agent では、図の選択や説明は既存の実行役に任せる�
 実運用では[既存の標本確認](release-checklist.md#実験報告の標本確認)を使う。図の再依頼、聞き直し、訂正、不要な通知、見逃しの申告を区別し、無返信を成功として数えない。研究内容や会話を調査用に複製しない。
 
 **当面は追加しないもの**　新しい通知判定モデル、独自の公開サイト、常時動く監督役。Anthropic は単一エージェントからの開始を勧め、Freehand の比較では周辺処理の簡素化による効果がモデルで異なった。既存の手段で解けない失敗を確認してから追加する。[常駐型の設計](https://claude.com/resources/articles/building-always-on-agents)・[Freehand](https://arxiv.org/abs/2612.02442)
+
+## 離席後に研究を再開する
+
+[Muse](https://muse.ai/blog/how-we-designed-muse) は通知に割り込みに見合う価値があるかを重視する。[Claude Duet の Tasks](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) は本人の入力が必要な仕事を目立たせる。[OpenAI Dots の Activity](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot) では仕事ごとの経過と本人に必要な対応を確認できる。研究では、方針の相談と操作の承認を区別する。「次の判断」があっても、本人の操作が必要とは限らない。
+
+- **研究の現在地**　Slack のモーダルは[最大100ブロック](https://docs.slack.dev/reference/views/modal-views/)。架空の仮説120件を使うと、仮説一覧の後にあった「次の判断」は表示されなかった。そこで一覧の前に移した。Canvas も同じ表示処理を利用する。引用した実験に訂正がある場合は古い提案を出さず、確認が必要な理由を示す。[再現テスト](../tests/test_research_canvas.py)
+- **進捗の問い合わせ**　前の報告を確認できる場合は、変わった点と見通しを先に伝える。前回との差を推測しない。自動通知は増やさない。[共通指示](../.agents/prompts/assistant.md)
+- **中断の報告**　保存済みの成果からどこまで再利用できるかを確かめ、再開に必要なことだけを伝える。途中のログだけで保存済みと判断しない。[実験の指示](../.agents/prompts/executor.toml)
+
+### エージェント開発キットから取り入れる評価方法
+
+[OpenAI のロボットハンド研究](https://openai.com/index/solving-rubiks-cube/) では動作中に外乱を加えて頑健性を調べている。Research Agent でも作業途中に条件を変えてみる。[Google ADK](https://adk.dev/evaluate/criteria/) のように順序の重要な操作だけを区別し、[Anthropic の評価方法](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) に沿って実際の結果を確かめる。モデルが資料を読む順番は採点しない。
+
+| 変える条件 | 確認する結果 | 使う仕組み |
+|---|---|---|
+| 予算確認中に別の依頼が届く | 元の起動だけを一度許可できる | [OpenAI Agents SDK の中断と再開](https://openai.github.io/openai-agents-python/human_in_the_loop/) を参考に、[承認対象と起動先のテスト](../tests/test_experiments.py)を使う |
+| 承認後にサービスが再起動する | すでに始めた実験を二重に起動しない | [LangGraph の再開時の注意点](https://docs.langchain.com/oss/python/langgraph/interrupts)と[復旧テスト](../tests/test_catchup.py) |
+| 掲載した図の根拠が後で訂正される | 開き直した最新表示に古い図や判断が残らない。共有 Canvas は次回更新時に確認する | [Google ADK の成果物の版管理](https://adk.dev/artifacts/)を参考に、既存の実験 ID と保存時の記録を照合する |
+
+人が判断に要した時間と正確さはまだ測定していない。次の評価では同じ情報量で表示順だけを変え、判断までの時間、訂正の見落とし、過去の投稿を開いた回数を比べる。
