@@ -165,7 +165,7 @@ def answer_approval(client: WebClient, event: dict, model: str | None, effort: s
             waited = int((time.time() - items[0]["at"]) // 60)
             commands = f"```\n{items[0]['command']}\n```"
             prompt = prompts.APPROVED.format(time=time.strftime("%H:%M"), waited=waited, commands=commands)
-            if origin := experiments.approval_origin(key, items[0]["id"]):
+            if origin := experiments.approval_origin(key, items[0]["id"], items[0].get("experiment_dir")):
                 event["experiment_ts"] = origin
         else:
             experiments.withdraw_pending(key, set(ids))

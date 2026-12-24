@@ -13,7 +13,7 @@ from support import AssistantTestCase, die
 from test_plan import created, updated
 
 from research_agent.application.ports import ModelResult
-from research_agent.infrastructure.cli import guard, runner as runner_module
+from research_agent.infrastructure.cli import experiment_commands, guard, runner as runner_module
 from research_agent.infrastructure.cli.activity import ClaudeProgress
 from research_agent.infrastructure.entrypoints import notifications
 from research_agent.infrastructure.settings import prompts
@@ -72,6 +72,7 @@ class ExperimentTest(AssistantTestCase):
             self.assertEqual(env[EXPERIMENT_DIR_ENV], str(self.job_dir))
             self.job_dir.mkdir(parents=True, exist_ok=True)
             (self.job_dir / "watch.json").write_text(json.dumps({"name": "実験 A"}))
+            (self.job_dir / "run.log").touch()
             return ModelResult("実験を始めたよ", f"{model}-session")
 
         with (
@@ -135,11 +136,76 @@ class ExperimentTest(AssistantTestCase):
         self.notify()
         self.assertEqual(len(self.reports), 1)
 
+    def test_preparation_alone_does_not_reserve_thread(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"準備"}')
+        self.request()
+        self.assertFalse(experiments.load())
+        later = self.job_dir.parent / "201.1"
+        with mock.patch.dict(os.environ, {EXPERIMENT_DIR_ENV: str(later)}), \
+                mock.patch.object(experiment_commands, "EXPERIMENTS_FILE", experiments.STATE_FILE):
+            self.assertIsNone(experiment_commands.launch_conflict("C1:100.1", str(later / "result.json")))
+
+    def test_budget_button_before_watch_restores_only_the_approved_launch(self):
+        key = "C1:100.1"
+        template = next(line.strip("`") for line in prompts.EXPERIMENT_INSTRUCTIONS.splitlines() if line.startswith("`nohup "))
+        command = "AGENT_BUDGET_USD=2.50 " + template.replace("実験コマンド", "python train.py")
+        self.enterContext(mock.patch.object(experiment_commands, "EXPERIMENTS_FILE", experiments.STATE_FILE))
+        self.job_dir.mkdir(parents=True)
+
+        def check(folder):
+            with mock.patch.dict(os.environ, {EXPERIMENT_DIR_ENV: str(folder)}):
+                event = {"tool_name": "Bash", "tool_input": {"command": command}}
+                return guard.dispatch(event, key, prompts.AGENTS_DIR / "access/research.guard.toml", None)
+
+        self.assertEqual(check(self.job_dir)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.request()
+        item, = approvals.pending(key)
+        shown, = threadstate.get(key)["approval_messages"]
+        self.assertEqual(shown["ids"], [item["id"]])
+        self.assertIn("2.50", item["command"])
+        self.assertFalse(experiments.load())
+        later = self.job_dir.parent / "201.1"
+        later.mkdir()
+        (later / "watch.json").write_text('{"name":"別の準備"}')
+        self.request("承認する", ts="201.1")
+        self.assertEqual(approvals.pending(key), [item])
+        self.assertFalse(experiments.load())
+
+        def launch(prompt, session, model, profile, on_event, env):
+            folder = Path(env[EXPERIMENT_DIR_ENV])
+            self.assertEqual(folder, self.job_dir)
+            with mock.patch.dict(os.environ, {EXPERIMENT_DIR_ENV: str(folder.parent / "201.1")}):
+                self.assertFalse(approvals.consume(key, command))
+            (folder / "watch.json").write_text('{"name":"比較"}')
+            self.assertIsNone(check(folder))
+            (folder / "started.json").write_text('{"started":1234}')
+            return ModelResult("開始")
+
+        with mock.patch.object(runner_module, "run_claude", launch):
+            self.assistant.answer_approval(self.client, {**self.event, "ts": "202.1"}, "opus", None, True, [item["id"]])
+        self.assertEqual(experiments.load()[key + ":200.1"]["status"], "running")
+        self.assertFalse(approvals.pending(key))
+        self.assertIsNotNone(check(self.job_dir))
+
+    def test_rejected_budget_change_never_reserves_an_experiment(self):
+        key = "C1:100.1"
+        command = "AGENT_BUDGET_USD=2.50 python update_limit.py --usd 2.50"
+        rules = guard.load_rules(prompts.AGENTS_DIR / "access/research.guard.toml")
+        self.assertEqual(guard.decide(command, rules, key)[0], "pending")
+        item, = approvals.pending(key)
+        self.request()
+        self.assistant.answer_approval(self.client, {**self.event, "ts": "201.1"}, "opus", None, False, [item["id"]])
+        self.assertFalse(approvals.consume(key, command))
+        self.assertFalse(approvals.pending(key))
+        self.assertFalse(experiments.load())
+
     def test_pending_without_a_linked_approval_is_distinct_and_still_monitored(self):
         from research_agent.infrastructure.entrypoints import operations
 
         self.job_dir.mkdir(parents=True)
         (self.job_dir / "watch.json").write_text('{"name":"A"}')
+        (self.job_dir / "run.log").touch()
         experiments.watch(**self.event, folder=self.job_dir, approval_ids=())
         text = operations.summary(self.assistant.schedule.store)
         self.assertIn("開始待ち 0 件", text)
@@ -336,6 +402,7 @@ class ExperimentTest(AssistantTestCase):
         def start(prompt, session, model, profile, on_event, env=None):
             self.job_dir.mkdir(parents=True, exist_ok=True)
             (self.job_dir / "watch.json").write_text('{"name": "実験 A"}')
+            (self.job_dir / "run.log").touch()
             return ModelResult("実験を始めました", "codex-session")
 
         reports = []
@@ -705,6 +772,7 @@ class ExperimentTest(AssistantTestCase):
             old = approvals.request("C1:100.1", command, "実験")
         with mock.patch.dict(os.environ, {EXPERIMENT_DIR_ENV: str(self.job_dir)}):
             approvals.withdraw_requests("C1:100.1", [old])
+            (self.job_dir / "run.log").touch()
             self.request()
         self.assertEqual(experiments.load()["C1:100.1:200.1"]["status"], "pending")
         (self.job_dir / "result.json").write_text('{"exit_code":0}')
@@ -909,6 +977,7 @@ class ExperimentTest(AssistantTestCase):
     def test_background_experiment_waits_for_exit_and_sends_only_one_notice(self):
         self.job_dir.mkdir(parents=True)
         (self.job_dir / "watch.json").write_text('{"name": "実験 A"}')
+        (self.job_dir / "run.log").touch()
         self.run_plan([*created("1", "準備"), *created("2", "実行"), *created("3", "記録"), *updated("1", "completed")])
         self.run_plan([*updated("2", "completed"), *updated("3", "completed")], ts="201.1")
         self.assertEqual(self.notifications(), [])

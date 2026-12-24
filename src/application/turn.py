@@ -203,8 +203,9 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
     approval_pending = True
     try:
         # 返信より先に、承認を待っていることを段取りに添える
-        approval_ids = () if request.report else tuple(item["id"] for item in services.pending(key))
-        request.trace.pending = len(approval_ids) + int(request.schedule_approval is not None)
+        pending = [] if request.report else services.pending(key)
+        approval_ids = tuple(item["id"] for item in pending if item.get("experiment_dir") in (None, str(job_dir)))
+        request.trace.pending = len(pending) + int(request.schedule_approval is not None)
         approval_pending = bool(request.trace.pending)
         plan.finish(approval_pending, failed=is_error)
     except Exception:
@@ -218,7 +219,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
             seconds = int(time.monotonic() - received)
             chat.reply(request, result, seconds)
         log.info("turn latency model=%s reply_posted_ms=%d", request.model, (time.monotonic() - received) * 1000)
-        chat.deliver_files_and_approvals(request, check_approvals=approval_ids != ())
+        chat.deliver_files_and_approvals(request, check_approvals=approval_pending)
         if request.report_key:
             services.confirm_report(request.report_key)
         if not is_error and not request.report and (new_thread := services.experiments.new_thread_request(job_dir)):
