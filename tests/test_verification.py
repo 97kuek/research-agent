@@ -25,6 +25,14 @@ class VerificationTest(unittest.TestCase):
         self.assertTrue(grounded("loss=1e-3", "loss=0.001"))
         self.assertFalse(grounded("loss=0.01", "loss=0.001"))
 
+    def test_markdown_table_uses_the_same_metric_and_condition_checks_as_prose(self):
+        source = "A MAE=0.21 B MAE=0.31 accuracy=70% precision=90%"
+        table = "| 条件 | MAE | accuracy |\n| --- | ---: | ---: |\n| A | **0.210** | 70% |\n| B | 0.31 | — |"
+        self.assertTrue(grounded(table, {KEY: source}))
+        for wrong in ("0.91", "0.31"):
+            self.assertFalse(grounded(table.replace("0.210", wrong), {KEY: source}))
+        self.assertFalse(grounded(table.replace("70%", "90%"), {KEY: source}))
+
     def test_original_experiment_and_report_have_different_request_ids(self):
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         folder = work / "outbox/100.1/.experiments/C1/201.1"

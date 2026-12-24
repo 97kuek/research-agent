@@ -171,7 +171,7 @@ class ExperimentTest(AssistantTestCase):
         text = self.reports[0][3]
         self.assertNotIn("<@U2>", text)
         self.assertIn("終了コード 7", text)
-        # 報告を頼み直しても、台帳には 1 回だけ書く。リンクが取れなければ、そう書く
+        # 報告を頼み直しても、実験記録には 1 回だけ書く。リンクが取れなければ、そう書く
         ledger = self.ledger()
         self.assertEqual(ledger.count("\n## "), 1)
         self.assertIn("名前なし", ledger)
@@ -358,8 +358,12 @@ class ExperimentTest(AssistantTestCase):
         [(prompt, session, model)] = reports
         self.assertEqual((session, model), ("codex-session", "sol"))
         self.assertIn("【実験の終了】実験「実験 A」が終了コード 143", prompt)
-        self.assertLess(prompt.index("*結果*"), prompt.index("*考察*"))
-        self.assertLess(prompt.index("*考察*"), prompt.index("*Next Action*"))
+        self.assertIn(prompts.experiments["report_format"], prompts.executor_instructions("research"))
+        self.assertIn(prompts.experiments["report_format"], prompt)
+        headings = ["**結論**", "**結果**", "**考察**", "**Next Action**"]
+        self.assertEqual([line.split("　")[0] for line in prompt.splitlines() if line.startswith("**")], headings)
+        self.assertIn("Markdown 表", prompt)
+        self.assertIn("必ず1枚", prompt)
         self.assertIn("追加・訂正・未解決", prompt)
         self.assertEqual(self.posts()[-1], "結果・考察・次のアクション")
 
@@ -598,7 +602,7 @@ class ExperimentTest(AssistantTestCase):
             (folder / "result.json").write_text('{"exit_code": 0}')
             self.notify()
         ledger = self.ledger()
-        self.assertTrue(ledger.startswith("# 実験台帳\n"))
+        self.assertTrue(ledger.startswith("# 実験記録\n"))
         self.assertEqual(ledger.count("\n## "), 2)
         self.assertLess(ledger.index("実験 A"), ledger.index("実験 B"))
         self.assertIn("- スレッド：https://example.slack.com/archives/C1/p1001\n", ledger)

@@ -62,7 +62,7 @@ class ReviewTest(AssistantTestCase):
         self.assistant.on_research_choice(mock.Mock(), body, self.client)
 
     def test_cli_records_never_provide_a_slack_destination(self):
-        self.ledger.write_text("# 実験台帳\n")
+        self.ledger.write_text("# 実験記録\n")
         ledger.record(self.notes.work, "C1", "trial", "score=1")
         self.assertFalse(nightly._review(self.client, "lab", self.profile, {}, "2026-12-18"))
         self.ledger.write_text(f"<!-- research-agent:{LAST} -->\n比較\n" + self.ledger.read_text())
@@ -111,7 +111,8 @@ class ReviewTest(AssistantTestCase):
             self.assertIn("試行のルール", data["rules"])
             self.assertEqual(self.posts(), [SUMMARY])
             self.writer.assert_not_called()
-            self.assertEqual(len(self.blocks), 1)
+            self.assertEqual(len(self.blocks), 2)
+            self.assertIn("research_evidence", str(self.blocks[-1]))
             self.assertEqual(self.blocks[0]["text"]["text"], LESSON)
             self.assertIn(RULE, self.notes.context()["research"])
             self.assertNotIn(RULE, self.notes.rules.read_text())
@@ -164,7 +165,7 @@ class ReviewTest(AssistantTestCase):
             return result()
 
         with mock.patch.object(runner, "read_only", side_effect=append_other_channel) as ask:
-            with self.assertRaisesRegex(ValueError, "台帳が更新"):
+            with self.assertRaisesRegex(ValueError, "実験記録が更新"):
                 nightly.run_once(self.client, "2026-12-15", self.scope)
             self.assertEqual(nightly.run_once(self.client, "2026-12-16", self.scope), Delivery.SILENT)
             ask.assert_called_once()
@@ -359,7 +360,7 @@ class ReviewTest(AssistantTestCase):
         return runner.ModelResult(f"{REVIEW_DIRECTIVE} {result(**changes)}", "original")
 
     def test_summary_checks_the_sources_without_editing_notes_or_proposing_rules(self):
-        # 保存用の節が壊れていても、台帳で確認できた回答は返せる。
+        # 保存用の節が壊れていても、実験記録で確認できた回答は返せる。
         self.notes.research.write_text("研究の方針\n<!-- review:start -->")
         before = self.notes.snapshot()
         ledger = self.ledger.read_bytes()
@@ -375,7 +376,7 @@ class ReviewTest(AssistantTestCase):
                 secondary.assert_not_called()
                 write.assert_not_called()
             self.assertEqual(self.posts()[-1], SUMMARY)
-            self.assertFalse(self.blocks)
+            self.assertEqual(self.blocks[-1]["elements"][0]["action_id"], "research_evidence")
         self.assertEqual(before, self.notes.snapshot())
         self.assertEqual(ledger, self.ledger.read_bytes())
 
@@ -424,7 +425,7 @@ class ReviewTest(AssistantTestCase):
         self.assertFalse(self.notes.shared.exists())
         self.assertEqual(sessions.get("C1:100.1", "opus"), "original")
         self.assertNotIn(LESSON, str(self._read("traces.jsonl")))
-        rule, share = (block["accessory"]["value"] for block in self.blocks)
+        rule, share = (block["accessory"]["value"] for block in self.blocks if "accessory" in block)
         self.assertEqual(self.blocks[1]["accessory"]["confirm"]["text"]["text"], LESSON)
         token = share.split(":")[1]
         self.assertNotIn(token, self.posts()[0])
@@ -500,7 +501,7 @@ class ReviewTest(AssistantTestCase):
             with mock.patch("research_agent.infrastructure.slack.replies.reply", side_effect=RuntimeError("Slack")):
                 notifications.notify_ready(self.client, self.dispatch.report_experiment)
                 notifications.notifications._running[LAST].join(5)
-            self.assertNotIn("blocks", experiments.load()[LAST]["report"])
+            self.assertIn("research_evidence", str(experiments.load()[LAST]["report"]["blocks"]))
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             ask.assert_not_called()
@@ -511,7 +512,7 @@ class ReviewTest(AssistantTestCase):
         self.writer.assert_not_called()
         self.assertIn(self.posts()[0], self.notes.research.read_text())
         self.assertIn(LAST, self.notes.research.read_text())
-        self.assertEqual(len(self.blocks), 0)
+        self.assertEqual(self.blocks[-1]["elements"][0]["action_id"], "research_evidence")
 
     def test_manual_review_requires_materials_from_this_run(self):
         before = self.notes.snapshot()
@@ -602,7 +603,7 @@ class ReviewTest(AssistantTestCase):
             nightly.run_once(self.client, "2026-12-15", self.scope)
         self.assertEqual(self.posts(), [SUMMARY])
         self.writer.assert_not_called()
-        self.assertFalse(self.blocks)
+        self.assertEqual(self.blocks[-1]["elements"][0]["action_id"], "research_evidence")
         self.assertIn(RULE, self.notes.context()["research"])
         self.assertNotIn(RULE, self.notes.context()["rules"])
         self.assertFalse(self.notes.shared.exists())

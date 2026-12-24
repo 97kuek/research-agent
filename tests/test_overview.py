@@ -14,7 +14,7 @@ from research_agent.domain.sessions import research_context
 from research_agent.domain.verification import grounded
 from research_agent.infrastructure.cli import experiment_commands
 from research_agent.infrastructure.entrypoints import cli
-from research_agent.infrastructure.slack.overview import render
+from research_agent.infrastructure.slack.overview import render, view
 from research_agent.infrastructure.storage import experiments, ledger, manifests, overview, research
 
 
@@ -86,9 +86,18 @@ class OverviewTest(unittest.TestCase):
 
     def test_empty_report_does_not_suggest_that_experiments_were_found(self):
         summary, (_, html) = render(self.snapshot())
-        self.assertIn("まだ記録がありません", summary)
+        self.assertIn("研究メモも実験記録もまだありません", summary)
         self.assertNotIn('href="#reviews"', html)
         self.assertNotIn("<table>", html)
+
+    def test_large_overview_fits_slack_and_treats_notes_as_plain_text(self):
+        self.note.write_text("## 研究テーマ\n<!channel>\n## 仮説の検証状況\n### " + "問" * 5000 + "\n" + "仮説｜未検証｜—\n" * 120)
+        blocks = view(self.snapshot())["blocks"]
+        self.assertLessEqual(len(blocks), 100)
+        self.assertIn("続き", blocks[-1]["text"]["text"])
+        for block in blocks:
+            self.assertEqual(block["text"]["type"], "plain_text")
+            self.assertLessEqual(len(block["text"]["text"]), 150 if block["type"] == "header" else 3000)
 
     def test_only_cited_older_runs_are_included_once(self):
         first = self.record("first")
@@ -117,7 +126,11 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual(list(data["checks"]), ["次の判断"])
         self.assertEqual(data["rows"][1]["status"], "有効な記録なし")
         message, (_, html) = render(data)
-        self.assertIn("根拠に確認が必要", message)
+        self.assertIn("根拠を確認できない", message)
+        page = str(view(data))
+        self.assertIn("次の判断（要確認）", page)
+        self.assertNotIn("を採用", page)
+        self.assertIn("を継続", page)
         self.assertNotIn(key, message)
         self.assertIn("次の判断（要確認）", html)
         self.assertNotIn("決めた方針と理由（要確認）", html)
@@ -132,12 +145,12 @@ class OverviewTest(unittest.TestCase):
         data = self.snapshot()
         self.assertEqual((data["note_time"], data["ledger_time"]), (1000, 2000))
         self.assertFalse(data["checks"])
-        self.assertIn("台帳が変わりました", render(data)[1][1])
+        self.assertIn("研究メモより新しい実験記録があります", render(data)[1][1])
         self.log.write_text(self.log.read_text() + "\n<!-- correction -->\nscore=2\n")
         os.utime(self.log, (500, 500))
         data = self.snapshot()
         self.assertEqual(set(data["checks"]), {"未解決の課題", "決めた方針と理由"})
-        self.assertNotIn("台帳が変わりました", render(data)[1][1])
+        self.assertNotIn("研究メモより新しい実験記録があります", render(data)[1][1])
         self.assertEqual(data["rows"][0]["metrics"], {"score": "2"})
 
     def test_missing_source_cannot_back_a_decision(self):
@@ -174,7 +187,7 @@ class OverviewTest(unittest.TestCase):
         self.assertNotIn(key, details)
         self.assertEqual(main.count("仮説1</span>"), 3)
         self.assertIn("score=4", main)
-        self.assertIn("CLI 申告", main)
+        self.assertIn("手動で追加", main)
         self.assertIn("記載なし", main)
 
     def test_overview_puts_comparisons_in_context_and_links_by_name(self):
@@ -195,6 +208,13 @@ class OverviewTest(unittest.TestCase):
 """)
         html = render(self.snapshot())[1][1]
         main, detail = html.partition("</style>")[2].split('id="runs"', 1)
+        slack = str(view(self.snapshot()))
+        labels = ["検索", "RQ1", "仮説1", "評価0", "基準と <方式0>", "Recall=80%", "F1=0.5", "仮説2", "根拠を要確認", "失敗", "RQ2"]
+        self.assertEqual(labels, sorted(labels, key=slack.index))
+        self.assertNotIn("C1:", slack)
+        self.assertNotIn("seed=42", slack)
+        self.assertNotIn("Recall=81%", slack)
+        self.assertIn("seed=42", str(view(self.snapshot(), details=True)))
         self.assertLess(main.index("研究メモ"), main.index("<h1>"))
         self.assertNotIn("書体　", html)
         self.assertIn("font-license", html)
@@ -323,7 +343,7 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual(runs[1]["changes"]["declared.dataset_version"], ["v0", "v1"])
         self.assertEqual(runs[2]["status"], "測定ファイル変更")
         self.assertFalse(runs[2]["metrics"])
-        self.assertEqual(runs[3]["status"], "CLI 申告")
+        self.assertEqual(runs[3]["status"], "手動で追加")
         self.assertNotIn("changes", runs[3])
 
     def test_pending_active_and_old_workspace(self):

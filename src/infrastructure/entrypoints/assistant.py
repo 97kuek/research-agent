@@ -44,12 +44,12 @@ from ..settings.config import (
     WORK_DIR,
 )
 from ..settings.models import catalog
-from ..slack import approval_messages, catchup, channels, handoff, replies, review, watchdog
+from ..slack import approval_messages, catchup, channels, dashboard, handoff, overview, replies, review, watchdog
 from ..slack.events import RecentEvents
 from ..slack.messages import parse_mention
 from ..slack.retry import RateLimitRetry
 from ..storage import approvals, experiments, layout, profiles, sessions, threadstate, watching
-from . import builtin_jobs, dispatch, feedback, monitor, notifications, schedule
+from . import builtin_jobs, dispatch, feedback, monitor, notifications, operations, schedule
 
 # Bolt は App を作った時点のログレベルを引き継ぐので、App より先に設定する
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -192,6 +192,16 @@ def on_approval_button(client: WebClient, body: dict, approve: bool) -> None:
     threading.Thread(target=answer_approval, args=args, daemon=True).start()
 
 
+@app.action(overview.EVIDENCE)
+@app.action(overview.LATEST)
+@app.action(overview.DETAILS)
+@app.action(dashboard.WEEK)
+@app.action(dashboard.LATEST)
+def on_dashboard_button(ack: Callable[[], None], body: dict, client: WebClient) -> None:
+    ack()
+    operations.open_dashboard(client, schedule.store, body)
+
+
 @app.action("builtin_approve")
 @app.action("builtin_reject")
 def on_builtin_button(ack: Callable[[], None], body: dict, client: WebClient) -> None:
@@ -286,7 +296,7 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
     sending = {ts for ts, record in turns.items() if record.get("sending")}
     fresh = {ts: record for ts, record in turns.items() if not record.get("resumed") and ts not in sending}
     log.info("resuming %d of %d unfinished turns in %s", len(fresh), len(turns), key)
-    lines = ["返信中に停止しました。重複を避けるため再送しません。届いていない結果や添付をご確認ください。"] if sending else []
+    lines = ["返信の途中で停止しました。重複を避けるため再送しません。本文と添付が届いているか確認してください。"] if sending else []
     if len(fresh) + len(sending) < len(turns):
         lines.append(RESTART_GIVE_UP)
     if fresh:

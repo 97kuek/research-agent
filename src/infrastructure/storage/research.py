@@ -81,7 +81,7 @@ def report_source(folder: Path, key: str, claims: str) -> str:
     channel, work = folder.parent.name, folder.parents[4]
     entries = ledger_entries(ledger.read(work), channel)
     if key not in entries:
-        raise ValueError("対象の実験が台帳にありません")
+        raise ValueError("対象の実験が実験記録にありません")
     check_metrics(work, channel, key, claims + "\n" + entries[key])
     return entries[key]
 

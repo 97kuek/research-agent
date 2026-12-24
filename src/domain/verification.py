@@ -15,7 +15,7 @@ _LABEL = re.compile(r"([A-Za-z][A-Za-z0-9_.-]{0,63})[ \t]+$")
 
 
 def measurement_items(text: str):
-    """台帳に書かれた順で単位を区別する。"""
+    """実験記録に書かれた順で単位を区別する。"""
     for name, value, unit in _MEASURE.findall(text.replace("−", "-")):
         yield name, Decimal(value), bool(unit)
 
@@ -62,6 +62,25 @@ def _derived(values):
             continue
 
 
+def _table_claims(text, source):
+    """実験記録の指標と同名の列だけを、既存の「条件 指標=値」の照合に渡す。"""
+    names = {name for name, _, _ in measurement_items(source)}
+    previous, headers = [], []
+    for line in text.splitlines():
+        if "|" not in line:
+            previous, headers = [], []
+            continue
+        cells = [cell.strip(" *`\t") for cell in line.strip().strip("|").split("|")]
+        if cells and all(re.fullmatch(r":?-+:?", cell) for cell in cells):
+            headers = previous
+        elif len(headers) == len(cells):
+            for name, value in zip(headers[1:], cells[1:]):
+                claim = f"{name}={value}".replace("−", "-")
+                if name in names and _MEASURE.fullmatch(claim):
+                    yield f"{cells[0]} {claim}"
+        previous = cells
+
+
 def grounded(text: str, source: str | dict[str, str]) -> bool:
     """引用元の百分率と明示された指標値を照合する。全角数字と表示桁の差を許す。"""
     def rates(body):
@@ -80,6 +99,8 @@ def grounded(text: str, source: str | dict[str, str]) -> bool:
         if citations and not citations <= _citations(source):
             return False
         sources = [source]
+    if "|" in text:
+        text = "\n".join([text, *_table_claims(text, source)])
     if not rates(text) <= rates(source):
         return False
     if "=" not in text:

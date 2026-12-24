@@ -8,7 +8,7 @@ started.json と result.json を書く。assistant は実験のコマンドや P
 agent-stop-experiment で止めた実験（監視フォルダに stopped.json がある）は、報告を頼まずに監視を終える。
 止めたターンのモデルが、そのことを伝えているため。
 
-終わった実験は、作業場の EXPERIMENTS.md（実験台帳）に 1 節ずつ足す。スレッドをまたいでも前の実験をたどれるようにするため。
+終わった実験は、作業場の EXPERIMENTS.md（実験記録）に 1 節ずつ足す。スレッドをまたいでも前の実験をたどれるようにするため。
 assistant は名前・スレッド・期間・終了コードを書き、結果と考察は報告のターンでモデルが書き込む。
 
 1 つのスレッドには 1 つの実験と、その結果・考察だけをまとめる。実験を登録したスレッドで別の実験を始めるときは、
@@ -88,6 +88,8 @@ def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Pa
     try:
         # ラッパーが開始記録を公開した後は、名前が読めなくても再実行しない。
         launched = (folder / "started.json").exists() or (folder / "result.json").exists()
+        if not launched and new_thread_request(folder):
+            return
         if not isinstance(name, str) or not (name := " ".join(name.split())[:120]):
             if not launched:
                 return
@@ -184,6 +186,8 @@ def approval_origin(thread: str, approval_id: str) -> str | None:
 def new_thread_request(folder: Path) -> tuple[str, str] | None:
     """CLI が新しいスレッドで続けたいと書いていれば (題, 引き継ぎ) を返す。"""
     request = marker(folder, NEW_THREAD_FILE, limit=BRIEF_LEN * 4 + 1024) or {}
+    if request and any((folder / name).exists() for name in ("started.json", "result.json", "stopped.json")):
+        return None
     title, brief = request.get("title"), request.get("brief")
     if not isinstance(title, str) or not (title := " ".join(title.split())[:TITLE_LEN]):
         return None
@@ -277,7 +281,7 @@ def mark_notified(key: str, *, manual: bool = False) -> bool:
 
 
 def append_ledger(record, name, code, stopped, link):
-    """作業場の実験台帳に、終わった実験の節を足す。書けなくても報告は止めない。"""
+    """作業場の実験記録に、終わった実験の節を足す。書けなくても報告は止めない。"""
     # 監視フォルダは <作業場>/outbox/<スレッド>/.experiments/<チャンネル>/<依頼>（SlackConversation.prepare が作る）
     folder = Path(record["folder"])
     if len(folder.parents) < 5 or folder.parents[1].name != DIRECTORY or folder.parents[3].name != "outbox":
@@ -296,7 +300,7 @@ def append_ledger(record, name, code, stopped, link):
     except (OSError, ValueError):
         log.warning("could not save experiment manifest")
     try:
-        # 結果を台帳に書いた直後に再起動しても同じ節を増やさない。
+        # 結果を実験記録に書いた直後に再起動しても同じ節を増やさない。
         key = f"{folder.parent.name}:{folder.parents[2].name}:{folder.name}"
         body = f"## {ended} {name}\n- スレッド：{link}\n{reference}- 期間：{started}〜{ended}、{outcome}\n- 結果："
         ledger.append(path, key, body)

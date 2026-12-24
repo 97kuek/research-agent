@@ -1,4 +1,4 @@
-"""モデルが新しいスレッドを選んだ場合だけ、引き継ぎを実行する。"""
+"""次の比較は別スレッドに引き継ぎ、開始済みの実験は移さない。"""
 
 import json
 import threading
@@ -63,16 +63,16 @@ class ExperimentThreadTest(AssistantTestCase):
         self.run_flow("opus")
 
         first, second, third = self.calls
-        self.assertNotIn("【1 スレッド 1 実験】", first["prompt"])
+        self.assertIn("1実験1スレッド", first["system"])
         self.assertNotIn("実験 A", second["prompt"])
-        self.assertIn("会話の続きはここで進める", second["system"])
+        self.assertIn("同じ条件", second["system"])
         self.assertIn("new_thread.json", second["system"])
         # 新しいスレッドは、引き継ぎを渡して、同じモデルの新しいセッションで始める
         self.assertTrue(third["prompt"].startswith("【新しいスレッド】"))
         self.assertIn("条件を 8B に変える", third["prompt"])
         self.assertIn(OLD_LINK, third["prompt"])
         self.assertEqual((third["session"], third["model"]), (None, "opus"))
-        self.assertNotIn("【1 スレッド 1 実験】", third["prompt"])
+        self.assertIn("このスレッドで", third["prompt"])
 
         parent = self.client.chat_postMessage.call_args_list[0].kwargs
         self.assertNotIn("thread_ts", parent)
@@ -117,7 +117,21 @@ class ExperimentThreadTest(AssistantTestCase):
                 self.dispatch.open_experiment_thread(self.client, "C1", "100.1", "U1", "sol", "比較", "条件A")
             self.client.chat_postMessage.assert_called_once()
             start.assert_not_called()
-            self.assertIn("不明", self.posts()[-1])
+            self.assertIn("作成できたか分かりません", self.posts()[-1])
+
+    def test_handoff_and_local_execution_are_mutually_exclusive(self):
+        folder = self.job_dir("100.1", "250.1")
+        self.write("100.1", "250.1", "watch.json", {"name": "B"})
+        self.write("100.1", "250.1", NEW_THREAD_FILE, {"title": "B"})
+        def register():
+            experiments.watch(channel="C1", thread_ts="100.1", ts="250.1", user="U1", folder=folder)
+        register()
+        self.assertFalse(experiments.load())
+        self.assertEqual(experiments.new_thread_request(folder), ("B", ""))
+        self.write("100.1", "250.1", "started.json", {"started": 123})
+        register()
+        self.assertIn("C1:100.1:250.1", experiments.load())
+        self.assertIsNone(experiments.new_thread_request(folder))
 
     def test_ignores_a_request_without_a_title(self):
         folder = self.job_dir("100.1", "250.1")

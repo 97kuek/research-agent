@@ -84,7 +84,7 @@ def listing(client, store: Jobs, active: dict[str, Schedule], *, channel: str | 
     for job in jobs:
         timing = "停止中" if job.paused else _timing(results.get(job.id), job.schedule)
         if channel is None:
-            lines.append(f"{labels.get(job.channel, '照合できない予定')}　{when(job.schedule)}　{timing}")
+            lines.append(f"{labels.get(job.channel, 'チャンネルを確認できない予定')}　{when(job.schedule)}　{timing}")
         else:
             lines.append(f"`{job.id}` {when(job.schedule)}　{job.task[:100]}\n{timing}")
     local = review_id(str(workspace.resolve())) if workspace else None

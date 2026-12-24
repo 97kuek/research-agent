@@ -47,7 +47,7 @@ def change(client, request, action: str) -> ModelResult:
             if not matches:
                 return ModelResult("途中報告の予約はありません。")
         if len(matches) != 1:
-            return ModelResult("このスレッドで本人が実行中の実験を1件に特定できません。予約は変更していません。", failed=True)
+            return ModelResult("どの実験を確認すればよいか分かりません。実験を始めたスレッドで依頼してください。予約は変更していません。", failed=True)
         key, record = matches[0]
         if _profile(client, key, record).work_dir.resolve() != request.profile.work_dir.resolve():
             raise PermissionError
@@ -57,7 +57,7 @@ def change(client, request, action: str) -> ModelResult:
             if now >= check["at"] + GRACE:
                 return ModelResult("途中報告の予約はありません。")
             if check.get("claimed"):
-                return ModelResult("途中報告は処理を開始済みです。自動で繰り返しません。")
+                return ModelResult("予約した途中報告はすでに始まっています。報告は今回の1回だけです。")
             return ModelResult(f"途中報告は {datetime.fromtimestamp(check['at'], JST):%m/%d %H:%M %Z} に1回です。")
         check = None
         if booking:
@@ -65,7 +65,7 @@ def change(client, request, action: str) -> ModelResult:
         if not experiments.change_progress_check(key, record, check):
             return ModelResult("実験の状態が変わったため予約は変更していません。", failed=True)
         if check is None:
-            return ModelResult("途中報告を取り消しました。実験と終了報告は継続します。")
+            return ModelResult("途中報告を取り消しました。実験は続けて、終了時に結果をお知らせします。")
         return ModelResult(f"{datetime.fromtimestamp(check['at'], JST):%m/%d %H:%M %Z} にまだ実行中なら、進捗と終了見込みをここに一度だけ報告します。")
     except Exception as error:
         log.warning("progress request failed (%s)", type(error).__name__)

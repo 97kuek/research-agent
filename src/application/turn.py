@@ -166,18 +166,18 @@ def _review(request: Request, services: TurnServices, text: str) -> ModelResult:
     request.trace.advance("review")
     try:
         services.review(request, text)
-        return ModelResult(request.review.summary if request.review else "台帳から新たに記録できる知見はありませんでした。")
+        return ModelResult(request.review.summary if request.review else "今回の振り返りで新しく残す内容はありませんでした。")
     except Exception as error:
         log.warning("research review failed (%s)", type(error).__name__)
         if isinstance(error, ReviewConflict):
             reason = "振り返りに使った資料が最新版か確認できませんでした。"
         elif isinstance(error, InvalidReviewSource):
-            reason = "引用した実験を今回の台帳で確認できませんでした。"
+            reason = "引用した実験が今回の記録に見つかりませんでした。"
         elif isinstance(error, UnverifiedMeasurement):
-            reason = "振り返りの数値を台帳や測定結果と照合できませんでした。"
+            reason = "振り返りの数値が実験記録や測定結果と合っているか確認できませんでした。"
         else:
-            reason = "振り返りの処理中にエラーが発生し、原因を特定できませんでした。"
-        return ModelResult(reason + "このスレッドで「再実行せず、最新の台帳から総括だけ教えて」と頼めます。", failed=True)
+            reason = "振り返りを途中で中断しました。原因はまだ分かりません。"
+        return ModelResult(reason + "このスレッドで「実験は再実行せず、最新の記録から分かったことをまとめて」と頼めます。", failed=True)
 
 
 def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir, unread_included, received):

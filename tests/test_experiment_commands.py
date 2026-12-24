@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import time
@@ -86,12 +87,69 @@ class HookTestCase(unittest.TestCase):
 
 
 class ListExperimentsTest(HookTestCase):
+    def test_research_skill_examples_pass_the_shared_hook(self):
+        skills = ROOT / ".agents/skills"
+        design = (skills / "experiment-design/SKILL.md").read_text()
+        examples = [cmd for cmd in design.split("`") if cmd.startswith("agent-experiments --check ")]
+        self.assertTrue(examples)
+        for command in examples:
+            with self.subTest(command=command):
+                # フックが返す固定の printf だけを検査し、文書のコマンドは実行しない。
+                args = shlex.split(self.hook(command))
+                self.assertEqual(args[0], "printf")
+                self.assertIsInstance(json.loads(args[-1]), dict)
+        figures = (skills / "experiment-figures/SKILL.md").read_text()
+        draw = next(cmd for cmd in figures.split("`") if cmd.startswith("uv run --offline "))
+        self.assertIsNone(self.hook(draw, thread=""))  # 自動報告には操作権限を渡さない
+
     def test_guide_requires_a_guarded_thread(self):
         guide = self.hook("agent-experiments --help")
         self.assertIn("nohup setsid", guide)
         self.assertIn("watch.json", guide)
         self.assertIn("再起動しない", guide)
         self.assertIsNone(self.hook("agent-experiments --help", thread=""))
+
+    def test_launch_requires_handoff_or_a_verified_rerun(self):
+        folder = self.folder / "outbox/100.1/.experiments/C1/300.1"
+        folder.mkdir(parents=True)
+        self.enterContext(mock.patch.dict(os.environ, AGENT_EXPERIMENT_DIR=str(folder)))
+        launch = f'nohup setsid -f /bin/sh {EXPERIMENT_WRAPPER} "$AGENT_EXPERIMENT_DIR/result.json" -- python train.py &'
+        key = THREAD + ":200.1"
+        state = self.folder / "experiments.json"
+        records = {"C2:100.1:200.1": {}, "C1:100.11:200.1": {}}
+        state.write_text(json.dumps(records))
+        self.assertIsNone(self.hook(launch))
+        self.assertIn("監視フォルダ", self.hook(launch.replace("$AGENT_EXPERIMENT_DIR", "/other")))
+        self.assertNotIn(key, self.hook("agent-experiments --help"))
+
+        records[key] = {"notified": True, "exit_code": 1, "status": "failed"}
+        state.write_text(json.dumps(records))
+        guide = self.hook("agent-experiments --help")
+        self.assertIn(key, guide)
+        self.assertNotIn("C2:", guide)
+        self.assertLess(guide.index("new_thread.json"), guide.index("nohup"))
+        self.assertIn("new_thread.json", self.hook(launch))
+        records[THREAD + ":300.1"] = {"status": "pending"}
+        state.write_text(json.dumps(records))
+        self.assertIn("new_thread.json", self.hook("cd . && " + launch))
+
+        previous = folder.parent / "200.1"
+        previous.mkdir()
+        (previous / "watch.json").write_text('{"name":"A","conditions":{"seed":7}}')
+        def retry(parent, seed):
+            (folder / "watch.json").write_text(json.dumps({"name": "追試", "conditions": {"rerun_of": parent, "seed": seed}}))
+            return self.hook(launch)
+
+        self.assertIn("new_thread.json", retry("C2:100.1:200.1", 7))
+        self.assertIn("new_thread.json", retry(THREAD + ":999.1", 7))
+        self.assertIn("new_thread.json", retry(key, 8))
+        self.assertIsNone(retry(key, 7))
+        records[key] = {"status": "running"}
+        state.write_text(json.dumps(records))
+        self.assertIsNotNone(retry(key, 7))
+        state.write_text(json.dumps({key: {"status": "pending"}}))
+        with mock.patch.dict(os.environ, AGENT_EXPERIMENT_DIR=str(previous)):
+            self.assertIsNone(self.hook(launch))  # 同じ依頼の承認からの復帰
 
     def test_review_materials_are_scoped_to_the_guarded_thread(self):
         (self.folder / "EXPERIMENTS.md").write_text("<!-- research-agent:C1:1.1:2.1 -->\n比較\n<!-- research-agent:C2:1.1:2.1 -->\n別テーマ")

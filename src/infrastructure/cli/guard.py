@@ -122,6 +122,13 @@ def pre_tool_use(event: dict, guard_file: str | Path | None, thread: str, memory
             return deny_output(prompts.approvals["memory_usage"])
         except OSError:
             return deny_output(prompts.approvals["memory_error"])
+    if guard_file and thread and str(EXPERIMENT_WRAPPER) in command:
+        from . import experiment_commands
+
+        launch = commands.strip_data_heredocs(command)
+        for _, _, result in commands.experiment_launches(launch, str(EXPERIMENT_WRAPPER)):
+            if reason := experiment_commands.launch_conflict(thread, result):
+                return deny_output(reason)
     if guard_file and (reason := _decide_and_log(command, guard_file, thread)):
         return deny_output(reason)
     # 実験の一覧と停止は、ガードのあるスレッドでだけ扱う

@@ -1,4 +1,4 @@
-"""実験の監視に台帳、Slack の通知先、報告ターンを渡す。"""
+"""実験の監視に実験記録、Slack の通知先、報告ターンを渡す。"""
 
 from functools import partial
 

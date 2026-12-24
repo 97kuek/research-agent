@@ -50,7 +50,7 @@ def deliver_report(client, key: str) -> None:
 
 
 def _report_mention(record: dict, channel: str, thread_ts: str | None) -> str:
-    """監視で確認した実行時間だけを使い、依頼者と送信先を台帳に照合する。"""
+    """監視で確認した実行時間だけを使い、依頼者と送信先を監視記録と照合する。"""
     started, finished = record.get("started"), record.get("finished")
     user = record.get("user")
     if (thread_ts and (record.get("channel"), record.get("thread_ts")) == (channel, thread_ts)
@@ -92,10 +92,17 @@ def post(client: WebClient, channel: str, thread_ts: str | None, text: str, bloc
             res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback, blocks=parts)
         except SlackApiError as error:
             # 応答が途切れた投稿は既に届いた可能性がある。承認ボタンなども本文だけにはできない。
-            if error.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"} or (last and blocks):
+            if error.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
                 raise
-            log.warning("Slack rejected the reply blocks, sending plain text")
-            res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback)
+            if any(block["type"] == "data_visualization" for block in extra):
+                # グラフを使えない場合も、集計と内訳を開くボタンを残す。
+                res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback,
+                                              blocks=[block for block in parts if block["type"] != "data_visualization"])
+            elif last and blocks:
+                raise
+            else:
+                log.warning("Slack rejected the reply blocks, sending plain text")
+                res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback)
         posted.append(res["ts"])
         if report_key:
             experiments.delivery(report_key, "attachments" if last else "partial", mentioned=bool(mention))
@@ -180,9 +187,9 @@ def upload_outbox(client: WebClient, channel: str, thread_ts: str, outbox: Path,
         experiments.delivery(report_key, "partial")
     lines = [f"添付 {len(files)} 件のうち、{sent} 件を送信しました。"]
     if unknown:
-        lines.append(f"{unknown} 件は到達を確認できません。重複を避けるため自動で再送しません。")
+        lines.append(f"{unknown} 件は届いたか確認できません。重複を避けるため自動で再送しません。")
     if rejected:
-        lines.append(f"{rejected} 件は容量上限または Slack の拒否で未送信です。")
+        lines.append(f"{rejected} 件は容量の上限を超えたか、Slack が受け付けなかったため送れませんでした。")
     if len(files) > MAX_UPLOADS:
         remaining = len(files) - MAX_UPLOADS
         lines.append(f"1 回の上限を超えた {remaining} 件は未送信です。" if report_key else f"1 回の上限を超えた {remaining} 件は次の返信で送ります。")

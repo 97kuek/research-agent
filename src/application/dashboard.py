@@ -65,7 +65,7 @@ class Week:
         total = self.experiments.total()
         coverage = f"{measured} / {total} 件" if measured else "未計測" if total else "対象なし"
         summary = {"計測した報告": coverage}
-        for label, metric in (("PNG添付", "png"), ("メンション", "mentioned"), ("照合未完了", "held")):
+        for label, metric in (("PNG添付", "png"), ("メンション", "mentioned"), ("内容を確認できなかった報告", "held")):
             summary[label] = f"{counts[metric]} 件" if measured else "—"
         if counts["pending"]:
             summary["配信未確認"] = f"{counts['pending']} 件"

@@ -47,5 +47,5 @@ def reflect(notes: ResearchNotes, thread: str, response: str | Callable[[str], s
         elif nightly:
             result = result.for_night(previous[1])
         if notes.experiments(focus, nightly=nightly) != entries:
-            raise ReviewConflict("振り返り中に台帳が更新されました")
+            raise ReviewConflict("振り返り中に実験記録が更新されました")
         return result, notes.verify_and_save(previous, result, thread, entries)

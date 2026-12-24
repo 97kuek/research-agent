@@ -245,21 +245,26 @@ def launch_pattern(wrapper: str):
     )
 
 
-def strip_experiment_launches(command: str, wrapper: str) -> str:
-    """実験ラッパーで包んだ、いちばん外側のコマンドを除いたコマンドを返す。読み切れなければ、そのまま返す。"""
+def experiment_launches(command: str, wrapper: str):
+    """監視対象の起動範囲と結果の保存先を、後ろから順に返す。"""
     try:
         skel, seps, _ = _scan(command)
     except _Unreadable:
-        return command
+        return
     if _RESERVED.search(skel):
-        return command
+        return
     starts = [0, *(end for _, end, _ in seps)]
     ends = [*(start for start, _, _ in seps), len(command)]
     launch = launch_pattern(wrapper)
     for start, end in reversed(list(zip(starts, ends))):
         # 区切りは骨組みで決め、ラッパーのパスの引用符も読めるよう、照合は元の文で行う
-        if launch.match(command, start, end):
-            command = command[:start] + command[end:]
+        if match := launch.match(command, start, end):
+            yield start, end, match["result"]
+
+
+def strip_experiment_launches(command: str, wrapper: str) -> str:
+    for start, end, _ in experiment_launches(command, wrapper):
+        command = command[:start] + command[end:]
     return command
 
 

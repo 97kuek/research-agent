@@ -6,10 +6,11 @@ import sqlite3
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from ...application.dashboard import Week, compare
 from ...application.request import Request
-from ...application.trace import recent_requests
+from ...application.trace import fingerprint, recent_requests
 from ...domain.experiments import Status, activity
 from ...domain.models import Model
 from ...domain.profile import Profile, select_entry
@@ -17,8 +18,8 @@ from ...domain.schedule import DIRECTIVE as JOB_DIRECTIVE, Delivery, Schedule
 from ..cli import health, runner, toolsets
 from ..settings import prompts
 from ..settings.models import catalog
-from ..slack import channels, dashboard, replies, schedules
-from ..storage import experiments, profiles, research, threadstate, traces
+from ..slack import channels, dashboard, overview, replies, schedules
+from ..storage import experiments, overview as progress, profiles, research, threadstate, traces
 from ..storage.jobs import Jobs
 
 log = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ def instructions(profile: Profile, active: dict[str, Schedule]) -> str:
 
 
 def read(client, store: Jobs, channel: str, active: dict[str, Schedule], text: str, *, target: Model, question: str,
-         request: Request | None = None) -> tuple[str, tuple[str, str] | None]:
+         request: Request | None = None) -> tuple[str, list[dict] | None]:
     if not can_deliver(client, channel):
         raise PermissionError
     attachment = None
@@ -162,15 +163,70 @@ def weekly_summary(evidence: dict) -> str:
         return runner.interpret(catalog.resolve(), prompts.workflow["weekly"], evidence, prompts.common_instructions(), role="usage_dashboard")
     except Exception as error:
         log.warning("weekly summary failed (%s)", type(error).__name__)
-        return "振り返りを生成できませんでした。集計結果は添付の HTML で確認できます。"
+        return "振り返りを生成できませんでした。「この週の内訳」で集計結果を確認できます。"
 
 
-def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, tuple[str, str], str]:
+def _usage(store: Jobs, end: date):
+    week, previous = compare(end, traces.records(), experiments.load().values())
+    return week, previous, store.outcomes(week.start, end)
+
+
+def research_snapshot(client, channel: str, user: str, key: str, refs=()) -> dict:
+    def validate():
+        current = channels.current_profile(client, channel, user)
+        work = current.work_dir.resolve()
+        if not current.is_research or overview.scope(channel, work) != key:
+            raise PermissionError
+        if sum(1 for _, item in profiles.entries() if item.get("work_dir")
+               and work == Path(item["work_dir"]).expanduser().resolve()) != 1:
+            raise PermissionError
+        return work
+
+    work = validate()
+    data = (progress.snapshot(work, channel, {}, include=lambda k: fingerprint(k) in refs)
+            if refs else progress.snapshot(work, channel, experiments.load()))
+    validate()
+    return data
+
+
+def open_dashboard(client, store: Jobs, body: dict) -> None:
+    channel, user = body["channel"]["id"], body["user"]["id"]
+    if not channels.authorized(channel, user):
+        return
+    action = body["actions"][0]
+    kind = action["action_id"]
+    is_research = kind in (overview.LATEST, overview.DETAILS, overview.EVIDENCE)
+    title = "研究の現在地" if is_research else "利用ダッシュボード"
+    # Slack の操作が期限切れになる前に枠だけ開き、権限の確認後に内容を表示する。
+    opened = client.views_open(trigger_id=body["trigger_id"], view=dashboard.modal("読み込んでいます…", title))
+    try:
+        if is_research:
+            key, *refs = action["value"].split("|")
+            if bool(refs) != (kind == overview.EVIDENCE):
+                raise PermissionError
+            data = research_snapshot(client, channel, user, key, refs)
+            view = overview.view(data, details=kind == overview.DETAILS, cited=len(refs))
+        else:
+            now = datetime.now()
+            live = kind == dashboard.LATEST
+            end = now.date() + timedelta(days=1) if live else date.fromisoformat(action["value"])
+            if (not live and end > now.date()) or not can_deliver(client, channel):
+                raise PermissionError
+            view = dashboard.view(*_usage(store, end), as_of=now if live else None)
+    except PermissionError:
+        message = "この研究を開けません。チャンネルの権限と作業場を確認してください。" if is_research else "利用状況は運用チャンネルでのみ確認できます。"
+        view = dashboard.modal(message, title)
+    except Exception as error:
+        log.warning("could not open dashboard (%s)", type(error).__name__)
+        view = dashboard.modal("読み込めませんでした。時間をおいて開き直してください。", title)
+    client.views_update(view_id=opened["view"]["id"], view=view)
+
+
+def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, list[dict], str]:
     """定期配信は前日まで、今すぐの依頼は今日の途中までを含めて7日間集計する。"""
     end = slot.date() + timedelta(days=1) if live else slot.date()
-    week, previous = compare(end, traces.records(), experiments.load().values())
-    jobs = store.outcomes(week.start, end)
-    text, html = dashboard.render(week, previous, jobs, as_of=slot if live else None)
+    week, previous, jobs = _usage(store, end)
+    text = dashboard.summary(week, previous, jobs, as_of=slot if live else None)
     review = ""
     if not live:
         if week.days or week.experiments or jobs:
@@ -178,7 +234,7 @@ def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, tup
             review = weekly_summary(evidence)
         else:
             review = "今週は集計できる記録がありません。"
-    return text, (f"research-agent-{week.start}.html", html), review
+    return text, dashboard.blocks(week, previous, None if live else end), review
 
 
 def destinations(client) -> set[str]:
@@ -193,16 +249,16 @@ def publish(client, store: Jobs, slot: datetime) -> Delivery:
     recipients = destinations(client)
     if not recipients:
         return Delivery.NO_TARGET
-    text, attachment, review = report(store, slot)
+    text, blocks, review = report(store, slot)
     posted = delivered = 0
     failed = uncertain = False
     for channel in recipients:
         try:
             if can_deliver(client, channel):
-                parent = replies.post(client, channel, None, text)[0]
+                parent = replies.post(client, channel, None, text, blocks)[0]
                 posted += 1
                 if can_deliver(client, channel):
-                    dashboard.send(client, channel, parent, review, attachment)
+                    replies.reply(client, channel, parent, review)
                     delivered += 1
         except (TimeoutError, ConnectionError):
             uncertain = True

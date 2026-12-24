@@ -29,10 +29,10 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(previous.intervention_summary, "未計測")
         self.assertEqual(week.report_ms, [5000])
         self.assertEqual(week.intervention_summary, "承認 1 件　却下 1 件　追加投稿 4 件")
-        _, html = dashboard.render(week, previous, {})
-        self.assertIn(week.intervention_summary, html)
-        self.assertIn(week.report_time, html)
-        self.assertNotIn("private", html)
+        page = json.dumps(dashboard.view(week, previous, {}), ensure_ascii=False)
+        self.assertIn(week.intervention_summary, page)
+        self.assertIn(week.report_time, page)
+        self.assertNotIn("private", page)
         self.assertEqual(operations._week(week, {})["自動報告の処理時間中央値"], week.report_time)
 
     def test_report_receipts_count_experiments_not_turns_or_files(self):
@@ -49,15 +49,14 @@ class UsageTest(unittest.TestCase):
         ]
         week, previous = compare(end.date(), [], iter(rows))
         self.assertEqual(week.report_summary, {"計測した報告": "2 / 4 件", "PNG添付": "1 件", "メンション": "1 件",
-                                               "照合未完了": "1 件", "配信未確認": "1 件"})
+                                               "内容を確認できなかった報告": "1 件", "配信未確認": "1 件"})
         self.assertEqual(previous.report_summary["計測した報告"], "未計測")
         self.assertEqual(operations._week(week, {})["自動報告の配信"], week.report_summary)
-        _, html = dashboard.render(week, previous, {})
-        self.assertIn("<td>計測した報告</td><td>2 / 4 件</td><td>未計測</td>", html)
-        self.assertIn("<td>PNG添付</td><td>1 件</td><td>—</td>", html)
-        self.assertIn("data:font/woff2;base64,", html)
-        self.assertIn("font-license", html)
-        self.assertNotIn("private", html)
+        page = json.dumps(dashboard.view(week, previous, {}), ensure_ascii=False)
+        self.assertIn("計測した報告　2 / 4 件（前週 未計測）", page)
+        self.assertIn("PNG添付　1 件（前週 —）", page)
+        self.assertNotIn("<html", page)
+        self.assertNotIn("private", page)
 
     def test_no_image_is_distinct_from_no_measurement(self):
         now = datetime(2026, 12, 21)
@@ -104,10 +103,15 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(week.tokens.total(), 6)
         self.assertEqual(week.tools.total(), 6)
         self.assertEqual(week.models.total(), 2)
-        text, html = dashboard.render(week, previous, {})
-        self.assertNotIn("sensitive", text + html)
+        text = dashboard.summary(week, previous, {})
+        page = json.dumps(dashboard.view(week, previous, {}), ensure_ascii=False)
+        self.assertNotIn("sensitive", text + page)
         self.assertIn("前週比 +1 件", text)
-        self.assertIn("Bash", html)
+        self.assertIn("Bash", page)
+        chart = dashboard.blocks(week, previous)[0]["chart"]
+        for series, total in zip(chart["series"], [2, 1], strict=True):
+            self.assertEqual([d["label"] for d in series["data"]], chart["axis_config"]["categories"])
+            self.assertEqual(sum(d["value"] for d in series["data"]), total)
 
 
 class DeliveryTest(AssistantTestCase):
@@ -130,19 +134,20 @@ class DeliveryTest(AssistantTestCase):
             jobs = [job for job in schedule.initialize(self.client, self.slot - timedelta(minutes=1)) if job.id == "usage_dashboard"]
             for _ in range(2):
                 schedule.tick(self.client, jobs, self.slot, lambda action: action())
-        self.client.files_upload_v2.assert_called_once()
-        args = self.client.files_upload_v2.call_args.kwargs
+        self.client.files_upload_v2.assert_not_called()
+        args = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(args["channel"], "C1")
         self.assertIn("定期実行 1 件・失敗 1 件", self.client.chat_postMessage.call_args.kwargs["text"])
-        self.assertEqual(args["initial_comment"], "週の振り返り")
-        self.assertEqual(args["thread_ts"], "300.1")
+        self.assertEqual(self.posts(), ["週の振り返り"])
+        self.assertEqual(args["blocks"][-1]["elements"][0]["action_id"], dashboard.WEEK)
+        self.assertEqual(args["blocks"][-1]["elements"][1]["action_id"], dashboard.LATEST)
         self.writer.assert_called_once()
         self.assertNotIn("private", self.writer.call_args.args[0])
         self.assertNotIn("private", json.dumps(args))
 
     def test_a_crash_after_the_weekly_post_never_repeats_the_delivery(self):
         self.client.conversations_info.return_value = {"channel": {"name": "arbitrary", "is_member": True}}
-        self.client.files_upload_v2.side_effect = SystemExit
+        self.enterContext(mock.patch.object(operations.replies, "reply", side_effect=SystemExit))
         with mock.patch.object(schedule, "store", self.store):
             jobs = schedule.initialize(self.client, self.slot - timedelta(minutes=1))
             with self.assertRaises(SystemExit):
@@ -150,7 +155,7 @@ class DeliveryTest(AssistantTestCase):
             jobs = schedule.initialize(self.client, self.slot)
             schedule.tick(self.client, jobs, self.slot, lambda action: action())
         self.assertEqual(self.client.chat_postMessage.call_count, 1)
-        self.client.files_upload_v2.assert_called_once()
+        self.client.files_upload_v2.assert_not_called()
         self.assertEqual(self.store.last_result("usage_dashboard"), ("2026-12-21T08:00", "unknown"))
         self.assertEqual(self.store.outcomes(self.slot.date(), (self.slot + timedelta(days=1)).date()), {"unknown": 1})
 
@@ -167,15 +172,37 @@ class DeliveryTest(AssistantTestCase):
                     jobs = schedule.initialize(self.client, now)
                     schedule.tick(self.client, jobs, now, lambda action: action())
                     self.assertEqual(review.call_count, int(now >= midnight))
-                    self.assertEqual(self.client.files_upload_v2.call_count, int(now >= self.slot))
+                    self.assertEqual(self.client.chat_postMessage.call_count, int(now >= self.slot))
         review.assert_called_once_with(self.client, "2026-12-21", "nightly_review:test")
-        self.assertIn("2026-12-14", self.client.files_upload_v2.call_args.kwargs["filename"])
+        self.assertIn("2026/12/14", self.client.chat_postMessage.call_args.kwargs["text"])
 
     def test_partial_delivery_and_lost_receipt_have_distinct_results(self):
         self.client.conversations_info.return_value = {"channel": {"name": "arbitrary", "is_member": True}}
         for failure, expected in ((ValueError(), "partial"), (TimeoutError(), "unknown")):
-            self.client.files_upload_v2.side_effect = failure
-            self.assertEqual(operations.publish(self.client, self.store, self.slot), expected)
+            with mock.patch.object(operations.replies, "reply", side_effect=failure):
+                self.assertEqual(operations.publish(self.client, self.store, self.slot), expected)
+
+    def test_dashboard_opens_for_authorized_users_only_and_rechecks_the_channel(self):
+        body = {"channel": {"id": "C1"}, "trigger_id": "t", "user": {"id": "U1"},
+                "actions": [{"action_id": dashboard.WEEK, "value": "2025-01-13"}]}
+        ack = mock.Mock()
+        self.client.views_open.return_value = {"view": {"id": "V1"}}
+        self.client.conversations_info.return_value = {"channel": {"name": "arbitrary", "is_member": True}}
+        with mock.patch.object(operations.channels, "ALLOWED_USER_IDS", {"U1"}):
+            self.assistant.on_dashboard_button(ack, {**body, "user": {"id": "denied"}}, self.client)
+            ack.assert_called_once()
+            self.client.views_open.assert_not_called()
+            self.assistant.on_dashboard_button(ack, body, self.client)
+            self.assertIn("2025/01/06", str(self.client.views_update.call_args))
+            body["actions"] = [{"action_id": dashboard.LATEST}]
+            self.assistant.on_dashboard_button(ack, body, self.client)
+            self.assertIn("途中集計", str(self.client.views_update.call_args))
+            self.client.conversations_info.return_value = {"channel": {"name": "other", "is_member": True}}
+            self.assistant.on_dashboard_button(ack, body, self.client)
+            self.assertNotIn("途中集計", str(self.client.views_update.call_args))
+            self.assertIn("運用チャンネル", str(self.client.views_update.call_args))
+        self.writer.assert_not_called()
+        self.client.chat_postMessage.assert_not_called()
 
     def test_no_destination_is_not_a_delivery(self):
         with mock.patch.object(operations, "destinations", return_value=set()), mock.patch.object(schedule, "store", self.store):

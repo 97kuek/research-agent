@@ -130,14 +130,14 @@ def main() -> None:
     doctor.add_argument("--online", action="store_true", help="Slack の Bot 認証も確認する")
     init = sub.add_parser("init", help="Slack 接続前に研究用の作業場を準備する")
     init.add_argument("directory", type=Path, help="リポジトリ外の専用ディレクトリ")
-    record = sub.add_parser("record", help="現在の作業場で直接実行した実験を標準入力から台帳に記録")
+    record = sub.add_parser("record", help="標準入力から手元の実験結果を読み、EXPERIMENTS.md に追加")
     record.add_argument("channel", help="この作業場の Slack チャンネル ID")
     record.add_argument("name", help="一意の実験名（英数字・ハイフン・下線・ドット、64字以内）")
-    compare = sub.add_parser("compare", help="台帳の2〜12件を比較する。最初の ID が基準")
+    compare = sub.add_parser("compare", help="実験記録を2〜12件比較する。最初の ID が基準")
     compare.add_argument("ids", nargs="+")
     preview = sub.add_parser("overview", help="作業場の研究レポートを HTML で標準出力に出す")
     preview.add_argument("channel", help="この作業場の Slack チャンネル ID")
-    confirm = sub.add_parser("confirm-delivery", help="停止中に、手動で到達確認した実験報告を通知済みにする")
+    confirm = sub.add_parser("confirm-delivery", help="サービス停止中に、Slack で受信を確認した実験報告を通知済みにする")
     confirm.add_argument("key", help="experiments.json の実験キー")
     args = parser.parse_args()
     if args.command == "init":
@@ -171,7 +171,7 @@ def main() -> None:
                 data = overview.snapshot(work, args.channel, experiments.load())
                 print(render(data)[1][1])
         except (OSError, ValueError):
-            parser.exit(1, "共有作業場とチャンネル、台帳、実験 ID を確認してください。既存の記録と異なる内容は上書きできません。\n")
+            parser.exit(1, "共有作業場とチャンネル、実験記録、実験 ID を確認してください。既存の記録と異なる内容は上書きできません。\n")
         return
     if args.command == "confirm-delivery":
         try:
@@ -179,7 +179,7 @@ def main() -> None:
         except BlockingIOError:
             parser.exit(1, "稼働中のため更新できません。保守停止中に実行してください。\n")
         except (OSError, ValueError):
-            parser.exit(1, "未確認の報告を更新できません。台帳と実験キーを確認してください。\n")
+            parser.exit(1, "未確認の報告を更新できません。監視記録と実験 IDを確認してください。\n")
         print("確認済みとして記録しました。投稿や実験の実行はありません。")
         return
     if args.command:

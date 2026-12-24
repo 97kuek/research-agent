@@ -50,9 +50,9 @@ def assess(records: Iterable[dict], experiments: Iterable[dict], since: float) -
     if held:
         issues["実験報告の保留"] = f"送信先を確認できない実験報告が{held}件あります。依頼者の権限と作業場を確認してください。"
     if pending:
-        issues["実験報告"] = f"到達を確認できない実験報告が{pending}件あります。元スレッドと添付の記録を照合してください。"
+        issues["実験報告"] = f"届いたか確認できない実験報告が{pending}件あります。元のスレッドに本文と添付があるか確認してください。"
     results = sorted((stamp, status) for stamp, status, _ in experiment_results(experiments) if stamp >= since)
     if len(results) >= 2 and all(status != "完了" for _, status in results[-2:]):
         labels = "、".join(status for _, status in results[-2:])
-        issues["実験"] = f"直近2件の実験が連続で正常終了しませんでした（{labels}）。中断は終了記録なし、失敗は終了コードが0以外です。"
+        issues["実験"] = f"直近2件の実験が正常に終わりませんでした（{labels}）。終了の記録がなければ「中断」、エラーで終われば「失敗」と表示します。"
     return values, issues

@@ -25,7 +25,7 @@ class WeeklySummaryTest(unittest.TestCase):
             self.assertIn(prompts.workflow["weekly"], json.loads(codex.call_args.args[0])["question"])
             self.assertTrue(codex.call_args.kwargs["ephemeral"])
             codex.return_value = runner.ModelResult("エラー", failed=True, failure_kind="limit")
-            self.assertIn("HTML", operations.weekly_summary({}))
+            self.assertIn("この週の内訳", operations.weekly_summary({}))
             claude.assert_not_called()
 
     def test_reports_keep_the_monitored_key(self):

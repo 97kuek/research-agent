@@ -12,8 +12,8 @@ from ...domain import watching
 from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, RUNTIME_DIR
 from ..storage import approvals, experiments, memory, profiles, research, threadstate, workspace
-from . import approval_messages, attachments, dashboard, handoff, replies, review
-from .messages import parse_mention, strip_user_mentions, thread_root
+from . import approval_messages, attachments, handoff, overview, replies, review
+from .messages import cited_experiments, parse_mention, strip_user_mentions, thread_root
 from .plan import PlanReporter
 from .status import StatusReporter
 
@@ -43,15 +43,20 @@ class SlackConversation:
         if not request.report_key:
             threadstate.sending(request.key, request.ts)
         footer = replies.usage_footer(seconds, request.runs)
-        if request.reply_file:
-            dashboard.send(self.client, request.channel, request.thread_ts, f"{text}\n\n{footer}", request.reply_file)
-            return
-        blocks = ()
+        blocks = tuple(request.reply_blocks or ())
         if request.schedule_approval:
             blocks = (approval_messages.buttons(request.schedule_approval, can_approve=True, approve="builtin_approve",
                                                 reject_action="builtin_reject", description="表示された予定の設定を変更します"),)
         elif request.review and not request.review.progress:
             blocks = review.choices(request.review, request.proposals)
+        if request.profile.is_research:
+            if request.report_key:
+                sources = (request.report_key,) if request.report_verified else ()
+            elif request.review:
+                sources = request.review.sources
+            else:
+                sources = cited_experiments(text)
+            blocks += overview.evidence_button(request.channel, request.profile.work_dir, sources)
         if request.report_key:
             if request.trace.failure_stage == "model" or not text.strip():
                 text = f"{experiments.report_outcome(request.report_key)}結果の分析は完了していません。\n{text}".strip()
@@ -202,7 +207,7 @@ def _can_renew(request, state):
 
 
 def thread_brief(client: WebClient, channel: str, thread_ts: str, key: str, *, root=None, state=None) -> str:
-    """最初の題を使う。投稿へのリンクは実験台帳などで必要なときだけ取得する。"""
+    """最初の題を使う。投稿へのリンクは実験記録などで必要なときだけ取得する。"""
     brief = (state if state is not None else threadstate.get(key)).get("brief")
     if not brief:
         try:

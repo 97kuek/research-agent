@@ -8,6 +8,7 @@ from decimal import Decimal
 from slack_sdk import WebClient
 
 from ...domain.models import DEFAULT_CODEX_MODEL, DEFAULT_MODEL
+from ...domain.verification import ENTRY_ID
 from ..settings.config import EFFORTS
 from ..settings.models import catalog
 
@@ -19,6 +20,11 @@ _LOCAL_LINK = re.compile(
     r"```[\s\S]*?```|`[^`\n]*`|"
     r"!?\[([^\[\]\n]+)\]\((?:file:///|(?!//)[^:/.\s()<>#]*[/.])[^()\s<>]*\)"
 )
+
+
+def cited_experiments(text: str) -> tuple[str, ...]:
+    return tuple(ref[1] for m in _LOCAL_LINK.finditer(text) if m[1]
+                 and (ref := re.search(rf"\(EXPERIMENTS\.md#({ENTRY_ID})\)$", m[0])))
 
 
 def unwrap_local_links(text: str) -> str:

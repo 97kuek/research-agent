@@ -112,7 +112,7 @@ def check_report(job_dir: Path, text: str, key: str) -> str:
     except (OSError, ValueError) as error:
         log.warning("report held (%s)", type(error).__name__)
         outcome = experiments.report_outcome(key) if research.report_target(job_dir, key) else ""
-        return outcome + "報告と実験記録を照合できず、結論を保留しました。\nこのスレッドで「再実行せず、保存済みの測定値と台帳を照合して」と頼めます。"
+        return outcome + "実験記録で報告内容を確認できなかったため、結論は保留です。\nこのスレッドで「実験は再実行せず、測定値と実験記録を見比べて」と頼めます。"
     return text
 
 

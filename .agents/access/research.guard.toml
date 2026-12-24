@@ -26,7 +26,7 @@ reason = "管理者の権限は使わない"
 name = "scheduled-jobs"
 action = "deny"
 pattern = 'jobs\.sqlite3\b'
-reason = "定期実行の登録と解除は Slack のメンションから行う。台帳には他のチャンネルの依頼も含まれる"
+reason = "定期実行の一覧には他のチャンネルの依頼も含まれます。登録や解除は Slack でアプリに依頼してください。"
 
 [[rule]]
 name = "secrets"

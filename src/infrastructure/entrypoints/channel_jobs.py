@@ -4,7 +4,6 @@ import hashlib
 import time
 from dataclasses import replace
 from datetime import datetime
-from pathlib import Path
 
 from ...application.ports import ModelResult
 from ...application.request import Request
@@ -14,37 +13,26 @@ from ...domain.schedule import DIRECTIVE, ChannelJob, Delivery, JobAction, Sched
 from ..cli import runner, toolsets
 from ..settings import prompts
 from ..settings.models import catalog
-from ..slack import channels, dashboard, overview, replies, schedules
-from ..storage import experiments, overview as progress, profiles, research
+from ..slack import channels, overview, replies, schedules
+from ..slack.messages import cited_experiments
+from ..storage import research
 from ..storage.jobs import Jobs
 from . import operations
 
 OVERVIEW = operations.DIRECTIVE + "overview"
 
 
-def research_report(client, channel: str, user: str, profile: Profile):
-    work = profile.work_dir.resolve()
-
-    def validate():
-        current = channels.current_profile(client, channel, user)
-        if not profile.is_research or not current.is_research or current.work_dir.resolve() != work:
-            raise PermissionError
-        # 研究メモは作業場単位。台帳にまだ記録のない共有作業場も除外する。
-        if sum(1 for _, item in profiles.entries() if item.get("work_dir")
-               and work == Path(item["work_dir"]).expanduser().resolve()) != 1:
-            raise PermissionError
-
-    validate()
-    report = overview.render(progress.snapshot(work, channel, experiments.load()))
-    validate()
-    return report
-
-
 def read_tool(client, store: Jobs, channel: str, user: str, profile: Profile, active: dict[str, Schedule],
-              text: str, question: str, *, request: Request | None = None):
+              text: str, question: str, *, request: Request | None = None, since: float | None = None):
     """両方の入口で同じ権限を確認する。本人の診断情報は対話時だけ渡す。"""
     if text == OVERVIEW:
-        return research_report(client, channel, user, profile)
+        if not profile.is_research:
+            raise PermissionError
+        key = overview.scope(channel, profile.work_dir)
+        data = operations.research_snapshot(client, channel, user, key)
+        if since and max(data["note_time"] or 0, data["ledger_time"] or 0) < since:
+            return "%%NO_REPLY%%", None
+        return overview.summary(data, since), overview.buttons(key)
     if not profile.operations or not profile.target:
         raise PermissionError
     return operations.read(client, store, channel, active, text, target=profile.target, question=question, request=request)
@@ -115,11 +103,12 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
     text = result.text.strip()
     if text.startswith(DIRECTIVE):
         raise ValueError("定期実行からの登録はできません")
-    attachment = None
+    blocks = None
     if text.startswith(operations.DIRECTIVE):
         if not store.current(job):
             return Delivery.NO_TARGET
-        text, attachment = read_tool(client, store, job.channel, job.owner, profile, active, text, job.task)
+        since = store.last_delivery_start(job) if text == OVERVIEW else None
+        text, blocks = read_tool(client, store, job.channel, job.owner, profile, active, text, job.task, since=since)
     if REVIEW_DIRECTIVE in text:
         raise ValueError("振り返りの内部データは定期投稿できません")
     if text and text != "%%NO_REPLY%%":
@@ -128,10 +117,9 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
             raise PermissionError
         if store.current(job):
             try:
-                if attachment:
-                    dashboard.send(client, job.channel, None, text, attachment)
-                else:
-                    replies.reply(client, job.channel, None, text)
+                if not blocks and profile.is_research:
+                    blocks = overview.evidence_button(job.channel, profile.work_dir, cited_experiments(text))
+                replies.reply(client, job.channel, None, text, blocks=blocks or ())
             except (TimeoutError, ConnectionError):
                 return Delivery.UNKNOWN
             return Delivery.DELIVERED

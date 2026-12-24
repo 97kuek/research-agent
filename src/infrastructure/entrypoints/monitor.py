@@ -60,7 +60,7 @@ def check(client, store: Jobs, socket) -> None:
     issues = issues | failures
     jobs = store.unresolved(state["since"])
     if jobs:
-        issues["定期実行"] = f"直近の結果が失敗の予定が{jobs.get('failed', 0)}件、結果不明が{jobs.get('unknown', 0)}件です。予定一覧で前回の結果を確認してください。"
+        issues["定期実行"] = f"前回の定期実行で、失敗が{jobs.get('failed', 0)}件、結果が分からないものが{jobs.get('unknown', 0)}件あります。予定一覧で確認してください。"
     state.update(checked=now, values=values, issues=issues)
     store.save_monitor(state)
     marker = RUNTIME_DIR / "state" / "connection-lost"

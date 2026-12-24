@@ -11,7 +11,7 @@ from ...domain.schedule import Delivery, review_id
 from ..cli import runner
 from ..settings import prompts
 from ..settings.models import catalog
-from ..slack import channels, replies, review
+from ..slack import channels, overview, replies, review
 from ..storage import experiments, ledger, profiles, research
 
 log = logging.getLogger(__name__)
@@ -58,7 +58,7 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
     if not due and not state.get("pending"):
         return False
 
-    # 台帳内の宛先だけを信用せず、現在の Slack の名前と設定を照合する。
+    # 記録された宛先だけを信用せず、現在の Slack の名前と設定を照合する。
     if not _still_current(client, name, notes):
         return False
     sent = _deliver(client, notes, state)
@@ -83,7 +83,8 @@ def _review_once(client, name: str, profile: Profile, notes: research.Notes, thr
         raise
     state["digest"] = notes.digest(entries) if result and result.resolved else digest
     if result and (tokens or result.advice):
-        state["pending"] = {"text": result.summary, "blocks": review.choices(result, tokens), "thread": thread, "at": time.time()}
+        blocks = review.choices(result, tokens) + overview.evidence_button(notes.channel, notes.work, result.sources)
+        state["pending"] = {"text": result.summary, "blocks": blocks, "thread": thread, "at": time.time()}
     notes.save_night(state)
     # 推論中に退出・設定変更があった場合は送らず、未送信の記録を残す。
     if state.get("pending") and _still_current(client, name, notes):

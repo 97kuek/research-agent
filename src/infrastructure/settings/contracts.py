@@ -9,7 +9,7 @@ ROOT_DIR = PACKAGE_DIR.parent if PACKAGE_DIR.name == "src" else PACKAGE_DIR.pare
 AGENTS_DIR = ROOT_DIR / ".agents" if PACKAGE_DIR.name == "src" else PACKAGE_DIR / "assets"
 PROMPTS_DIR = AGENTS_DIR / "prompts"
 LAB_SEMINAR_TEMPLATE = AGENTS_DIR / "skills" / "seminar-slides" / "lab-seminar.html"
-# 実験の監視フォルダを CLI に渡す環境変数、実験を包むラッパー、新しいスレッドの依頼と台帳のファイル名（experiments.py）
+# 実験の監視フォルダを CLI に渡す環境変数、実験を包むラッパー、新しいスレッドの依頼と実験記録のファイル名（experiments.py）
 EXPERIMENT_DIR_ENV = "AGENT_EXPERIMENT_DIR"
 EXPERIMENT_WRAPPER = ROOT_DIR / "bin" / "agent-experiment"
 NEW_THREAD_FILE = "new_thread.json"

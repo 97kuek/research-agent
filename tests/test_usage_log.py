@@ -138,6 +138,17 @@ class ReplyFooterTest(AssistantTestCase):
         self.assertEqual(last["blocks"], [{"type": "markdown", "text": "ef"}, {"type": "context", "elements": [{"type": "plain_text", "text": footer}]}])
         self.assertEqual(last["text"], "ef\n\n" + footer)
 
+    def test_report_table_stays_in_the_markdown_block(self):
+        text = "**結論**\n差は小さい。\n\n**結果**\n\n| 条件 | 誤差 |\n| --- | ---: |\n| A | 0.4 |\n| B | 0.3 |"
+        replies.post(self.client, "C1", "1.1", text)
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["blocks"], [{"type": "markdown", "text": text}])
+
+    def test_rejected_chart_keeps_usage_buttons(self):
+        actions = {"type": "actions", "elements": [{"type": "button", "action_id": "usage_latest"}]}
+        self.client.chat_postMessage.side_effect = [SlackApiError("bad", {"error": "invalid_blocks"}), {"ts": "1.2"}]
+        replies.post(self.client, "C1", None, "週報", blocks=[{"type": "data_visualization"}, actions])
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["blocks"], [{"type": "markdown", "text": "週報"}, actions])
+
     def test_workspace_links_are_labels_in_both_slack_views(self):
         text = "[検証](/srv/example/plan.md:8)・[実測](EXPERIMENTS.md#run:1)・[表](out/table.csv)・![図](file:///tmp/plot.png)"
         with mock.patch.object(replies, "SLACK_CHUNK", 20):
