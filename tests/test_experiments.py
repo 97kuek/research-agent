@@ -434,6 +434,24 @@ class ExperimentTest(AssistantTestCase):
         self.assertIn("追加・訂正・未解決", prompt)
         self.assertEqual(self.posts()[-1], "結果・考察・次のアクション")
 
+    def test_held_report_counts_as_failed_without_repeating_the_notice(self):
+        self.job_dir.mkdir(parents=True)
+        (self.job_dir / "watch.json").write_text('{"name":"実験 A"}')
+        (self.job_dir / "result.json").write_text('{"exit_code":0}')
+        experiments.watch(**self.event, folder=self.job_dir)
+        key = "C1:100.1:200.1"
+        with mock.patch("support.REPLY", "成功率99%"):
+            notifications.notify_ready(self.client, self.dispatch.report_experiment)
+            notifications.notifications._running[key].join(5)
+        self.notify()
+        [posted] = self.posts()
+        self.assertIn("結論は保留", posted)
+        self.assertNotIn("99%", posted)
+        self.assertTrue(experiments.load()[key]["notified"])
+        [trace] = self._read("traces.jsonl")
+        self.assertEqual((trace["outcome"], trace["failure_stage"]), ("failed", "reporter"))
+        self.assertFalse(trace["runs"][0]["failed"])
+
     def test_posted_report_is_not_repeated_if_saving_the_receipt_fails(self):
         self.job_dir.mkdir(parents=True)
         (self.job_dir / "watch.json").write_text('{"name": "実験 A"}')
