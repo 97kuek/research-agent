@@ -183,6 +183,15 @@ def view(data: dict, *, details=False, cited=0) -> dict:
         extra = (run["period"], _conditions(run) if run["condition"] else "") if full else ()
         return "\n".join(filter(None, (f"• {title}（{status}）", condition, values, *extra)))
 
+    shown = set()
+
+    def comparison(run):
+        add(experiment(run, False))
+        image = run.get("figure")
+        if image and image not in shown and len(blocks) < 99:
+            shown.add(image)
+            blocks.append({"type": "image", "slack_file": {"id": image}, "alt_text": f"{run['title']}の実測図"})
+
     if cited:
         if len(runs) != cited:
             add("元の実験記録を確認できない箇所があります。")
@@ -217,11 +226,11 @@ def view(data: dict, *, details=False, cited=0) -> dict:
             add(f"仮説{n}　{hypothesis}（{state}）")
             for key in keys:
                 if key in runs:
-                    add(experiment(runs[key], False))
+                    comparison(runs[key])
     if not data["questions"] and not data["hypotheses"] and runs:
         add("最近の実験", heading=True)
         for run in data["rows"][:3]:
-            add(experiment(run, False))
+            comparison(run)
     decision = "次の判断" if "次の判断" in notes else "未解決の課題"
     for title in ("分かったこと", decision, "決めた方針と理由"):
         if title in notes:

@@ -249,6 +249,21 @@ class ChannelJobTest(AssistantTestCase):
         self.client.files_upload_v2.assert_not_called()
         self.assertEqual(self._read("traces.jsonl")[-1]["failure_stage"], "tool")
 
+    def test_canvas_requires_explicit_channel_and_falls_back_without_scope(self):
+        self.client.auth_test.return_value = mock.Mock(headers={"x-oauth-scopes": "files:read"})
+        with mock.patch.object(channel_jobs.canvas, "DIRECTORY", self.folder / "canvases"):
+            for setting in ("C2", "C1"):
+                profile = profiles.load("research", {**dict(profiles.entries())["lab"], "research_canvas": setting})
+                profiles.CHANNELS_FILE.write_text(f'[lab]\nwork_dir="{profile.work_dir}"\nresearch_canvas="{setting}"\n')
+                text, blocks = channel_jobs.read_tool(self.client, self.store, "C1", "U1", profile, {}, channel_jobs.OVERVIEW, "")
+                self.assertEqual("canvases:write" in text, setting == "C1")
+                self.assertIn("research_latest", str(blocks))
+            self.client.canvases_create.assert_not_called()
+            self.client.auth_test.assert_called_once()
+            profiles.CHANNELS_FILE.write_text(f'[lab]\nwork_dir="{profile.work_dir}"\n')
+            with self.assertRaises(PermissionError):
+                channel_jobs.read_tool(self.client, self.store, "C1", "U1", profile, {}, channel_jobs.OVERVIEW, "")
+
     def test_citations_open_only_the_matching_records_and_follow_corrections(self):
         work = self.profile.work_dir
         path = work / "EXPERIMENTS.md"

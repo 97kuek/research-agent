@@ -91,6 +91,11 @@ def snapshot(work: Path, channel: str, records: dict, *, include=None) -> dict:
         condition = re.search(r"^(?:- )?(?:比較条件|条件)[：:][ \t]*(.+)$", body, re.MULTILINE)
         period = re.search(r"^- 期間：[ \t]*(.+)$", body, re.MULTILINE)
         item = row(key)
+        figure = records.get(key, {}).get("figure")
+        if (isinstance(figure, dict) and records[key].get("notified") and item["status"] == "完了" and key not in corrected
+                and figure.get("basis") == ledger.figure_basis(work, key, body)
+                and isinstance(figure.get("id"), str) and re.fullmatch(r"F[A-Z0-9]+", figure["id"])):
+            item["figure"] = figure["id"]
         finding = ""
         if include is not None and item["status"] in ("完了", "手動で追加"):
             if result := re.search(r"^(?:- )?結果[：:][ \t]*(.+)$", body, re.MULTILINE):

@@ -8,6 +8,8 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from slack_sdk.errors import SlackApiError
+
 from ...application.dashboard import Week, compare
 from ...application.request import Request
 from ...application.trace import fingerprint, recent_requests
@@ -171,10 +173,12 @@ def _usage(store: Jobs, end: date):
     return week, previous, store.outcomes(week.start, end)
 
 
-def research_snapshot(client, channel: str, user: str, key: str, refs=()) -> dict:
+def research_snapshot(client, channel: str, user: str, key: str, refs=(), *, sharing=False) -> dict:
     def validate():
         current = channels.current_profile(client, channel, user)
         work = current.work_dir.resolve()
+        if sharing and current.research_canvas != channel:
+            raise PermissionError
         if not current.is_research or overview.scope(channel, work) != key:
             raise PermissionError
         if sum(1 for _, item in profiles.entries() if item.get("work_dir")
@@ -219,7 +223,14 @@ def open_dashboard(client, store: Jobs, body: dict) -> None:
     except Exception as error:
         log.warning("could not open dashboard (%s)", type(error).__name__)
         view = dashboard.modal("読み込めませんでした。時間をおいて開き直してください。", title)
-    client.views_update(view_id=opened["view"]["id"], view=view)
+    try:
+        client.views_update(view_id=opened["view"]["id"], view=view)
+    except SlackApiError as error:
+        # 削除済みの図などを Slack が拒否しても、条件と数値は読めるようにする。
+        text = [b for b in view["blocks"] if b["type"] != "image"]
+        if len(text) == len(view["blocks"]) or error.response.get("error") not in {"invalid_blocks", "invalid_arguments", "invalid_view_payload", "file_not_found"}:
+            raise
+        client.views_update(view_id=opened["view"]["id"], view={**view, "blocks": text})
 
 
 def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, list[dict], str]:

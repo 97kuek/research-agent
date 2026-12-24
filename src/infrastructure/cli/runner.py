@@ -20,7 +20,7 @@ from ...domain.verification import grounded
 from ..settings import prompts
 from ..settings.config import TIMEOUT_MESSAGE, TIMEOUT_SEC
 from ..settings.contracts import EXPERIMENT_DIR_ENV
-from ..storage import experiments, research, sessions, traces
+from ..storage import experiments, ledger, research, sessions, traces
 from .claude import run_claude, write_without_tools
 from .codex import run_codex
 
@@ -101,7 +101,7 @@ def _execute(target: Model, prompt: str, resume: str | None, model: str, profile
         return ModelResult(TIMEOUT_MESSAGE.format(hours=TIMEOUT_SEC // 3600), failed=True)
 
 
-def check_report(job_dir: Path, text: str, key: str) -> str:
+def check_report(job_dir: Path, text: str, key: str, request: Request | None = None) -> str:
     """実行役の最終回答を元の実験と照合する。旧セッションの合図は配信しない。"""
     if not text.strip() or text.strip() == "材料を書いた":
         return ""
@@ -109,6 +109,8 @@ def check_report(job_dir: Path, text: str, key: str) -> str:
         source = research.report_source(job_dir, key, text)
         if not grounded(text, {key: source}):
             raise UnverifiedMeasurement("未確認の数値")
+        if request is not None:
+            request.report_basis = ledger.figure_basis(request.profile.work_dir, key, source)
     except (OSError, ValueError) as error:
         log.warning("report held (%s)", type(error).__name__)
         outcome = experiments.report_outcome(key) if research.report_target(job_dir, key) else ""

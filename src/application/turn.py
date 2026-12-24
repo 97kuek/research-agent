@@ -193,7 +193,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         if unwatch and not request.report:
             services.watching.pause(key, request.ts)
     if not is_error and request.report_key:
-        checked = services.check_report(job_dir, result, request.report_key)
+        checked = services.check_report(job_dir, result, request.report_key, request)
         request.report_verified = bool(checked and checked == result)
         if request.report_verified and request.profile.auto_review and request.profile.is_research and request.user:
             _review(request, services, checked)

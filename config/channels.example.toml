@@ -11,6 +11,7 @@
 # research_history = false
 # auto_review = false  # 実験終了ごとにも振り返る場合は true
 # nightly_review = true
+# research_canvas = "C0123456789"  # 研究内容を参加者全員に共有する場合だけ、対象チャンネルの ID を指定
 # research_owner = "U0123456789"
 
 # ["example-operations"]

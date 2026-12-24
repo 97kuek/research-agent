@@ -35,6 +35,7 @@ class Request:
     experiment_ts: str | None = None
     report_key: str | None = None
     report_verified: bool = False
+    report_basis: str = ""
     runs: list[RunUsage] = field(default_factory=list)
     review: Review | None = None
     proposals: dict[str, str] = field(default_factory=dict)

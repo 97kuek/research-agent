@@ -12,6 +12,8 @@ oauth_config:
       - app_mentions:read
       - chat:write
       - reactions:write
+      # 研究の現在地を専用 Canvas で共有する場合だけ、次の行を有効にする
+      # - canvases:write
       - files:write
       - files:read
       - channels:history
