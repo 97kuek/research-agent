@@ -43,8 +43,8 @@ class SlackConversation:
         if not request.report_key:
             threadstate.sending(request.key, request.ts)
         footer = replies.usage_footer(seconds, request.runs)
-        if request.reply_file:
-            dashboard.send(self.client, request.channel, request.thread_ts, f"{text}\n\n{footer}", request.reply_file)
+        if request.reply_attachment:
+            dashboard.send(self.client, request.channel, request.thread_ts, text, request.reply_attachment, footer=footer)
             return
         blocks = ()
         if request.schedule_approval:

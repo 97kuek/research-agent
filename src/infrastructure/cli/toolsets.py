@@ -24,7 +24,7 @@ def for_turn(profile: Profile, target: Model, *, role: TurnRole) -> Profile:
             prompt = prompts.common_instructions() + "\n\n" + prompts.research["report"]
             for path, label in prompts.skill_files().items():
                 if path.parent.name == "experiment-figures":
-                    prompt += f"\n定量比較の報告時に参照　{label}　`{path}`"
+                    prompt += f"\n測定結果の報告時に参照　{label}　`{path}`"
         elif profile.toolset == "local":
             mode = "local"
         else:

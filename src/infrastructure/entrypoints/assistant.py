@@ -44,12 +44,12 @@ from ..settings.config import (
     WORK_DIR,
 )
 from ..settings.models import catalog
-from ..slack import approval_messages, catchup, channels, handoff, replies, review, watchdog
+from ..slack import approval_messages, catchup, channels, dashboard, handoff, replies, review, watchdog
 from ..slack.events import RecentEvents
 from ..slack.messages import parse_mention
 from ..slack.retry import RateLimitRetry
 from ..storage import approvals, experiments, layout, profiles, sessions, threadstate, watching
-from . import builtin_jobs, dispatch, feedback, monitor, notifications, schedule
+from . import builtin_jobs, dispatch, feedback, monitor, notifications, operations, schedule
 
 # Bolt は App を作った時点のログレベルを引き継ぐので、App より先に設定する
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -190,6 +190,13 @@ def on_approval_button(client: WebClient, body: dict, approve: bool) -> None:
         return
     args = (client, event, None, None, approve, ids)
     threading.Thread(target=answer_approval, args=args, daemon=True).start()
+
+
+@app.action(dashboard.WEEK)
+@app.action(dashboard.LATEST)
+def on_usage_button(ack: Callable[[], None], body: dict, client: WebClient) -> None:
+    ack()
+    operations.open_dashboard(client, schedule.store, body)
 
 
 @app.action("builtin_approve")

@@ -90,9 +90,9 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(week.outcomes, {"success": 1})
         self.assertEqual(week.performance["opus"].summary()["トークン"], 6)
         self.assertEqual(week.performance["opus"].summary()["中央値（秒）"], 1.1)
-        text, html = dashboard.render(week, previous, {})
+        text = dashboard.summary(week, previous, {})
         self.assertIn("中断 1 件", text)
-        self.assertIn("50.0%", html)
+        self.assertIn("50.0%", str(dashboard.view(week, previous, {})))
         self.assertIn("実験", assess([], events[:2], 0)[1])
         self.assertFalse(assess([], events, 0)[1])
 
@@ -172,7 +172,7 @@ class MonitorTest(AssistantTestCase):
         self.writer.assert_not_called()
         self.client.chat_postMessage.assert_not_called()
 
-    def test_simple_alert_needs_no_model_and_weekly_fallback_keeps_html(self):
+    def test_simple_alert_needs_no_model_and_weekly_fallback_keeps_dashboard(self):
         self.writer.return_value = None
         self.sample.return_value = ({}, {"ディスク": "空きが不足"})
         self.check()
@@ -181,9 +181,9 @@ class MonitorTest(AssistantTestCase):
         traces.append({"schema": 1, "finished_at": datetime.now().isoformat(), "outcome": "success", "private": "secret"})
         experiments.STATE_FILE.write_text(json.dumps({"secret": {"name": "secret", "status": "failed", "finished": time.time()}}))
         operations.publish(self.client, self.store, datetime.now() + timedelta(days=1))
-        args = self.client.files_upload_v2.call_args.kwargs
-        self.assertIn("振り返りを生成できません", args["initial_comment"])
-        self.assertIn("中断 1 件", args["content"])
+        self.client.files_upload_v2.assert_not_called()
+        self.assertIn("振り返りを生成できません", self.posts()[-1])
+        self.assertIn("中断 1 件", self.client.chat_postMessage.call_args.kwargs["text"])
         self.assertNotIn("secret", self.writer.call_args.args[0])
         operations.report(self.store, datetime.now(), live=True)
         self.writer.assert_called_once()

@@ -358,8 +358,12 @@ class ExperimentTest(AssistantTestCase):
         [(prompt, session, model)] = reports
         self.assertEqual((session, model), ("codex-session", "sol"))
         self.assertIn("【実験の終了】実験「実験 A」が終了コード 143", prompt)
-        self.assertLess(prompt.index("*結果*"), prompt.index("*考察*"))
-        self.assertLess(prompt.index("*考察*"), prompt.index("*Next Action*"))
+        self.assertIn(prompts.experiments["report_format"], prompts.executor_instructions("research"))
+        self.assertIn(prompts.experiments["report_format"], prompt)
+        headings = ["**結論**", "**結果**", "**考察**", "**Next Action**"]
+        self.assertEqual([line.split("　")[0] for line in prompt.splitlines() if line.startswith("**")], headings)
+        self.assertIn("Markdown 表", prompt)
+        self.assertIn("必ず1枚", prompt)
         self.assertIn("追加・訂正・未解決", prompt)
         self.assertEqual(self.posts()[-1], "結果・考察・次のアクション")
 

@@ -92,10 +92,17 @@ def post(client: WebClient, channel: str, thread_ts: str | None, text: str, bloc
             res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback, blocks=parts)
         except SlackApiError as error:
             # 応答が途切れた投稿は既に届いた可能性がある。承認ボタンなども本文だけにはできない。
-            if error.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"} or (last and blocks):
+            if error.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
                 raise
-            log.warning("Slack rejected the reply blocks, sending plain text")
-            res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback)
+            if any(block["type"] == "data_visualization" for block in extra):
+                # グラフを使えない場合も、集計と内訳を開くボタンを残す。
+                res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback,
+                                              blocks=[block for block in parts if block["type"] != "data_visualization"])
+            elif last and blocks:
+                raise
+            else:
+                log.warning("Slack rejected the reply blocks, sending plain text")
+                res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=fallback)
         posted.append(res["ts"])
         if report_key:
             experiments.delivery(report_key, "attachments" if last else "partial", mentioned=bool(mention))

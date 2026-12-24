@@ -37,7 +37,7 @@ def skill_files() -> dict[Path, str]:
 
 def executor_instructions(name: str) -> str:
     if name == "research":
-        content = research["instructions"]
+        content = research["instructions"].replace("$report_format", experiments["report_format"])
     else:
         path = PROMPTS_DIR / name / "instructions.md"
         if not path.is_file():
@@ -74,7 +74,7 @@ EXPERIMENT_GUIDE = experiments["guide"]
 EXPERIMENT_INSTRUCTIONS = Template(experiments["start_experiment"]).substitute(directory_env=EXPERIMENT_DIR_ENV, wrapper=shlex.quote(str(EXPERIMENT_WRAPPER)))
 NEW_THREAD_HINT = Template(experiments["suggest_new_thread"]).substitute(directory_env=EXPERIMENT_DIR_ENV, thread_file=NEW_THREAD_FILE)
 NEW_THREAD_PROMPT = experiments["start_new_thread"]
-REPORT_PROMPT = Template(experiments["prepare_report"]).substitute(ledger=LEDGER_FILE)
+REPORT_PROMPT = Template(experiments["prepare_report"]).substitute(ledger=LEDGER_FILE, report_format=experiments["report_format"])
 EXPERIMENT_COMMANDS_HINT = experiments["monitor_hint"]
 TOOL_HELP = {
     "agent-help operations": workflow["tools"] + "\n" + workflow["diagnostics"],

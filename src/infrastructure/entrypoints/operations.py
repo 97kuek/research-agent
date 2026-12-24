@@ -41,7 +41,7 @@ def instructions(profile: Profile, active: dict[str, Schedule]) -> str:
 
 
 def read(client, store: Jobs, channel: str, active: dict[str, Schedule], text: str, *, target: Model, question: str,
-         request: Request | None = None) -> tuple[str, tuple[str, str] | None]:
+         request: Request | None = None) -> tuple[str, list[dict] | None]:
     if not can_deliver(client, channel):
         raise PermissionError
     attachment = None
@@ -162,15 +162,41 @@ def weekly_summary(evidence: dict) -> str:
         return runner.interpret(catalog.resolve(), prompts.workflow["weekly"], evidence, prompts.common_instructions(), role="usage_dashboard")
     except Exception as error:
         log.warning("weekly summary failed (%s)", type(error).__name__)
-        return "振り返りを生成できませんでした。集計結果は添付の HTML で確認できます。"
+        return "振り返りを生成できませんでした。「この週の内訳」で集計結果を確認できます。"
 
 
-def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, tuple[str, str], str]:
+def _usage(store: Jobs, end: date):
+    week, previous = compare(end, traces.records(), experiments.load().values())
+    return week, previous, store.outcomes(week.start, end)
+
+
+def open_dashboard(client, store: Jobs, body: dict) -> None:
+    channel, user = body["channel"]["id"], body["user"]["id"]
+    if not channels.authorized(channel, user):
+        return
+    # trigger_id の有効期間内に枠だけ開く。運用先を照合できるまで集計値は表示しない。
+    opened = client.views_open(trigger_id=body["trigger_id"], view=dashboard.modal("利用状況を集計しています…"))
+    action = body["actions"][0]
+    try:
+        now = datetime.now()
+        live = action["action_id"] == dashboard.LATEST
+        end = now.date() + timedelta(days=1) if live else date.fromisoformat(action["value"])
+        if (not live and end > now.date()) or not can_deliver(client, channel):
+            raise PermissionError
+        view = dashboard.view(*_usage(store, end), as_of=now if live else None)
+    except PermissionError:
+        view = dashboard.modal("利用状況は運用チャンネルでのみ確認できます。")
+    except Exception as error:
+        log.warning("could not open usage dashboard (%s)", type(error).__name__)
+        view = dashboard.modal("利用状況を取得できませんでした。時間をおいて開き直してください。")
+    client.views_update(view_id=opened["view"]["id"], view=view)
+
+
+def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, list[dict], str]:
     """定期配信は前日まで、今すぐの依頼は今日の途中までを含めて7日間集計する。"""
     end = slot.date() + timedelta(days=1) if live else slot.date()
-    week, previous = compare(end, traces.records(), experiments.load().values())
-    jobs = store.outcomes(week.start, end)
-    text, html = dashboard.render(week, previous, jobs, as_of=slot if live else None)
+    week, previous, jobs = _usage(store, end)
+    text = dashboard.summary(week, previous, jobs, as_of=slot if live else None)
     review = ""
     if not live:
         if week.days or week.experiments or jobs:
@@ -178,7 +204,7 @@ def report(store: Jobs, slot: datetime, *, live: bool = False) -> tuple[str, tup
             review = weekly_summary(evidence)
         else:
             review = "今週は集計できる記録がありません。"
-    return text, (f"research-agent-{week.start}.html", html), review
+    return text, dashboard.blocks(week, previous, None if live else end), review
 
 
 def destinations(client) -> set[str]:
@@ -193,16 +219,16 @@ def publish(client, store: Jobs, slot: datetime) -> Delivery:
     recipients = destinations(client)
     if not recipients:
         return Delivery.NO_TARGET
-    text, attachment, review = report(store, slot)
+    text, blocks, review = report(store, slot)
     posted = delivered = 0
     failed = uncertain = False
     for channel in recipients:
         try:
             if can_deliver(client, channel):
-                parent = replies.post(client, channel, None, text)[0]
+                parent = replies.post(client, channel, None, text, blocks)[0]
                 posted += 1
                 if can_deliver(client, channel):
-                    dashboard.send(client, channel, parent, review, attachment)
+                    replies.reply(client, channel, parent, review)
                     delivered += 1
         except (TimeoutError, ConnectionError):
             uncertain = True

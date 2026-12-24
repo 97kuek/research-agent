@@ -357,12 +357,9 @@ class ChannelJobTest(AssistantTestCase):
             instructions = run.call_args.args[0].profile.prompt
             self.assertNotIn("毎週月曜 08:00", instructions)
             self.assertIn(directive, instructions)
-            self.client.files_upload_v2.assert_called_once()
-            upload = self.client.files_upload_v2.call_args.kwargs
-            self.assertEqual((upload["channel"], upload["thread_ts"]), ("C1", "900.1"))
-            self.assertIn("途中集計", upload["initial_comment"])
-            self.assertIn("利用ダッシュボード", upload["content"])
-            self.assertFalse(self.posts())
+            self.client.files_upload_v2.assert_not_called()
+            self.assertIn("途中集計", self.posts()[-1])
+            self.assertEqual(self.blocks[-1]["elements"][0]["action_id"], "usage_latest")
             self.mention("予定一覧", "902.1", action="list")
             self.assertIn("利用ダッシュボード　毎週月曜 08:00", self.posts()[-1])
         self.assertEqual(self.store.latest(), before)
