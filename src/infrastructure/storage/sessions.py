@@ -5,7 +5,7 @@
   モデルの指定はその投稿だけに効き、指定のない返信は、実行先が合えばチャンネルの既定、合わなければ実行先の既定のモデルを使う
 - claude・codex: 実行先ごとのセッション ID（まだ始めていなければ None か、キーがない）
 - note_versions: 渡した研究メモの項目ごとのハッシュ。
-- seen: 実行先ごとに、最後にターンを終えた時刻（Slack の ts と同じ形）。切り替えたときに渡すやりとりの範囲を決める（handoff.py）
+- seen: 実行先ごとに、最後にターンを終えた時刻（Slack の ts と同じ形）。自動報告の投稿時刻（report）と合わせて引き継ぎの範囲を決める（handoff.py）
 登録済みのスレッドではメンションなしでも応じる。
 """
 
@@ -131,6 +131,17 @@ def notes_to_send(session: history.Session, resume: str | None, notes: dict[str,
     if not resume or not previous or session.id != resume:
         return notes if any(notes.values()) else {}
     return {k: notes[k] for k, version in _versions(notes).items() if previous.get(k) != version}
+
+
+def mark_report(key: str, ts: str) -> None:
+    """次の会話への引き継ぎ用に投稿時刻だけを残す。"""
+    with _lock:
+        sessions = load()
+        if key in sessions:
+            seen = sessions[key].setdefault("seen", {})
+            if Decimal(ts) > Decimal(seen.get("report", "0")):
+                seen["report"] = ts
+                _write(sessions)
 
 
 def mark_seen(key: str, model: str | Model, ts: str, *, notes: dict[str, str] | None = None) -> None:

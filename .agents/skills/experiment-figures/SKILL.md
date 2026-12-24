@@ -34,7 +34,7 @@ description: 確定した実測値から、Slack の終了報告、投稿論文�
 
 ## 出力と検査
 
-作業場の Python と Matplotlib を使う。Seaborn も併用できる。環境にない場合は準備済みの `uv run --offline --no-project --with matplotlib python plot.py` を使える。次は一般的な単段図の出発点。日本語なら Noto Sans JP などの字形を確認し、なければ軸を英語、Slack の説明を日本語にする。
+既存の作図環境が分かればそのまま使う。不明なら最初に `uv run --offline --no-project --with matplotlib python plot.py` でキャッシュ済みの Matplotlib を使う。使えなければ作業場の既設環境を確認する。次は一般的な単段図の出発点。日本語なら Noto Sans JP などの字形を確認し、なければ軸を英語、Slack の説明を日本語にする。
 
 ```python
 import matplotlib as mpl

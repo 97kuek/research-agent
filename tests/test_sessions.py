@@ -13,6 +13,7 @@ from research_agent.application.usage import Tokens
 from research_agent.domain.sessions import renewal_due
 from research_agent.infrastructure.cli import runner
 from research_agent.infrastructure.settings import prompts
+from research_agent.infrastructure.slack import replies
 from research_agent.infrastructure.storage import approvals, experiments, profiles, research, sessions, threadstate
 
 WEEK_LATER = "604900.1"
@@ -35,6 +36,29 @@ class SessionTest(AssistantTestCase):
 
     def seed(self):
         sessions.SESSIONS_FILE.write_text(json.dumps({KEY: {"backend": "claude", "claude": "old", "seen": {"claude": "100.1"}}}))
+
+    def test_report_reaches_the_original_session_once_after_posting(self):
+        self.client.chat_postMessage.return_value = {"ts": "150.1"}
+        self.client.conversations_replies.return_value[0]["messages"].insert(
+            2, {"ts": "150.1", "bot_id": "B1", "text": "比較結果は42"}
+        )
+        with mock.patch.object(experiments, "delivery", return_value={}):
+            replies.post(self.client, "C1", "100.1", "比較結果は42", report_key=KEY + ":101.1")
+        self.assertEqual(sessions.load()[KEY]["seen"], {"claude": "100.1", "report": "150.1"})
+        self.request("この差はなぜ？")
+        self.request("詳しく", ts="201.1")
+        first, second = self.runs()
+        self.assertEqual(first["session"], "old")
+        self.assertEqual(first["prompt"].count("比較結果は42"), 1)
+        self.assertNotIn("前回の結果", first["prompt"])
+        self.assertNotIn("比較結果は42", second["prompt"])
+        self.client.conversations_replies.assert_called_once()
+
+    def test_failed_post_does_not_record_a_report(self):
+        self.client.chat_postMessage.side_effect = TimeoutError
+        with mock.patch.object(experiments, "delivery", return_value={}), self.assertRaises(TimeoutError):
+            replies.post(self.client, "C1", "100.1", "結果", report_key=KEY + ":101.1")
+        self.assertEqual(sessions.load()[KEY]["seen"], {"claude": "100.1"})
 
     def test_first_post_supplies_the_title_and_continuation_skips_it(self):
         event = {"channel": "C1", "user": "U1", "ts": "900.1", "text": "<@BOT> 相談"}

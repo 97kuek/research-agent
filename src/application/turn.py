@@ -111,13 +111,13 @@ def _take_turn(key, status, received, stack, *, wait):
 
 
 def _run_model(request: Request, chat: Conversation, services: TurnServices, job_dir: Path, listener: Callable[[dict], None], received: float) -> ModelResult:
-    """スレッドのセッションで CLI を動かし、実行結果を返す。セッション ID は分かったらすぐに残す。"""
+    """会話のセッション ID はすぐに保存する。自動報告では会話を再開・上書きしない。"""
     key, model = request.key, request.model
     first_event = True
 
     def remember(session: str | None) -> None:
         nonlocal saved_session
-        if session and session != saved_session:
+        if not request.report and session and session != saved_session:
             services.sessions.save(key, session, request.target)
             saved_session = session
 
@@ -143,7 +143,7 @@ def _run_model(request: Request, chat: Conversation, services: TurnServices, job
 
     try:
         saved_session = request.session.id
-        resume = None if request.renew_session else saved_session
+        resume = None if request.report or request.renew_session else saved_session
         log.info("turn latency model=%s cli_start_ms=%d", model, (time.monotonic() - received) * 1000)
         try:
             result = execute(resume)
@@ -229,7 +229,7 @@ def _deliver(request, chat, services, output: ModelResult, status, plan, job_dir
         if not is_error and not request.report and (new_thread := services.experiments.new_thread_request(job_dir)):
             chat.open_thread(request, *new_thread)
         # 返信までのやりとりは、この実行先のセッションに入っている
-        if not (request.renew_session and is_error):
+        if not request.report and not (request.renew_session and is_error):
             services.sessions.mark_seen(key, request.target, f"{time.time():.6f}", notes=None if is_error else request.notes)
         return not is_error
     except Exception:

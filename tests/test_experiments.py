@@ -398,7 +398,11 @@ class ExperimentTest(AssistantTestCase):
         self.client.files_upload_v2.assert_not_called()
 
     def test_finished_experiment_is_reported_by_the_thread_model_once(self):
-        # 実験を始めたのは Codex。終わったら、終わったことだけを投稿し、その投稿を依頼として同じセッションにまとめさせる
+        # 会話の実行先とセッションは維持し、報告にだけ新しい文脈を使う。
+        self.client.conversations_replies.return_value = [{"messages": [
+            {"ts": "100.1", "user": "U1", "text": "精度を比較"},
+            {"ts": "100.2", "user": "U2", "text": "対象外の発言"},
+        ]}]
         def start(prompt, session, model, profile, on_event, env=None):
             self.job_dir.mkdir(parents=True, exist_ok=True)
             (self.job_dir / "watch.json").write_text('{"name": "実験 A"}')
@@ -409,13 +413,16 @@ class ExperimentTest(AssistantTestCase):
 
         def report(prompt, session, model, profile, on_event, env=None):
             reports.append((prompt, session, model))
-            return ModelResult("結果・考察・次のアクション", session)
+            on_event({"session_id": "temporary"})
+            return ModelResult("結果・考察・次のアクション", "temporary")
 
         with mock.patch.object(runner_module, "run_codex", start):
             sessions.select_model("C1:100.1", "astra")
             self.dispatch.run_turn(self.client, self.event, "実験Aを回して", "astra")
         (self.job_dir / "result.json").write_text('{"exit_code": 143}')
-        with mock.patch.object(runner_module, "run_codex", report):
+        with (mock.patch.object(runner_module, "run_codex", report),
+              mock.patch("research_agent.infrastructure.slack.handoff.ALLOWED_USER_IDS", {"U1"}),
+              mock.patch("research_agent.infrastructure.slack.attachments.earlier_posts") as earlier):
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             for thread in threading.enumerate():
@@ -423,7 +430,11 @@ class ExperimentTest(AssistantTestCase):
                     thread.join(5)
         self.client.chat_postMessage.assert_not_called()
         [(prompt, session, model)] = reports
-        self.assertEqual((session, model), ("codex-session", "sol"))
+        self.assertEqual((session, model), (None, "sol"))
+        self.assertEqual(sessions.get("C1:100.1", "sol"), "codex-session")
+        self.assertEqual(prompt.count("精度を比較"), 1)
+        self.assertNotIn("対象外の発言", prompt)
+        earlier.assert_not_called()
         self.assertIn("【実験の終了】実験「実験 A」が終了コード 143", prompt)
         self.assertIn(prompts.experiments["report_format"], prompts.executor_instructions("research"))
         self.assertIn(prompts.experiments["report_format"], prompt)

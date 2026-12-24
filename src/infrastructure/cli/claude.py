@@ -71,6 +71,8 @@ def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile
     """
     if profile.guard_file:
         guard.load_rules(profile.guard_file)
+    if profile.role != "executor":
+        session_id = None
     resume = session_id
     cmd = [
         CLAUDE_BIN, "-p",
@@ -83,7 +85,7 @@ def run_claude(prompt: str, session_id: str | None, model: str, profile: Profile
     if profile.is_research:
         # 同じスレッドでも、会話と終了報告では指示とツールが変わる。
         cmd += ["--system-prompt-snapshot", "off"]
-    if profile.role == "scheduled":
+    if profile.role != "executor":
         cmd.append("--no-session-persistence")
     if session_id:
         cmd += ["--resume", session_id]
