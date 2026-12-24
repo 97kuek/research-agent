@@ -16,6 +16,8 @@
 | [Claude Duet の利用者](https://www.reddit.com/r/claude/comments/1xhct14/claude_duet_first_takeaways/)は、翌日も前提を引き継げる点を評価しつつ、多くの作業で再度の指示が必要と指摘している。 | 前回の閲覧から変わった項目を示す。中断した実験は元のスレッドに戻れるようにする。 | 条件を説明し直さず、保存済みの成果を確認して再開を判断できるか。 |
 | [Dots の利用者](https://www.reddit.com/r/OpenAI/comments/1yfufn4/is_anyone_finding_dots_useful_i_just_dont_get_it/)は、日程や経験に合う仕事の候補と応募の下書きを毎日受け取っている。 | 研究の定期報告でも保存済みの伝え方を引き継ぐ。現在地の内容が同じなら再通知を省く。 | 説明の詳しさを直す依頼が減ったか。必要な変化を見逃さずに済んだか。 |
 
+[Muse でリマインダーの状態を自分で調べ直した人](https://www.reddit.com/r/MuseAgent/comments/1yreaef/please_please_please_help_needed_everyone_says/)、[Duet で再ログインを繰り返した人](https://www.reddit.com/r/claude/comments/1ykvpuj/claude_duet_is_so_incompetent_it_cant_do_anything/)、[Dots のショートカットを評価した人](https://www.reddit.com/r/ChatGPT/comments/1yril4t/dots_becomes_increasingly_more_accessible_almost/)の経験も参考にした。研究では「もう一度操作を求められたか」「完了したか自分で調べ直したか」を確認する。実験の承認は元のスレッドのボタンで受け、結果と図もそこで読めるようにする。[評価方法](../eval/research-workflow.md)
+
 レビューは改善の仮説を立てるために使う。次の変更では、関連する実際の相談や失敗を既存の振り返りで探し、同じ場面で改善前後を比べる。個人の会話や研究記録を公開資料に転記しない。
 
 ## Muse が人に代わって覚えておくこと

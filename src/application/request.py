@@ -22,7 +22,7 @@ class Request:
     profile: Profile
     resumed: bool
     received_at: float
-    reaction_ts: str | None
+    user_message: bool
     thread_reply: bool
     trace: Trace
     approval: str | None = None

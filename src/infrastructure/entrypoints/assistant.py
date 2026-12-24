@@ -120,7 +120,7 @@ def route(client: WebClient, event: dict, prompt: str, model: str | None, effort
     except ValueError:
         replies.reply(client, channel, thread_ts, "モデル設定を確認できません。管理者に research-agent doctor での確認を依頼してください。")
         return
-    dispatch.run_turn(client, {**event, "requested_model": requested_model}, prompt, model, effort, profile=profile, models=models)
+    dispatch.run_turn(client, {**event, "requested_model": requested_model, "user_message": True}, prompt, model, effort, profile=profile, models=models)
 
 
 def answer_approval(client: WebClient, event: dict, model: str | None, effort: str | None, approve: bool, ids: list[str] | None = None, *, models=None) -> None:
@@ -243,7 +243,7 @@ def on_mention(event: dict, client: WebClient) -> None:
     if not prompt and not event.get("files"):
         client.chat_postMessage(channel=event["channel"], thread_ts=thread_ts, text="何をしましょう？")
         return
-    route(client, {**event, "reaction_ts": event["ts"]}, prompt, model, effort, models=models)
+    route(client, event, prompt, model, effort, models=models)
 
 
 @app.event("member_joined_channel")
@@ -269,7 +269,7 @@ def on_thread_message(event: dict, client: WebClient, context) -> None:
         return
     prompt = event.get("text", "").strip()
     if prompt or event.get("files"):
-        route(client, {**event, "reaction_ts": event["ts"], "thread_reply": True}, prompt, None, active_backend=active)
+        route(client, {**event, "thread_reply": True}, prompt, None, active_backend=active)
 
 
 # 履歴の再生でも同じ関数を直接呼び出す。
@@ -313,7 +313,6 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
     for ts, record in fresh.items():
         event = {
             "channel": channel, "ts": ts, "thread_ts": thread_ts, "user": record.get("user"),
-            "reaction_ts": record.get("reaction_ts"),
             "thread_reply": record.get("thread_reply", False), "report": record.get("report", False),
         }
         prompt = prompts.RESTART_PROMPT.format(now=time.strftime("%m/%d %H:%M"), prompt=record["prompt"])

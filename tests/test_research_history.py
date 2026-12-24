@@ -61,7 +61,7 @@ class SlackResearchHistoryTest(AssistantTestCase):
     def setUp(self):
         super().setUp()
         self.profile = replace(self.profile, research_history=True)
-        self.event = {"channel": "C1", "ts": "300.1", "user": "U1", "reaction_ts": "300.1", "action_token": "secret-token"}
+        self.event = {"channel": "C1", "ts": "300.1", "user": "U1", "user_message": True, "action_token": "secret-token"}
         allowed = mock.patch.object(channels, "ALLOWED_USER_IDS", {"U1"})
         allowed.start()
         self.addCleanup(allowed.stop)

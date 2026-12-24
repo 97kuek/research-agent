@@ -32,6 +32,7 @@ class RequestReactionTest(AssistantTestCase):
         self.assistant.on_thread_message(reply, self.client, mock.Mock(bot_user_id="BOT"))
         self.assertEqual(self._read("reactions.jsonl"), [])
         self.assertTrue(self.client.agents_sessions_setStatus.called)
+        self.assertEqual([r["interaction"] for r in self._read("traces.jsonl")], ["initial", "followup"])
 
     def experiment(self):
         self.report_channel()

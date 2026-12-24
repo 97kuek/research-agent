@@ -41,7 +41,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
     job_dir = chat.prepare(request, files)
     record = services.threads.record_turn(
         key, request.ts, user=request.user, prompt=request.prompt, model=request.model, effort=request.profile.effort,
-        resumed=request.resumed, attachments=[(str(path), mime) for path, mime in files], reaction_ts=request.reaction_ts,
+        resumed=request.resumed, attachments=[(str(path), mime) for path, mime in files],
         workspace=str(request.profile.work_dir.resolve()), profile=request.profile.name, approval=request.approval,
         job_dir=str(job_dir), experiment_ts=request.experiment_ts, target=asdict(request.target),
         thread_reply=request.thread_reply, report=request.report, report_key=request.report_key,
@@ -64,7 +64,7 @@ def run(request: Request, chat: Conversation, services: TurnServices, saved_atta
         if not request.resumed and not request.report and request.user:
             if request.approval:
                 request.trace.interaction = request.approval
-            elif request.reaction_ts:
+            elif request.user_message:
                 continuation = request.thread_reply or request.session.id or request.session.handoff[0]
                 request.trace.interaction = "followup" if continuation else "initial"
                 if question.strip():
