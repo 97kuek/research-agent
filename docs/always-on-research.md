@@ -76,3 +76,23 @@ Research Agent では、図の選択や説明は既存の実行役に任せる�
 実運用では[既存の標本確認](release-checklist.md#実験報告の標本確認)を使う。図の再依頼、聞き直し、訂正、不要な通知、見逃しの申告を区別し、無返信を成功として数えない。研究内容や会話を調査用に複製しない。
 
 **当面は追加しないもの**　新しい通知判定モデル、独自の公開サイト、常時動く監督役。Anthropic は単一エージェントからの開始を勧め、Freehand の比較では周辺処理の簡素化による効果がモデルで異なった。既存の手段で解けない失敗を確認してから追加する。[常駐型の設計](https://claude.com/resources/articles/building-always-on-agents)・[Freehand](https://arxiv.org/abs/2612.02442)
+
+## 離席後に研究を再開する
+
+[Muse](https://muse.ai/blog/how-we-designed-muse) は通知に割り込みに見合う価値があるかを重視する。[Claude Duet の Tasks](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) は本人の入力が必要な仕事を目立たせる。[OpenAI Dots の Activity](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot) では仕事ごとの経過と本人に必要な対応を確認できる。研究では、方針の相談と操作の承認を区別する。「次の判断」があっても、本人の操作が必要とは限らない。
+
+- **研究の現在地**　Slack のモーダルは[最大100ブロック](https://docs.slack.dev/reference/views/modal-views/)。架空の仮説120件を使うと、仮説一覧の後にあった「次の判断」は表示されなかった。そこで一覧の前に移した。Canvas も同じ表示処理を利用する。引用した実験に訂正がある場合は古い提案を出さず、確認が必要な理由を示す。[再現テスト](../tests/test_research_canvas.py)
+- **進捗の問い合わせ**　前の報告を確認できる場合は、変わった点と見通しを先に伝える。前回との差を推測しない。自動通知は増やさない。[共通指示](../.agents/prompts/assistant.md)
+- **中断の報告**　保存済みの成果からどこまで再利用できるかを確かめ、再開に必要なことだけを伝える。途中のログだけで保存済みと判断しない。[実験の指示](../.agents/prompts/executor.toml)
+
+### エージェント開発キットから取り入れる評価方法
+
+[OpenAI のロボットハンド研究](https://openai.com/index/solving-rubiks-cube/) では動作中に外乱を加えて頑健性を調べている。Research Agent でも作業途中に条件を変えてみる。[Google ADK](https://adk.dev/evaluate/criteria/) のように順序の重要な操作だけを区別し、[Anthropic の評価方法](https://www.anthropic.com/research/demystifying-evals-for-ai-agents) に沿って実際の結果を確かめる。モデルが資料を読む順番は採点しない。
+
+| 変える条件 | 確認する結果 | 使う仕組み |
+|---|---|---|
+| 予算確認中に別の依頼が届く | 元の起動だけを一度許可できる | [OpenAI Agents SDK の中断と再開](https://openai.github.io/openai-agents-python/human_in_the_loop/) を参考に、[承認対象と起動先のテスト](../tests/test_experiments.py)を使う |
+| 承認後にサービスが再起動する | すでに始めた実験を二重に起動しない | [LangGraph の再開時の注意点](https://docs.langchain.com/oss/python/langgraph/interrupts)と[復旧テスト](../tests/test_catchup.py) |
+| 掲載した図の根拠が後で訂正される | 開き直した最新表示に古い図や判断が残らない。共有 Canvas は次回更新時に確認する | [Google ADK の成果物の版管理](https://adk.dev/artifacts/)を参考に、既存の実験 ID と保存時の記録を照合する |
+
+人が判断に要した時間と正確さはまだ測定していない。次の評価では同じ情報量で表示順だけを変え、判断までの時間、訂正の見落とし、過去の投稿を開いた回数を比べる。

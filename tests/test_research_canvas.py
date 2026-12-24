@@ -52,6 +52,24 @@ class ResearchCanvasTest(unittest.TestCase):
     def publish(self):
         return canvas.publish(self.client, "C1", "key", self.snapshot(), self.snapshot)
 
+    def test_next_decision_survives_long_reports_and_corrections(self):
+        note = self.work / "RESEARCH.md"
+        note.write_text("## 研究テーマ\n検索速度\n## 仮説の検証状況\n### 高速化できるか\n"
+                        + "".join(f"条件{i}｜未検証｜—\n" for i in range(120))
+                        + f"## 次の判断\n[比較A](EXPERIMENTS.md#{self.key}) を追試するか")
+        for corrected in (False, True):
+            if corrected:
+                self.path.write_text(self.path.read_text().replace("MAE=2", "MAE=2\n<!-- correction -->"))
+            data = self.snapshot()
+            blocks = overview.view(data)["blocks"]
+            self.assertEqual(len(blocks), 100)
+            for text in ("\n".join(b["text"]["text"] for b in blocks), canvas._markdown(self.client, "C1", data)):
+                self.assertEqual(text.count("次の判断"), 1)
+                self.assertLess(text.index("次の判断"), text.index("RQ1"))
+                self.assertEqual("追試するか" in text, not corrected)
+                self.assertEqual("次の判断（要確認）" in text, corrected)
+            self.assertNotIn("追試するか", overview.summary(data))
+
     def test_reuse_verified_file_and_drop_on_change(self):
         self.upload()
         blocks = overview.view(self.snapshot())["blocks"]

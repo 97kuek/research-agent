@@ -215,11 +215,19 @@ def view(data: dict, *, details=False, cited=0) -> dict:
             add(text + "\n根拠　" + "、".join(runs[k]["title"] for k in keys if k in runs))
         return page
 
+    def note(title):
+        if title in notes:
+            reason = data["checks"].get(title)
+            add(title + ("（要確認）" if reason else ""), heading=True)
+            add(reason or notes[title])
+
     add(summary(data).partition("\n")[2])
     if _newer(data):
         add("研究メモより新しい実験記録があります。")
     if data["questions"] and notes.get("今の問い") not in data["questions"]:
         add(notes.get("今の問い"))
+    # 図や仮説で表示上限に達しても、次の判断と訂正の警告は残す。
+    note("次の判断" if "次の判断" in notes else "未解決の課題")
     for label, title, items in _groups(data):
         add(f"{label}　{title}" if label else title, heading=True)
         for n, (hypothesis, state, keys) in enumerate(items, 1):
@@ -231,12 +239,8 @@ def view(data: dict, *, details=False, cited=0) -> dict:
         add("最近の実験", heading=True)
         for run in data["rows"][:3]:
             comparison(run)
-    decision = "次の判断" if "次の判断" in notes else "未解決の課題"
-    for title in ("分かったこと", decision, "決めた方針と理由"):
-        if title in notes:
-            reason = data["checks"].get(title)
-            add(title + ("（要確認）" if reason else ""), heading=True)
-            add(reason or notes[title])
+    note("分かったこと")
+    note("決めた方針と理由")
     return page
 
 
