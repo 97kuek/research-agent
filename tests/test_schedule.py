@@ -993,7 +993,7 @@ class BuiltinTest(AssistantTestCase):
         schedule.refresh()
 
     def ask(self, ts):
-        event = {"channel": "C1", "ts": ts, "thread_ts": "100.1", "user": "U1", "reaction_ts": ts}
+        event = {"channel": "C1", "ts": ts, "thread_ts": "100.1", "user": "U1", "user_message": True}
         self.dispatch.run_turn(self.client, event, "週報の予定", "opus")
 
     def propose(self, action, ts="200.1", **fields):

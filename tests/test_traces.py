@@ -29,7 +29,7 @@ class TraceTest(AssistantTestCase):
         for i, (model, category) in enumerate([("opus", "correction"), ("sol", "answer"), ("opus", "other"), ("sol", None)]):
             ts = f"20{i}.1"
             text = "返答" + (f"\n[[interaction:{category}]]" if category else "")
-            post = {**event, "ts": ts, "reaction_ts": ts, "thread_reply": True}
+            post = {**event, "ts": ts, "user_message": True, "thread_reply": True}
             with mock.patch.object(runner, "_execute", return_value=ModelResult(text)) as execute:
                 self.dispatch.run_turn(self.client, post, "private-request", model)
                 execute.assert_called_once()
@@ -40,7 +40,7 @@ class TraceTest(AssistantTestCase):
         self.assertNotIn("private-request", json.dumps(self.records()))
 
     def test_initial_post_approvals_and_automatic_turns_are_distinct(self):
-        event = {"channel": "C1", "ts": "100.1", "user": "U1", "reaction_ts": "100.1"}
+        event = {"channel": "C1", "ts": "100.1", "user": "U1", "user_message": True}
         with mock.patch.object(runner, "run", return_value=ModelResult("返答\n[[interaction:correction]]")):
             self.dispatch.run_turn(self.client, event, "最初", "opus")
             self.request(ts="201.1", approval="approved")
@@ -52,7 +52,7 @@ class TraceTest(AssistantTestCase):
 
     def test_trace_has_usage_and_search_counts_without_content(self):
         self.profile = replace(self.profile, research_history=True, prompt="private-instructions")
-        event = {"channel": "C1", "ts": "300.1", "user": "U1", "action_token": "private-token", "reaction_ts": "300.1"}
+        event = {"channel": "C1", "ts": "300.1", "user": "U1", "action_token": "private-token", "user_message": True}
         self.client.api_call.return_value = {"results": {"messages": [hit("201.1", "private-history"), hit("202.1", "private-other", channel="C2")]}}
 
         def generate(on_event):

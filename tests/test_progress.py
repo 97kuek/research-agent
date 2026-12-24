@@ -30,7 +30,7 @@ class ProgressTest(AssistantTestCase):
         experiments.watch(channel="C1", thread_ts="100.1", ts=folder.name, user=user, folder=folder)
 
     def ask(self, action, ts="300.1", model="opus"):
-        event = {"channel": "C1", "user": "U1", "ts": ts, "reaction_ts": ts, "thread_ts": "100.1"}
+        event = {"channel": "C1", "user": "U1", "ts": ts, "user_message": True, "thread_ts": "100.1"}
         with mock.patch.object(runner_module, "run", return_value=ModelResult("[[tool]]progress " + action)):
             self.dispatch.run_turn(self.client, event, "途中報告", model, profile=self.profile)
         return self.posts()[-1]

@@ -36,7 +36,7 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
     effort は、メッセージで指定したときだけチャンネルの既定を上書きする。
     resumed は再起動で止まったターンの続きで、また止まっても、もう続けない。
     """
-    channel, reaction_ts = event["channel"], event.get("reaction_ts")
+    channel = event["channel"]
     trace = Trace(event.get("received_at", time.monotonic()))
     token = retry.attempts.set(0)
     request = None
@@ -55,7 +55,7 @@ def run_turn(client: WebClient, event: dict, prompt: str, model: str, effort: st
                 channel=channel, ts=event["ts"], thread_ts=event.get("thread_ts") or event["ts"], user=event.get("user"),
                 prompt=prompt, model=model, target=target, profile=profile,
                 experiment_ts=restored.get("experiment_ts") or event.get("experiment_ts"),
-                trace=trace, resumed=resumed, approval=approval, received_at=trace.received_at, reaction_ts=reaction_ts,
+                trace=trace, resumed=resumed, approval=approval, received_at=trace.received_at, user_message=event.get("user_message", False),
                 thread_reply=event.get("thread_reply", False), report_key=event.get("report_key"),
             )
             services = TurnServices(
