@@ -48,6 +48,12 @@ def _name(key: str) -> str:
     return f"{scope}の「{schedules.label(key)}」"
 
 
+def waiting(client, channel, user):
+    with _lock:
+        plans = [p for p in _pending.values() if (p.channel, p.owner) == (channel, user) and p.expires > time.monotonic()]
+    return [(p.thread, _name(p.name) + "の設定変更") for p in reversed(plans) if _allowed(client, channel, user, p.name)]
+
+
 def propose(client, request: Request, action: JobAction) -> ModelResult:
     name = action.id
     if name == "nightly_review":

@@ -1,7 +1,7 @@
 """Slack への投稿・リアクション・ファイルの添付。リアクションや添付が失敗しても、依頼の処理は止めない。"""
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 from slack_sdk import WebClient
@@ -134,17 +134,21 @@ def reply(client: WebClient, channel: str, thread_ts: str | None, text: str, *, 
     post(client, channel, thread_ts, text, blocks, footer=footer, report_key=report_key)
 
 
-def react(method: Callable[..., object], channel: str, timestamp: str | None, name: str, ignored_error: str) -> None:
-    """method は client.reactions_add か reactions_remove。ignored_error は想定どおりの失敗（付け済み・外し済み）。"""
-    if not timestamp:
+def experiment_reaction(client: WebClient, key: str, record: dict) -> None:
+    """実験の状態が変わったときだけ、親投稿の Bot 自身の印を入れ替える。"""
+    names = {"running": "eyes", "completed": "white_check_mark", "failed": "warning"}
+    if record["status"] == "pending":
         return
-    try:
-        method(channel=channel, timestamp=timestamp, name=name)
-    except SlackApiError as e:
-        if (error := e.response.get("error")) != ignored_error:
-            log.warning("Slack reaction %s failed in %s:%s: %s", name, channel, timestamp, error)
-    except Exception as e:
-        log.warning("Slack reaction %s failed in %s:%s: %s", name, channel, timestamp, type(e).__name__)
+    channel, thread = record["channel"], record["thread_ts"]
+    report_profile(client, key, channel, thread, record["user"], hold=False)
+    name = names.get(record["status"])
+    for emoji in names.values():
+        method = client.reactions_add if emoji == name else client.reactions_remove
+        try:
+            method(channel=channel, timestamp=thread, name=emoji)
+        except SlackApiError as error:
+            if error.response.get("error") not in ("already_reacted", "no_reaction"):
+                raise
 
 
 def permalink(client: WebClient, channel: str, ts: str) -> str:

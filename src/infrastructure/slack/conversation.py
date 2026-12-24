@@ -30,8 +30,6 @@ class SlackConversation:
     def acknowledge(self, request):
         if request.approval and (shown := self.event.get("approval_message")):
             approval_messages.acknowledge(self.client, request.channel, request.key, shown, request.approval)
-            return
-        replies.react(self.client.reactions_add, request.channel, request.reaction_ts, "eyes", "already_reacted")
 
     def status(self, request):
         return StatusReporter(self.client, request.channel, request.thread_ts)

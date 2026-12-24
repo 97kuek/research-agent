@@ -21,6 +21,7 @@ class Notifications:
     def __init__(self):
         # 通知後に状態の保存が失敗しても、次のポーリングで二重に投稿しない。
         self._posted = set()
+        self._observed = {}
         self._running: dict[str, Thread] = {}
 
     def confirm(self, store: ExperimentStore, key: str) -> None:
@@ -28,29 +29,42 @@ class Notifications:
         if store.mark_notified(key):
             self._posted.discard(key)
 
-    def notify_ready(self, store: ExperimentStore, permalink, report, redeliver, *, defer: set[str] | None = None, progress=None) -> None:
+    def notify_ready(self, store: ExperimentStore, permalink, report, redeliver, *, defer: set[str] | None = None, progress=None, on_status=None) -> None:
         self._running = {key: worker for key, worker in self._running.items() if worker.is_alive()}
-        for key, record in store.pending().items():
-            if key in self._running or (defer and key.rpartition(":")[0] in defer):
+        pending = store.pending()
+        self._observed = {k: v for k, v in self._observed.items() if k in pending}
+        for key, record in pending.items():
+            if key in self._running:
                 continue
             if key not in self._posted:
                 try:
                     if record.get("delivery"):
                         continue
+                    deferred = defer and key.rpartition(":")[0] in defer
                     if "report" in record:
+                        if deferred:
+                            continue
                         redeliver(key)
-                    elif not self._notify(key, record, store, permalink, report, progress):
+                    elif not self._notify(key, record, store, permalink, report, progress, deferred, on_status):
                         continue
                 except Exception:
                     log.exception("failed to notify experiment %s", key)
                     continue
             self.confirm(store, key)
 
-    def _notify(self, key, record, store, permalink, report, progress):
+    def _notify(self, key, record, store, permalink, report, progress, deferred, on_status):
         if key.startswith("plan:"):  # 旧版の未送信の完了通知は投稿せずに処理済みにする。
             return True
         record = store.refresh(key, record)
         if record.get("notified") or record["status"] == Status.PENDING:
+            return False
+        if on_status and self._observed.get(key) != record["status"]:
+            self._observed[key] = record["status"]
+            try:
+                on_status(key, record)
+            except Exception as error:
+                log.warning("experiment status unavailable (%s)", type(error).__name__)
+        if deferred:
             return False
         if record["status"] == Status.RUNNING:
             if progress and record.get("progress_check"):

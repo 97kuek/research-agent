@@ -310,7 +310,6 @@ def resume_thread(key: str, turns: dict[str, dict]) -> None:
     for ts, record in turns.items():
         if record.get("resumed") or ts in sending:
             threadstate.end_turn(key, ts)
-            replies.react(client.reactions_remove, channel, record.get("reaction_ts"), "eyes", "no_reaction")
     for ts, record in fresh.items():
         event = {
             "channel": channel, "ts": ts, "thread_ts": thread_ts, "user": record.get("user"),
@@ -380,8 +379,6 @@ def main() -> None:
                 continue
             if record.get("monitor_only") or record.get("report_key"):
                 threadstate.end_turn(key, ts)
-            if record.get("monitor_only"):
-                replies.react(app.client.reactions_remove, channel, record.get("reaction_ts"), "eyes", "no_reaction")
         turns = {ts: record for ts, record in turns.items()
                  if not (record.get("registration_pending") or record.get("report_key") or record.get("monitor_only"))}
         if not turns:

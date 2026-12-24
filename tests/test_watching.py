@@ -62,14 +62,14 @@ class WatchingTest(AssistantTestCase):
         for reply in ("", "`[[unwatch]]`", "[[unwatch]] と書く", "[[unwatch]]\nと書くと止まるよ"):
             self.assertEqual(split_directive(reply), (reply, False))
 
-    def test_model_decides_and_stopping_only_adds_a_check(self):
+    def test_model_decides_and_stopping_is_silent(self):
         self.stop_watching()
         # 再開したセッションにはシステムプロンプトの変更が届かないので、どの依頼にも本文で渡す
         self.assertEqual([run["session"] for run in self.runs()], [None, SESSION])
         for prompt in self.received:
             self.assertEqual(prompt.count(prompts.WATCHING_HINT), 1)
         self.assertEqual(self.posts(), [REPLY])
-        self.assertEqual(self._read("added.jsonl")[-1], ["110.1", "white_check_mark"])
+        self.assertFalse(self._read("added.jsonl"))
         self.reply("loss は 0.32", "120.1")
         self.assertEqual(len(self.runs()), 2)
         self.assertNotIn(["120.1", "eyes"], self._read("added.jsonl"))

@@ -290,7 +290,7 @@ class ExperimentTest(AssistantTestCase):
         self.watch_failed_experiment()
         channel = {"profile": "default", "work_dir": str(self.profile.work_dir)}
         changed = {**channel, "work_dir": str(self.folder / "other")}
-        with mock.patch.object(replies.channels, "current_entry", side_effect=[channel, changed]):
+        with mock.patch.object(replies.channels, "current_entry", side_effect=[channel, channel, changed]):
             notifications.notify_ready(self.client, self.dispatch.report_experiment)
             notifications.notifications._running["C1:100.1:200.1"].join(5)
         self.notify()

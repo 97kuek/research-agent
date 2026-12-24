@@ -21,7 +21,7 @@ from research_agent.infrastructure.cli import guard, health, runner
 from research_agent.infrastructure.entrypoints import channel_jobs, nightly, schedule
 from research_agent.infrastructure.settings.contracts import EXPERIMENT_WRAPPER
 from research_agent.infrastructure.slack import channels, schedules
-from research_agent.infrastructure.storage import experiments, profiles, research, sessions, threadstate, traces
+from research_agent.infrastructure.storage import approvals, experiments, memory, profiles, research, sessions, threadstate, traces
 from research_agent.infrastructure.storage.jobs import Jobs
 
 
@@ -240,6 +240,8 @@ class ChannelJobTest(AssistantTestCase):
             self.assertEqual(channel_jobs.execute(self.client, self.store, job, datetime.now()), Delivery.SILENT)
             self.assertEqual(self.posts(), before)
             note.touch()
+            self.assertEqual(channel_jobs.execute(self.client, self.store, job, datetime.now()), Delivery.SILENT)
+            note.write_text(note.read_text().replace("新しい問い", "絞り込んだ問い"))
             self.assertEqual(channel_jobs.execute(self.client, self.store, job, datetime.now()), Delivery.DELIVERED)
             self.assertIn("研究メモが更新されました", self.posts()[-1])
         profiles.CHANNELS_FILE.write_text(profiles.CHANNELS_FILE.read_text() + f'[second]\nwork_dir="{self.profile.work_dir}"\n')
@@ -248,6 +250,67 @@ class ChannelJobTest(AssistantTestCase):
         self.assertNotIn("測定精度", open_view())
         self.client.files_upload_v2.assert_not_called()
         self.assertEqual(self._read("traces.jsonl")[-1]["failure_stage"], "tool")
+
+    def test_only_the_owner_sees_pending_operations_and_their_previous_view(self):
+        from research_agent.infrastructure.slack import overview
+
+        note = self.profile.work_dir / "RESEARCH.md"
+        note.write_text("## 今の問い\n測定方法")
+        key = overview.scope("C1", self.profile.work_dir)
+        actions = overview.buttons(key)[0]["elements"]
+        self.client.views_open.return_value = {"view": {"id": "V1"}}
+        item = approvals.request("C1:100.1", "private command", "上限変更")
+        with mock.patch.dict(os.environ, AGENT_APPROVAL_DIR="/another"):
+            approvals.request("C1:100.1", "hidden", "別の作業場")
+        threadstate.update("C1:100.1", approval_messages=[{"ids": [item], "ts": ["201.1"], "full": True}])
+
+        def open_view(user):
+            body = {"channel": {"id": "C1"}, "trigger_id": "t", "user": {"id": user}, "actions": actions}
+            channel_jobs.operations.open_dashboard(self.client, self.store, body)
+            return str(self.client.views_update.call_args.kwargs["view"])
+
+        first = open_view("U1")
+        self.assertIn("上限変更", first)
+        self.assertIn("承認依頼を開く", first)
+        self.assertNotIn("private command", first)
+        self.assertNotIn("別の作業場", first)
+        note.write_text("## 今の問い\n対象群")
+        other = open_view("U2")
+        self.assertNotIn("前回開いて", other)
+        self.assertNotIn("上限変更", other)
+        approvals.withdraw("C1:100.1")
+        with mock.patch.object(self.client, "views_update", side_effect=TimeoutError()), self.assertRaises(TimeoutError):
+            open_view("U1")
+        updated = open_view("U1")
+        self.assertIn("前回開いてからの変更", updated)
+        self.assertIn("研究メモ", updated)
+        self.assertNotIn("上限変更", updated)
+        self.assertNotIn("前回開いて", open_view("U1"))
+        for p in (self.folder / "overviews").iterdir():
+            self.assertNotIn("対象群", p.read_text())
+
+    def test_scheduled_overview_waits_for_delivery_and_uses_current_preferences(self):
+        note = self.profile.work_dir / "RESEARCH.md"
+        note.write_text("## 今の問い\n初期値")
+        self.mention("毎週", "910.1", action="create", weekday="月", at="08:00", task="研究レポートを送る")
+        job, = self.store.registered()
+        path = memory.location(self.folder, "C1", self.profile.work_dir)
+        memory.answer('agent-memory --remember "図には凡例を付ける"', path)
+        with mock.patch.object(channel_jobs, "RUNTIME_DIR", self.folder), mock.patch.object(
+                runner, "run_scheduled", return_value=ModelResult("[[tool]]overview")) as run:
+            def deliver():
+                return channel_jobs.execute(self.client, self.store, job, datetime.now())
+            self.assertEqual(deliver(), Delivery.DELIVERED)
+            self.assertIn("図には凡例を付ける", run.call_args.args[0])
+            memory.answer('agent-memory --replace "図には凡例を付ける" "軸に単位を書く"', path)
+            self.assertEqual(deliver(), Delivery.SILENT)
+            self.assertIn("軸に単位を書く", run.call_args.args[0])
+            self.assertNotIn("図には凡例を付ける", run.call_args.args[0])
+            note.write_text("## 今の問い\n測定方法")
+            with mock.patch.object(channel_jobs.replies, "reply", side_effect=TimeoutError()):
+                self.assertEqual(deliver(), Delivery.UNKNOWN)
+            self.assertEqual(deliver(), Delivery.DELIVERED)
+            self.assertEqual(deliver(), Delivery.SILENT)
 
     def test_canvas_requires_explicit_channel_and_falls_back_without_scope(self):
         self.client.auth_test.return_value = mock.Mock(headers={"x-oauth-scopes": "files:read"})

@@ -97,6 +97,36 @@ class ResearchCanvasTest(unittest.TestCase):
         self.assertIn("MAE=2", str(fallback))
         self.assertNotIn("slack_file", str(fallback))
 
+    def test_details_reuse_older_figures_until_corrected(self):
+        self.upload()
+        (self.work / "RESEARCH.md").write_text("## 今の問い\n誤差")
+        for i in range(14):
+            ledger.record(self.work, "C1", f"run{i}", "MAE=1")
+        data = self.snapshot()
+        self.assertNotIn(self.key, [r["id"] for r in data["rows"]])
+        self.assertIn("slack_file", str(overview.view(data, details=True)))
+        self.path.write_text(self.path.read_text().replace("MAE=2", "MAE=2\n<!-- correction -->"))
+        self.assertNotIn("slack_file", str(overview.view(self.snapshot(), details=True)))
+
+    def test_failed_experiment_only_links_to_its_original_thread(self):
+        (self.folder / "result.json").write_text('{"exit_code":1}')
+        url = "https://lab.slack.com/archives/C1/p1001"
+        self.path.write_text(self.path.read_text().replace("- 結果", f"- スレッド：{url}\n- 結果"))
+        self.assertIn(url, str(overview.view(self.snapshot(), details=True)))
+        self.path.write_text(self.path.read_text().replace("C1/p1001", "C2/p1001"))
+        self.assertNotIn("再開方法", str(overview.view(self.snapshot(), details=True)))
+
+    def test_changes_use_titles_only_in_the_private_view(self):
+        state = self.work / "state"
+        _, save = records.differences(state, "view", self.snapshot())
+        save()
+        self.path.write_text(self.path.read_text().replace("MAE=2", "MAE=3"))
+        current = self.snapshot()
+        changed, _ = records.differences(state, "view", current)
+        self.assertIn("更新した実験　比較A", [b["text"]["text"] for b in overview.view(current, changed=changed)["blocks"]])
+        self.assertNotIn("比較A", overview.summary(current, changed))
+        self.assertNotIn("更新した実験", canvas._markdown(self.client, "C1", current))
+
     def test_unavailable_png_leaves_comparison_in_canvas(self):
         self.upload()
         self.client.files_info.side_effect = [PermissionError(), {"file": {

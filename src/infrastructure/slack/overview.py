@@ -119,14 +119,12 @@ def _groups(data):
         yield "", "問いが未設定の仮説" if data["questions"] else (question or "仮説"), data["hypotheses"]
 
 
-def summary(data, since=None):
+def summary(data, changed=None):
     # 通知には研究内容や実験名を載せない。
     status = "、".join(f"{n}件が{label}" for label, n in data["active"].items() if n)
     lines = ["**研究の現在地**"]
-    if since:
-        changed = [name for name, key in RECORDS if (data[key] or 0) >= since]
-        if changed:
-            lines.append("と".join(changed) + "が更新されました。")
+    if changed:
+        lines.append("、".join(changed) + "が更新されました。")
     if status:
         lines.append(f"実験は{status}です。")
     if data["checks"] or any(state == "根拠を要確認" for _, _, items in _groups(data) for _, state, _ in items):
@@ -156,7 +154,7 @@ def buttons(key: str) -> list[dict]:
         for action, label in ((LATEST, "最新の研究状況を開く"), (DETAILS, "実験の詳細"))]}]
 
 
-def view(data: dict, *, details=False, cited=0) -> dict:
+def view(data: dict, *, details=False, cited=0, changed=None, waiting=()) -> dict:
     runs = {row["id"]: row for row in data["rows"] + data.get("older", [])}
     title = "根拠となる実験" if cited else "実験の詳細" if details else "研究の現在地"
     page = dashboard.modal("　".join(_stamps(data)) or "まだ記録がありません。", title)
@@ -186,7 +184,9 @@ def view(data: dict, *, details=False, cited=0) -> dict:
     shown = set()
 
     def comparison(run):
-        add(experiment(run, False))
+        add(experiment(run, details))
+        if details and (url := run.get("thread_url")) and len(blocks) < 99:
+            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"<{url}|元のスレッドで再開方法を相談する>"}})
         image = run.get("figure")
         if image and image not in shown and len(blocks) < 99:
             shown.add(image)
@@ -206,7 +206,7 @@ def view(data: dict, *, details=False, cited=0) -> dict:
         if not runs:
             add("実験記録はまだありません。")
         for run in runs.values():
-            add(experiment(run, True))
+            comparison(run)
         if conditions := notes.get("仮説・制約・評価条件"):
             add("評価条件と制約", heading=True)
             add(conditions)
@@ -221,6 +221,18 @@ def view(data: dict, *, details=False, cited=0) -> dict:
             add(title + ("（要確認）" if reason else ""), heading=True)
             add(reason or notes[title])
 
+    if changed:
+        add("前回開いてからの変更　" + "、".join(changed))
+        if changed.get("実験記録"):
+            add("更新した実験　" + "、".join(changed["実験記録"]))
+    if waiting:
+        add(f"あなたの承認待ち（{len(waiting)}件）", heading=True)
+        for label, url in waiting[:5]:
+            add(label)
+            if url:
+                blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"<{url}|承認依頼を開く>"}})
+        if len(waiting) > 5:
+            add("最初の5件を表示しています。")
     add(summary(data).partition("\n")[2])
     if _newer(data):
         add("研究メモより新しい実験記録があります。")
