@@ -1,9 +1,9 @@
 ---
 name: seminar-slides
-description: 研究の構成や結果の図示、ゼミ資料の作成に使う。
+description: 過去の実験からゼミの骨子や発表資料を作る。実験結果の報告や論文用の図は experiment-figures を使う。
 ---
 
-# 研究の図解とゼミ資料
+# ゼミ資料
 
 研究ゼミの HTML テンプレートのコピーを編集する。形式の指定がなければ、図はインライン SVG、表は HTML で作り、単独で開ける HTML 1 ファイルを outbox に置く。
 

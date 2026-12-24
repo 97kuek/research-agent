@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import time
@@ -86,6 +87,21 @@ class HookTestCase(unittest.TestCase):
 
 
 class ListExperimentsTest(HookTestCase):
+    def test_research_skill_examples_pass_the_shared_hook(self):
+        skills = ROOT / ".agents/skills"
+        design = (skills / "experiment-design/SKILL.md").read_text()
+        examples = [cmd for cmd in design.split("`") if cmd.startswith("agent-experiments --check ")]
+        self.assertTrue(examples)
+        for command in examples:
+            with self.subTest(command=command):
+                # フックが返す固定の printf だけを検査し、文書のコマンドは実行しない。
+                args = shlex.split(self.hook(command))
+                self.assertEqual(args[0], "printf")
+                self.assertIsInstance(json.loads(args[-1]), dict)
+        figures = (skills / "experiment-figures/SKILL.md").read_text()
+        draw = next(cmd for cmd in figures.split("`") if cmd.startswith("uv run --offline "))
+        self.assertIsNone(self.hook(draw, thread=""))  # 自動報告には操作権限を渡さない
+
     def test_guide_requires_a_guarded_thread(self):
         guide = self.hook("agent-experiments --help")
         self.assertIn("nohup setsid", guide)
