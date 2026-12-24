@@ -1,7 +1,7 @@
 # 研究チャンネルのガード（src/infrastructure/cli/guard.py が読む）。
 # Bash のコマンドの全文（ssh で送る中身も含む）を上から順に正規表現で調べ、最初に当たった規則で決める。
 #   deny    実行させない
-#   approve 利用者がスレッドで「承認」と返したときだけ、同じコマンドを 1 回実行させる
+#   approve 依頼者が Slack の承認ボタンを押したときだけ、同じコマンドを 1 回実行させる
 # どれにも当たらなければ、そのまま実行される。止めたものは runtime/logs/guard.log に残る。
 # cat・tee でファイルに書くだけのヒアドキュメントの本文は調べない（src/domain/commands.py の strip_data_heredocs）。
 # grep・ls などの読むだけのコマンドの引数は、approve の規則では調べない（src/domain/commands.py の strip_read_only_args）。
@@ -63,6 +63,13 @@ pattern = '(?<![\w.-])sleep\s+(\d{4,}|[3-9]\d\d|\d+(\.\d+)?[hd]|([5-9]|\d{2,})(\
 reason = "5 分以上 sleep で待たない。待つあいだ、スレッドのほかの依頼が待たされる。裏で動かしたら、終わる見込みの時刻を返してターンを終える。ラッパーで包んだ実験なら、終われば assistant が知らせる"
 
 # ---- 承認を待つ ----
+
+# 予算の判断は実行役が行い、金額と操作を一緒に既存の承認ボタンへ送る。
+[[rule]]
+name = "budget"
+action = "approve"
+pattern = '\bAGENT_BUDGET_USD='
+reason = "実験の予算を新たに設定または増額します（上限は米ドル）"
 
 [[rule]]
 name = "systemd"

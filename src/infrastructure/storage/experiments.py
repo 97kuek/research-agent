@@ -90,6 +90,10 @@ def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Pa
         launched = (folder / "started.json").exists() or (folder / "result.json").exists()
         if not launched and new_thread_request(folder):
             return
+        # 準備だけでスレッドを占有しない。起動行のリダイレクトはラッパーより先に run.log を作る。
+        # 復旧中など承認状況が不明な場合は、遅れて届く結果を引き続き監視する。
+        if not launched and approval_ids == () and not any((folder / file).exists() for file in ("run.log", "withdrawn.json", "stopped.json")):
+            return
         if not isinstance(name, str) or not (name := " ".join(name.split())[:120]):
             if not launched:
                 return
@@ -176,7 +180,10 @@ def _withdraw_pending(thread, ids):
             _save(records)
 
 
-def approval_origin(thread: str, approval_id: str) -> str | None:
+def approval_origin(thread: str, approval_id: str, directory: str | None = None) -> str | None:
+    # 予算の承認を起動行で求めた場合、watch.json は承認後に初めて作る。
+    if directory and manifests.ID.fullmatch(f"{thread}:{Path(directory).name}"):
+        return Path(directory).name
     for key, record in load().items():
         if key.startswith(thread + ":") and approval_id in record.get("approval_ids", ()):
             return key.rsplit(":", 1)[1]
