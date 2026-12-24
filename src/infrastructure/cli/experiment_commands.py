@@ -23,9 +23,10 @@ from zoneinfo import ZoneInfo
 from ...domain.experiments import Status, activity
 from ...domain.review import evidence, find_entries, review_version
 from ...domain.verification import check
+from ..settings.contracts import EXPERIMENT_DIR_ENV, NEW_THREAD_FILE
 from ..storage import ledger, manifests, overview
 from ..storage.approvals import RUNTIME_DIR
-from ..storage.experiment_state import inspect_experiment
+from ..storage.experiment_state import inspect_experiment, marker
 from ..storage.files import append_json, read_note
 
 EXPERIMENTS_FILE = RUNTIME_DIR / "state" / "experiments.json"
@@ -41,10 +42,51 @@ def _format(epoch):
     return datetime.fromtimestamp(epoch, JST).strftime("%m/%d %H:%M %Z")
 
 
+def _records():
+    try:
+        return json.loads(EXPERIMENTS_FILE.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def _thread_records(thread):
+    # 通知済みの記録には channel 等が残らないため、実験 ID で照合する。
+    return {key: value for key, value in _records().items() if key.startswith(thread + ":")}
+
+
+def launch_conflict(thread: str, result: str) -> str | None:
+    """監視先とスレッドを照合し、同じ実験の続行・やり直しだけを通す。"""
+    from ..settings import prompts
+
+    folder = Path(os.environ.get(EXPERIMENT_DIR_ENV, ""))
+    if (not folder.is_absolute() or len(folder.parents) < 3 or f"{folder.parent.name}:{folder.parents[2].name}" != thread
+            or result != f'"${EXPERIMENT_DIR_ENV}/result.json"' and result.strip("'\"") != str(folder / "result.json")):
+        return '今回の監視フォルダを使い、agent-experiments --help の起動手順を確認する。'
+    if (folder / NEW_THREAD_FILE).exists():
+        return "引き継ぎ依頼があるため、ここでは起動しない。"
+    records = _thread_records(thread)
+    records.pop(f"{thread}:{folder.name}", None)  # 同じ依頼の承認・復旧
+    if not records:
+        return None
+
+    conflict = "このスレッドには既に実験があるため起動しなかった。\n" + prompts.NEW_THREAD_HINT
+    conditions = (marker(folder, "watch.json") or {}).get("conditions", {})
+    parent = conditions.pop("rerun_of", None) if isinstance(conditions, dict) else None
+    if not isinstance(parent, str) or parent not in records or not manifests.ID.fullmatch(parent):
+        return conflict
+    if not records[parent].get("notified") or records[parent].get("exit_code") is None:
+        return "再実行元の終了結果が確定していない。再起動せず状況を確認する。"
+    original = marker(folder.parent / parent.rsplit(":", 1)[1], "watch.json")
+    saved = original.get("conditions", {}) if original else None
+    if not isinstance(saved, dict) or conditions != {k: v for k, v in saved.items() if k != "rerun_of"}:
+        return conflict
+    return None
+
+
 def running_experiments(channel: str) -> list[tuple[str, float, str, str, str | None]]:
     """同じチャンネルで、終了コードがまだ書かれていない実験を [(名前, 開始または登録時刻, スレッド, フォルダ, 稼働状態)] で返す。"""
     try:
-        records = json.loads(EXPERIMENTS_FILE.read_text())
+        records = _records()
     except (OSError, ValueError):
         return []
     found = []
@@ -85,7 +127,7 @@ def describe_running(channel: str, now: float | None = None) -> str:
 def stop_experiment(channel: str, folder: str) -> str:
     """同じチャンネルで本人が開始した実験に停止を要求する。"""
     try:
-        records = json.loads(EXPERIMENTS_FILE.read_text())
+        records = _records()
     except (OSError, ValueError):
         records = {}
     folder = os.path.normpath(folder.rstrip("/")) if folder.startswith("/") else ""
@@ -147,6 +189,10 @@ def answer(command: str, thread: str, work: Path | None = None) -> str | None:
                 return "起動手順は Bash に `agent-experiments --help` の1行だけを渡して取得してください。"
             from ..settings import prompts
 
+            records = _thread_records(thread)
+            if records:
+                return (f"このスレッドの直近の実験 ID は {next(reversed(records))}。終了済みも含む。\n"
+                        + prompts.NEW_THREAD_HINT + "\n\n" + prompts.EXPERIMENT_INSTRUCTIONS)
             return prompts.EXPERIMENT_INSTRUCTIONS
         if work and keys == ["--review"]:
             try:

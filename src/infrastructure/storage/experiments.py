@@ -88,6 +88,8 @@ def watch(*, channel: str, thread_ts: str, ts: str, user: str | None, folder: Pa
     try:
         # ラッパーが開始記録を公開した後は、名前が読めなくても再実行しない。
         launched = (folder / "started.json").exists() or (folder / "result.json").exists()
+        if not launched and new_thread_request(folder):
+            return
         if not isinstance(name, str) or not (name := " ".join(name.split())[:120]):
             if not launched:
                 return
@@ -184,6 +186,8 @@ def approval_origin(thread: str, approval_id: str) -> str | None:
 def new_thread_request(folder: Path) -> tuple[str, str] | None:
     """CLI が新しいスレッドで続けたいと書いていれば (題, 引き継ぎ) を返す。"""
     request = marker(folder, NEW_THREAD_FILE, limit=BRIEF_LEN * 4 + 1024) or {}
+    if request and any((folder / name).exists() for name in ("started.json", "result.json", "stopped.json")):
+        return None
     title, brief = request.get("title"), request.get("brief")
     if not isinstance(title, str) or not (title := " ".join(title.split())[:TITLE_LEN]):
         return None

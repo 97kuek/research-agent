@@ -93,6 +93,48 @@ class ListExperimentsTest(HookTestCase):
         self.assertIn("再起動しない", guide)
         self.assertIsNone(self.hook("agent-experiments --help", thread=""))
 
+    def test_launch_requires_handoff_or_a_verified_rerun(self):
+        folder = self.folder / "outbox/100.1/.experiments/C1/300.1"
+        folder.mkdir(parents=True)
+        self.enterContext(mock.patch.dict(os.environ, AGENT_EXPERIMENT_DIR=str(folder)))
+        launch = f'nohup setsid -f /bin/sh {EXPERIMENT_WRAPPER} "$AGENT_EXPERIMENT_DIR/result.json" -- python train.py &'
+        key = THREAD + ":200.1"
+        state = self.folder / "experiments.json"
+        records = {"C2:100.1:200.1": {}, "C1:100.11:200.1": {}}
+        state.write_text(json.dumps(records))
+        self.assertIsNone(self.hook(launch))
+        self.assertIn("監視フォルダ", self.hook(launch.replace("$AGENT_EXPERIMENT_DIR", "/other")))
+        self.assertNotIn(key, self.hook("agent-experiments --help"))
+
+        records[key] = {"notified": True, "exit_code": 1, "status": "failed"}
+        state.write_text(json.dumps(records))
+        guide = self.hook("agent-experiments --help")
+        self.assertIn(key, guide)
+        self.assertNotIn("C2:", guide)
+        self.assertLess(guide.index("new_thread.json"), guide.index("nohup"))
+        self.assertIn("new_thread.json", self.hook(launch))
+        records[THREAD + ":300.1"] = {"status": "pending"}
+        state.write_text(json.dumps(records))
+        self.assertIn("new_thread.json", self.hook("cd . && " + launch))
+
+        previous = folder.parent / "200.1"
+        previous.mkdir()
+        (previous / "watch.json").write_text('{"name":"A","conditions":{"seed":7}}')
+        def retry(parent, seed):
+            (folder / "watch.json").write_text(json.dumps({"name": "追試", "conditions": {"rerun_of": parent, "seed": seed}}))
+            return self.hook(launch)
+
+        self.assertIn("new_thread.json", retry("C2:100.1:200.1", 7))
+        self.assertIn("new_thread.json", retry(THREAD + ":999.1", 7))
+        self.assertIn("new_thread.json", retry(key, 8))
+        self.assertIsNone(retry(key, 7))
+        records[key] = {"status": "running"}
+        state.write_text(json.dumps(records))
+        self.assertIsNotNone(retry(key, 7))
+        state.write_text(json.dumps({key: {"status": "pending"}}))
+        with mock.patch.dict(os.environ, AGENT_EXPERIMENT_DIR=str(previous)):
+            self.assertIsNone(self.hook(launch))  # 同じ依頼の承認からの復帰
+
     def test_review_materials_are_scoped_to_the_guarded_thread(self):
         (self.folder / "EXPERIMENTS.md").write_text("<!-- research-agent:C1:1.1:2.1 -->\n比較\n<!-- research-agent:C2:1.1:2.1 -->\n別テーマ")
         event = {"tool_name": "Bash", "tool_input": {"command": "agent-experiments --review"}}
