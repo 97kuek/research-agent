@@ -163,7 +163,7 @@ rules は原則、decisions は問いと合意、research は旧メモの抜粋�
 research-review = "研究全体・複数実験の振り返りと総括。研究メモへの保存は依頼時だけ（agent-experiments --review）"
 experiment-design = "比較実験の設計、分割・実測・予算・再開案の照合（agent-experiments --check）"
 literature-review = "先行研究の調査、新規性の検討"
-experiment-figures = "実測値の可視化、終了報告や論文用の図"
+experiment-figures = "実測値の可視化、終了報告・投稿論文・学会ポスター用の図と実寸確認"
 seminar-slides = "過去の実験をまとめたゼミの骨子や発表資料"
 
 [experiments]

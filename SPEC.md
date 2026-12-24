@@ -353,6 +353,14 @@ stateDiagram-v2
 
 確定した測定値があるときは、[実験結果の可視化](.agents/skills/experiment-figures/SKILL.md)に従って Matplotlib で描いた図を1枚添えます。Slack には PNG、作業場には同じ図のベクター PDF と再生成用コードを残します。本人の明示的な指定を優先し、未確定値から図は作りません。描画できない場合は理由を添えて確認済みの値を返します。
 
+論文用は掲載幅で、ポスター用は掲示する幅で同じデータから作図します。図の近くで結果を読み取れることと、縮小・白黒でも系列を区別できることを確かめます。投稿先の要件は年とトラックごとに確認します。標準設定の PDF だけでは [ICML 2026](https://media.icml.cc/Conferences/ICML2026/Styles/example_paper.pdf)・[2027](https://media.icml.cc/Conferences/ICML2027/styles/example_paper.pdf) の Type 1 フォント要件を満たしません。
+
+作図方針の参考にした資料
+
+- [ICML 採択論文](https://proceedings.mlr.press/v267/levi25a.html)の[著者版の図1](https://arxiv.org/pdf/2410.16377#page=4)と[発表ポスター](https://icml.cc/media/icml-2025/Slides/46402.pdf)では、実測と理論の対応を記号と線種で示しています。
+- [NeurIPS の Uni-RL 図1](https://proceedings.neurips.cc/paper_files/paper/2025/file/c0f721d329c1a10546869c783e866fb7-Paper-Conference.pdf#page=1)では、主比較と条件別の結果を並べ、集計対象をキャプションに記載しています。
+- [nature-figure](https://github.com/lex8777/nature-skill/blob/main/skills/nature-figure/SKILL.md) の主張から構成を考える方法と、[scientific-visualization](https://github.com/K-Dense-AI/scientific-agent-skills/blob/main/skills/scientific-visualization/SKILL.md) の出力後のファイル検査を参考にしています。
+
 終了記録がなくても、開始時に取得したロックの解放を確認できれば中断と判定します。依頼に応じて停止した場合は、停止操作への返信で知らせ、通常の終了報告は送りません。
 
 実行役には対象の実験 ID と元の監視フォルダを渡します。作図のための再実験は行いません。異常終了時の途中値は最終結果に使いません。
