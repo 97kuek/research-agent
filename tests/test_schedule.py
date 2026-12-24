@@ -201,31 +201,59 @@ class ChannelJobTest(AssistantTestCase):
     def test_research_overview_is_scoped_and_shared_by_jobs(self):
         (self.profile.work_dir / "RESEARCH.md").write_text("## 今の問い\n室内実験\n## 未解決の課題\n測定精度")
         self.mention("研究の現在地は？", answer="[[tool]]overview")
-        upload = self.client.files_upload_v2
-        upload.assert_called_once()
-        payload = upload.call_args.kwargs
-        self.assertEqual((payload["channel"], payload["thread_ts"]), ("C1", "900.1"))
-        self.assertIn("室内実験", payload["content"])
-        self.assertNotIn("室内実験", payload["initial_comment"])
-        self.assertEqual(payload["filename"], "research-overview.html")
+        self.assertNotIn("室内実験", str((self.posts(), self.blocks)))
+        actions, = [block["elements"] for block in self.blocks if block["type"] == "actions"]
+        self.assertEqual([a["action_id"] for a in actions], ["research_latest", "research_details"])
+        self.assertNotIn(str(self.profile.work_dir), str(actions))
+        body = {"channel": {"id": "C1"}, "trigger_id": "t", "user": {"id": "U2"}, "actions": actions}
+        self.client.views_open.return_value = {"view": {"id": "V1"}}
+
+        def open_view():
+            with mock.patch.object(runner, "run") as model:
+                self.assistant.on_dashboard_button(mock.Mock(), body, self.client)
+                model.assert_not_called()
+            return str(self.client.views_update.call_args.kwargs["view"])
+
+        self.assertIn("室内実験", open_view())
+        (self.profile.work_dir / "RESEARCH.md").write_text("## 今の問い\n新しい問い\n## 次の判断\n測定精度")
+        self.assertIn("新しい問い", open_view())
+        self.assertIn("測定精度", open_view())
+        body["actions"] = actions[1:]
+        self.assertIn("実験の詳細", open_view())
+        body["actions"] = [{**actions[0], "value": "old-workspace"}]
+        self.assertIn("開けません", open_view())
+        body["actions"] = actions
+        self.client.files_upload_v2.assert_not_called()
         self.mention("毎週", "910.1", action="create", weekday="月", at="08:00", task="研究レポートを送る")
         job, = self.store.registered()
         with mock.patch.object(runner, "run_scheduled", return_value=ModelResult("[[tool]]overview")) as run:
             self.assertEqual(channel_jobs.execute(self.client, self.store, job, datetime.now()), Delivery.DELIVERED)
             self.assertIn("[[tool]]overview", run.call_args.args[2].prompt)
-            self.assertEqual(upload.call_count, 2)
-            self.assertIsNone(upload.call_args.kwargs["thread_ts"])
-            self.assertIn("測定精度", upload.call_args.kwargs["content"])
+            self.assertNotIn("測定精度", self.posts()[-1])
+            self.assertIn("research_latest", str(self.blocks))
+            slot = datetime.now().isoformat(timespec="minutes")
+            self.assertTrue(self.store.claim(job.id, slot))
+            self.store.finish(job.id, slot, None, Delivery.DELIVERED)
+            note = self.profile.work_dir / "RESEARCH.md"
+            os.utime(note, (1, 1))
+            before = self.posts()
+            self.assertEqual(channel_jobs.execute(self.client, self.store, job, datetime.now()), Delivery.SILENT)
+            self.assertEqual(self.posts(), before)
+            note.touch()
+            self.assertEqual(channel_jobs.execute(self.client, self.store, job, datetime.now()), Delivery.DELIVERED)
+            self.assertIn("研究メモが更新されました", self.posts()[-1])
         profiles.CHANNELS_FILE.write_text(profiles.CHANNELS_FILE.read_text() + f'[second]\nwork_dir="{self.profile.work_dir}"\n')
         self.mention("研究レポート", "920.1", answer="[[tool]]overview")
-        self.assertEqual(upload.call_count, 2)
+        self.assertIn("開けません", open_view())
+        self.assertNotIn("測定精度", open_view())
+        self.client.files_upload_v2.assert_not_called()
         self.assertEqual(self._read("traces.jsonl")[-1]["failure_stage"], "tool")
 
     def test_overview_rechecks_membership_and_rejects_destination(self):
         self.mention("研究レポート", "920.1", answer="[[tool]]overview C2")
         self.client.files_upload_v2.assert_not_called()
         with mock.patch.object(channels, "current_entry", side_effect=[dict(profiles.entries())["lab"], None]), self.assertRaises(PermissionError):
-            channel_jobs.research_report(self.client, "C1", "U1", self.profile)
+            channel_jobs.read_tool(self.client, self.store, "C1", "U1", self.profile, {}, "[[tool]]overview", "")
 
     def test_scheduled_and_interactive_research_receive_the_same_compact_notes(self):
         (self.profile.work_dir / "RESEARCH.md").write_text("## 今の問い\n比較条件\n## 詳細\n" + "記録" * 3000)
@@ -801,7 +829,7 @@ class ChannelJobTest(AssistantTestCase):
                 self.assertEqual(profile.guard_file, profiles.ACCESS_DIR / "research.guard.toml")
                 self.assertIn("%%NO_REPLY%%", profile.prompt)
                 self.assertIn("U1", profile.prompt)
-            reply.assert_called_once_with(self.client, "C1", None, "進捗です")
+            reply.assert_called_once_with(self.client, "C1", None, "進捗です", blocks=())
         self.assertIsNotNone(sessions.registered_backend("C1:900.1"))
 
     def test_check_identity_workspace_and_cancellation_before_delivery(self):

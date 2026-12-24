@@ -44,7 +44,7 @@ from ..settings.config import (
     WORK_DIR,
 )
 from ..settings.models import catalog
-from ..slack import approval_messages, catchup, channels, dashboard, handoff, replies, review, watchdog
+from ..slack import approval_messages, catchup, channels, dashboard, handoff, overview, replies, review, watchdog
 from ..slack.events import RecentEvents
 from ..slack.messages import parse_mention
 from ..slack.retry import RateLimitRetry
@@ -192,9 +192,11 @@ def on_approval_button(client: WebClient, body: dict, approve: bool) -> None:
     threading.Thread(target=answer_approval, args=args, daemon=True).start()
 
 
+@app.action(overview.LATEST)
+@app.action(overview.DETAILS)
 @app.action(dashboard.WEEK)
 @app.action(dashboard.LATEST)
-def on_usage_button(ack: Callable[[], None], body: dict, client: WebClient) -> None:
+def on_dashboard_button(ack: Callable[[], None], body: dict, client: WebClient) -> None:
     ack()
     operations.open_dashboard(client, schedule.store, body)
 

@@ -12,7 +12,7 @@ from ...domain import watching
 from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, RUNTIME_DIR
 from ..storage import approvals, experiments, memory, profiles, research, threadstate, workspace
-from . import approval_messages, attachments, dashboard, handoff, replies, review
+from . import approval_messages, attachments, handoff, replies, review
 from .messages import parse_mention, strip_user_mentions, thread_root
 from .plan import PlanReporter
 from .status import StatusReporter
@@ -43,10 +43,7 @@ class SlackConversation:
         if not request.report_key:
             threadstate.sending(request.key, request.ts)
         footer = replies.usage_footer(seconds, request.runs)
-        if request.reply_attachment:
-            dashboard.send(self.client, request.channel, request.thread_ts, text, request.reply_attachment, footer=footer)
-            return
-        blocks = ()
+        blocks = tuple(request.reply_blocks or ())
         if request.schedule_approval:
             blocks = (approval_messages.buttons(request.schedule_approval, can_approve=True, approve="builtin_approve",
                                                 reject_action="builtin_reject", description="表示された予定の設定を変更します"),)

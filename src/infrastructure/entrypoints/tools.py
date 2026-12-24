@@ -73,7 +73,7 @@ class Tools:
                 return self._history(request, text.removeprefix(HISTORY), question)
             if not request.user:
                 raise PermissionError
-            result, request.reply_attachment = channel_jobs.read_tool(
+            result, request.reply_blocks = channel_jobs.read_tool(
                 self.client, self.store, request.channel, request.user, request.profile, self.builtins, text, question, request=request,
             )
             return ModelResult(result)

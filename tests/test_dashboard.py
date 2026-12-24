@@ -189,16 +189,16 @@ class DeliveryTest(AssistantTestCase):
         self.client.views_open.return_value = {"view": {"id": "V1"}}
         self.client.conversations_info.return_value = {"channel": {"name": "arbitrary", "is_member": True}}
         with mock.patch.object(operations.channels, "ALLOWED_USER_IDS", {"U1"}):
-            self.assistant.on_usage_button(ack, {**body, "user": {"id": "denied"}}, self.client)
+            self.assistant.on_dashboard_button(ack, {**body, "user": {"id": "denied"}}, self.client)
             ack.assert_called_once()
             self.client.views_open.assert_not_called()
-            self.assistant.on_usage_button(ack, body, self.client)
+            self.assistant.on_dashboard_button(ack, body, self.client)
             self.assertIn("2025/01/06", str(self.client.views_update.call_args))
             body["actions"] = [{"action_id": dashboard.LATEST}]
-            self.assistant.on_usage_button(ack, body, self.client)
+            self.assistant.on_dashboard_button(ack, body, self.client)
             self.assertIn("途中集計", str(self.client.views_update.call_args))
             self.client.conversations_info.return_value = {"channel": {"name": "other", "is_member": True}}
-            self.assistant.on_usage_button(ack, body, self.client)
+            self.assistant.on_dashboard_button(ack, body, self.client)
             self.assertNotIn("途中集計", str(self.client.views_update.call_args))
             self.assertIn("運用チャンネル", str(self.client.views_update.call_args))
         self.writer.assert_not_called()

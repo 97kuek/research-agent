@@ -1,11 +1,13 @@
 """会話と定期実行が共用する、運用チャンネルの読み取り専用ツールと週報。"""
 
+import hashlib
 import json
 import logging
 import sqlite3
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from ...application.dashboard import Week, compare
 from ...application.request import Request
@@ -17,8 +19,8 @@ from ...domain.schedule import DIRECTIVE as JOB_DIRECTIVE, Delivery, Schedule
 from ..cli import health, runner, toolsets
 from ..settings import prompts
 from ..settings.models import catalog
-from ..slack import channels, dashboard, replies, schedules
-from ..storage import experiments, profiles, research, threadstate, traces
+from ..slack import channels, dashboard, overview, replies, schedules
+from ..storage import experiments, overview as progress, profiles, research, threadstate, traces
 from ..storage.jobs import Jobs
 
 log = logging.getLogger(__name__)
@@ -170,25 +172,56 @@ def _usage(store: Jobs, end: date):
     return week, previous, store.outcomes(week.start, end)
 
 
+def research_key(channel: str, profile: Profile) -> str:
+    # 古い投稿から別の作業場を開かない。ボタンにサーバーのパスは載せない。
+    if not profile.is_research:
+        raise PermissionError
+    return hashlib.sha256(f"{channel}:{profile.work_dir.resolve()}".encode()).hexdigest()
+
+
+def research_snapshot(client, channel: str, user: str, key: str) -> dict:
+    def validate():
+        current = channels.current_profile(client, channel, user)
+        work = current.work_dir.resolve()
+        if research_key(channel, current) != key:
+            raise PermissionError
+        if sum(1 for _, item in profiles.entries() if item.get("work_dir")
+               and work == Path(item["work_dir"]).expanduser().resolve()) != 1:
+            raise PermissionError
+        return work
+
+    data = progress.snapshot(validate(), channel, experiments.load())
+    validate()
+    return data
+
+
 def open_dashboard(client, store: Jobs, body: dict) -> None:
     channel, user = body["channel"]["id"], body["user"]["id"]
     if not channels.authorized(channel, user):
         return
-    # trigger_id の有効期間内に枠だけ開く。運用先を照合できるまで集計値は表示しない。
-    opened = client.views_open(trigger_id=body["trigger_id"], view=dashboard.modal("利用状況を集計しています…"))
     action = body["actions"][0]
+    kind = action["action_id"]
+    is_research = kind in (overview.LATEST, overview.DETAILS)
+    title = "研究の現在地" if is_research else "利用ダッシュボード"
+    # Slack の操作が期限切れになる前に枠だけ開き、権限の確認後に内容を表示する。
+    opened = client.views_open(trigger_id=body["trigger_id"], view=dashboard.modal("読み込んでいます…", title))
     try:
-        now = datetime.now()
-        live = action["action_id"] == dashboard.LATEST
-        end = now.date() + timedelta(days=1) if live else date.fromisoformat(action["value"])
-        if (not live and end > now.date()) or not can_deliver(client, channel):
-            raise PermissionError
-        view = dashboard.view(*_usage(store, end), as_of=now if live else None)
+        if is_research:
+            data = research_snapshot(client, channel, user, action["value"])
+            view = overview.view(data, details=kind == overview.DETAILS)
+        else:
+            now = datetime.now()
+            live = kind == dashboard.LATEST
+            end = now.date() + timedelta(days=1) if live else date.fromisoformat(action["value"])
+            if (not live and end > now.date()) or not can_deliver(client, channel):
+                raise PermissionError
+            view = dashboard.view(*_usage(store, end), as_of=now if live else None)
     except PermissionError:
-        view = dashboard.modal("利用状況は運用チャンネルでのみ確認できます。")
+        message = "この研究を開けません。チャンネルの権限と作業場を確認してください。" if is_research else "利用状況は運用チャンネルでのみ確認できます。"
+        view = dashboard.modal(message, title)
     except Exception as error:
-        log.warning("could not open usage dashboard (%s)", type(error).__name__)
-        view = dashboard.modal("利用状況を取得できませんでした。時間をおいて開き直してください。")
+        log.warning("could not open dashboard (%s)", type(error).__name__)
+        view = dashboard.modal("読み込めませんでした。時間をおいて開き直してください。", title)
     client.views_update(view_id=opened["view"]["id"], view=view)
 
 

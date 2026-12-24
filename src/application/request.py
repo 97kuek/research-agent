@@ -39,7 +39,7 @@ class Request:
     review: Review | None = None
     proposals: dict[str, str] = field(default_factory=dict)
     schedule_approval: str | None = None
-    reply_attachment: tuple[str, str] | list[dict] | None = None  # 添付ファイルまたは表示ブロック
+    reply_blocks: list[dict] | None = None
 
     @property
     def report(self) -> bool:

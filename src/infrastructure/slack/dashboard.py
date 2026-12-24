@@ -1,10 +1,9 @@
-"""利用状況は Slack のモーダル、研究の現在地は持ち出せる HTML で届ける。"""
+"""利用状況と研究の現在地を Slack 内で開く。"""
 
 from datetime import date, datetime, timedelta
 
 from ...application.dashboard import Week
 from ...domain.schedule import DAYS
-from . import replies
 
 LATEST = "usage_latest"
 WEEK = "usage_week"
@@ -20,7 +19,7 @@ def _experiments(week: Week) -> str:
     return "・".join(f"{label} {week.experiments[label]} 件" for label in ("完了", "中断", "失敗"))
 
 
-def _plain(text: str) -> dict:
+def plain(text: str) -> dict:
     return {"type": "plain_text", "text": text}
 
 
@@ -32,19 +31,10 @@ def blocks(week: Week, previous: Week, end: date | None = None) -> list[dict]:
                                          for i, label in enumerate(labels)]} for name, w in (("対象週", week), ("前週", previous))]
         items.append({"type": "data_visualization", "title": "会話と自動報告の日別件数",
                       "chart": {"type": "line", "axis_config": {"categories": labels, "y_label": "件"}, "series": series}})
-    actions = [{"type": "button", "action_id": LATEST, "text": _plain("最新の利用状況を開く")}]
+    actions = [{"type": "button", "action_id": LATEST, "text": plain("最新の利用状況を開く")}]
     if end:
-        actions.insert(0, {"type": "button", "action_id": WEEK, "value": end.isoformat(), "text": _plain("この週の内訳")})
+        actions.insert(0, {"type": "button", "action_id": WEEK, "value": end.isoformat(), "text": plain("この週の内訳")})
     return [*items, {"type": "actions", "elements": actions}]
-
-
-def send(client, channel: str, thread_ts: str | None, text: str, attachment: tuple[str, str] | list[dict], *, footer: str = "") -> None:
-    if isinstance(attachment, list):
-        replies.reply(client, channel, thread_ts, text, blocks=attachment, footer=footer)
-        return
-    filename, html = attachment
-    client.files_upload_v2(channel=channel, thread_ts=thread_ts, initial_comment=f"{text}\n\n{footer}" if footer else text,
-                           content=html, filename=filename, title="研究の現在地")
 
 
 def summary(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime | None = None) -> str:
@@ -56,9 +46,9 @@ def summary(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime
             f"実験　{_experiments(week)}\n定期実行 {sum(jobs.values()):,} 件・失敗 {jobs.get('failed', 0) + jobs.get('partial', 0):,} 件")
 
 
-def modal(message: str) -> dict:
-    return {"type": "modal", "title": _plain("利用ダッシュボード"), "close": _plain("閉じる"),
-            "blocks": [{"type": "section", "text": _plain(message)}]}
+def modal(message: str, title: str = "利用ダッシュボード") -> dict:
+    return {"type": "modal", "title": plain(title), "close": plain("閉じる"),
+            "blocks": [{"type": "section", "text": plain(message)}]}
 
 
 def view(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime | None = None) -> dict:
@@ -67,9 +57,9 @@ def view(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime | 
     blocks = page["blocks"]
 
     def section(title, lines):
-        blocks.append({"type": "header", "text": _plain(title)})
+        blocks.append({"type": "header", "text": plain(title)})
         for start in range(0, len(lines) or 1, 12):
-            blocks.append({"type": "section", "text": _plain("\n".join(lines[start:start + 12]) or "記録なし")})
+            blocks.append({"type": "section", "text": plain("\n".join(lines[start:start + 12]) or "記録なし")})
 
     section("会話と自動報告", [
         f"{week.days.total():,} 件（前週 {previous.days.total():,} 件）　うち自動報告 {week.reports:,} 件",
@@ -99,5 +89,5 @@ def view(week: Week, previous: Week, jobs: dict[str, int], *, as_of: datetime | 
         f"失敗 {jobs.get('failed', 0)} 件　一部未配信 {jobs.get('partial', 0)} 件　配信未確認 {jobs.get('success', 0)} 件",
         f"結果不明 {jobs.get('unknown', 0)} 件　実行中 {jobs.get('running', 0)} 件",
     ])
-    blocks.append({"type": "context", "elements": [_plain("全チャンネルを集計。会話と自動報告は終了日、定期実行は予定日で集計します。モデルの実行には再試行も含みます。保存されている記録だけを集計します。")]})
+    blocks.append({"type": "context", "elements": [plain("全チャンネルを集計。会話と自動報告は終了日、定期実行は予定日で集計します。モデルの実行には再試行も含みます。保存されている記録だけを集計します。")]})
     return page

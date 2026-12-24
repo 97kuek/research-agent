@@ -1,12 +1,15 @@
-"""会話・予約・手元のプレビューで共通の研究レポート。"""
+"""同じ研究記録を Slack の最新表示と CLI の HTML 出力に使う。"""
 
 import re
 from datetime import datetime
 from html import escape
 
 from ...domain.verification import ENTRY_ID
-from . import report_fonts
+from . import dashboard, report_fonts
 
+RECORDS = (("研究メモ", "note_time"), ("実験記録", "ledger_time"))
+LATEST = "research_latest"
+DETAILS = "research_details"
 FILENAME = "research-overview.html"
 
 STYLE = """
@@ -72,21 +75,133 @@ def _table(rows):
     return f"<table><thead><tr>{headers}</tr></thead><tbody>{''.join(body)}</tbody></table>"
 
 
-def _metrics(run, names):
+def _metrics(run, names, *, html=True):
     values = []
     for name in names:
         unit = "%" if name.endswith("%") else ""
         number = run["metrics"][name]
         value = f"{number}{unit}" if number is not None else "要確認"
-        values.append(f'<span class="metric">{escape(name.removesuffix("%"))}={escape(value)}</span>')
-    return "".join(values)
+        label = f'{name.removesuffix("%")}={value}'
+        values.append(f'<span class="metric">{escape(label)}</span>' if html else label)
+    return ("" if html else "　").join(values)
 
 
 def _conditions(run):
     labels = {"dataset_version": "データ", "model_version": "モデル", "seed": "seed", "batch_size": "バッチサイズ",
               "epochs": "エポック数", "learning_rate": "学習率"}
     fields = run.get("declared", {})
-    return "、".join(f"{label} {escape(str(fields[key]))}" for key, label in labels.items() if key in fields)
+    return "、".join(f"{label} {fields[key]}" for key, label in labels.items() if key in fields)
+
+
+def _references(value, link):
+    pattern = rf"\[([^\]\n]+)\]\(EXPERIMENTS\.md#({ENTRY_ID})\)|({ENTRY_ID})"
+    return re.sub(pattern, lambda m: link(m[2] or m[3], m[1]), value)
+
+
+def _stamps(data):
+    for name, key in RECORDS:
+        if (t := data[key]) is not None:
+            yield f"{name} {datetime.fromtimestamp(t).astimezone():%Y/%m/%d %H:%M %Z}"
+
+
+def _newer(data):
+    return data["count"] and data["note_time"] is not None and int(data["ledger_time"] or 0) > int(data["note_time"])
+
+
+def _groups(data):
+    for i, (title, items) in enumerate(data["questions"].items(), 1):
+        yield f"RQ{i}", title, items
+    question = data["sections"].get("今の問い")
+    if data["hypotheses"] or (question and not data["questions"]):
+        yield "", "問いが未設定の仮説" if data["questions"] else (question or "仮説"), data["hypotheses"]
+
+
+def summary(data, since=None):
+    # 通知には研究内容や実験名を載せない。
+    status = "、".join(f"{n}件が{label}" for label, n in data["active"].items() if n)
+    lines = ["**研究の現在地**"]
+    if since:
+        changed = [name for name, key in RECORDS if (data[key] or 0) >= since]
+        if changed:
+            lines.append("と".join(changed) + "が更新されました。")
+    if status:
+        lines.append(f"実験は{status}です。")
+    if data["checks"] or any(state == "根拠を要確認" for _, _, items in _groups(data) for _, state, _ in items):
+        lines.append("根拠を確認できない箇所に「要確認」と付けました。")
+    elif not (status or data["sections"] or data["questions"] or data["hypotheses"] or data["reviews"] or data["rows"]):
+        lines.append("研究メモも実験記録もまだありません。")
+    return "\n".join(lines)
+
+
+def buttons(key: str) -> list[dict]:
+    return [{"type": "actions", "elements": [
+        {"type": "button", "action_id": action, "value": key, "text": dashboard.plain(label)}
+        for action, label in ((LATEST, "最新の研究状況を開く"), (DETAILS, "実験の詳細"))]}]
+
+
+def view(data: dict, *, details=False) -> dict:
+    notes = data["sections"]
+    runs = {row["id"]: row for row in data["rows"] + data["older"]}
+    page = dashboard.modal("　".join(_stamps(data)) or "まだ記録がありません。", "実験の詳細" if details else "研究の現在地")
+    blocks = page["blocks"]
+
+    def add(text, *, heading=False):
+        if not text or len(blocks) >= 100:
+            return
+        if len(blocks) == 99:
+            text, heading = "続きは研究メモと実験記録で確認できます。", False
+        value = _references(text, lambda key, label: label or runs.get(key, {}).get("title") or "参照先を確認できません")
+        if len(value) > 3000:
+            value = value[:2980] + "…（以下省略）"
+        kind = "header" if heading and len(value) <= 150 else "section"
+        blocks.append({"type": kind, "text": dashboard.plain(value)})
+
+    def experiment(run, full):
+        status = run["status"] + ("・訂正あり" if run["corrected"] else "")
+        names = run["metrics"] if full else run.get("primary", ())
+        title = run["title"] or "実験名なし"
+        condition = run["condition"] or _conditions(run)
+        values = _metrics(run, names, html=False)
+        extra = (run["period"], _conditions(run) if run["condition"] else "") if full else ()
+        return "\n".join(filter(None, (f"• {title}（{status}）", condition, values, *extra)))
+
+    add(notes.get("研究テーマ"), heading=True)
+    if details:
+        if not runs:
+            add("実験記録はまだありません。")
+        for run in runs.values():
+            add(experiment(run, True))
+        if conditions := notes.get("仮説・制約・評価条件"):
+            add("評価条件と制約", heading=True)
+            add(conditions)
+        for text, keys in data["reviews"]:
+            add("振り返り", heading=True)
+            add(text + "\n根拠　" + "、".join(runs[k]["title"] for k in keys if k in runs))
+        return page
+
+    add(summary(data).partition("\n")[2])
+    if _newer(data):
+        add("研究メモより新しい実験記録があります。")
+    if data["questions"] and notes.get("今の問い") not in data["questions"]:
+        add(notes.get("今の問い"))
+    for label, title, items in _groups(data):
+        add(f"{label}　{title}" if label else title, heading=True)
+        for n, (hypothesis, state, keys) in enumerate(items, 1):
+            add(f"仮説{n}　{hypothesis}（{state}）")
+            for key in keys:
+                if key in runs:
+                    add(experiment(runs[key], False))
+    if not data["questions"] and not data["hypotheses"] and runs:
+        add("最近の実験", heading=True)
+        for run in data["rows"][:3]:
+            add(experiment(run, False))
+    decision = "次の判断" if "次の判断" in notes else "未解決の課題"
+    for title in ("分かったこと", decision, "決めた方針と理由"):
+        if title in notes:
+            reason = data["checks"].get(title)
+            add(title + ("（要確認）" if reason else ""), heading=True)
+            add(reason or notes[title])
+    return page
 
 
 def render(data: dict) -> tuple[str, tuple[str, str]]:
@@ -108,8 +223,7 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
 
     def prose(value):
         # 実験記録のリンクだけを添付内の実験行に変換する。任意の URL は開かない。
-        pattern = rf"\[([^\]\n]+)\]\(EXPERIMENTS\.md#({ENTRY_ID})\)|({ENTRY_ID})"
-        return re.sub(pattern, lambda m: link(m[2] or m[3], m[1]), escape(value))
+        return _references(escape(value), link)
 
     def sources(keys):
         return "、".join(map(link, keys)) or "—"
@@ -130,10 +244,8 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
             label = title
         context += f"<div><dt>{label}</dt><dd>{value}</dd></div>"
 
-    note_time, ledger_time = data["note_time"], data["ledger_time"]
-    stamps = (("研究メモ", note_time), ("実験記録", ledger_time))
-    freshness = "　".join(f"<time>{name} {datetime.fromtimestamp(t).astimezone():%Y/%m/%d %H:%M %Z}</time>" for name, t in stamps if t is not None)
-    if data["count"] and note_time is not None and ledger_time is not None and int(ledger_time) > int(note_time):
+    freshness = "　".join(f"<time>{stamp}</time>" for stamp in _stamps(data))
+    if _newer(data):
         stats += "　研究メモより新しい実験記録があります。"
     if stats:
         stats = f"<p>{stats.strip()}</p>"
@@ -150,18 +262,16 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
                 name = link(key)
                 if run["status"] != "完了" or run["corrected"]:
                     name += f'<small>{escape(run["status"])}{"・訂正あり" if run["corrected"] else ""}</small>'
-                condition = prose(run["condition"]) or _conditions(run) or "記載なし"
+                condition = prose(run["condition"]) or escape(_conditions(run)) or "記載なし"
                 rows.append((name, condition, _metrics(run, run.get("primary", ())) or "未確認"))
             if rows:
                 content += _table(rows)
         return content
 
     evidence = ""
-    for i, (title, items) in enumerate(data["questions"].items(), 1):
-        evidence += f"<section><h2><span>RQ{i}</span>{prose(title)}</h2>{hypotheses(items)}</section>"
-    if data["hypotheses"] or (question and not evidence):
-        heading = "問いが未設定の仮説" if evidence else (prose(question) or "仮説")
-        evidence += f'<section><h2>{heading}</h2>{hypotheses(data["hypotheses"])}</section>'
+    for label, title, items in _groups(data):
+        prefix = f"<span>{label}</span>" if label else ""
+        evidence += f"<section><h2>{prefix}{prose(title)}</h2>{hypotheses(items)}</section>"
     if question and data["questions"] and question not in data["questions"]:
         context = f"<div><dt>今の問い</dt><dd>{prose(question)}</dd></div>" + context
     if context:
@@ -177,7 +287,7 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
         status = escape(run["status"]) + ("・訂正・撤回あり" if run["corrected"] else "")
         if run.get("source") == "markers":
             status += "・監視記録から確認"
-        detail = "<br>".join(filter(None, (prose(run["condition"]), _conditions(run), values, escape(run["period"]))))
+        detail = "<br>".join(filter(None, (prose(run["condition"]), escape(_conditions(run)), values, escape(run["period"]))))
         history += (f'<article id="run-{i}"><h3>{escape(run["title"] or "名称未記入")}<small>{status}</small></h3>'
                     f'<p>{detail}</p></article>')
     if history:
@@ -198,13 +308,4 @@ def render(data: dict) -> tuple[str, tuple[str, str]]:
 <h1>{prose(theme) if theme else "研究の現在地"}</h1>{stats}</header>
 <main>{evidence}{context}{reviews}{history}</main>
 {report_fonts.license_html()}</html>"""
-    # 通知欄には研究メモや実験名を出さない。
-    status = "、".join(f"{n}件が{label}" for label, n in counts.items())
-    summary = f"実験は{status}です。" if status else ""
-    if data["checks"]:
-        summary += "研究方針の根拠を確認できない箇所に「要確認」と付けました。"
-    elif empty:
-        summary += "研究メモも実験記録もまだありません。"
-    else:
-        summary += "研究の進み具合を添付にまとめました。"
-    return f"*研究の現在地*\n{summary}", (FILENAME, html)
+    return summary(data), (FILENAME, html)

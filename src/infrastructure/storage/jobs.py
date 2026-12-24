@@ -157,6 +157,12 @@ class Jobs:
         with self._db() as db:
             return db.execute("SELECT slot, coalesce(delivery, status) FROM job_runs WHERE job_id=? ORDER BY slot DESC LIMIT 1", (job_id,)).fetchone()
 
+    def last_delivery_start(self, job: ChannelJob) -> float | None:
+        # 集計中に加わった更新を次回拾えるよう、配信完了より前の時刻を使う。
+        with self._db() as db:
+            return db.execute("SELECT max(started) FROM job_runs WHERE job_id=? AND delivery='delivered' AND started>=?",
+                              (job.id, int(job.created.timestamp()))).fetchone()[0]
+
     def count_registered(self) -> int:
         with self._db() as db:
             return db.execute("SELECT count(*) FROM channel_jobs WHERE definition IS NOT NULL").fetchone()[0]
