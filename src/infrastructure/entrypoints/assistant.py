@@ -192,6 +192,7 @@ def on_approval_button(client: WebClient, body: dict, approve: bool) -> None:
     threading.Thread(target=answer_approval, args=args, daemon=True).start()
 
 
+@app.action(overview.EVIDENCE)
 @app.action(overview.LATEST)
 @app.action(overview.DETAILS)
 @app.action(dashboard.WEEK)

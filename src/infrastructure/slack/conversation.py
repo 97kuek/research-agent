@@ -12,8 +12,8 @@ from ...domain import watching
 from ..settings import prompts
 from ..settings.config import ALLOWED_USER_IDS, RUNTIME_DIR
 from ..storage import approvals, experiments, memory, profiles, research, threadstate, workspace
-from . import approval_messages, attachments, handoff, replies, review
-from .messages import parse_mention, strip_user_mentions, thread_root
+from . import approval_messages, attachments, handoff, overview, replies, review
+from .messages import cited_experiments, parse_mention, strip_user_mentions, thread_root
 from .plan import PlanReporter
 from .status import StatusReporter
 
@@ -49,6 +49,14 @@ class SlackConversation:
                                                 reject_action="builtin_reject", description="表示された予定の設定を変更します"),)
         elif request.review and not request.review.progress:
             blocks = review.choices(request.review, request.proposals)
+        if request.profile.is_research:
+            if request.report_key:
+                sources = (request.report_key,) if request.report_verified else ()
+            elif request.review:
+                sources = request.review.sources
+            else:
+                sources = cited_experiments(text)
+            blocks += overview.evidence_button(request.channel, request.profile.work_dir, sources)
         if request.report_key:
             if request.trace.failure_stage == "model" or not text.strip():
                 text = f"{experiments.report_outcome(request.report_key)}結果の分析は完了していません。\n{text}".strip()

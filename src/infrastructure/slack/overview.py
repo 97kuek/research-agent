@@ -4,12 +4,15 @@ import re
 from datetime import datetime
 from html import escape
 
+from ...application.trace import fingerprint
 from ...domain.verification import ENTRY_ID
 from . import dashboard, report_fonts
+from .messages import unwrap_local_links
 
 RECORDS = (("研究メモ", "note_time"), ("実験記録", "ledger_time"))
 LATEST = "research_latest"
 DETAILS = "research_details"
+EVIDENCE = "research_evidence"
 FILENAME = "research-overview.html"
 
 STYLE = """
@@ -133,16 +136,30 @@ def summary(data, since=None):
     return "\n".join(lines)
 
 
+def scope(channel, work):
+    return fingerprint(f"{channel}:{work.resolve()}")
+
+
+def evidence_button(channel, work, sources):
+    # ボタンにはパスや記録の内容を含めない。参照先は開くときに同じ作業場で引き直す。
+    refs = dict.fromkeys(fingerprint(k) for k in sources if k.startswith(channel + ":"))
+    if not refs:
+        return ()
+    value = "|".join([scope(channel, work), *list(refs)[:40]])
+    return ({"type": "actions", "elements": [{"type": "button", "action_id": EVIDENCE,
+             "text": dashboard.plain("根拠を見る"), "value": value}]},)
+
+
 def buttons(key: str) -> list[dict]:
     return [{"type": "actions", "elements": [
         {"type": "button", "action_id": action, "value": key, "text": dashboard.plain(label)}
         for action, label in ((LATEST, "最新の研究状況を開く"), (DETAILS, "実験の詳細"))]}]
 
 
-def view(data: dict, *, details=False) -> dict:
-    notes = data["sections"]
-    runs = {row["id"]: row for row in data["rows"] + data["older"]}
-    page = dashboard.modal("　".join(_stamps(data)) or "まだ記録がありません。", "実験の詳細" if details else "研究の現在地")
+def view(data: dict, *, details=False, cited=0) -> dict:
+    runs = {row["id"]: row for row in data["rows"] + data.get("older", [])}
+    title = "根拠となる実験" if cited else "実験の詳細" if details else "研究の現在地"
+    page = dashboard.modal("　".join(_stamps(data)) or "まだ記録がありません。", title)
     blocks = page["blocks"]
 
     def add(text, *, heading=False):
@@ -151,6 +168,7 @@ def view(data: dict, *, details=False) -> dict:
         if len(blocks) == 99:
             text, heading = "続きは研究メモと実験記録で確認できます。", False
         value = _references(text, lambda key, label: label or runs.get(key, {}).get("title") or "参照先を確認できません")
+        value = unwrap_local_links(value)
         if len(value) > 3000:
             value = value[:2980] + "…（以下省略）"
         kind = "header" if heading and len(value) <= 150 else "section"
@@ -165,6 +183,15 @@ def view(data: dict, *, details=False) -> dict:
         extra = (run["period"], _conditions(run) if run["condition"] else "") if full else ()
         return "\n".join(filter(None, (f"• {title}（{status}）", condition, values, *extra)))
 
+    if cited:
+        if len(runs) != cited:
+            add("元の実験記録を確認できない箇所があります。")
+        for run in runs.values():
+            add(experiment(run, True))
+            add(run["finding"])
+        return page
+
+    notes = data["sections"]
     add(notes.get("研究テーマ"), heading=True)
     if details:
         if not runs:

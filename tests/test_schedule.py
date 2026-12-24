@@ -249,6 +249,38 @@ class ChannelJobTest(AssistantTestCase):
         self.client.files_upload_v2.assert_not_called()
         self.assertEqual(self._read("traces.jsonl")[-1]["failure_stage"], "tool")
 
+    def test_citations_open_only_the_matching_records_and_follow_corrections(self):
+        work = self.profile.work_dir
+        path = work / "EXPERIMENTS.md"
+        header = '<!-- research-agent:C1:local:target -->'
+        path.write_text(f"{header}\n## 比較A\n- 比較条件：基準と新手法\n- 結果：誤差が減った\n- 主な数値：MAE=4\n"
+                        + "".join(f"<!-- research-agent:C1:local:t{i} -->\n## 別の実験\nMAE=100\n" for i in range(14)))
+        self.mention("根拠は？", answer="改善しました。[比較A](EXPERIMENTS.md#C1:local:target)")
+        action = self.blocks[-1]["elements"][0]
+        self.assertEqual(action["text"]["text"], "根拠を見る")
+        self.assertNotIn("target", str(action))
+        self.client.views_open.return_value = {"view": {"id": "V1"}}
+
+        def show():
+            self.assistant.on_dashboard_button(mock.Mock(), {"channel": {"id": "C1"}, "trigger_id": "t",
+                                               "user": {"id": "U1"}, "actions": [action]}, self.client)
+            return str(self.client.views_update.call_args.kwargs["view"])
+
+        page = show()
+        for value in ("比較A", "基準と新手法", "誤差が減った", "MAE=4"):
+            self.assertIn(value, page)
+        self.assertNotIn("別の実験", page)
+        path.write_text(path.read_text().replace("MAE=4", "MAE=4\n<!-- correction -->\n訂正版\nMAE=6"))
+        page = show()
+        self.assertIn("訂正あり", page)
+        self.assertIn("MAE=6", page)
+        self.assertNotIn("MAE=4", page)
+        self.assertNotIn("誤差が減った", page)
+        path.write_text("")
+        self.assertIn("元の実験記録を確認できない", show())
+        self.mention("他の例", "901.1", answer="例 `[比較A](EXPERIMENTS.md#C1:local:target)` [別](EXPERIMENTS.md#C2:local:other) [論文](https://example.org)")
+        self.assertFalse(self.blocks)
+
     def test_overview_rechecks_membership_and_rejects_destination(self):
         self.mention("研究レポート", "920.1", answer="[[tool]]overview C2")
         self.client.files_upload_v2.assert_not_called()

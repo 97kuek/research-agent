@@ -70,11 +70,38 @@ def compare(work: Path, channel: str, keys: list[str]) -> dict:
     return {"baseline": keys[0], "runs": rows, "note": "実験記録にある数値だけを表示します。値がない場合や複数ある場合は未確認です。条件の違いや不足、手動で追加した結果は元の記録を確認してください。"}
 
 
-def snapshot(work: Path, channel: str, records: dict) -> dict:
+def snapshot(work: Path, channel: str, records: dict, *, include=None) -> dict:
     corrected: set[str] = set()
     if not re.fullmatch(r"[CG][A-Z0-9]{1,30}", channel):
         raise ValueError("チャンネル ID が不正です")
     entries, ledger_time = ledger.read_entries(work, channel, corrected=corrected)
+    indexed = {}
+
+    def row(key):
+        if key not in indexed:
+            indexed[key] = _row(work, channel, key, entries[key], for_display=True)
+        return indexed[key]
+
+    def display(key):
+        body = entries[key]
+        title = body.partition("\n")[0].removeprefix("## ")[:100]
+        title = re.sub(r"^(?:\d\d/\d\d \d\d:\d\d |不明 |CLI 記録　)", "", title)
+        if key in corrected and not body.startswith("## "):
+            title = "訂正・撤回の記録"
+        condition = re.search(r"^(?:- )?(?:比較条件|条件)[：:][ \t]*(.+)$", body, re.MULTILINE)
+        period = re.search(r"^- 期間：[ \t]*(.+)$", body, re.MULTILINE)
+        item = row(key)
+        finding = ""
+        if include is not None and item["status"] in ("完了", "手動で追加"):
+            if result := re.search(r"^(?:- )?結果[：:][ \t]*(.+)$", body, re.MULTILINE):
+                finding = result[1][:500] + ("…" if len(result[1]) > 500 else "")
+        return {**item, "finding": finding, "title": title, "corrected": key in corrected, "condition": condition[1].strip() if condition else "",
+                "period": period[1] if period else ""}
+
+    if include is not None:
+        return {"ledger_time": ledger_time, "note_time": None,
+                "rows": [display(k) for k in reversed(entries) if include(k)]}
+
     sections = {}
     decisions = {}
     note, note_time = read_note_with_time(work / "RESEARCH.md")
@@ -99,13 +126,6 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
             state = activity(inspect_experiment(record))
             if state in ("running", "unconfirmed", "pending"):
                 active[LABELS[state]] += 1
-    indexed = {}
-
-    def row(key):
-        if key not in indexed:
-            indexed[key] = _row(work, channel, key, entries[key], for_display=True)
-        return indexed[key]
-
     def reliable(key):
         return key in entries and not entries[key].endswith("- 結果：") and row(key)["status"] in ("完了", "手動で追加")
 
@@ -157,17 +177,6 @@ def snapshot(work: Path, channel: str, records: dict) -> dict:
             checks[title] = "引用した実験に訂正があるか、結果を確認できません。"
         elif not ids and (stale or corrected):
             checks[title] = "実験 ID の記載がなく、根拠を照合できません。"
-
-    def display(key):
-        body = entries[key]
-        title = body.partition("\n")[0].removeprefix("## ")[:100]
-        title = re.sub(r"^(?:\d\d/\d\d \d\d:\d\d |不明 |CLI 記録　)", "", title)
-        if key in corrected and not body.startswith("## "):
-            title = "訂正・撤回の記録"
-        condition = re.search(r"^(?:- )?(?:比較条件|条件)[：:][ \t]*(.+)$", body, re.MULTILINE)
-        period = re.search(r"^- 期間：[ \t]*(.+)$", body, re.MULTILINE)
-        return {**row(key), "title": title, "corrected": key in corrected, "condition": condition[1].strip() if condition else "",
-                "period": period[1] if period else ""}
 
     older = [display(key) for key in reversed(entries) if key in cited and key not in recent]
     return {"sections": sections, "reviews": reviews, "hypotheses": hypotheses, "questions": questions,

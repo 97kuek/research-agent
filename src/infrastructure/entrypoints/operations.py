@@ -1,6 +1,5 @@
 """会話と定期実行が共用する、運用チャンネルの読み取り専用ツールと週報。"""
 
-import hashlib
 import json
 import logging
 import sqlite3
@@ -11,7 +10,7 @@ from pathlib import Path
 
 from ...application.dashboard import Week, compare
 from ...application.request import Request
-from ...application.trace import recent_requests
+from ...application.trace import fingerprint, recent_requests
 from ...domain.experiments import Status, activity
 from ...domain.models import Model
 from ...domain.profile import Profile, select_entry
@@ -172,25 +171,20 @@ def _usage(store: Jobs, end: date):
     return week, previous, store.outcomes(week.start, end)
 
 
-def research_key(channel: str, profile: Profile) -> str:
-    # 古い投稿から別の作業場を開かない。ボタンにサーバーのパスは載せない。
-    if not profile.is_research:
-        raise PermissionError
-    return hashlib.sha256(f"{channel}:{profile.work_dir.resolve()}".encode()).hexdigest()
-
-
-def research_snapshot(client, channel: str, user: str, key: str) -> dict:
+def research_snapshot(client, channel: str, user: str, key: str, refs=()) -> dict:
     def validate():
         current = channels.current_profile(client, channel, user)
         work = current.work_dir.resolve()
-        if research_key(channel, current) != key:
+        if not current.is_research or overview.scope(channel, work) != key:
             raise PermissionError
         if sum(1 for _, item in profiles.entries() if item.get("work_dir")
                and work == Path(item["work_dir"]).expanduser().resolve()) != 1:
             raise PermissionError
         return work
 
-    data = progress.snapshot(validate(), channel, experiments.load())
+    work = validate()
+    data = (progress.snapshot(work, channel, {}, include=lambda k: fingerprint(k) in refs)
+            if refs else progress.snapshot(work, channel, experiments.load()))
     validate()
     return data
 
@@ -201,14 +195,17 @@ def open_dashboard(client, store: Jobs, body: dict) -> None:
         return
     action = body["actions"][0]
     kind = action["action_id"]
-    is_research = kind in (overview.LATEST, overview.DETAILS)
+    is_research = kind in (overview.LATEST, overview.DETAILS, overview.EVIDENCE)
     title = "研究の現在地" if is_research else "利用ダッシュボード"
     # Slack の操作が期限切れになる前に枠だけ開き、権限の確認後に内容を表示する。
     opened = client.views_open(trigger_id=body["trigger_id"], view=dashboard.modal("読み込んでいます…", title))
     try:
         if is_research:
-            data = research_snapshot(client, channel, user, action["value"])
-            view = overview.view(data, details=kind == overview.DETAILS)
+            key, *refs = action["value"].split("|")
+            if bool(refs) != (kind == overview.EVIDENCE):
+                raise PermissionError
+            data = research_snapshot(client, channel, user, key, refs)
+            view = overview.view(data, details=kind == overview.DETAILS, cited=len(refs))
         else:
             now = datetime.now()
             live = kind == dashboard.LATEST

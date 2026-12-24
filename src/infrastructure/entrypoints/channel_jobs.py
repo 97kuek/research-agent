@@ -14,6 +14,7 @@ from ..cli import runner, toolsets
 from ..settings import prompts
 from ..settings.models import catalog
 from ..slack import channels, overview, replies, schedules
+from ..slack.messages import cited_experiments
 from ..storage import research
 from ..storage.jobs import Jobs
 from . import operations
@@ -25,7 +26,9 @@ def read_tool(client, store: Jobs, channel: str, user: str, profile: Profile, ac
               text: str, question: str, *, request: Request | None = None, since: float | None = None):
     """両方の入口で同じ権限を確認する。本人の診断情報は対話時だけ渡す。"""
     if text == OVERVIEW:
-        key = operations.research_key(channel, profile)
+        if not profile.is_research:
+            raise PermissionError
+        key = overview.scope(channel, profile.work_dir)
         data = operations.research_snapshot(client, channel, user, key)
         if since and max(data["note_time"] or 0, data["ledger_time"] or 0) < since:
             return "%%NO_REPLY%%", None
@@ -114,6 +117,8 @@ def execute(client, store: Jobs, job: ChannelJob, slot: datetime, *, builtins: d
             raise PermissionError
         if store.current(job):
             try:
+                if not blocks and profile.is_research:
+                    blocks = overview.evidence_button(job.channel, profile.work_dir, cited_experiments(text))
                 replies.reply(client, job.channel, None, text, blocks=blocks or ())
             except (TimeoutError, ConnectionError):
                 return Delivery.UNKNOWN
