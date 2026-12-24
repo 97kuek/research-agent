@@ -33,6 +33,14 @@ class VerificationTest(unittest.TestCase):
             self.assertFalse(grounded(table.replace("0.210", wrong), {KEY: source}))
         self.assertFalse(grounded(table.replace("70%", "90%"), {KEY: source}))
 
+    def test_report_table_requires_each_rate_at_the_recorded_precision(self):
+        table = "| 条件 | 正解率 |\n| --- | ---: |\n| A | 64.7% |\n| B | 71.0% |"
+        source = "平均67.85%、差は6.3ポイント"
+        self.assertFalse(grounded(table, {KEY: source}))
+        source += "、A 64.7%、B 71%"
+        self.assertTrue(grounded(table, {KEY: source}))
+        self.assertFalse(grounded(table.replace("64.7%", "65%"), {KEY: source}))
+
     def test_original_experiment_and_report_have_different_request_ids(self):
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         folder = work / "outbox/100.1/.experiments/C1/201.1"
