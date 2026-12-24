@@ -325,9 +325,8 @@ def _command(profile, model, env, session_id, journal, output, *, ephemeral=Fals
     overrides = _config_overrides(profile, env, ssh_socket=os.environ.get("SSH_AUTH_SOCK"))
     plan = journal if not ephemeral and profile.role == "executor" else None
     overrides.extend(_hook_settings(profile, (env or {}).get("AGENT_THREAD", ""), plan))
-    if ephemeral or profile.role == "scheduled":
-        command.append("--ephemeral")
     if ephemeral or profile.role != "executor":
+        command.append("--ephemeral")
         overrides.extend(("features.image_generation=false", "features.plugins=false", "features.sleep_tool=false"))
     if ephemeral:
         # 診断・報告には渡した材料だけを使う。通常の研究用のシェルには影響させない。
@@ -354,9 +353,10 @@ def run_codex(prompt: str, session_id: str | None, model: str, profile: Profile,
     CODEX_STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     if profile.outbox:
         workspace.prepare_outbox(profile.outbox)
-    events = _Events(model, session_id, on_event, (env or {}).get("AGENT_THREAD", ""))
-    # 累積トークンの差分を計算するスレッドと、操作を許すスレッドを分ける。
     env = tool_environment(profile, env)
+    if profile.role != "executor":
+        session_id = None
+    events = _Events(model, session_id, on_event, env.get("AGENT_THREAD", ""))
     with tempfile.TemporaryDirectory() as temp:
         journal, output = Path(temp) / "plan.jsonl", Path(temp) / "reply.txt"
         command = _command(profile, model, env, session_id, journal, output, ephemeral=ephemeral)

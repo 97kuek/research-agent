@@ -87,11 +87,10 @@ def renewal_due(entry: dict, backend: str, ts: str) -> bool:
 
 def handoff_since(entry: dict, mine: str) -> tuple[bool, str | None]:
     other = "claude" if mine == "codex" else "codex"
-    own_seen, other_seen = entry["seen"].get(mine), entry["seen"].get(other)
-    other_ran = other_seen is not None or entry.get(other) is not None
-    if not other_ran:
-        return False, None
-    if own_seen is None:
-        return True, None
-    # 時刻を記録する前に動いた実行先には時刻がない。自分の記録があれば、そのときにもう渡している
-    return other_seen is not None and Decimal(other_seen) > Decimal(own_seen), own_seen
+    seen = entry["seen"]
+    own = seen.get(mine)
+    # 一時セッションから届いた報告はどちらの会話もまだ見ていない。
+    updates = [seen[k] for k in (other, "report") if seen.get(k)]
+    if own is None:
+        return bool(updates or entry.get(other)), None
+    return any(Decimal(ts) > Decimal(own) for ts in updates), own

@@ -77,6 +77,9 @@ class SlackConversation:
 
     def collect(self, request, saved_attachments):
         """依頼とスレッドの前の投稿の添付を集め、依頼にその説明を足す。saved_attachments は再起動の続きで記録から戻した添付。"""
+        if request.report:
+            # 終了報告は監視フォルダを使う。会話の画像や資料は再入力しない。
+            return ()
         saved = attachments.download(self.event)
         if missing := len(self.event.get("files") or []) - len(saved):
             request.add_prompt(f"今回の添付のうち {missing} 件を取得できませんでした。容量上限、外部リンク、閲覧権限を確認するよう依頼者に伝えてください。未取得の内容は推測しないでください。")
@@ -167,7 +170,7 @@ class SlackConversation:
             request.add_prompt(prompts.research["unavailable"])
         renew = bool(request.notes and any(request.notes.values())) and _can_renew(request, state)
         unread_included = False
-        if unread_from := watching.unread_from(state, request.ts):
+        if not request.report and (unread_from := watching.unread_from(state, request.ts)):
             try:
                 if unread := attachments.unread(self.client, request.channel, request.thread_ts, unread_from, request.ts):
                     request.add_prompt(unread)
@@ -175,7 +178,7 @@ class SlackConversation:
             except Exception as error:
                 log.warning("could not read unwatched posts in %s (%s)", key, type(error).__name__)
                 request.add_prompt(prompts.UNREAD_FAILED)
-        needed, since = (True, None) if renew else request.session.handoff
+        needed, since = (True, None) if request.report or renew else request.session.handoff
         if request.profile.guard and not request.report and (needed or not request.session.id or request.resumed):
             self._add_brief(request)
         if needed:

@@ -166,7 +166,8 @@ class ToolsetTest(AssistantTestCase):
             self.assertNotIn(prompts.PLAN_TOOL[profile.target.backend], profile.prompt)
         cmd = self.claude_command(observed["opus"], "old-session")
         self.assertIn("--strict-mcp-config", cmd)
-        self.assertIn("--resume", cmd)
+        self.assertNotIn("--resume", cmd)
+        self.assertIn("--no-session-persistence", cmd)
         self.assertEqual(cmd[cmd.index("--system-prompt-snapshot") + 1], "off")
         self.assertEqual(set(cmd[cmd.index("--tools") + 1].split(",")), {"Read", "Glob", "Grep", "Bash", "Edit", "Write"})
         config = tomllib.loads("\n".join(codex._config_overrides(observed["sol"])))
@@ -200,7 +201,7 @@ class ToolsetTest(AssistantTestCase):
             self.assertNotIn("update_plan", config["hooks"]["PreToolUse"][0]["matcher"])
             self.assertFalse(config["features"]["image_generation"])
 
-    def test_report_keeps_usage_tracking_but_neither_cli_inherits_thread_operations(self):
+    def test_report_clis_leave_session_counters_and_thread_operations_alone(self):
         env = {"AGENT_THREAD": "C1:1.1", "AGENT_USER": "U1", "AGENT_APPROVAL_DIR": "/work", "AGENT_EXPERIMENT_DIR": "/job"}
         for alias, cli, run in (("sol", codex, codex.run_codex), ("opus", claude, claude.run_claude)):
             profile = toolsets.for_turn(self.profile_for(), catalog.current()[alias], role="report")
@@ -211,8 +212,9 @@ class ToolsetTest(AssistantTestCase):
             self.assertEqual(actual["AGENT_THREAD"], "")
             self.assertNotIn("AGENT_EXPERIMENT_DIR", actual)
             self.assertNotIn("C1:1.1", " ".join(cmd))
-            if cli is codex:
-                exchange.assert_called_once_with("C1:1.1", "old-session", None)
+            self.assertNotIn("old-session", cmd)
+            self.assertIn("--ephemeral" if cli is codex else "--no-session-persistence", cmd)
+            exchange.assert_not_called()
 
     def test_unknown_toolset_is_rejected(self):
         with self.assertRaises(ValueError):

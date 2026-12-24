@@ -9,7 +9,7 @@ from slack_sdk.errors import SlackApiError
 
 from ...application.usage import RunUsage
 from ..settings.config import MAX_ATTACHMENT_BYTES, MAX_UPLOADS, SLACK_CHUNK
-from ..storage import experiments, manifests, workspace
+from ..storage import experiments, manifests, sessions, workspace
 from . import channels
 from .messages import strip_user_mentions, unwrap_local_links
 
@@ -106,6 +106,12 @@ def post(client: WebClient, channel: str, thread_ts: str | None, text: str, bloc
         posted.append(res["ts"])
         if report_key:
             experiments.delivery(report_key, "attachments" if last else "partial", mentioned=bool(mention))
+    if report_key and thread_ts:
+        try:
+            sessions.mark_report(sessions.thread_key(channel, thread_ts), posted[-1])
+        except (OSError, ValueError):
+            # 本文の配信は確定済み。引き継ぎの失敗で添付を止めない。
+            log.warning("could not record report timestamp")
     return posted
 
 
