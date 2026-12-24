@@ -181,6 +181,7 @@ def load(name: str, channel: dict | None = None) -> Profile:
         toolset=toolset,
         research_owner=research_owner(channel) if name == "research" else None,
         auto_review=channel.get("auto_review") is True,
+        research_canvas=channel.get("research_canvas"),
         builtin_tools=tuple(extra["builtin_tools"]) if "builtin_tools" in extra else None,
         research_history=channel.get("research_history") is True,
         operations=channel.get("operations") is True,

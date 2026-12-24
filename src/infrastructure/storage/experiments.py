@@ -237,11 +237,13 @@ def recover(unfinished: dict[str, dict[str, dict]]) -> None:
                             _save(records)
 
 
-def stage_report(key: str, text: str, footer: str, *, blocks: tuple[dict, ...] = (), verified: bool | None = None) -> None:
+def stage_report(key: str, text: str, footer: str, *, blocks: tuple[dict, ...] = (), verified: bool | None = None, basis: str = "") -> None:
     """配送に失敗しても、モデルに再度報告を書かせずに済むようにする。"""
     with _lock:
         records = load()
         records[key]["report"] = {"text": text, "footer": footer}
+        if verified and basis:
+            records[key]["report"]["basis"] = basis
         if verified is not None:
             records[key]["report"]["verified"] = verified
         if blocks:
@@ -249,7 +251,7 @@ def stage_report(key: str, text: str, footer: str, *, blocks: tuple[dict, ...] =
         _save(records)
 
 
-def delivery(key: str, status: str, *, mentioned: bool | None = None, png: bool = False) -> dict:
+def delivery(key: str, status: str, *, mentioned: bool | None = None, png: bool = False, figure: str = "") -> dict:
     """送信開始後の強制終了は結果不明として扱い、同じ本文を自動再送しない。"""
     with _lock:
         records = load()
@@ -258,6 +260,8 @@ def delivery(key: str, status: str, *, mentioned: bool | None = None, png: bool 
             records[key]["mentioned"] = mentioned
         if png:
             records[key]["png"] = True
+            if figure and (basis := records[key].get("report", {}).get("basis")):
+                records[key]["figure"] = {"id": figure, "basis": basis}
         _save(records)
         return records[key]
 
@@ -273,6 +277,8 @@ def mark_notified(key: str, *, manual: bool = False) -> bool:
             mentioned = record.get("mentioned")
             if not manual and record.get("delivery") == "attachments" and type(verified) is bool and type(mentioned) is bool:
                 records[key]["receipt"] = {"verified": verified, "mentioned": mentioned, "png": record.get("png") is True}
+                if verified and record.get("status") == Status.COMPLETED and record.get("figure"):
+                    records[key]["figure"] = record["figure"]
             _save(records)
     except OSError:
         log.exception("could not save experiment notification %s", key)

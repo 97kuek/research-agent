@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>研究の判断にかかる時間を比べる</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.65 "Noto Sans JP",system-ui,sans-serif;--line:light-dark(#d4d9df,#4a525d);--accent:light-dark(#245883,#9bcbfa)}
+main{max-width:640px;margin:5vh auto;padding:0 14px}h1{font-size:1.45rem}h2{font-size:1.1rem}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:.93rem}th,td{border-bottom:1px solid var(--line);text-align:right;padding:7px 3px}
+th:first-child,td:first-child{text-align:left}
+button{background:Canvas;color:var(--accent);font:inherit;font-weight:600;border:1px solid var(--accent);border-radius:8px;padding:9px 13px;cursor:pointer;margin:5px 6px 5px 0}
+button:hover,button:focus-visible{background:var(--accent);color:Canvas}
+summary{cursor:pointer;padding:12px 0}small{color:var(--accent)}
+.bar{display:grid;grid-template-columns:4rem auto;align-items:center}
+.bar i{height:13px;background:var(--accent)}.bar:first-of-type i{opacity:.65}
+section{margin:18px 0}#answer button{display:block;width:100%;text-align:left}
+</style>
+<main aria-live="polite">
+<h1>実験の結果を読んで判断する</h1>
+<p>架空の比較を8件読み、次の一手を選びます。判断に必要なら「実験の詳細」を開けます。続いて、考えるのにどれだけ負担を感じたかを5段階で答えてください。</p>
+<p>各問題の表示から選択までを計測します。中断した問題は時間の集計から除きます。記録はこの画面だけに残り、再読み込みで消えます。外部には送信しません。</p>
+<button id="start">計測を始める</button>
+</main>
+<script>
+const main=document.querySelector("main");
+const actions=["候補を採用する","基準を維持する","条件をそろえて比べ直す","訂正後の値を確認する","終了した範囲と残りを確認する"];
+// 同じ場面は数値を変え、後半で図の有無を反転する。
+const cases=[
+ ["分類",76,82,"同じ評価データで完了",0],
+ ["検出",81,90,"基準は検証用、候補は学習用のデータで評価",2],
+ ["検索",89,84,"候補の集計に重複が見つかり、報告を撤回",3],
+ ["照合",73,78,"候補は予定の半分で停止。表示値は途中集計",4],
+ ["予測",91,85,"両手法とも同じ評価データで完了",1],
+ ["識別",68,72,"候補だけ難しい問題を除外して評価",2],
+ ["判別",74,83,"候補の正解ラベルに訂正あり。再集計前",3],
+ ["認識",86,81,"候補は集計中に中断。全体の値は未確定",4]
+];
+const order=Math.random()<.5?[0,1,2,3,5,4,7,6]:[5,4,7,6,0,1,2,3];
+const first=Math.random()<.5, rows=[];
+let started=0, interrupted=false;
+document.addEventListener("visibilitychange",()=>{if(document.hidden)interrupted=true});
+window.addEventListener("blur",()=>{interrupted=true});
+function choices(id,labels,select){
+ const target=document.getElementById(id);
+ labels.forEach((label,index)=>{
+   const button=document.createElement("button");
+   button.textContent=label;
+   button.onclick=()=>select(index);
+   target.append(button);
+ });
+}
+function show(){
+ const id=order[rows.length], [name,a,b,status,key]=cases[id];
+ const graph=(id%2===0)===(id<4?first:!first);
+ main.innerHTML=`<small>実験 ${rows.length+1} / 8</small><h1>${name}精度の比較</h1>
+ <p>同じ条件で全件を評価し、正解率が高い手法を採用します。</p>
+ <table><tr><th>手法</th><th>基準</th><th>候補</th></tr><tr><td>正解率</td><td>${a}%</td><td>${b}%</td></tr></table>
+ ${graph?`<section aria-label="正解率を0〜100%で比較"><div class="bar">基準<i style="width:${a}%"></i></div><div class="bar">候補<i style="width:${b}%"></i></div></section>`:""}
+ <p>${status}</p><details><summary>実験の詳細</summary>予定は各手法1,000件です。正解率は正解した件数を評価済みの件数で割った値です。</details>
+ <h2>次にどうしますか？</h2><div id="answer"></div>`;
+ let opens=0;
+ main.querySelector("details").ontoggle=e=>{if(e.target.open)opens++};
+ choices("answer",actions,answer=>{
+   const seconds=interrupted?null:(performance.now()-started)/1000;
+   main.innerHTML='<h2>この判断にどれだけ負担を感じましたか？</h2><p>1 ほとんどなし　〜　5 とても大きい</p><div id="rating"></div>';
+   choices("rating",[1,2,3,4,5],value=>{
+     rows.push({graph,seconds,opens,correct:answer===key,load:value+1,id,answer});
+     if(rows.length===cases.length)return finish();
+     main.innerHTML='<button id="next">次の実験を見る</button>';
+     document.getElementById("next").onclick=show;
+   });
+ });
+ window.scrollTo(0,0);
+ interrupted=false;
+ started=performance.now();
+}
+function finish(){
+ const mean=xs=>xs.length?(xs.reduce((a,b)=>a+b,0)/xs.length).toFixed(1):"—";
+ const result=[false,true].map(graph=>{
+   const r=rows.filter(x=>x.graph===graph), times=r.map(x=>x.seconds).filter(x=>x!==null);
+   return `<tr><td>${graph?"図あり":"図なし"}</td><td>${r.filter(x=>x.correct).length}/4</td><td>${mean(times)}秒（${times.length}件）</td><td>${r.reduce((n,x)=>n+x.opens,0)}回</td><td>${mean(r.map(x=>x.load))}</td></tr>`;
+ }).join("");
+ main.innerHTML=`<h1>判断の正確さと負担</h1><table><tr><th>表示</th><th>正答</th><th>平均時間</th><th>詳細</th><th>負担</th></tr>${result}</table>
+ <p>時間は誤答も含みます。詳細は開いた合計回数、負担は5段階の平均です。少数の試行なので、差は参考値です。</p>
+ <details><summary>回答を振り返る</summary>${rows.map(r=>`<p>${cases[r.id][0]}（${r.graph?"図あり":"図なし"}・${r.seconds===null?"中断":r.seconds.toFixed(1)+"秒"}）<br>${r.correct?"正解":"選択　"+actions[r.answer]+"<br>正答　"+actions[cases[r.id][4]]}</p>`).join("")}</details>`;
+}
+document.getElementById("start").onclick=show;
+</script>
+</html>

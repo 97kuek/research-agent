@@ -67,6 +67,9 @@ class Week:
         summary = {"計測した報告": coverage}
         for label, metric in (("PNG添付", "png"), ("メンション", "mentioned"), ("内容を確認できなかった報告", "held")):
             summary[label] = f"{counts[metric]} 件" if measured else "—"
+        for kind in ("完了", "失敗・中断"):
+            if counts[kind]:
+                summary[kind + "時のメンション"] = f"{counts[kind + '通知']} / {counts[kind]} 件"
         if counts["pending"]:
             summary["配信未確認"] = f"{counts['pending']} 件"
         return summary
@@ -78,6 +81,9 @@ class Week:
             if item.get("delivery"):
                 self.receipts["pending"] += 1
         elif isinstance(receipt, dict) and all(type(receipt.get(k)) is bool for k in ("verified", "mentioned", "png")):
+            kind = "完了" if outcome == "完了" else "失敗・中断"
+            self.receipts[kind] += 1
+            self.receipts[kind + "通知"] += int(receipt["mentioned"])
             self.receipts.update(measured=1, held=int(not receipt["verified"]), mentioned=int(receipt["mentioned"]), png=int(receipt["png"]))
 
     @property

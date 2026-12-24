@@ -13,7 +13,7 @@ from ...domain.schedule import DIRECTIVE, ChannelJob, Delivery, JobAction, Sched
 from ..cli import runner, toolsets
 from ..settings import prompts
 from ..settings.models import catalog
-from ..slack import channels, overview, replies, schedules
+from ..slack import canvas, channels, overview, replies, schedules
 from ..slack.messages import cited_experiments
 from ..storage import research
 from ..storage.jobs import Jobs
@@ -29,10 +29,18 @@ def read_tool(client, store: Jobs, channel: str, user: str, profile: Profile, ac
         if not profile.is_research:
             raise PermissionError
         key = overview.scope(channel, profile.work_dir)
-        data = operations.research_snapshot(client, channel, user, key)
+        share = profile.research_canvas == channel
+
+        def snapshot():
+            return operations.research_snapshot(client, channel, user, key, sharing=share)
+
+        data = snapshot()
         if since and max(data["note_time"] or 0, data["ledger_time"] or 0) < since:
             return "%%NO_REPLY%%", None
-        return overview.summary(data, since), overview.buttons(key)
+        summary = overview.summary(data, since)
+        if share:
+            summary += "\n" + canvas.publish(client, channel, key, data, snapshot)
+        return summary, overview.buttons(key)
     if not profile.operations or not profile.target:
         raise PermissionError
     return operations.read(client, store, channel, active, text, target=profile.target, question=question, request=request)

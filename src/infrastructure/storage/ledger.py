@@ -1,5 +1,6 @@
 """同じ作業場の実験記録を監視処理と直接 CLI から更新する。Slack への送信は行わない。"""
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -8,6 +9,11 @@ from ..settings.contracts import LEDGER_FILE
 from .files import exclusive, read_note, read_note_with_time, write_atomic
 
 LIMIT = 16_000_000
+
+
+def figure_basis(work: Path, key: str, body: str) -> str:
+    # 抜粋で一致を判定すると、節の途中の訂正を見落とす。
+    return hashlib.sha256(f"{work.resolve()}\0{key}\0{body}".encode()).hexdigest()
 
 
 def read(work: Path) -> str:

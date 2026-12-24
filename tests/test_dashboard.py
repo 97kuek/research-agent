@@ -49,7 +49,8 @@ class UsageTest(unittest.TestCase):
         ]
         week, previous = compare(end.date(), [], iter(rows))
         self.assertEqual(week.report_summary, {"計測した報告": "2 / 4 件", "PNG添付": "1 件", "メンション": "1 件",
-                                               "内容を確認できなかった報告": "1 件", "配信未確認": "1 件"})
+                                               "内容を確認できなかった報告": "1 件", "配信未確認": "1 件",
+                                               "完了時のメンション": "1 / 1 件", "失敗・中断時のメンション": "0 / 1 件"})
         self.assertEqual(previous.report_summary["計測した報告"], "未計測")
         self.assertEqual(operations._week(week, {})["自動報告の配信"], week.report_summary)
         page = json.dumps(dashboard.view(week, previous, {}), ensure_ascii=False)

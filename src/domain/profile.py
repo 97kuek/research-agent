@@ -32,6 +32,7 @@ class Profile:
     toolset: str = "auto"
     research_owner: str | None = None
     auto_review: bool = False
+    research_canvas: str | None = None
     operations: bool = False
     role: TurnRole = "executor"
 

@@ -159,6 +159,7 @@ def upload_outbox(client: WebClient, channel: str, thread_ts: str, outbox: Path,
     """未送信・結果不明を区別し、送信途中で落ちても自動で同じファイルを再送しない。"""
     files = workspace.unsent(outbox)
     sent = rejected = unknown = 0
+    images = []
     for path in files[:MAX_UPLOADS]:
         if path.stat().st_size > MAX_ATTACHMENT_BYTES:
             workspace.hold(path, "unsent")
@@ -166,7 +167,7 @@ def upload_outbox(client: WebClient, channel: str, thread_ts: str, outbox: Path,
             continue
         held = workspace.hold(path, "unknown")
         try:
-            client.files_upload_v2(channel=channel, thread_ts=thread_ts, file=str(held), filename=path.name, title=path.name)
+            uploaded = client.files_upload_v2(channel=channel, thread_ts=thread_ts, file=str(held), filename=path.name, title=path.name)
         except SlackApiError as error:
             if getattr(error.response, "status_code", 0) >= 500:
                 unknown += 1
@@ -179,9 +180,13 @@ def upload_outbox(client: WebClient, channel: str, thread_ts: str, outbox: Path,
         else:
             workspace.finish_upload(held, outbox, "sent")
             sent += 1
+            if report_key and path.suffix.lower() == ".png":
+                info = uploaded.get("file") if uploaded else None
+                images.append(info.get("id", "") if isinstance(info, dict) else "")
     if sent == len(files):
-        if report_key and any(path.suffix.lower() == ".png" for path in files):
-            experiments.delivery(report_key, "attachments", png=True)
+        if report_key and images:
+            # 複数の図があれば、添付順から主図を推測しない。
+            experiments.delivery(report_key, "attachments", png=True, figure=images[0] if len(images) == 1 else "")
         return
     if report_key:
         experiments.delivery(report_key, "partial")

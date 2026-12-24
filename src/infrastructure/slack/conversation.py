@@ -61,7 +61,7 @@ class SlackConversation:
             if request.trace.failure_stage == "model" or not text.strip():
                 text = f"{experiments.report_outcome(request.report_key)}結果の分析は完了していません。\n{text}".strip()
             workspace.stage_files(request.profile.outbox, request.report_key, verified=request.report_verified)
-            experiments.stage_report(request.report_key, text, footer, blocks=blocks, verified=request.report_verified)
+            experiments.stage_report(request.report_key, text, footer, blocks=blocks, verified=request.report_verified, basis=request.report_basis)
             replies.deliver_report(self.client, request.report_key)
             return
         replies.reply(self.client, request.channel, request.thread_ts, text, footer=footer, blocks=blocks)

@@ -22,6 +22,7 @@ def check(*, doctor: bool, online: bool = False) -> bool:
     from . import schedule
 
     errors = []
+    scopes = ""
 
     def note(message: str) -> None:
         if doctor:
@@ -33,7 +34,8 @@ def check(*, doctor: bool, online: bool = False) -> bool:
         errors.append("config/.env の SLACK_APP_TOKEN に Basic Information で作成した connections:write 付きの App-Level Token を設定してください。")
     if not errors and online:
         try:
-            WebClient(token=config.SLACK_BOT_TOKEN, timeout=8).auth_test()
+            auth = WebClient(token=config.SLACK_BOT_TOKEN, timeout=8).auth_test()
+            scopes = getattr(auth, "headers", {}).get("x-oauth-scopes", "")
             note("Slack の Bot 認証を確認しました。Socket Mode と投稿は未確認です。")
         except Exception:
             errors.append("Slack の Bot 認証に失敗しました。通信とインストール先を確認してください。")
@@ -71,6 +73,11 @@ def check(*, doctor: bool, online: bool = False) -> bool:
                 raise ValueError
             profile = profiles.load(entry["profile"], entry)
             needed.add(models[profile.model or alias].backend)
+            if profile.research_canvas is not None:
+                if not isinstance(profile.research_canvas, str) or not re.fullmatch(r"[CG][A-Z0-9]{1,30}", profile.research_canvas):
+                    errors.append("research_canvas は共有先のチャンネル ID で指定してください。")
+                elif online and "canvases:write" not in scopes:
+                    note("制限あり　研究の現在地の Canvas を更新するには canvases:write を追加し、アプリを再インストールしてください。")
             if profile.guard_file:
                 guard.load_rules(profile.guard_file)
             if profile.is_research:
