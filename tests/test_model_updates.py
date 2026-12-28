@@ -306,6 +306,24 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual(self.default(), "gpt-7-sol")
         self.assertNotIn(SOL["id"], config.MODELS)
 
+    def test_availability_probes_record_usage_without_polluting_a_thread(self):
+        done = {"type": "turn.completed", "usage": {"input_tokens": 9, "cached_input_tokens": 4, "output_tokens": 1}}
+        self.run.return_value = Mock(returncode=0, stdout=codex_reply().splitlines()[0] + "\n" + json.dumps(done))
+        self.assertTrue(updates._available(SOL, "medium"))
+        self.run.return_value = Mock(returncode=0, stdout=json.dumps({
+            "result": "private", "modelUsage": {OPUS["id"]: {}},
+            "usage": {"input_tokens": 9, "cache_read_input_tokens": 4, "cache_creation_input_tokens": 3, "output_tokens": 1}
+        }))
+        self.assertTrue(updates._available(OPUS, "low"))
+        self.run.side_effect = subprocess.TimeoutExpired("private", 60)
+        self.assertFalse(updates._available(OPUS, "low"))
+        rows = [json.loads(line) for line in (self.root / "usage.jsonl").read_text().splitlines()]
+        self.assertEqual([row["total_tokens"] for row in rows], [10, 17, None])
+        self.assertTrue(all(row["probe"] and row["attempts"] == 1 for row in rows))
+        self.assertEqual(rows[-1]["failure"], "timeout")
+        self.assertFalse((self.root / "threads.json").exists())
+        self.assertNotIn("private", str(rows))
+
     def test_failed_and_incomplete_codex_probes_never_generate_buttons(self):
         for output in ["bad json", codex_reply("item.started"), codex_reply(text=""), codex_reply(outcome="turn.failed")]:
             self.run.return_value = Mock(returncode=0, stdout=output)

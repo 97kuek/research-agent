@@ -10,6 +10,7 @@ import time
 from itertools import batched
 
 from . import config, model_catalog, profiles, threadstate
+from .usage import Usage
 
 log = logging.getLogger(__name__)
 _lock = threading.RLock()
@@ -58,23 +59,32 @@ def _available(candidate, effort):
     else:
         cmd = [config.CLAUDE_BIN, "-p", "--model", model, "--effort", effort, "--tools", "",
                "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json"]
+    usage = Usage(None, model, effort, None, False, probe_provider=candidate["provider"])
+    available = False
     try:
         with tempfile.TemporaryDirectory() as folder:
+            usage.start_attempt()
             check = subprocess.run(cmd, input="Reply with OK.", cwd=folder, env=config.CLI_ENV,
                                    text=True, capture_output=True, timeout=60)
-        if check.returncode:
-            return False
         if candidate["provider"] == "claude":
             reply = json.loads(check.stdout)
-            return not reply.get("is_error") and model in reply.get("modelUsage", {}) and bool(reply.get("result"))
-        events = [json.loads(line) for line in check.stdout.splitlines() if line]
-        return (any(e.get("type") == "turn.completed" for e in events)
-                and any(e.get("type") == "item.completed" and e.get("item", {}).get("type") == "agent_message"
-                        and e["item"].get("phase") in (None, "final_answer")
-                        and e["item"].get("text", "").strip() for e in events)
-                and not any(e.get("type") in ("turn.failed", "error") for e in events))
-    except (OSError, ValueError, AttributeError, TypeError, subprocess.TimeoutExpired):
-        return False
+            usage.on_event({"type": "result", "usage": reply.get("usage")})
+            available = (not check.returncode and not reply.get("is_error")
+                         and model in reply.get("modelUsage", {}) and bool(reply.get("result")))
+        else:
+            events = [json.loads(line) for line in check.stdout.splitlines() if line]
+            for event in events:
+                usage.on_event(event)
+            available = (not check.returncode and any(e.get("type") == "turn.completed" for e in events)
+                         and any(e.get("type") == "item.completed" and e.get("item", {}).get("type") == "agent_message"
+                                 and e["item"].get("phase") in (None, "final_answer")
+                                 and e["item"].get("text", "").strip() for e in events)
+                         and not any(e.get("type") in ("turn.failed", "error") for e in events))
+    except (OSError, ValueError, AttributeError, TypeError, subprocess.TimeoutExpired) as exc:
+        usage.failed(exc)
+    finally:
+        usage.finish(not available)
+    return available
 
 
 def _message(candidate, group, token):
