@@ -34,7 +34,14 @@ def improved(profile, channel):
 def scope(profile):
     """同じ作業場・プロファイル・権限で動かせるか、登録時と実行・配信時に照合する。"""
     guard = config.PROFILES_DIR / profile.name / "guard.toml"
-    fields = [str(profile.work_dir.resolve()), profile.name, profile.settings, guard.read_text() if profile.guard else ""]
+    # Bot の AGENTS.md を読み飛ばす設定だけで、従来の予定が失効するのを防ぐ。
+    settings = json.loads(profile.settings)
+    excluded = settings.get("claudeMdExcludes", [])
+    development_file = str(config.ROOT_DIR / "AGENTS.md")
+    if excluded and excluded[-1] == development_file:
+        excluded.pop()
+    fields = [str(profile.work_dir.resolve()), profile.name, json.dumps(settings, ensure_ascii=False),
+              guard.read_text() if profile.guard else ""]
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 

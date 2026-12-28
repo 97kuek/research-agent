@@ -1,5 +1,6 @@
 """実際の予定と利用量の記録を一時フォルダに置き、CLI と Slack だけを差し替える。"""
 
+import hashlib
 import json
 import os
 import tempfile
@@ -148,6 +149,19 @@ class SchedulerTest(unittest.TestCase):
         self.deliver(self.store.take_ready(self.due))
         self.post.assert_not_called()
         self.upload.assert_not_called()
+
+    def test_developer_document_exclusion_preserves_schedules_but_permission_changes_do_not(self):
+        # 旧版の登録時に保存した値を再現する。
+        settings = json.loads(self.profile.settings)
+        settings["claudeMdExcludes"].remove(str(config.ROOT_DIR / "AGENTS.md"))
+        fields = [str(self.profile.work_dir.resolve()), self.profile.name, json.dumps(settings, ensure_ascii=False),
+                  (config.PROFILES_DIR / self.profile.name / "guard.toml").read_text()]
+        previous = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+        self.assertEqual(self.job["scope"], previous)
+        settings["permissions"]["allow"].remove("Bash")
+        self.lookup.return_value = replace(self.profile, settings=json.dumps(settings, ensure_ascii=False))
+        self.prepare()
+        self.turn.assert_not_called()
 
     def test_revoked_owner_cannot_receive_prepared_result(self):
         self.prepare()
