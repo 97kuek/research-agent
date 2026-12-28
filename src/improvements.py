@@ -1,0 +1,166 @@
+"""Slack で承認された応答の指示だけを保存する。Git や実行権限は変更しない。"""
+
+import logging
+import re
+import secrets
+import sqlite3
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+# 上限に達したら既存の指示を黙って落とさず、管理者に取り消しを依頼する。
+SCOPE_LIMIT = 1200
+_LABELS = {"source": "提案元だけに適用", "all": "全チャンネルに適用", "reject": "却下", "undo": "適用を取り消す"}
+_STATUS = {"pending": "確認待ち", "source": "提案元だけに適用済み", "all": "全チャンネルに適用済み",
+           "reject": "却下済み", "undo": "取り消し済み", "duplicate": "同じ指示がすでに適用されています"}
+_UNSAFE_TEXT = re.compile(
+    r"[<>`@$|\\{};=&]|[UWCG][A-Z0-9]{8,}|xox[a-z]-|(?i:https?://|www\.|slack\.com/)"
+    r"|(?i:\b(?:sudo|bash|curl|wget|rm|exec|eval|import|python3?|sh)\s)|[a-zA-Z_]\w*\("
+)
+
+
+def validate_improvement(reason, instruction) -> tuple[str, str]:
+    """管理者に転送できるのは短い平文の2項目だけ。表示と反映に同じ文字列を使う。"""
+    for value, limit in ((reason, 160), (instruction, 240)):
+        if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+            raise ValueError(f"改善案は1行{limit}文字以内の平文で書いてください。")
+        if _UNSAFE_TEXT.search(value):
+            raise ValueError("リンク、メンション、識別子、コードは改善案に含めないでください。")
+    return reason.strip(), instruction.strip()
+
+
+def _card(proposal, notice=""):
+    state = proposal["state"]
+    choices = {"pending": ("source", "all", "reject"), "source": ("undo",), "all": ("undo",)}.get(state)
+    title = f"応答の改善案　{_STATUS[state]}"
+    text = (f"{title}\n提案元　{proposal['source']}\n理由　{proposal['reason']}\n"
+            f"適用する指示　{proposal['instruction']}")
+    if notice:
+        text += "\n" + notice
+    blocks = [{"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}]
+    if choices:
+        blocks.append({"type": "actions", "elements": [
+            {"type": "button", "action_id": f"improvement_{choice}", "value": proposal["id"],
+             "text": {"type": "plain_text", "text": _LABELS[choice]}}
+            for choice in choices
+        ]})
+    return {"text": title, "blocks": blocks}
+
+
+def _review(db, row, choice, reviewer):
+    """提案内容と適用範囲は保存済みのカードから確定する。"""
+    if choice == "undo":
+        if row["state"] in ("source", "all"):
+            db.execute("UPDATE improvements SET state='undo', undone_by=?, undone=unixepoch() WHERE id=?",
+                       (reviewer, row["id"]))
+        return
+    if row["state"] != "pending":
+        return
+    if choice in ("source", "all"):
+        active = db.execute("""SELECT state, instruction FROM improvements
+            WHERE admin=? AND (state='all' OR (state='source' AND source=?))""",
+            (row["admin"], row["source"])).fetchall()
+        used = sum(len(r["instruction"]) + 1 for r in active if r["state"] == choice)
+        if any(r["state"] == "all" and r["instruction"] == row["instruction"] for r in active):
+            choice = "duplicate"
+        elif used + len(row["instruction"]) > SCOPE_LIMIT:
+            return "指示の上限に達しました。不要な指示を取り消してから再度お試しください。"
+    db.execute("UPDATE improvements SET state=?, reviewer=?, reviewed=unixepoch() WHERE id=?",
+               (choice, reviewer, row["id"]))
+
+
+class Improvements:
+    def __init__(self, path: Path, admin_channel: str, admins: set[str]):
+        self.path = path
+        self.admin_channel = admin_channel
+        self.admins = admins
+
+    @contextmanager
+    def _db(self, *, write=False):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("""CREATE TABLE IF NOT EXISTS improvements (
+                id TEXT PRIMARY KEY, admin TEXT NOT NULL, source TEXT NOT NULL,
+                reason TEXT NOT NULL, instruction TEXT NOT NULL, message_ts TEXT,
+                state TEXT NOT NULL DEFAULT 'pending', created INTEGER DEFAULT (unixepoch()),
+                reviewer TEXT, reviewed INTEGER, undone_by TEXT, undone INTEGER,
+                UNIQUE(admin, message_ts)
+            )""")
+            if write:
+                db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def propose(self, client, *, channel, thread, owner, reason, instruction) -> str:
+        if not self.admin_channel or not re.fullmatch(r"[CG][A-Z0-9]+", self.admin_channel) or not self.admins:
+            return "改善案の送信先または管理者が設定されていません。"
+        if not channel or not re.fullmatch(r"[CGD][A-Z0-9]+", channel):
+            return "改善案の提案元を確認できませんでした。"
+        try:
+            reason, instruction = validate_improvement(reason, instruction)
+        except ValueError as exc:
+            return str(exc)
+        if any(value and value in text for value in (thread, owner) for text in (reason, instruction)):
+            return "利用者やスレッドの識別子は改善案に含めないでください。"
+
+        proposal = dict(id=secrets.token_hex(16), admin=self.admin_channel, source=channel,
+                        reason=reason, instruction=instruction, state="pending")
+        with self._db(write=True) as db:
+            # 投稿中に停止した場合、メッセージと照合できない予約は次回の再提案を妨げない。
+            db.execute("DELETE FROM improvements WHERE message_ts IS NULL AND created < unixepoch() - 300")
+            existing = db.execute("""SELECT state FROM improvements WHERE admin=? AND instruction=?
+                AND (state='all' OR (source=? AND state IN ('pending', 'source'))) ORDER BY state""",
+                (self.admin_channel, instruction, channel)).fetchone()
+            if existing:
+                return "同じ改善案が確認待ちです。" if existing["state"] == "pending" else "同じ指示は適用済みです。"
+            db.execute("""INSERT INTO improvements (id, admin, source, reason, instruction)
+                          VALUES (:id, :admin, :source, :reason, :instruction)""", proposal)
+
+        # 通信中は SQLite の書き込みロックを解放する。送信先は管理者設定に固定。
+        try:
+            posted = client.chat_postMessage(channel=proposal["admin"], **_card(proposal))
+            if not posted.get("ts") or posted.get("channel", proposal["admin"]) != proposal["admin"]:
+                raise ValueError("投稿先またはメッセージが不明です。")
+        except Exception:
+            log.warning("改善案の管理者向け投稿に失敗しました")
+            with self._db(write=True) as db:
+                db.execute("DELETE FROM improvements WHERE id=?", (proposal["id"],))
+            return "改善案を管理者に送れませんでした。"
+        with self._db(write=True) as db:
+            if not db.execute("UPDATE improvements SET message_ts=? WHERE id=?", (posted["ts"], proposal["id"])).rowcount:
+                return "投稿に時間がかかり、改善案を登録できませんでした。"
+        return "改善案を管理者に送りました。承認されるまで反映されません。"
+
+    def instructions(self, channel) -> str:
+        if not self.admin_channel or not self.admins or not self.path.exists():
+            return ""
+        with self._db() as db:
+            rows = db.execute("""SELECT instruction FROM improvements
+                WHERE admin=? AND (state='all' OR (source=? AND state='source'))
+                ORDER BY state, rowid""", (self.admin_channel, channel))
+            return "\n".join(dict.fromkeys(row["instruction"] for row in rows))
+
+    def respond(self, client, body) -> None:
+        reviewer = body.get("user", {}).get("id")
+        channel = body.get("channel", {}).get("id")
+        timestamp = body.get("message", {}).get("ts")
+        actions = body.get("actions", [])
+        if not channel or channel != self.admin_channel or reviewer not in self.admins or not timestamp:
+            return
+        if not isinstance(actions, list) or len(actions) != 1 or not isinstance(actions[0], dict):
+            return
+        action = actions[0]
+        choice = next((name for name in _LABELS if action.get("action_id") == f"improvement_{name}"), None)
+        if not choice or not isinstance(action.get("value"), str):
+            return
+        with self._db(write=True) as db:
+            row = db.execute("SELECT * FROM improvements WHERE id=? AND admin=? AND message_ts=?",
+                             (action.get("value"), channel, timestamp)).fetchone()
+            if row is None:
+                return
+            notice = _review(db, row, choice, reviewer)
+            current = db.execute("SELECT * FROM improvements WHERE id=?", (row["id"],)).fetchone()
+
+        # 反映後に Slack の更新だけ失敗しても、再クリックで現在の状態を表示できる。
+        client.chat_update(channel=channel, ts=timestamp, **_card(current, notice))

@@ -22,6 +22,9 @@ load_dotenv(ENV_FILE)
 SLACK_BOT_TOKEN = os.environ["SLACK_BOT_TOKEN"]
 SLACK_APP_TOKEN = os.environ["SLACK_APP_TOKEN"]
 ALLOWED_USER_IDS = {u.strip() for u in os.environ["ALLOWED_USER_IDS"].split(",") if u.strip()}
+ADMIN_USER_IDS = {u.strip() for u in os.getenv("ADMIN_USER_IDS", "").split(",") if u.strip()}
+ADMIN_CHANNEL_ID = os.getenv("ADMIN_CHANNEL_ID", "").strip()
+SCHEDULE_TIMEZONE = os.getenv("SCHEDULE_TIMEZONE", "Asia/Tokyo")
 
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
@@ -34,7 +37,8 @@ SETTINGS_FILE = Path(os.environ.get("CLAUDE_SETTINGS", CONFIG_DIR / "claude-sett
 CLAUDE_MD_EXCLUDES = [str(ROOT_DIR / "CLAUDE.md"), str(ROOT_DIR / ".claude" / "CLAUDE.md")]
 # サービスから直接渡された場合も、Slack と GitHub の認証情報は子プロセスに渡さない。
 _PRIVATE = set(dotenv_values(ENV_FILE)) | {
-    "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS", "GITHUB_TOKEN", "GH_TOKEN",
+    "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS", "ADMIN_USER_IDS", "ADMIN_CHANNEL_ID",
+    "GITHUB_TOKEN", "GH_TOKEN",
 }
 CLI_ENV = {k: v for k, v in os.environ.items() if k not in _PRIVATE}
 CLI_ENV["PATH"] = f"{ROOT_DIR / 'bin'}:{CLI_ENV.get('PATH', '')}"
