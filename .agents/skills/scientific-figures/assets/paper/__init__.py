@@ -1,0 +1,27 @@
+"""Paper figures in the paper-figure design. `import paper` finds the DESIGN.md above this folder and
+applies it to matplotlib; scripts then read `paper.colors` and call the helpers below.
+
+design.py reads DESIGN.md; layout.py sizes the figure; palette.py keeps colors apart for color-blind
+readers and in black and white; checks.py reports what reads badly; helpers.py holds helpers for drawing."""
+from pathlib import Path
+
+from . import design as _design
+from .helpers import add_legend_rows
+from .layout import finalize_figure
+from .palette import make_part_colors, make_shades, shift_lightness
+
+__all__ = ["finalize_figure", "shift_lightness", "make_shades", "make_part_colors", "add_legend_rows"]
+
+# 指定した作業場の祖先にある別用途の DESIGN.md は適用しない。
+_design.apply_design(Path(__file__).resolve().parent.parent / "DESIGN.md")
+
+
+def __getattr__(name):
+    # design values (colors, dashed_linewidth, highlight_markersize, ...) live in design.py
+    return getattr(_design, name)
+
+# 日本語の軸名も、欧文用の Inter と同じ図に出力できるようにする。
+import matplotlib_fontja as _fontja
+from matplotlib import rcParams as _params
+
+_params["font.family"] = [_params["font.sans-serif"][0], "IPAexGothic"]
