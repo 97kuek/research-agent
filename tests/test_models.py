@@ -128,6 +128,33 @@ class ModelSelectionTest(BotTestCase):
         self.assertEqual(self.codex.call_args.args[3].attachments, (path,))
         self.assertIn("figure.png", self.codex.call_args.args[0])
 
+    def test_both_providers_attach_usage_to_final_reply(self):
+        def claude(prompt, resume, model, profile, on_event, env):
+            on_event({"type": "result", "usage": {"input_tokens": 10, "cache_creation_input_tokens": 5,
+                      "cache_read_input_tokens": 40, "output_tokens": 2}})
+            return "回答", "c1", False
+
+        def codex(prompt, resume, model, profile, on_event, env):
+            on_event({"type": "thread.started", "session_id": "T1"})
+            on_event({"type": "turn.completed", "usage": {"input_tokens": 55, "cached_input_tokens": 40, "output_tokens": 2}})
+            return "回答", "T1", False
+
+        self.claude.side_effect = claude
+        self.codex.side_effect = codex
+        for ts, selection in [("100.1", "sonnet"), ("100.2", "astra")]:
+            self.mention(ts, selection + " high 調査")
+            footer = self.bot.post_reply.call_args.kwargs["footer"]
+            self.assertIn("(high) / 57 tokens (input 15 + output 2 + cache 40)", footer)
+
+    def test_only_last_chunk_contains_usage_in_context_and_accessible_text(self):
+        self.bot.post_chunks(self.client, "C1", "100.1", "a" * 3600, footer="12s / usage")
+        first, last = self.client.chat_postMessage.call_args_list
+        self.assertNotIn("usage", str(first))
+        self.assertTrue(last.kwargs["text"].endswith("12s / usage"))
+        block = last.kwargs["blocks"][-1]
+        self.assertEqual(block["type"], "context")
+        self.assertEqual(block["elements"][0]["text"], "12s / usage")
+
     def test_codex_error_does_not_switch_providers_or_leak_details(self):
         self.codex.side_effect = OSError("PRIVATE")
         self.mention("100.2", "Luna 調査")

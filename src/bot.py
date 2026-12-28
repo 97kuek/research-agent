@@ -69,6 +69,7 @@ from .config import (
 )
 from .plan import PlanReporter
 from .status import StatusReporter
+from .usage import Usage
 
 # Bolt は App を作った時点のログレベルを引き継ぐので、App より先に設定する
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -97,7 +98,7 @@ def pick_effort(prompt, *, after_model=False):
     return None, prompt
 
 
-def post_chunks(client, channel, thread_ts, text, last_blocks=()):
+def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None):
     """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
 
     last_blocks は最後のメッセージに足すブロック（ボタンなど）。
@@ -105,14 +106,14 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=()):
     posted = []
     chunks = [text[i : i + SLACK_CHUNK] for i in range(0, len(text), SLACK_CHUNK)] or [""]
     for index, chunk in enumerate(chunks):
+        blocks = [{"type": "markdown", "text": chunk}]
+        if index == len(chunks) - 1:
+            blocks.extend(last_blocks)
+            if footer:
+                blocks.append({"type": "context", "elements": [{"type": "plain_text", "text": footer}]})
+                chunk += "\n\n" + footer  # 通知、読み上げ、プレーンテキストでの再送にも残す
         try:
-            # markdown ブロックなら Claude の Markdown をそのまま表示できる
-            res = client.chat_postMessage(
-                channel=channel,
-                thread_ts=thread_ts,
-                text=chunk,
-                blocks=[{"type": "markdown", "text": chunk}, *(last_blocks if index == len(chunks) - 1 else ())],
-            )
+            res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=chunk, blocks=blocks)
         except Exception:
             log.exception("markdown block failed, falling back to plain text")
             res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=chunk)
@@ -120,9 +121,9 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=()):
     return posted
 
 
-def post_reply(client, channel, thread_ts, text):
+def post_reply(client, channel, thread_ts, text, footer=None):
     """thread_ts が None ならチャンネルに投稿する。最後に投稿したメッセージの ts を返す。"""
-    return post_chunks(client, channel, thread_ts, text)[-1]
+    return post_chunks(client, channel, thread_ts, text, footer=footer)[-1]
 
 
 def accept(event):
@@ -507,7 +508,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         plan = PlanReporter(client, channel, thread_ts, None if feedback_mode else key, on_post=status.refresh)
         plan.start()
 
+        resume = feedback.session() if feedback_mode else sessions.get(key, provider, scope)
+        usage = Usage(key, model, profile.effort, resume, feedback_mode)
+
         def on_event(event):
+            usage.on_event(event)
             status.on_event(event)
             plan.on_event(event)
             # bot が途中で止まっても同じセッションで続けられるよう、分かったらすぐに残す
@@ -515,8 +520,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 sessions.save(key, session, provider, scope)
 
         try:
-            # フィードバックは、スレッドのセッションとは別のセッションで扱う
-            resume = feedback.session() if feedback_mode else sessions.get(key, provider, scope)
             continues = 0 if feedback_mode else TIMEOUT_CONTINUES
             result, session_id, is_error = run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_event, env, continues)
             if provider == "claude" and is_error and resume and "No conversation found" in result:
@@ -526,6 +529,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         except Exception as e:
             log.error("%s execution failed (%s)", model, type(e).__name__)
             result, session_id, is_error = f"実行エラー（{MODELS[model]['label']}）。CLI と作業場の設定を確認してください。", None, True
+        footer = usage.finish(is_error)
         if session_id:
             if feedback_mode:
                 feedback.set_session(session_id)
@@ -539,7 +543,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         except Exception:
             log.exception("failed to finish the plan")
         try:
-            post_reply(client, channel, thread_ts, result)
+            post_reply(client, channel, thread_ts, result, footer=footer)
             if feedback_mode:
                 post_proposal(client, channel, thread_ts, result, is_error)
             else:

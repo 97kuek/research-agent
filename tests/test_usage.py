@@ -1,0 +1,87 @@
+"""実行単位の表示、累計からの差分と記録内容を確かめる。"""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
+    os.environ.setdefault(name, "test")
+
+from src import threadstate
+from src.usage import Usage
+
+
+class UsageTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "runtime" / "threads.json"))
+        self.path = threadstate.THREADS_FILE.with_name("usage.jsonl")
+
+    def records(self):
+        return [json.loads(line) for line in self.path.read_text().splitlines()]
+
+    def codex(self, incoming, cached, outgoing, session="session-a", resume=None, feedback=False):
+        usage = Usage("thread", "sol", "medium", resume, feedback)
+        usage.on_event({"type": "thread.started", "session_id": session})
+        usage.on_event({"type": "turn.completed", "usage": {
+            "input_tokens": incoming, "cached_input_tokens": cached, "output_tokens": outgoing,
+            "reasoning_output_tokens": outgoing // 2, "cache_write_input_tokens": incoming // 10,
+        }})
+        return usage.finish(False)
+
+    def test_footer_and_log_use_the_same_counts(self):
+        with patch("src.usage.time.monotonic", side_effect=[10, 151.32]):
+            footer = self.codex(1_462_500, 1_400_000, 3_100)
+        self.assertEqual(footer, "2m 21s / GPT-6.2-Sol (medium) / 1.47M tokens (input 62.5K + output 3.1K + cache 1.40M)")
+        record, = self.records()
+        self.assertEqual(record["duration_seconds"], 141.32)
+        self.assertEqual(record["total_tokens"], 1_465_600)
+        self.assertEqual(record["model"], "gpt-6.2-sol")
+        self.assertTrue(record["success"])
+        self.assertNotIn("session-a", self.path.read_text())
+        self.assertNotIn("thread", self.path.read_text())
+
+    def test_claude_counts_result_once_and_excludes_the_conversation(self):
+        usage = Usage("thread", "opus", "high", "previous", False)
+        counts = {"input_tokens": 42, "output_tokens": 31, "cache_creation_input_tokens": 8, "cache_read_input_tokens": 100}
+        usage.on_event({"type": "system", "subtype": "init", "model": "claude-opus-4-8"})
+        usage.on_event({"type": "assistant", "message": {"usage": counts, "text": "private prompt"}})
+        usage.on_event({"type": "result", "result": "private response", "usage": counts,
+                        "modelUsage": {"claude-opus-4-8": {"inputTokens": 1_000_000}}})
+        self.assertIn("claude-opus-4-8 (high) / 181 tokens (input 50 + output 31 + cache 100)", usage.finish(True))
+        record, = self.records()
+        self.assertEqual(record["total_tokens"], 181)
+        self.assertFalse(record["success"])
+        self.assertNotIn("private", self.path.read_text())
+
+    def test_only_this_codex_turn_counts_and_feedback_has_its_own_baseline(self):
+        self.codex(10_000, 6_000, 300)
+        self.codex(900, 150, 21, session="b", feedback=True)
+        self.assertIn("5.1K tokens (input 2.0K + output 100 + cache 3.0K)", self.codex(15_000, 9_000, 400, resume="session-a"))
+        self.assertIn("110 tokens (input 50 + output 10 + cache 50)", self.codex(1000, 200, 31, "b", "b", True))
+        self.assertEqual([r["total_tokens"] for r in self.records()], [10_300, 921, 5_100, 110])
+
+    def test_missing_changed_and_decreasing_baselines_are_unknown_then_recover(self):
+        self.codex(100, 60, 12, resume="session-a")
+        self.codex(16, 7, 5, resume="session-a")
+        self.codex(19, 8, 7, resume="session-a")
+        self.codex(50, 10, 12, session="b", resume="b")
+        self.codex(55, 11, 12, session="b", resume="b")
+        self.assertEqual([r["total_tokens"] for r in self.records()], [None, None, 5, None, 5])
+
+    def test_unknown_is_not_zero_or_added_to_the_next_call(self):
+        self.assertIn("0 tokens (input 0 + output 0 + cache 0)", self.codex(0, 0, 0))
+        usage = Usage("thread", "astra", "medium", "session-a", False)
+        usage.on_event({"type": "turn.completed", "usage": {"input_tokens": "invalid"}})
+        self.assertIn("tokens 未取得", usage.finish(True))
+        self.codex(20, 5, 3, resume="session-a")
+        self.assertEqual([r["total_tokens"] for r in self.records()], [0, None, None])
+
+    def test_bad_storage_does_not_stop_the_reply(self):
+        self.path.parent.touch()
+        with self.assertLogs("src.usage", level="WARNING"):
+            self.assertIn("13 tokens", self.codex(10, 5, 3))
+            self.assertIn("tokens 未取得", self.codex(12, 6, 4, resume="session-a"))

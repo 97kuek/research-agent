@@ -48,4 +48,4 @@ print(json.dumps({'type':'result', 'result':'ok'}))
             with patch.object(claude, "CLAUDE_BIN", str(runner)):
                 reply = claude.run_claude("request", "s1", "haiku", profile, events.append)
             self.assertEqual(reply, ("ok", "s1", False))
-            self.assertEqual(events, [{"type": "system", "session_id": "s1"}])
+            self.assertEqual([e["type"] for e in events], ["system", "result"])

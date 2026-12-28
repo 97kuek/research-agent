@@ -27,8 +27,7 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         session_id = event.get("session_id") or session_id
         if event.get("type") == "result":
             result = event
-        else:
-            on_event(event)
+        on_event(event)
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".md") as instructions:
         instructions.write(profile.prompt)
