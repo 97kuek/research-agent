@@ -1,4 +1,4 @@
-"""実験の測定値と図の指定を分け、同じ系列から Slack 用と論文用の図を描く。"""
+"""実験の測定値を照合し、論文図を PNG または PDF で書き出す。"""
 
 import base64
 import hashlib
@@ -17,7 +17,7 @@ GUIDES = {
     "比較と構成": "references/comparisons.md",
     "推移と関係": "references/relationships.md",
     "分布とばらつき": "references/distributions.md",
-    "論文と発表": "references/communication.md",
+    "論文の図表": "references/communication.md",
     "作図と検査": "assets/DESIGN.md",
 }
 

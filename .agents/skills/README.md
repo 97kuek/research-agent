@@ -1,13 +1,13 @@
 # 研究スキル
 
-共通スキルは [scientific-figures](scientific-figures/SKILL.md) 一つ。図の種類や強調する値は、研究の目的と読者に合わせてモデルが選ぶ。Claude Code と Codex で同じ資料と作図用ツールを使う。作業場へのコピーや Slack でのスキル名の指定は不要。
+[scientific-figures](scientific-figures/SKILL.md) は最初から論文図を作り、Slack にも同じ図を届ける。図の種類や強調する値は、研究の目的と読者に合わせてモデルが選ぶ。Claude Code と Codex で同じ資料と作図用ツールを使う。作業場へのコピーや Slack でのスキル名の指定は不要。
 
 | 役割 | 使うもの |
 | --- | --- |
 | 文・表・図を選ぶ | [SKILL.md](scientific-figures/SKILL.md) を実験成功時に渡す。通常の会話では `read_figure_guide` の「目的から選ぶ」で読む。 |
-| 比較の方法や発表先に合わせる | [references/](scientific-figures/references/) の4資料から、必要なものを同じツールで読む。 |
-| 測定値から簡易図を描く | [render.py](scientific-figures/scripts/render.py) と [簡易図の設定](scientific-figures/assets/paper.mplstyle) を Bot が使う。単位や件数を確認し、同じ測定値から掲載用 PDF を作れる。 |
-| 研究固有の図を描く | [作図と検査](scientific-figures/assets/DESIGN.md) と [描画ライブラリ](scientific-figures/assets/paper/) を使う。終了報告ではシェルを使えないため、候補 PNG は実験中に用意する。 |
+| 比較の方法や投稿先に合わせる | [references/](scientific-figures/references/) の4資料から、必要なものを同じツールで読む。 |
+| 測定値から描く | [render.py](scientific-figures/scripts/render.py) も同じ [論文図の設定](scientific-figures/assets/DESIGN.md) を使う。掲載寸法で描き、PNG と PDF で軸名・配色・文字サイズをそろえる。 |
+| 独自の図を描く | [作図と検査](scientific-figures/assets/DESIGN.md) と [描画ライブラリ](scientific-figures/assets/paper/) を使う。終了報告ではシェルを使えないため、候補 PNG は実験中に用意する。 |
 
 ## クローン元から引き継いだもの
 
@@ -19,9 +19,9 @@
 | 12種類の図と複数パネルの解説 | [比較と構成](scientific-figures/references/comparisons.md)、[推移と関係](scientific-figures/references/relationships.md)、[分布とばらつき](scientific-figures/references/distributions.md) に整理。 |
 | 配色、文字、余白、図の検査 | [掲載用の設定と実行例](scientific-figures/assets/DESIGN.md) と [元の描画ライブラリ](scientific-figures/assets/paper/) を同梱。日本語フォントを補い、他の研究の設定を継承しない。 |
 | 投稿先と強調の決定 | 寸法は対象年の公式資料で確かめる。強調する対象は問いに合わせ、提案手法の優位を仮定しない。 |
-| Research Agent での追加 | [論文と発表](scientific-figures/references/communication.md) で手法図、比較例、口頭発表も扱う。[実験終了時](../../docs/operations.md#実験の図を論文に使う)は実験が作った図を確認して選ぶか、実測値から直接描く。 |
+| Research Agent での追加 | [論文の図表](scientific-figures/references/communication.md) で手法図、比較例、キャプションも扱う。[実験終了時](../../docs/operations.md#実験の図を論文に使う)は実験が作った図を確認して選ぶか、実測値から直接描く。 |
 
-読者と媒体に応じた情報の選び方は Rougier らの [Ten Simple Rules for Better Figures](https://doi.org/10.1371/journal.pcbi.1003833) を参考にした。例は[論文と発表](scientific-figures/references/communication.md)を参照。
+読者の問いに応じた情報の選び方は Rougier らの [Ten Simple Rules for Better Figures](https://doi.org/10.1371/journal.pcbi.1003833) を参考にした。例は[論文の図表](scientific-figures/references/communication.md)を参照。
 
 研究の問いに合う図の選び方や誤読の点検には、Claus O. Wilke の著者公開版を参照した。[章・節別の確認範囲と反映先](figure-sources.md)は保守用。モデルには上記の各資料から必要なものだけを渡す。
 

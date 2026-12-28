@@ -44,7 +44,7 @@ def _tools(context):
     if context.get("experiments"):
         tools.append(_tool(
             "read_figure_guide",
-            "実験の準備や図表、論文、発表の依頼では「目的から選ぶ」を読み、必要な作図・検証手順を参照する。",
+            "scientific-figures スキルを読む。実験の準備や図表の依頼では「目的から選ぶ」から必要な資料を選ぶ。",
             {"topic": {"type": "string", "enum": list(figures.GUIDES)}}, ["topic"],
         ))
         tools.append(_tool(
@@ -65,7 +65,7 @@ def _tools(context):
         if metrics := context.get("metrics"):
             tools.append(_tool(
                 "plot_metrics",
-                "終了報告に実測値の図を添える。記録順の推移は line、比較や推移は dot、"
+                "実測値から論文図を描く。記録順の推移は line、比較や推移は dot、"
                 "各系列が1点なら bar、1系列の分布は histogram。同じ単位・件数の指標 ID だけを選ぶ。",
                 {"kind": {"type": "string", "enum": ["line", "dot", "bar", "histogram"]},
                  "metrics": {"type": "array", "items": {"type": "string", "enum": list(metrics)},
@@ -76,7 +76,7 @@ def _tools(context):
     if context.get("experiments") and context.get("paper") is True:
         tools.append(_tool(
             "prepare_paper_figure",
-            "本人が論文に使うと決めた図を、投稿先の掲載幅（mm）と文字サイズ（pt）に合わせる。",
+            "実測値から描いた図を投稿先の掲載幅（mm）と文字サイズ（pt）で PDF に出力する。",
             {"venue": _text(80), "width_mm": {"type": "number", "minimum": 45, "maximum": 250},
              "font_pt": {"type": "number", "minimum": 6, "maximum": 16}},
             ["venue", "width_mm", "font_pt"],

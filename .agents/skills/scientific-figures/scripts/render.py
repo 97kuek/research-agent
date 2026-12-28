@@ -1,27 +1,26 @@
-"""同じ図の測定値を、スレッド用 PNG と原稿の掲載幅に合わせた PDF に描き分ける。"""
+"""測定値を原稿の掲載寸法で描き、同じ図を PNG または PDF で出力する。"""
 
 import argparse
 import json
+import sys
 import warnings
 from pathlib import Path
 
-import matplotlib
-matplotlib.use("Agg")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "assets"))
+import paper
 import matplotlib.pyplot as plt
-import matplotlib_fontja  # noqa: F401  日本語フォントを登録する
 from matplotlib.ticker import MaxNLocator
 
-STYLE = Path(__file__).resolve().parents[1] / "assets/paper.mplstyle"
-COLORS = ("#146486", "#bf5523", "#167451", "#7155a5", "#915171")
+COLORS = paper.series_colors
 SHAPES = ("o", "s", "^", "D", "v")
 LINES = ("-", "--", "-.", ":", (0, (6, 2, 1, 2)))
+DPI = 300
 
 
-def draw(data, target, width_mm=None, font_pt=None):
-    paper = target.suffix == ".pdf"
-    if paper and not (width_mm and 45 <= width_mm <= 250 and font_pt and 6 <= font_pt <= 16):
-        raise ValueError("論文用には掲載幅と文字サイズを指定してください。")
-    if not paper and target.suffix != ".png":
+def draw(data, target, width_mm, font_pt):
+    if not (45 <= width_mm <= 250 and 6 <= font_pt <= 16):
+        raise ValueError("掲載幅と文字サイズを確認してください。")
+    if target.suffix not in {".png", ".pdf"}:
         raise ValueError("出力は PNG または PDF を指定してください。")
     series = data["series"]
     kind = data["kind"]
@@ -29,22 +28,24 @@ def draw(data, target, width_mm=None, font_pt=None):
     names = [s["name"] for s in series]
     values = [s["values"] for s in series]
     n = len(values[0])
-    if (not n or not 1 <= len(series) <= len(COLORS)
+    if (not n or not 1 <= len(series) <= len(SHAPES)
             or any(s["unit"] != unit or len(s["values"]) != n for s in series)):
         raise ValueError("測定値の個数と単位を確認してください。")
-    width = width_mm / 25.4 if paper else 7.2
-    size = font_pt if paper else 13
+    width = paper.width_inches(width_mm, dpi=DPI if target.suffix == ".png" else None)
+    size = font_pt
     height = max(width * 0.60, size * (15 + len(series)) / 72)
-    plt.style.use(STYLE)
     plt.rcParams.update({"font.size": size, "legend.fontsize": size, "axes.labelsize": size,
+                         "xtick.labelsize": size, "ytick.labelsize": size,
+                         "text.parse_math": False, "axes.formatter.useoffset": False,
                          "lines.linewidth": size * 0.15, "lines.markersize": size * 0.5})
     warnings.filterwarnings("error", message=".*(?:Glyph .* missing|constrained_layout not applied).*")
-    fig, ax = plt.subplots(figsize=(width, height), layout="constrained")
+    fig, ax = plt.subplots(figsize=(width, height), dpi=DPI, layout="constrained")
+    fig.get_layout_engine().set(w_pad=0.04, h_pad=0.04)
     unit_text = f" ({unit})" if unit != "1" else ""
     if kind == "histogram" and len(series) == 1 and n >= 2:
         ax.hist(values[0], bins="sturges", color=COLORS[0], edgecolor="white", linewidth=0.6)
         ax.set_xlabel(names[0] + unit_text)
-        ax.set_ylabel("Count" if paper else "件数")
+        ax.set_ylabel("Count")
         ax.yaxis.set_major_locator(MaxNLocator(integer=True))
     elif n == 1 and kind in {"dot", "bar"}:
         y = range(len(names))
@@ -57,7 +58,7 @@ def draw(data, target, width_mm=None, font_pt=None):
             ax.plot(x, y, marker="o", linestyle="none", markersize=size * 0.85, color=COLORS[0])
         ax.set_yticks(y, names)
         ax.set_ylim(len(names) - 0.5, -0.5)
-        ax.set_xlabel(("Value" if paper else "測定値") + unit_text)
+        ax.set_xlabel("Value" + unit_text)
         ax.margins(x=0.15)
     elif n > 1 and kind in {"line", "dot"}:
         for i, ys in enumerate(values):
@@ -68,11 +69,11 @@ def draw(data, target, width_mm=None, font_pt=None):
                     markeredgewidth=0.5, markeredgecolor="white")
         ax.xaxis.set_major_locator(MaxNLocator(nbins=7, integer=True, min_n_ticks=2))
         ax.set_xlim(1 - (n - 1) * 0.03, n + (n - 1) * 0.03)
-        ax.set_xlabel("Observation order" if paper else "記録順")
+        ax.set_xlabel("Observation order")
         if len(series) > 1:
             ax.legend(handles=ax.lines, labels=names, loc="lower left", bbox_to_anchor=(0, 1.01), borderaxespad=0,
                       ncols=min(2, len(series)), columnspacing=1.1)
-            ax.set_ylabel(("Value" if paper else "測定値") + unit_text)
+            ax.set_ylabel("Value" + unit_text)
         else:
             ax.set_ylabel(names[0] + unit_text)
         ax.margins(y=0.12)
@@ -87,7 +88,7 @@ def draw(data, target, width_mm=None, font_pt=None):
     bounds = ax.get_tightbbox(renderer)
     if not fig.bbox.contains(*bounds.min) or not fig.bbox.contains(*bounds.max):
         raise ValueError("図の外にはみ出すラベルがあります。")
-    fig.savefig(target, dpi=300 if paper else 170, facecolor="white")
+    fig.savefig(target, dpi=DPI, facecolor="white")
     plt.close(fig)
 
 
@@ -95,7 +96,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
-    parser.add_argument("--width-mm", type=float)
-    parser.add_argument("--font-pt", type=float)
+    parser.add_argument("--width-mm", type=float, default=85)
+    parser.add_argument("--font-pt", type=float, default=8)
     args = parser.parse_args()
     draw(json.loads(args.source.read_text(encoding="utf-8")), args.target, args.width_mm, args.font_pt)

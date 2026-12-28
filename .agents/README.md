@@ -10,7 +10,7 @@
 | 管理者が確認するコードと設定の修正案 | [feedback.md](profiles/feedback.md) |
 | 研究チャンネルの権限とコマンドの承認 | [permissions.json](profiles/research/permissions.json)・[guard.toml](profiles/research/guard.toml)・[承認の取り下げ](bin/agent-approval) |
 | Claude Code の共通設定 | [claude-settings.json](claude-settings.json) |
-| 実験結果の可視化と論文用の図 | [skills/](skills/README.md) |
+| 論文図の作成と検査 | [skills/](skills/README.md) |
 
 共通の指示は、研究者が大切にすることと、この Bot 固有の動きに絞ります。特定の作業だけで使う手順は該当するスキルに置きます。
 

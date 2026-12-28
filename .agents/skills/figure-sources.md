@@ -21,10 +21,10 @@ Claus O. Wilke 著 [Fundamentals of Data Visualization](https://clauswilke.com/d
 | 著者公開版 | 状態 | 判断例・扱い | スキル内の参照先 |
 | --- | --- | --- | --- |
 | [案内　公開版の範囲](https://clauswilke.com/dataviz/index.html) | 参照 | 公開原稿の版と利用条件を記録し、本文や図をスキルに収録しない。 | — |
-| [序文　読み手からの点検](https://clauswilke.com/dataviz/preface.html) | 既存 | 図を見て最初に読み取った内容が実測値で裏付けられるかを確かめる。 | [発表・誰が、どこで、何を読み取るか](scientific-figures/references/communication.md) |
+| [序文　読み手からの点検](https://clauswilke.com/dataviz/preface.html) | 既存 | 図を見て最初に読み取った内容が実測値で裏付けられるかを確かめる。 | [論文・誰が、どこで、何を読み取るか](scientific-figures/references/communication.md) |
 | [序文　手作業の記録](https://clauswilke.com/dataviz/preface.html#thoughts-on-graphing-software-and-figure-preparation-pipelines) | 既存 | 測定と作図を分け、入力を更新したときに図と注記を一緒に作り直せるようにする。 | [作図・元データから再現できる形にする](scientific-figures/assets/DESIGN.md#元データから再現できる形にする) |
 | [序文　謝辞](https://clauswilke.com/dataviz/preface.html#acknowledgments) | 参照 | 協力者や使用ソフトの謝辞から必須ツールや作図の条件を追加しない。 | — |
-| [1　静止画で伝える判断](https://clauswilke.com/dataviz/introduction.html) | 既存 | 印刷物やスライドでは、説明を聞かずに図から読み取れる結論を元の測定値と照合する。 | [発表・誰が、どこで、何を読み取るか](scientific-figures/references/communication.md) |
+| [1　静止画で伝える判断](https://clauswilke.com/dataviz/introduction.html) | 既存 | 印刷物やスライドでは、説明を聞かずに図から読み取れる結論を元の測定値と照合する。 | [論文・誰が、どこで、何を読み取るか](scientific-figures/references/communication.md) |
 | [第1章　修正の優先順位](https://clauswilke.com/dataviz/introduction.html#ugly-bad-and-wrong-figures) | 反映 | 数値と図形の対応、比較を誤らせる縮尺、装飾の順で確かめ、結果を取り違える箇所から直す。 | [作図・同梱の描画ライブラリを使う](scientific-figures/assets/DESIGN.md#同梱の描画ライブラリを使う) |
 
 ## 第2〜5章　何を図にするか
@@ -124,7 +124,7 @@ Claus O. Wilke 著 [Fundamentals of Data Visualization](https://clauswilke.com/d
 | [18.1　重なった点をずらす範囲](https://clauswilke.com/dataviz/overlapping-points.html#partial-transparency-and-jittering) | 反映 | 表示上のずれを測定の刻みより小さくし、判定に使う軸の値は動かさない。 | [関係・点の重なりと多くの指標](scientific-figures/references/relationships.md#点の重なりと多くの指標) |
 | [18.2　平面上の件数の集計](https://clauswilke.com/dataviz/overlapping-points.html#d-histograms) | 反映 | 密集部が塗りつぶされるなら平面を等面積の区画に分け、区画ごとの件数を濃淡で示して総数を照合する。 | [関係・点の重なりと多くの指標](scientific-figures/references/relationships.md#点の重なりと多くの指標) |
 | [18.3　群別の密度の比較](https://clauswilke.com/dataviz/overlapping-points.html#contour-lines) | 反映 | 異なる群の密度を比べるときは、等高線の水準と軸をそろえて分けて描く。 | [関係・点の重なりと多くの指標](scientific-figures/references/relationships.md#点の重なりと多くの指標) |
-| [19　色の役割](https://clauswilke.com/dataviz/color-pitfalls.html) | 既存 | 色を一つ外すと何が読みにくくなるかを考え、判断に関係しない色は省く。 | [発表・誰が、どこで、何を読み取るか](scientific-figures/references/communication.md) |
+| [19　色の役割](https://clauswilke.com/dataviz/color-pitfalls.html) | 既存 | 色を一つ外すと何が読みにくくなるかを考え、判断に関係しない色は省く。 | [論文・誰が、どこで、何を読み取るか](scientific-figures/references/communication.md) |
 | [19.1　多数の候補の識別](https://clauswilke.com/dataviz/color-pitfalls.html#encoding-too-much-or-irrelevant-information) | 反映 | 色が多すぎる場合、注目する系列に絞って強調し、残りも読み取れるようにする。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
 | [19.2　値の順序と明るさ](https://clauswilke.com/dataviz/color-pitfalls.html#using-non-monotonic-color-scales-to-encode-data-values) | 反映 | 量が増える順に色を並べ、明暗の順序が逆転していないかを見る。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
 | [19.3　色覚の違いと記号の大きさ](https://clauswilke.com/dataviz/color-pitfalls.html#not-designing-for-color-vision-deficiency) | 反映 | 手元で色覚の違いを模擬できる場合は系列の識別も試す。白黒表示とは別に確認する。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
@@ -139,16 +139,16 @@ Claus O. Wilke 著 [Fundamentals of Data Visualization](https://clauswilke.com/d
 
 | 著者公開版 | 状態 | 判断例・扱い | スキル内の参照先 |
 | --- | --- | --- | --- |
-| [22　図表を単独で読む確認](https://clauswilke.com/dataviz/figure-titles-captions.html) | 既存 | 本文を隠して図表と説明文だけを読み、何を基準にどの条件のどの値を比較したか復元できるか試す。 | [発表・論文に使うと決めたら](scientific-figures/references/communication.md#論文に使うと決めたら) |
-| [22.1　見出しの置き場所](https://clauswilke.com/dataviz/figure-titles-captions.html#figure-titles-and-captions) | 反映 | 回覧する図は見出しで比較の要点を伝え、論文なら図と説明文で条件と結果が分かるかを試す。 | [発表・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
+| [22　図表を単独で読む確認](https://clauswilke.com/dataviz/figure-titles-captions.html) | 既存 | 本文を隠して図表と説明文だけを読み、何を基準にどの条件のどの値を比較したか復元できるか試す。 | [論文・投稿規定とキャプション](scientific-figures/references/communication.md#投稿規定とキャプション) |
+| [22.1　見出しの置き場所](https://clauswilke.com/dataviz/figure-titles-captions.html#figure-titles-and-captions) | 反映 | 比較の要点をキャプションに置き、図と説明文で条件と結果が分かるかを試す。 | [論文・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
 | [22.2　軸と凡例の読み方](https://clauswilke.com/dataviz/figure-titles-captions.html#axis-and-legend-titles) | 既存 | 軸に量と単位、凡例に条件を示す。同じ系列を図をまたいでたどれるか確認する。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
-| [22.3　数表の桁と行の照合](https://clauswilke.com/dataviz/figure-titles-captions.html#tables) | 反映 | 数表では項目名を左に、小数点を列ごとにそろえ、行を追いにくいときだけ薄い帯を敷く。 | [発表・表で値を照合する](scientific-figures/references/communication.md#表で値を照合する) |
+| [22.3　数表の桁と行の照合](https://clauswilke.com/dataviz/figure-titles-captions.html#tables) | 反映 | 数表では項目名を左に、小数点を列ごとにそろえ、行を追いにくいときだけ薄い帯を敷く。 | [論文・表で値を照合する](scientific-figures/references/communication.md#表で値を照合する) |
 | [23　比較の手がかり](https://clauswilke.com/dataviz/balance-data-context.html) | 反映 | 背景とデータを見分けられるか、判断に必要な基準を追えるかで補助線を選ぶ。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
 | [23.1　凡例と実測点の区別](https://clauswilke.com/dataviz/balance-data-context.html#providing-the-appropriate-amount-of-context) | 反映 | 凡例の見本を追加の観測点と誤読しそうなら、図の外に移して余白で測定範囲と区切る。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
 | [23.2　補助線の向き](https://clauswilke.com/dataviz/balance-data-context.html#background-grids) | 反映 | 基準との差なら基準線を優先し、離れた値を読み比べるときは数値軸の主目盛りから薄い補助線を引く。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
 | [23.3　対応する二条件の一致線](https://clauswilke.com/dataviz/balance-data-context.html#paired-data) | 反映 | 変更前後を比較する散布図では、同じ縮尺で一致線を引き、線の上下と線上を数える。 | [関係・同じ対象を二度測ったとき](scientific-figures/references/relationships.md#同じ対象を二度測ったとき) |
 | [23.4　背景の選び方](https://clauswilke.com/dataviz/balance-data-context.html#summary) | 反映 | 小図の境界が分かりにくければ淡い背景を試し、実際の掲載面で薄い点や文字が埋もれないか確かめる。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
-| [24　縮小時の文字と記号](https://clauswilke.com/dataviz/small-axis-labels.html) | 既存 | Slack と原稿の実際の大きさで、目盛りと凡例が読めて線も区別できるか確かめる。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
+| [24　縮小時の文字と記号](https://clauswilke.com/dataviz/small-axis-labels.html) | 既存 | 掲載幅と縮小表示で、目盛りと凡例が読めて線も区別できるか確かめる。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
 | [25　塗りと余白の区別](https://clauswilke.com/dataviz/avoid-line-drawings.html) | 反映 | 棒や箱の内側と隙間を見誤りそうなら淡く塗り、重ねた実測点や分布の境界が隠れていないか確認する。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
 
 ## 第26〜28章　奥行き・出力・再現
@@ -159,7 +159,7 @@ Claus O. Wilke 著 [Fundamentals of Data Visualization](https://clauswilke.com/d
 | [26.1　遠近の誇張](https://clauswilke.com/dataviz/no-3d.html#avoid-gratuitous-3d) | 反映 | 同じ数や割合が視点で違って見える立体の棒や円は平面に戻す。 | [関係・地図と立体図](scientific-figures/references/relationships.md#地図と立体図) |
 | [26.2　三つの量の照合](https://clauswilke.com/dataviz/no-3d.html#avoid-3d-position-scales) | 反映 | 三軸で点の前後を読めない場合は、同じ対象をたどれる二枚の散布図で比較する。 | [関係・点の重なりと多くの指標](scientific-figures/references/relationships.md#点の重なりと多くの指標) |
 | [26.3　立体形状の説明](https://clauswilke.com/dataviz/no-3d.html#appropriate-use-of-3d-visualizations) | 反映 | 奥行き自体が研究対象なら別の視点や断面を用意し、隠れた部位を確認する。 | [関係・地図と立体図](scientific-figures/references/relationships.md#地図と立体図) |
-| [27　提出先の形式](https://clauswilke.com/dataviz/image-file-formats.html) | 既存 | 投稿規定で原稿の出力形式を確かめ、Slack 用の簡易図と区別する。 | [発表・論文に使うと決めたら](scientific-figures/references/communication.md#論文に使うと決めたら) |
+| [27　提出先の形式](https://clauswilke.com/dataviz/image-file-formats.html) | 既存 | 投稿規定で出力形式を確かめ、同じ図から原稿とプレビューを書き出す。 | [論文・投稿規定とキャプション](scientific-figures/references/communication.md#投稿規定とキャプション) |
 | [27.1　線と画素](https://clauswilke.com/dataviz/image-file-formats.html#bitmap-and-vector-graphics) | 反映 | 軸や文字は拡大できる形式を保ち、点の数で表示が重い場合は点の層だけを画像化する。 | [作図・同梱の描画ライブラリを使う](scientific-figures/assets/DESIGN.md#同梱の描画ライブラリを使う) |
 | [27.2　圧縮による欠け](https://clauswilke.com/dataviz/image-file-formats.html#lossless-and-lossy-compression-of-bitmap-graphics) | 反映 | 写真に小さな注記を入れたら、圧縮後に細い線の周囲がにじまないかを見る。 | [作図・同梱の描画ライブラリを使う](scientific-figures/assets/DESIGN.md#同梱の描画ライブラリを使う) |
 | [27.3　実効解像度](https://clauswilke.com/dataviz/image-file-formats.html#converting-between-image-formats) | 反映 | 入れ物を変えても画素数は増えない。掲載幅と必要な画素密度から元の解像度を確かめる。 | [作図・同梱の描画ライブラリを使う](scientific-figures/assets/DESIGN.md#同梱の描画ライブラリを使う) |
@@ -172,12 +172,12 @@ Claus O. Wilke 著 [Fundamentals of Data Visualization](https://clauswilke.com/d
 
 | 著者公開版 | 状態 | 判断例・扱い | スキル内の参照先 |
 | --- | --- | --- | --- |
-| [29　結果を伝える順序](https://clauswilke.com/dataviz/telling-a-story.html) | 反映 | 短い報告は結論と例外、発表は読み方が分かる例から構成を決める。 | [発表・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
-| [29.1　観察と解釈](https://clauswilke.com/dataviz/telling-a-story.html#what-is-a-story) | 反映 | 二つの時系列の変化が重なっただけなら、その事実と原因についての仮説を分ける。 | [発表・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
-| [29.2　短時間での判断](https://clauswilke.com/dataviz/telling-a-story.html#make-a-figure-for-the-generals) | 既存 | 読者が急いでいるときは、選ぶ条件と制約をすぐ確かめられる形にする。 | [発表・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
-| [29.3　複雑な比較の導入](https://clauswilke.com/dataviz/telling-a-story.html#build-up-towards-complex-figures) | 反映 | 多数の小図を並べる発表では、一つの例を読んでから全条件を見渡せる順にする。 | [発表・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
-| [29.4　量を示す絵記号](https://clauswilke.com/dataviz/telling-a-story.html#make-your-figures-memorable) | 反映 | 発表で同じ絵を繰り返すなら、記号一つが表す量を決め、端数による誤読を防ぐ。 | [発表・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
-| [29.5　図を変える理由](https://clauswilke.com/dataviz/telling-a-story.html#be-consistent-but-dont-be-repetitive) | 反映 | 同じ比較では記号を保ち、問いが時間経過から最終差に移ったら必要な軸を選び直す。 | [発表・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
+| [29　結果を伝える順序](https://clauswilke.com/dataviz/telling-a-story.html) | 反映 | 決め手と例外を並べ、複雑な比較は読み方が分かる例から構成を決める。 | [論文・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
+| [29.1　観察と解釈](https://clauswilke.com/dataviz/telling-a-story.html#what-is-a-story) | 反映 | 二つの時系列の変化が重なっただけなら、その事実と原因についての仮説を分ける。 | [論文・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
+| [29.2　短時間での判断](https://clauswilke.com/dataviz/telling-a-story.html#make-a-figure-for-the-generals) | 既存 | 読者が急いでいるときは、選ぶ条件と制約をすぐ確かめられる形にする。 | [論文・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
+| [29.3　複雑な比較の導入](https://clauswilke.com/dataviz/telling-a-story.html#build-up-towards-complex-figures) | 反映 | 多数の小図を並べるときは、一つの例を読んでから全条件を見渡せる順にする。 | [論文・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
+| [29.4　量を示す絵記号](https://clauswilke.com/dataviz/telling-a-story.html#make-your-figures-memorable) | 反映 | 同じ絵を繰り返すなら、記号一つが表す量を決め、端数による誤読を防ぐ。 | [論文・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
+| [29.5　図を変える理由](https://clauswilke.com/dataviz/telling-a-story.html#be-consistent-but-dont-be-repetitive) | 反映 | 同じ比較では記号を保ち、問いが時間経過から最終差に移ったら必要な軸を選び直す。 | [論文・図を一枚で見せるか、順に見せるか](scientific-figures/references/communication.md) |
 
 ## 第30章と巻末資料
 
@@ -198,7 +198,15 @@ Claus O. Wilke 著 [Fundamentals of Data Visualization](https://clauswilke.com/d
 
 [第2章](https://clauswilke.com/dataviz/aesthetic-mapping.html#refs)、[第4章](https://clauswilke.com/dataviz/color-basics.html#refs)、[第8章](https://clauswilke.com/dataviz/ecdf-qq.html#refs)、[第9章](https://clauswilke.com/dataviz/boxplots-violins.html#refs)、[第10章](https://clauswilke.com/dataviz/visualizing-proportions.html#refs)、[第11章](https://clauswilke.com/dataviz/nested-proportions.html#refs)、[第13章](https://clauswilke.com/dataviz/time-series.html#refs)、[第14章](https://clauswilke.com/dataviz/visualizing-trends.html#refs)、[第16章](https://clauswilke.com/dataviz/visualizing-uncertainty.html#refs)、[第17章](https://clauswilke.com/dataviz/proportional-ink.html#refs)、[第18章](https://clauswilke.com/dataviz/overlapping-points.html#refs)、[第19章](https://clauswilke.com/dataviz/color-pitfalls.html#refs)、[第21章](https://clauswilke.com/dataviz/multi-panel-figures.html#refs)、[第22章](https://clauswilke.com/dataviz/figure-titles-captions.html#refs)、[第23章](https://clauswilke.com/dataviz/balance-data-context.html#refs)、[第24章](https://clauswilke.com/dataviz/small-axis-labels.html#refs)、[第26章](https://clauswilke.com/dataviz/no-3d.html#refs)、[第29章](https://clauswilke.com/dataviz/telling-a-story.html#refs)。
 
-## 架空データでの確認
+## 論文図に統一した後の確認
+
+Codex（GPT-6.3 Astra）と Claude Code（Opus 5.5）で、下記の正解率と処理時間に加え、ノイズの強さでデータ拡張の効果が変わるかを調べる図を各1回作った。全6回とも架空データ、新規セッション、medium。両モデルに同じ依頼と CSV を渡し、Slack の送受信は模擬した。図の種類は指定せず、掲載幅 85 mm、300 dpi の PNG と別段落のキャプションを求めた。
+
+- 正解率の上昇は4人中1人。Astra は各人の値と差を同じ行に置き、Opus は変更前後を線で結んだ。処理時間は両方とも累積割合を示した。
+- データ拡張の効果は同じ乱数シード内で比較した。6組の平均改善幅は低ノイズで +0.1 ポイント、高ノイズで +4.0 ポイント。両方の図と説明文を元データと照合した。
+- 横幅は Astra が全て 1,004 px、Opus が全て 1,003 px。必要な画素数を切り上げる処理を共通化し、掲載幅と出力画素数をテストに加えた。変更後のモデルごとの成功率、読みやすさや掲載可否に関する人の評価は未確認。
+
+## 架空データでの確認（論文図への統一前）
 
 Claude Code（Sonnet 5.5）と Codex（GPT-6.3 Astra）の両方に、下記の問いを図の種類を指定せずに渡した。両方とも medium、新しいセッションで、Slack の送受信は模擬した。作図2問は各2回、図のレビューは各1回。下記は元データで照合した結果。人の判断時間や普段の成功率は未計測。
 

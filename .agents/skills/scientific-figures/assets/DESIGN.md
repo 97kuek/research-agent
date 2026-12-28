@@ -133,7 +133,7 @@ components:
 - 図を分けるときは共通の範囲と凡例を使い、同じ比較を縦または横にたどれるようにする。一系列だけなら軸名か説明文で足りる。凡例が観測点を隠す場合は外に移す。込み入ったときは、問いに不要な注記を説明文に移す。比較に必要な情報が収まらなければ分割や段抜きを試す。
 - `paper.finalize_figure` の高さ指定は XS、S、M、L、XL がそれぞれ 1、1.5、2、2.5、3 インチ。SQ は正方形。小さな縦の差を見せるときは高さを確保する。比較するパネルには同じ高さを使う。
 - 判断基準には基準線を、離れた値の照合には主目盛りから薄い補助線を引く。凡例が測定点に見えたら枠外に出す。棒と隙間や小図の境界を見失う場合は淡い塗りを試す。
-- Slack 用の PNG は背景の色を指定し、縮小表示で文字・点・線が読めるか確かめる。掲載用は実寸で確認する。白黒表示では明度を、利用可能なローカルの色覚シミュレーションでは隣の系列を識別できるかを確かめる。未確認の検査を実施済みとは書かない。
+- 書き出した図を掲載幅と縮小表示で開き、凡例・目盛り・注記の文字と記号を読む。日本語は同梱設定の IPAexGothic を使える。欠けた文字があればフォントを修正して出力し直す。白黒表示では明度を、利用可能なローカルの色覚シミュレーションでは隣の系列を識別できるかを確かめる。未確認の検査を実施済みとは書かない。
 
 ## 同梱の描画ライブラリを使う
 
@@ -151,15 +151,17 @@ import matplotlib.pyplot as plt
 
 with Path(source).open(encoding="utf-8") as f:
     rows = list(csv.DictReader(f))
-fig, ax = plt.subplots(figsize=(float(width_mm) / 25.4, 2), layout="constrained")
+width = paper.width_inches(float(width_mm), dpi=300 if Path(output).suffix == ".png" else None)
+fig, ax = plt.subplots(figsize=(width, 2), layout="constrained")
 for row in rows:
     ax.plot(float(row["latency_ms"]), float(row["accuracy_pct"]), "o", label=row["method"])
 ax.set(xlabel="処理時間 (ms)", ylabel="正解率 (%)")
 ax.legend()
 paper.finalize_figure(fig, ax, height="M")
-fig.savefig(output)
+fig.savefig(output, dpi=300, facecolor="white")
 ```
 
+- PNG では保存後の横幅を画素数で確認する。例えば 85 mm・300 dpi なら最低 1,004 px。上の `paper.width_inches` は PNG の端数を切り上げ、PDF では指定した掲載幅を保つ。
 - `paper.series_colors` は同列の比較、`paper.make_shades` は同じ量の段階、`paper.make_part_colors` は構成比に使う。`paper` は量の大小を表す配色、`paper-diverging` は正負のある差に使う配色。正負の基準をどこに置いたかを示す。
 - 系列に `label=` を付けると線種や色の区別を検査できる。値の注記には `gid="value-label"` を使うと枠内に収まるよう調整される。
 - `paper.finalize_figure` は軸や凡例を配置し、図からはみ出す文字、文字同士やデータとの重なり、区別しづらい系列を検査する。警告を読み、測定値との不一致、誤読しやすい尺度や配置、体裁の順に直す。自動調節後も文字が投稿先の下限を満たすか確かめる。

@@ -210,7 +210,7 @@ def can_publish(run, owner, channel, target):
 
 
 def publish_figure(client, key, owner, target, args):
-    """本人が論文に使うと決めた図を、同じ実験の測定値で組み直す。"""
+    """同じ実験の測定値を照合し、指定寸法の PDF を出力する。"""
     run = threadstate.get(key).get("experiment")
     if not can_publish(run, owner, key.split(":", 1)[0], target):
         raise ValueError("このスレッドの図と依頼者を確認できません。")

@@ -3,6 +3,7 @@ applies it to matplotlib; scripts then read `paper.colors` and call the helpers 
 
 design.py reads DESIGN.md; layout.py sizes the figure; palette.py keeps colors apart for color-blind
 readers and in black and white; checks.py reports what reads badly; helpers.py holds helpers for drawing."""
+import math
 from pathlib import Path
 
 from . import design as _design
@@ -10,10 +11,16 @@ from .helpers import add_legend_rows
 from .layout import finalize_figure
 from .palette import make_part_colors, make_shades, shift_lightness
 
-__all__ = ["finalize_figure", "shift_lightness", "make_shades", "make_part_colors", "add_legend_rows"]
+__all__ = ["finalize_figure", "shift_lightness", "make_shades", "make_part_colors", "add_legend_rows", "width_inches"]
 
 # 指定した作業場の祖先にある別用途の DESIGN.md は適用しない。
 _design.apply_design(Path(__file__).resolve().parent.parent / "DESIGN.md")
+
+
+def width_inches(width_mm, *, dpi=None):
+    """掲載幅をインチに換算する。画像では必要な画素数を切り上げる。"""
+    width = width_mm / 25.4
+    return width if dpi is None else math.ceil(width * dpi) / dpi
 
 
 def __getattr__(name):
