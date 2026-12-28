@@ -100,6 +100,7 @@ class RequestToolsTest(unittest.TestCase):
             call("manage_task", action="resume"), call("schedule_task", task="test"),
         ]
         for invalid in ({"task": ""}, {"task": "x" * 801}, {"task": "\0"}, {"cron": "0 9 * * MON"},
+                        {"task": "実験\u202e表"}, {"task": "A\rB"}, {"cron": "0\n9 * * *"},
                         {"cron": "0 9"}, {"cron": "1" * 101}, {"timezone": "a" * 65}, {"lead_minutes": False},
                         {"lead_minutes": 1441}, {"lead_minutes": -1}, {"job_id": "other"}, {"channel": "elsewhere"}):
             requests.append(call("schedule_task", **{**SCHEDULE, **invalid}))
@@ -111,6 +112,11 @@ class RequestToolsTest(unittest.TestCase):
         for reply in replies:
             self.assertEqual(reply["error"]["code"], -32602)
         self.assertEqual(read_requests(self.root, CONTEXT), [])
+
+    def test_multiline_task_is_displayed_and_saved_verbatim(self):
+        task = "実験 A　条件別の件数を集計する。\n実験 B　差を表にする。"
+        self.run_stdio(call("schedule_task", **{**SCHEDULE, "task": task}))
+        self.assertEqual(read_requests(self.root, CONTEXT)[0]["arguments"]["task"], task)
 
     def test_host_rejects_malformed_swapped_and_redirected_files(self):
         path = self.root / "schedule.json"

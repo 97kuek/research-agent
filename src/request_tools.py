@@ -77,9 +77,11 @@ def _validate(name, args, context):
         elif "enum" in rule:
             if value not in rule["enum"]:
                 raise ValueError(f"{key} の値が不正です。")
-        elif (not isinstance(value, str) or not value.strip() or len(value) > rule["maxLength"]
-              or re.search(r"[\x00\ud800-\udfff]", value)):
+        elif not isinstance(value, str) or not value.strip() or len(value) > rule["maxLength"]:
             raise ValueError(f"{key} には上限内の空でない文字列を指定してください。")
+        elif any(not ch.isprintable() and ch != "　" and not (key == "task" and ch == "\n") for ch in value):
+            # 確認画面の文字の順序や表示を変える制御文字は受け付けない。
+            raise ValueError(f"{key} に表示できない文字が含まれています。")
     if "job_id" in args and not any(job["id"] == args["job_id"] for job in context["jobs"]):
         raise ValueError("一覧にある定期実行の ID を指定してください。")
     if name == "propose_improvement":

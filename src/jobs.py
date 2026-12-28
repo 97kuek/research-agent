@@ -56,8 +56,14 @@ def describe(cron):
         step = minute[1] - minute[0]
         if minute == list(range(0, 60, step)):
             return ("" if 60 % step == 0 else "毎時0分から") + f"{step}分ごと"
-    if month == ["*"] and len(hour) == len(minute) == 1 and "*" not in hour + minute:
-        at = f"{hour[0]}:{minute[0]:02d}"
+    if month == ["*"] and len(minute) == 1 and "*" not in hour + minute:
+        if len(hour) > 1 and day == weekday == ["*"] and hour[0] == 0:
+            step = hour[1]
+            if 24 % step == 0 and hour == list(range(0, 24, step)):
+                return f"0:{minute[0]:02d}から{step}時間ごと"
+        if len(hour) > 4:
+            return cron
+        at = "・".join(f"{h}:{minute[0]:02d}" for h in hour)
         if weekday == ["*"] and day != ["*"] and len(day) == 1:
             return f"毎月{day[0]}日 {at}"
         if day == ["*"]:
