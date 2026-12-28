@@ -37,7 +37,7 @@ def _tool(name, description, properties, required):
 
 
 def _tools(context):
-    listing = _tool("list_tasks", "この利用者の定期実行の一覧と ID を確認する。", {}, [])
+    listing = _tool("list_tasks", "この利用者の定期実行の一覧と ID、直近の実行・配信状態を確認する。", {}, [])
     if context is None:
         return [listing]
     tools = []
@@ -97,12 +97,14 @@ def _tools(context):
     return tools + [
         _tool(
             "schedule_task",
-            "定期実行を提案する。変更時は job_id を指定。cron は分・時・日・月・曜日の数値5項目。"
+            "定期実行を提案する。変更時は job_id を指定。model と effort は依頼者が指定したときだけ設定。"
+            "省略時は登録済みの設定、新規なら現在の会話の設定を使う。cron は分・時・日・月・曜日の数値5項目。"
             f"既定は {context['timezone']}。指定時刻に結果が必要なら lead_minutes は10程度、開始なら0。",
             {
                 "task": _text(800), "cron": _text(100), "job_id": _text(64),
                 "timezone": {**_text(64), "default": context["timezone"]},
                 "lead_minutes": {"type": "integer", "minimum": 0, "maximum": 1440, "default": 0},
+                "model": _text(128), "effort": _text(16),
             },
             ["task", "cron"],
         ),
@@ -122,7 +124,11 @@ def _validate(name, args, context):
     props = schema["properties"]
     if not set(schema["required"]) <= args.keys() <= props.keys():
         raise ValueError("指定された引数に過不足があります。")
-    args = {**{key: rule["default"] for key, rule in props.items() if "default" in rule}, **args}
+    defaults = {key: rule["default"] for key, rule in props.items() if "default" in rule}
+    if name == "schedule_task" and "job_id" in args:
+        previous = next((job for job in context["jobs"] if job["id"] == args["job_id"]), {})
+        defaults.update({k: previous[k] for k in defaults if k in previous})
+    args = {**defaults, **args}
     for key, value in args.items():
         rule = props[key]
         if rule["type"] in ("integer", "number"):

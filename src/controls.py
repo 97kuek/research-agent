@@ -56,6 +56,9 @@ def prepare(directory, owner, channel, thread, *, experiments=False, paper=False
         "jobs": [{k: row[k] for k in fields} for row in rows],
         "timezone": config.SCHEDULE_TIMEZONE,
     }
+    for job, row in zip(context["jobs"], rows):
+        if "last_status" in row:
+            job.update(last_status=row["last_status"], last_due_at=_when(row["last_due_at"], row["timezone"]))
     (Path(directory) / "context.json").write_text(json.dumps(context, ensure_ascii=False))
     return context, {row["id"]: row for row in rows}
 
@@ -81,6 +84,10 @@ def preview(client, key, owner, model, effort, target, args, rows):
     if previous:
         values.update(job_id=previous["id"], revision=previous["revision"])
     if action in ("save", "update"):
+        model = args.get("model", (previous or {}).get("model") or model).lower()
+        effort = args.get("effort", (previous or {}).get("effort") or effort).lower()
+        if model not in config.MODELS or effort not in config.EFFORTS:
+            raise ValueError("モデル名とエフォートを確認してください。")
         due = jobs.next_time(args["cron"], args["timezone"], args["lead_minutes"], time.time())
         values.update(**{k: args[k] for k in ("cron", "timezone", "lead_minutes", "task")},
                       scope=target, model=model, effort=effort)
@@ -166,5 +173,5 @@ def submit(client, key, owner, model, effort, target, directory, prepared):
             try:
                 preview(client, key, owner, model, effort, target, args, rows)
             except ValueError:
-                notices.append("予定を作れませんでした。繰り返す日時とタイムゾーンを確認してください。")
+                notices.append("予定を作れませんでした。日時、タイムゾーン、モデル、エフォートを確認してください。")
     return "\n".join(notices)

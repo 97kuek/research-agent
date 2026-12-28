@@ -72,12 +72,44 @@ class ControlsTest(BotTestCase):
         job = self.tasks()[0]["id"]
         self.request("schedule_task", {**self.schedule, "job_id": job, "cron": "0 10 * * 1"}, "100.2", "opus")
         self.press()
-        self.assertEqual(self.tasks()[0]["model"], "opus")
+        self.assertEqual(self.tasks()[0]["model"], "astra")
         self.assertEqual(self.tasks()[0]["cron"], "0 10 * * 1")
         for i, action in enumerate(("pause", "resume", "delete"), 3):
             self.request("manage_task", {"job_id": job, "action": action}, f"100.{i}")
             self.press()
             self.assertEqual([r["active"] for r in self.tasks()], [] if action == "delete" else [int(action == "resume")])
+
+    def test_schedule_keeps_unspecified_settings_across_conversations(self):
+        args = {**self.schedule, "timezone": "UTC", "effort": "high"}
+        self.request("schedule_task", args)
+        self.press()
+        changes = {"job_id": self.tasks()[0]["id"], "task": args["task"], "cron": "0 10 * * 1"}
+        self.request("schedule_task", changes, "100.2", "opus")
+        self.press()
+        job, = self.tasks()
+        self.assertEqual((job["model"], job["effort"], job["timezone"], job["lead_minutes"]),
+                         ("astra", "high", "UTC", 10))
+        self.request("schedule_task", {**changes, "model": "Opus", "effort": "medium"}, "100.3")
+        self.assertEqual(self.tasks()[0]["model"], "astra")
+        self.press()
+        job, = self.tasks()
+        self.assertEqual((job["model"], job["effort"]), ("opus", "medium"))
+
+    def test_list_shows_latest_delivery_state_without_the_report_body(self):
+        self.request("schedule_task", self.schedule)
+        self.press()
+        store = controls.store()
+        due = self.tasks()[0]["next_at"]
+        run = store.claim(due)
+        store.complete(run["run_id"], "非公開の本文", due)
+        self.request("list_tasks", {}, "100.2")
+        listing = self.runs[-1][2]["jobs"]
+        self.assertEqual(listing[0]["last_status"], "ready")
+        self.assertNotIn("非公開の本文", str(listing))
+        store.take_ready(due)
+        store.finish(run["run_id"], "sent")
+        self.request("list_tasks", {}, "100.3")
+        self.assertEqual(self.runs[-1][2]["jobs"][0]["last_status"], "sent")
 
     def test_replaced_cancelled_and_error_turns_do_not_register(self):
         self.request("schedule_task", self.schedule)

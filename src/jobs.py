@@ -108,10 +108,15 @@ class Store:
 
     def list(self, owner, channel, thread):
         with self._db() as db:
-            return [dict(row) for row in db.execute(
-                "SELECT * FROM jobs WHERE owner=? AND channel=? AND thread=? ORDER BY next_at, id",
-                (owner, channel, thread),
-            )]
+            rows = db.execute("""
+                SELECT j.*, r.status AS last_status, r.due_at AS last_due_at FROM jobs j
+                LEFT JOIN runs r ON r.run_id=(
+                    SELECT run_id FROM runs WHERE job_id=j.id ORDER BY started_at DESC, rowid DESC LIMIT 1
+                )
+                WHERE j.owner=? AND j.channel=? AND j.thread=? ORDER BY j.next_at, j.id
+            """, (owner, channel, thread))
+            return [{k: row[k] for k in row.keys() if not k.startswith("last_") or row[k] is not None}
+                    for row in rows]
 
     @staticmethod
     def _edit(db, job_id, revision, owner, channel, thread):
