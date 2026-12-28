@@ -30,6 +30,7 @@ from .config import (
     GIT_AUTHOR,
     GITHUB_REPO,
     GITHUB_TOKEN,
+    PROFILES_DIR,
     ROOT_DIR,
     SYNC_INTERVAL_SEC,
 )
@@ -102,7 +103,7 @@ def profile(base):
     target = WORKTREE / EDITABLE
     # "//" で始まるパスは絶対パス。Edit のルールは Write など、ファイルを編集するツールすべてに効く
     permissions.setdefault("allow", []).append(f"Edit(/{target}/**)")
-    template = (ROOT_DIR / EDITABLE / "feedback.md").read_text()
+    template = (PROFILES_DIR / "feedback.md").read_text()
     prompt = base.prompt + "\n\n" + template.format(root=WORKTREE, profile=base.name)
     return Profile(f"{base.name}+feedback", prompt, json.dumps(settings, ensure_ascii=False), effort=base.effort)
 

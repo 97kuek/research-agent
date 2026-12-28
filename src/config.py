@@ -2,14 +2,15 @@
 
 import os
 import re
+import sys
 from pathlib import Path
 
 from dotenv import dotenv_values, load_dotenv
 
+from .prompts import AGENTS_DIR, PROFILES_DIR
+
 ROOT_DIR = Path(__file__).resolve().parents[1]
 CONFIG_DIR = ROOT_DIR / "config"
-AGENTS_DIR = ROOT_DIR / ".agents"
-PROFILES_DIR = AGENTS_DIR / "profiles"
 # 全チャンネル共通のペルソナ（口調・振る舞い）
 PERSONA_FILE = PROFILES_DIR / "persona.md"
 CHANNELS_FILE = CONFIG_DIR / "channels.toml"
@@ -42,6 +43,7 @@ _PRIVATE = set(dotenv_values(ENV_FILE)) | {
     "GITHUB_TOKEN", "GH_TOKEN",
 }
 CLI_ENV = {k: v for k, v in os.environ.items() if k not in _PRIVATE}
+CLI_ENV["AGENT_PYTHON"] = sys.executable
 CLI_ENV["PATH"] = f"{AGENTS_DIR / 'bin'}:{CLI_ENV.get('PATH', '')}"
 TIMEOUT_SEC = int(os.environ.get("CLAUDE_TIMEOUT_SEC", "1800"))
 SESSIONS_FILE = RUNTIME_DIR / "sessions.json"
@@ -50,19 +52,10 @@ THREADS_FILE = RUNTIME_DIR / "threads.json"
 # 時間切れになったら、同じセッションでこの回数だけ続きをさせる（作業はセッションに残っている）
 TIMEOUT_CONTINUES = 1
 TIMEOUT_NOTICE = "{minutes} 分たっても終わらなかったから、いったん区切って続けるね"
-TIMEOUT_PROMPT = (
-    "【時間切れ】前の実行は {minutes} 分で打ち切られた。途中で打ち切られたコマンドの結果は分からないものとして、"
-    "ファイルの状況を確かめてから、元の依頼の続きを進めること。"
-)
 TIMEOUT_GIVE_UP = "{minutes} 分の上限を {times} 回使っても終わらなかったから、ここで止めたよ"
 # bot の再起動で止まったターンは、次の起動で同じセッションで 1 回だけ続けさせる（bot.resume_thread）。
 # 依頼が CLI に届く前に止まったかもしれないので、元の依頼も渡す
 RESTART_NOTICE = "再起動で作業が途中で止まったから、続きをやるね"
-RESTART_PROMPT = (
-    "【再起動】{now} に bot が再起動して、次の依頼の処理が途中で止まった（始まる前だったかもしれない）。"
-    "途中で止まったコマンドの結果は分からないものとして、ファイルの状況を確かめてから、続きを進めること。\n\n"
-    "【元の依頼】\n{prompt}"
-)
 RESTART_GIVE_UP = "続きをやっている途中でまた再起動が入ったから、ここで止めたよ。続けるなら声をかけてね"
 # 前の bot が残した CLI に SIGTERM を送ってから、止まるのを待つ時間（cli.stop_leftovers）
 STOP_WAIT_SEC = 10
@@ -99,10 +92,6 @@ LISTENER_WORKERS = 32
 
 # CLI が作業場の outbox/<スレッド>/ に置いたファイルを、返信のあとにスレッドへ添付する（1 回の依頼で最大 MAX_UPLOADS 件）
 MAX_UPLOADS = 10
-OUTBOX_HINT = (
-    "Slack のスレッドに添付したいファイル（図・表・文書）は {dir} に置くこと。"
-    "返信のあとに bot が添付する（1 件 20 MB まで）。"
-)
 
 # Slack から受け取るのはこの短い名前だけ。CLI への引数はここで固定する。
 MODELS = {
@@ -143,13 +132,3 @@ WAIT_REPLY = "いまは返事を待ってるよ"
 # 見出しの進み具合のバー（終わった手順・残りの手順）。手順 1 つで 1 マス、多いときは PLAN_BAR_MAX マスに縮める
 PLAN_BAR = ("▰", "▱")
 PLAN_BAR_MAX = 10
-
-# スレッドの題と URL を、システムプロンプトに足す（bot.thread_brief）。
-# システムプロンプトが変わると Claude のキャッシュが切れるので、ターンごとに変わるものはここに入れない
-THREAD_BRIEF = (
-    "## このスレッド\n\n"
-    "題はスレッドの最初の投稿で、このスレッドで何をしているかを表す。\n"
-    "- 題：{title}\n"
-    "- URL：{url}\n"
-    "- スレッドの番号：{thread_ts}"
-)

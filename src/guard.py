@@ -21,17 +21,9 @@ import tomllib
 from pathlib import Path
 
 from . import approvals
+from .prompts import render
 
 ACTIONS = {"deny", "approve"}
-
-APPROVE_MESSAGE = """【承認が必要】{reason}。このコマンドは、利用者が Slack で承認するまで実行できない（承認 ID: {id}）。
-次のどちらかにすること。同じ操作を、ガードに当たらない別の書き方で通さない。
-1. この操作が要るなら、何を・なぜ実行するか、使う資源（GPU・時間・消すものなど）を 3 行以内で書いて承認を求め、このターンを終える。承認されたら、状況を確かめ直してから、まったく同じコマンドで実行する
-2. この操作をせずに済ませるなら、先に `agent-approval --withdraw {id}` で承認の依頼を取り下げる。取り下げないと、要らない承認の案内がスレッドに出る。返信では承認に触れない"""
-
-DENY_MESSAGE = "【実行できない】{reason}。このコマンドはガードの規則で止めている。別の方法を考えるか、利用者に相談すること。"
-
-NO_THREAD_MESSAGE = "【実行できない】{reason}。承認が必要な操作だが、この実行には承認を受け付けるスレッドが無い。"
 
 
 def load_rules(path):
@@ -260,15 +252,15 @@ def decide(command, rules, thread):
     if rule is None:
         return "allow", None, None
     if rule["action"] == "deny":
-        return "deny", rule, DENY_MESSAGE.format(reason=rule["reason"])
+        return "deny", rule, render("denied", reason=rule["reason"])
     if thread and thread.startswith("scheduled:"):
-        return "deny", rule, "【実行できない】この操作には個別の承認が必要です。定期実行では停止し、依頼元に伝えてください。"
+        return "deny", rule, render("scheduled_denied")
     if not thread:
-        return "deny", rule, NO_THREAD_MESSAGE.format(reason=rule["reason"])
+        return "deny", rule, render("no_thread", reason=rule["reason"])
     if approvals.consume(thread, command):
         return "approved", rule, None
     request_id = approvals.request(thread, command, rule["reason"])
-    return "pending", rule, APPROVE_MESSAGE.format(reason=rule["reason"], id=request_id)
+    return "pending", rule, render("pending", reason=rule["reason"], id=request_id)
 
 
 def main():

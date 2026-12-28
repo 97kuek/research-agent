@@ -48,28 +48,25 @@ from .config import (
     MAX_UPLOADS,
     MODELS,
     OK_PATTERN,
-    OUTBOX_HINT,
     PLAN_ENV,
     REJECT_ACTION,
     REJECT_PATTERN,
     RESTART_GIVE_UP,
     RESTART_NOTICE,
-    RESTART_PROMPT,
     RUNTIME_DIR,
     SLACK_APP_TOKEN,
     SLACK_BOT_TOKEN,
     SLACK_CHUNK,
-    THREAD_BRIEF,
     THREAD_HISTORY_MAX_LEN,
     THREAD_MESSAGE_SUBTYPES,
     TIMEOUT_CONTINUES,
     TIMEOUT_GIVE_UP,
     TIMEOUT_NOTICE,
-    TIMEOUT_PROMPT,
     TIMEOUT_SEC,
     WORK_DIR,
 )
 from .plan import PlanReporter
+from .prompts import render
 from .status import StatusReporter
 from .usage import Usage
 
@@ -201,7 +198,7 @@ def route(client, event, prompt, model, effort=None):
         # 承認の返事でなければ、承認待ちは取り下げて、新しい指示として扱う
         approvals.withdraw(key)
         clear_approval_messages(client, channel, key)
-        prompt = f"（承認を求めた操作は、承認されないまま次の指示が来た。その操作は実行しないこと）\n{prompt}"
+        prompt = render("withdrawn", prompt=prompt)
     if not admin or not (m := FEEDBACK_PATTERN.match(prompt)):
         handle_request(client, event, prompt, model, effort)
         return
@@ -301,16 +298,12 @@ def finish_approval(client, event, model, effort, approve, ids=None, message_ts=
     if not items:
         return
     if not approve:
-        prompt = "【却下】承認を求めた操作は却下された。実行しないこと。ここまでの状況と、ほかに取れる手を短く返すこと。"
+        prompt = render("rejected")
         handle_request(client, event, prompt, model, effort)
         return
     waited = int((time.time() - min(item["at"] for item in items)) // 60)
     commands = "\n".join(f"```\n{item['command']}\n```" for item in items)
-    prompt = (
-        f"【承認】{time.strftime('%H:%M')} に、次の操作が承認された（承認を求めてから {waited} 分後）。\n{commands}\n"
-        "時間がたって状況が変わっているかもしれないので、必要なら確かめ直してから、同じコマンドで実行して続けること。"
-        "実行すべきでなくなっていたら、実行せずに理由を報告すること。"
-    )
+    prompt = render("approved", now=time.strftime("%H:%M"), waited=waited, commands=commands)
     handle_request(client, event, prompt, model, effort, approved_scopes={item.get("scope") for item in items})
 
 
@@ -418,13 +411,13 @@ def thread_brief(client, channel, thread_ts, key):
             root = client.conversations_replies(channel=channel, ts=thread_ts, limit=1)["messages"][0]
         except Exception:
             log.warning("could not read the first message of %s:%s", channel, thread_ts)
-            return THREAD_BRIEF.format(title="分からない", url="分からない", thread_ts=thread_ts)
+            return render("thread", title="分からない", url="分からない", thread_ts=thread_ts)
         # ほかの人が立てたスレッドの本文は、システムプロンプトに入れない
         text = root.get("text", "") if root.get("user") in ALLOWED_USER_IDS else ""
         _, text = pick_effort(re.sub(r"<@[A-Z0-9]+>", "", text).strip())
         brief = {"title": (text.splitlines() or [""])[0][:100], "url": permalink(client, channel, thread_ts), "user": root.get("user")}
         threadstate.update(key, brief=brief)
-    return THREAD_BRIEF.format(title=brief["title"] or "分からない", url=brief["url"] or "分からない", thread_ts=thread_ts)
+    return render("thread", title=brief["title"] or "分からない", url=brief["url"] or "分からない", thread_ts=thread_ts)
 
 
 def run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_event, env, continues):
@@ -445,7 +438,7 @@ def run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_even
             log.warning("%s timed out after %d s (attempt %d) in %s:%s", model, TIMEOUT_SEC, attempt + 1, channel, thread_ts)
             if attempt < continues:
                 post_reply(client, channel, thread_ts, TIMEOUT_NOTICE.format(minutes=minutes))
-                prompt = TIMEOUT_PROMPT.format(minutes=minutes)
+                prompt = render("timeout", minutes=minutes)
     return TIMEOUT_GIVE_UP.format(minutes=minutes, times=continues + 1), session["id"], True
 
 
@@ -502,7 +495,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         profile = controls.improved(profile, channel)
         outbox = workspace.outbox_dir(profile.work_dir, thread_ts)
         profile = profiles.allow_edit(profile, outbox)
-        profile = replace(profile, prompt=profile.prompt + "\n\n" + OUTBOX_HINT.format(dir=outbox))
+        profile = replace(profile, prompt=profile.prompt + "\n\n" + render("outbox", dir=outbox))
         if profile.guard:
             profile = replace(profile, prompt=profile.prompt + "\n\n" + thread_brief(client, channel, thread_ts, key))
     env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope}
@@ -617,7 +610,7 @@ def resume_thread(key, turns):
         refresh_plan(key)
     for ts, turn in fresh.items():
         event = {"channel": channel, "ts": ts, "thread_ts": thread_ts, "user": turn.get("user")}
-        prompt = RESTART_PROMPT.format(now=time.strftime("%m/%d %H:%M"), prompt=turn["prompt"])
+        prompt = render("restart", now=time.strftime("%m/%d %H:%M"), prompt=turn["prompt"])
         try:
             handle_request(
                 client, event, prompt, turn["model"], turn.get("effort"), resumed=True,

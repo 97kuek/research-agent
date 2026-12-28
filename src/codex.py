@@ -86,7 +86,7 @@ def run_codex(prompt, session_id, model, profile, on_event, env=None):
     cmd = command(model, profile, session_id)
     instructions = profile.prompt
     if profile.guard:
-        instructions += "\nコマンドは research の run_command を使う。承認待ちなら操作を止めて報告する。"
+        instructions += "\n" + (PROFILES_DIR / "codex.md").read_text()
     text = f"{instructions}\n\n## Slack の依頼\n\n{prompt}"
     reply = None
     completed = failed = False

@@ -9,6 +9,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import config, controls, profiles, workspace
+from .prompts import render
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -45,10 +46,9 @@ def execute(client, store, run, run_turn):
     settings = json.loads(profile.settings)
     settings["autoMemoryEnabled"] = False
     profile = replace(profile, settings=json.dumps(settings), effort=run["effort"], git_sync=False,
-                      prompt=profile.prompt + "\n\n" + config.OUTBOX_HINT.format(dir=outbox))
+                      prompt=profile.prompt + "\n\n" + render("outbox", dir=outbox))
     due = datetime.fromtimestamp(run["due_at"], ZoneInfo(run["timezone"]))
-    prompt = (f"定期実行の今回分（{due:%Y-%m-%d %H:%M} {run['timezone']}）。結果は bot が元のスレッドに届ける。"
-              "個別承認の必要な操作は止めて報告する。\n\n" + run["task"])
+    prompt = render("scheduled", due=due, timezone=run["timezone"], task=run["task"])
     key = f"scheduled:{rid}"
     usage = Usage(key, run["model"], run["effort"], None, False, scheduled=True)
     try:
