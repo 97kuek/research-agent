@@ -81,7 +81,7 @@ class Problem(NamedTuple):
     fix: str
 
     def __str__(self):
-        return f"{self.where}: {self.what}. Fix: {self.fix}"
+        return f"{self.where}　{self.what}。{self.fix}。"
 
 
 class Context(NamedTuple):
@@ -114,37 +114,37 @@ def _panel_name(a, panels):
     """A panel as the script's author finds it: its place in reading order, and its title if any."""
     title = f" {a.get_title()!r}" if a.get_title() else ""
     if a not in panels:
-        return f"twin axis{title}"
+        return f"第2軸{title}"
     if len(panels) == 1:
-        return f"the panel{title}"
-    return f"panel {panels.index(a) + 1} of {len(panels)}{title}"
+        return f"パネル{title}"
+    return f"パネル{panels.index(a) + 1}/{len(panels)}{title}"
 
 
 def _shown_texts(fig, panels):
-    """Every visible text of the figure, each with where it is ("panel 2 of 4, x tick label '0.5'"), and the
+    """Every visible text of the figure, each with where it is ("パネル2/4のx軸の目盛り '0.5'"), and the
     ids of the x and y tick labels among them."""
     figures = [fig]
-    shown = [(t, "figure text") for f in figures for t in f.texts]
+    shown = [(t, "図全体の注記") for f in figures for t in f.texts]
     x_ticks, y_ticks = set(), set()
     for f in figures:
         for legend in f.legends:
-            shown += [(t, "figure legend") for t in legend.get_texts()]
+            shown += [(t, "図全体の凡例") for t in legend.get_texts()]
     for a in fig.axes:
         if a.get_legend():
-            shown += [(t, f"{_panel_name(a, panels)}, legend") for t in a.get_legend().get_texts()]
+            shown += [(t, f"{_panel_name(a, panels)}の凡例") for t in a.get_legend().get_texts()]
     for a in fig.axes:
         if not (a.get_visible() and a.axison):
             continue
         name = _panel_name(a, panels)
-        shown += [(a.title, f"{name}, title"), (a.xaxis.label, f"{name}, x label"), (a.yaxis.label, f"{name}, y label")]
-        shown += [(t, f"{name}, text") for t in a.texts]
+        shown += [(a.title, f"{name}の表題"), (a.xaxis.label, f"{name}のx軸名"), (a.yaxis.label, f"{name}のy軸名")]
+        shown += [(t, f"{name}の注記") for t in a.texts]
         for axis, side in ((a.xaxis, "x"), (a.yaxis, "y")):
             lo, hi = sorted(axis.get_view_interval())
             # matplotlib keeps labels for ticks just outside the view, which are never drawn;
             # label2 is the right (top) side's: a twin axis draws its labels there
             labels = [label for loc, tick in zip(axis.get_majorticklocs(), axis.get_major_ticks())
                       if lo <= loc <= hi and axis.get_visible() for label in (tick.label1, tick.label2)]
-            shown += [(t, f"{name}, {side} tick label") for t in labels]
+            shown += [(t, f"{name}の{side}軸の目盛り") for t in labels]
             (x_ticks if side == "x" else y_ticks).update(map(id, labels))
     shown = [(t, f"{where} {t.get_text()!r}") for t, where in shown if t.get_visible() and t.get_text()]
     return shown, x_ticks, y_ticks
@@ -154,8 +154,8 @@ def _shown_texts(fig, panels):
 def narrow_panels(ctx):
     for a in ctx.panels:
         if a.get_window_extent(ctx.renderer).width / ctx.fig.dpi < ctx.min_width:
-            yield Problem(_panel_name(a, ctx.panels), f"narrower than {ctx.min_width} in",
-                          "use one column fewer (multi-panel.md Grid step 3)")
+            yield Problem(_panel_name(a, ctx.panels), f"幅が{ctx.min_width}インチ未満です",
+                          "横に並べるパネルを減らすか、図の幅を広げてください")
 
 
 def _long_axis_labels(ctx):
@@ -170,8 +170,8 @@ def _long_axis_labels(ctx):
 @check
 def long_axis_labels(ctx):
     for t, where in _long_axis_labels(ctx):
-        yield Problem(where, "is longer than its panel is tall",
-                      "shorten it; put the detail in the caption (DESIGN.md Collisions step 2)")
+        yield Problem(where, "軸名がパネルの高さに収まりません",
+                      "単位を残して軸名を短くし、詳細はキャプションに移してください")
 
 
 @check
@@ -182,7 +182,7 @@ def cut_off_text(ctx):
         box = t.get_window_extent(ctx.renderer)
         # text set flush to the edge (no canvas pad) lands within a pixel of it
         if id(t) not in too_long and (box.x0 < -1 or box.y0 < -1 or box.x1 > ctx.fig.bbox.x1 + 1 or box.y1 > ctx.fig.bbox.y1 + 1):
-            yield Problem(where, "is cut off at the figure edge", "shorten it or move it inside (DESIGN.md Collisions)")
+            yield Problem(where, "文字が図の端で切れています", "文言を短くするか、図の内側に移してください")
 
 
 @check
@@ -190,7 +190,7 @@ def wrong_font(ctx):
     texts, _, _ = _shown_texts(ctx.fig, ctx.panels)
     for t, where in texts:
         if t.get_fontname() != rcParams["font.sans-serif"][0]:
-            yield Problem(where, f"is in {t.get_fontname()}", "import paper before plotting")
+            yield Problem(where, f"指定と異なるフォント（{t.get_fontname()}）です", "作図前に import paper を実行してください")
 
 
 @check
@@ -204,12 +204,12 @@ def overlapping_text(ctx):
                 continue
             pair = {id(a), id(b)}
             if pair & x_ticks and pair & y_ticks:
-                fix = "drop the y axis's first tick label (DESIGN.md Corner labels)"
+                fix = "軸の交点にあるy軸の目盛りラベルを省いてください"
             elif pair <= x_ticks or pair <= y_ticks:
-                fix = "numbers: a wider tick step; names: turn them (DESIGN.md Typography, Collisions)"
+                fix = "数値なら目盛りの間隔を広げ、項目名なら斜めにしてください"
             else:
-                fix = "move one to its next placement, then make room (DESIGN.md Collisions)"
-            yield Problem(f"{where_a} and {where_b}", "overlap", fix)
+                fix = "片方を移動し、文字の間隔を確保してください"
+            yield Problem(f"{where_a} と {where_b}", "文字が重なっています", fix)
 
 
 def _filled_shapes(a):
@@ -258,24 +258,24 @@ def _text_over_data(fig, a, panels, renderer):
         box = t.get_window_extent(renderer)
         if not _is_value_label(a, t) and not _is_round_panel(a) and isinstance(t, Annotation) and t.xycoords == "data" and not (
                 panel.x0 - 1 <= box.x0 and box.x1 <= panel.x1 + 1 and panel.y0 - 1 <= box.y0 and box.y1 <= panel.y1 + 1):
-            yield Problem(f"{name}, text {t.get_text()!r}", "sticks out of panel",
-                          "move it to the other side of its point (the chart file's placements)")
+            yield Problem(f"{name}の注記 {t.get_text()!r}", "パネルからはみ出しています",
+                          "点を挟んで反対側に注記を移してください")
         corners = [(box.x0, box.y0), (box.x1, box.y0), (box.x1, box.y1), (box.x0, box.y1)]
         for fill in fills:
             if fill.contains_point(((box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2)) and not fill.contains_points(corners).all():
-                yield Problem(f"{name}, text {t.get_text()!r}", "spills out of its fill",
-                              "drop every label of its kind, numbers to the caption (DESIGN.md Collisions step 4)")
+                yield Problem(f"{name}の注記 {t.get_text()!r}", "塗りつぶした範囲からはみ出しています",
+                              "同じ種類の注記をまとめてキャプションに移してください")
                 break
     # a label anchored on a data point may touch the curve through that point (its own series)
     covers = [(t.get_text(), t.get_window_extent(renderer),
                a.transData.transform(t.xy) if isinstance(t, Annotation) and t.xycoords == "data" else None) for t in plain]
-    fix = "move it to its next placement (the chart file's placements, DESIGN.md Collisions step 1)"
+    fix = "線や点と重ならない位置に注記を移してください"
     for text, box, anchor in covers:
         others = [c for c in curves if anchor is None or np.hypot(*(c.vertices - anchor).T).min() > 2]
         if any(curve.intersects_bbox(box, filled=False) for curve in others):
-            yield Problem(f"{name}, text {text!r}", "covers a curve", fix)
+            yield Problem(f"{name}の注記 {text!r}", "線を隠しています", fix)
         elif any(box.contains(x, y) for xy in points for x, y in xy):
-            yield Problem(f"{name}, text {text!r}", "covers data points", fix)
+            yield Problem(f"{name}の注記 {text!r}", "データ点を隠しています", fix)
 
 
 @check
@@ -289,28 +289,28 @@ def _legend_problems(fig, a, panels, renderer):
     """What the panel's legend hides: a curve or data points, text, filled marks or a bar's end; or
     an inside legend sticking out of its panel. Empty when the legend sits clear."""
     box, panel = a.get_legend().get_window_extent(renderer), a.get_window_extent(renderer)
-    where = f"{_panel_name(a, panels)}, legend"
-    move = "drop its loc so finalize_figure places it, or put it above the panel (DESIGN.md Legend)"
+    where = f"{_panel_name(a, panels)}の凡例"
+    move = "loc の指定を外して finalize_figure に配置を任せるか、凡例をパネルの上に移してください"
     curves, points = _data_marks(fig, a, panels)
     problems = []
     if any(curve.intersects_bbox(box, filled=False) for curve in curves):
-        problems.append(Problem(where, "the legend covers a curve", move))
+        problems.append(Problem(where, "線を隠しています", move))
     elif any(box.contains(x, y) for xy in points for x, y in xy):
-        problems.append(Problem(where, "the legend covers data points", move))
+        problems.append(Problem(where, "データ点を隠しています", move))
     # an inside legend (one that overlaps its panel) must fit in it; a wider one goes above
     if box.overlaps(panel) and (box.x0 < panel.x0 - 1 or box.x1 > panel.x1 + 1 or box.y1 > panel.y1 + 1):
-        problems.append(Problem(where, "the legend sticks out of panel",
-                                "put it above the panel, above its row in a grid (DESIGN.md Legend)"))
+        problems.append(Problem(where, "パネルからはみ出しています",
+                                "凡例をパネルの上に移してください。複数のパネルが並ぶ場合はその行の上に置いてください"))
     if any(t.get_visible() and t.get_text() and box.overlaps(t.get_window_extent(renderer)) for t in a.texts):
-        problems.append(Problem(where, "the legend covers text", move))
+        problems.append(Problem(where, "注記を隠しています", move))
     # the filled area under the legend, not the shapes' bounding boxes: a histogram is one wide polygon
     covered = sum(_polygon_area(poly) for shape in _filled_shapes(a) for poly in shape.clip_to_bbox(box).to_polygons())
     if covered > box.width * box.height / 10:
-        problems.append(Problem(where, "the legend covers filled marks (bars, boxes, bands, areas)", move))
+        problems.append(Problem(where, "棒や箱、帯などの塗りつぶし部分を隠しています", move))
     # a bar's value is its end: covering even a sliver of it hides the number the bar shows
     if any(_bar_value_edge(bar, c.orientation, renderer).overlaps(box)
            for c in a.containers if isinstance(c, BarContainer) for bar in c.patches):
-        problems.append(Problem(where, "the legend covers the end of a bar", move))
+        problems.append(Problem(where, "棒の先端を隠しています", move))
     return problems
 
 
@@ -337,9 +337,8 @@ def _warn_legends_wider_than_figure(fig):
         if legend.get_window_extent().width > room:
             n, ncol = len(legend.get_texts()), legend._ncols
             fewer = [math.ceil(n / k) for k in range(2, n + 1) if math.ceil(n / k) < ncol]
-            fix = f"pass ncol={fewer[0]}" if fewer else "shorten its entries"
-            warnings.warn(str(Problem(f"legend of {n} entries in {ncol} columns", "is wider than the figure",
-                                      f"{fix} (DESIGN.md Legend)")))
+            fix = f"凡例に ncol={fewer[0]} を指定してください" if fewer else "項目名を短くしてください"
+            warnings.warn(str(Problem(f"凡例（{n}項目、{ncol}列）", "図の幅に収まりません", fix)))
 
 
 @check
@@ -389,14 +388,13 @@ def _series_lookalikes(a, panels):
             (n1, s1), (n2, s2) = series[i], series[j]
             if s1["shape"] != s2["shape"]:
                 continue
-            where = f"{_panel_name(a, panels)}, series {n1!r} and {n2!r}"
+            where = f"{_panel_name(a, panels)}の系列 {n1!r} と {n2!r}"
             spent = [n for n, s in ((n1, s1), (n2, s2)) if np.ptp([palette._lightness(c) for c in s["colors"]]) >= 10]
             if spent:
-                yield Problem(where, f"share line style and marker, and {spent[0]!r} already uses lightness for a value: "
-                                     "color alone cannot tell them apart",
-                              "give each variable its own channel: a line style or marker per series (DESIGN.md Colors)")
+                yield Problem(where, f"{spent[0]!r} の明度が一定でないため、色だけでは系列を区別しにくくなります",
+                              "系列ごとに線種か記号を変えてください")
                 continue
             l1, l2 = palette._lightness(s1["colors"][0]), palette._lightness(s2["colors"][0])
             if abs(l1 - l2) < 10:
-                yield Problem(where, f"look alike in grayscale (L* {l1:.0f} vs {l2:.0f})",
-                              "use make_shades(colors[\"neutral\"], n), or tell them apart by line style or marker (DESIGN.md Colors)")
+                yield Problem(where, f"白黒では区別しにくい明度です（L* {l1:.0f} と {l2:.0f}）",
+                              'make_shades(colors["neutral"], n) で明度を変えるか、線種や記号を変えてください')
