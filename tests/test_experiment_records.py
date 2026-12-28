@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from src.experiment_records import _metric, record
+from src.experiment_records import MAX_FIGURE_POINTS, _metric, figure_data, record
 
 KEY = "C1:200.2"
 METRIC = 'METRIC {"name": "accuracy", "value": 91.20, "unit": "%"}'
@@ -31,6 +31,102 @@ class ExperimentRecordsTest(unittest.TestCase):
     def rows(self, sql):
         with closing(sqlite3.connect(self.db)) as db:
             return db.execute(sql).fetchall()
+
+    def change(self, sql):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute(sql)
+
+    def test_figure_points_use_verified_source_lines_in_order(self):
+        self.log.write_text(f'progress\n{METRIC}\r\n' + "x" * 9000 + METRIC +
+                            '\nMETRIC {"name":"件数","value":0,"unit":"件"}\n' + METRIC)
+        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        before = self.db.read_bytes()
+        points = figure_data(self.work, KEY, {"id": "demo", "metrics": [999], "summary": "99%"}, self.folder)
+        self.assertEqual(points, [(2, "accuracy", 91.2, "%"), (4, "件数", 0, "件"), (5, "accuracy", 91.2, "%")])
+        self.assertEqual(self.db.read_bytes(), before)
+
+    def test_figure_requires_success_for_this_thread_run_and_log_path(self):
+        self.log.write_text(METRIC)
+        for finished, code in ((False, None), (True, None), (True, 7)):
+            record(self.work, KEY, self.run, self.folder, code=code, finished=finished)
+            with self.assertRaises(ValueError):
+                figure_data(self.work, KEY, {**self.run, "status": "succeeded"}, self.folder)
+        self.change("UPDATE experiments SET status='succeeded'")
+        with self.assertRaises(ValueError):
+            figure_data(self.work, KEY, self.run, self.folder)
+        self.change("UPDATE experiments SET exit_code=0")
+        alternate = self.root / "other" / self.run["id"]
+        alternate.mkdir(parents=True)
+        (alternate / "output.log").write_text(METRIC)
+        for key, run, folder in (("C2:200.2", self.run, self.folder), (KEY, {"id": "other"}, self.folder),
+                                 (KEY, self.run, alternate)):
+            with self.assertRaises(ValueError):
+                figure_data(self.work, key, run, folder)
+        self.change("UPDATE experiments SET run_id='other'")
+        with self.assertRaises(ValueError):
+            figure_data(self.work, KEY, self.run, self.folder)
+
+    def test_figure_no_measurements_is_distinct_from_a_missing_note_or_log(self):
+        with self.assertRaises(ValueError):
+            figure_data(self.work, KEY, self.run, self.folder)
+        self.assertFalse(self.db.exists())
+        self.log.write_text("finished without metrics\n")
+        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        self.assertEqual(figure_data(self.work, KEY, self.run, self.folder), [])
+        self.log.write_text("different text without metrics\n")
+        with self.assertRaises(ValueError):
+            figure_data(self.work, KEY, self.run, self.folder)
+        self.log.unlink()
+        with self.assertRaises(ValueError):
+            figure_data(self.work, KEY, self.run, self.folder)
+
+    def test_figure_rejects_modified_missing_or_extra_sql_rows(self):
+        self.log.write_text(METRIC)
+        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        snapshot = self.db.read_bytes()
+        for sql in (
+            "UPDATE metrics SET value=98.5", "UPDATE metrics SET unit='s'", "UPDATE metrics SET name='other'",
+            "UPDATE metrics SET line_no=7", "UPDATE metrics SET raw_line=raw_line || ' '", "DELETE FROM metrics",
+            "INSERT INTO metrics SELECT thread_key, 2, name, value, unit, raw_line FROM metrics",
+            "UPDATE experiments SET output_sha256=NULL",
+        ):
+            with self.subTest(sql=sql):
+                self.db.write_bytes(snapshot)
+                self.change(sql)
+                with self.assertRaises(ValueError):
+                    figure_data(self.work, KEY, self.run, self.folder)
+
+    def test_figure_never_displays_a_partial_series_with_invalid_metrics(self):
+        self.log.write_text(METRIC + "\nMETRIC {\n" + METRIC)
+        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        with self.assertRaises(ValueError):
+            figure_data(self.work, KEY, self.run, self.folder)
+        self.change("UPDATE experiments SET invalid_metrics=0")
+        with self.assertRaises(ValueError):
+            figure_data(self.work, KEY, self.run, self.folder)
+
+    def test_figure_rejects_oversize_series_instead_of_truncating(self):
+        self.log.write_text((METRIC + "\n") * 3)
+        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        self.assertEqual(MAX_FIGURE_POINTS, 100_000)
+        with patch("src.experiment_records.MAX_FIGURE_POINTS", 3):
+            self.assertEqual(len(figure_data(self.work, KEY, self.run, self.folder)), 3)
+        with patch("src.experiment_records.MAX_FIGURE_POINTS", 2), self.assertRaises(ValueError):
+            figure_data(self.work, KEY, self.run, self.folder)
+
+    def test_figure_rejects_redirected_or_corrupt_files(self):
+        self.log.write_text(METRIC)
+        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        for path in (self.log, self.db, self.folder, self.work):
+            original = path.rename(path.with_name(path.name + ".original"))
+            path.symlink_to(original)
+            with self.assertRaises(ValueError):
+                figure_data(self.work, KEY, self.run, self.folder)
+            path.unlink()
+            original.rename(path)
+        self.db.write_bytes(b"x" * 68 + b"RAEX" + b"x" * 100)
+        with self.assertRaises(ValueError):
+            figure_data(self.work, KEY, self.run, self.folder)
 
     def test_start_finish_and_duplicate_delivery(self):
         self.assertIsNone(record(self.work, KEY, self.run, self.folder))

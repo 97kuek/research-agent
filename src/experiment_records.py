@@ -27,17 +27,19 @@ _SCHEMA = (
     )""",
 )
 _INVALID = "作業場の EXPERIMENTS.sqlite3 を実験ノートとして確認できません。"
+_MISMATCH = "実験ノートと成功した実験の出力ログを照合できません。"
+MAX_FIGURE_POINTS = 100_000
 
 
 @contextmanager
-def _database(work_dir):
+def _database(work_dir, *, readonly=False):
     path = work_dir / "EXPERIMENTS.sqlite3"
     if work_dir.resolve(strict=True) != work_dir.absolute():
         raise ValueError(_INVALID)
     # 初回作成も含め、同じ作業場への記録を直列化する。
     directory = os.open(work_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(directory, fcntl.LOCK_EX)
+        fcntl.flock(directory, fcntl.LOCK_SH if readonly else fcntl.LOCK_EX)
         for file in (path, *(path.with_name(path.name + s) for s in ("-journal", "-wal", "-shm"))):
             if os.path.lexists(file):
                 info = file.lstat()
@@ -45,16 +47,19 @@ def _database(work_dir):
                     raise ValueError(_INVALID)
         new = not path.exists()
         if new:
+            if readonly:
+                raise ValueError(_INVALID)
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         else:
             # 別の SQLite ファイルを開いてジャーナルを復旧することも避ける。
             with path.open("rb") as source:
                 if source.read(72)[68:72] != b"RAEX":
                     raise ValueError(_INVALID)
-        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True)) as db, db:
+        mode = "ro" if readonly else "rw"
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=" + mode, uri=True)) as db, db:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA foreign_keys=ON")
-            db.execute("BEGIN IMMEDIATE")
+            db.execute("BEGIN" if readonly else "BEGIN IMMEDIATE")
             if new:
                 db.execute(f"PRAGMA application_id={_APP_ID}")
                 for statement in _SCHEMA:
@@ -84,7 +89,13 @@ def _metric(line):
     return name, value, unit, raw
 
 
-def _measurements(db, key, log):
+def _output_log(folder, run):
+    if folder.resolve() != folder.absolute() or folder.name != run.get("id"):
+        raise ValueError("実験の保存先を確認できません。")
+    return folder / "output.log"
+
+
+def _measurements(log, collect):
     try:
         fd = os.open(log, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -115,16 +126,14 @@ def _measurements(db, key, log):
             except (ValueError, RecursionError):
                 invalid += 1
                 continue
-            db.execute("INSERT INTO metrics VALUES (?, ?, ?, ?, ?, ?)", (key, number, *metric))
+            collect((number, *metric))
     return digest.hexdigest(), invalid, bytes(tail).decode("utf-8", errors="replace")
 
 
 def record(work_dir: Path, key: str, run: dict, folder: Path, *,
-           code: int | None = None, finished: bool = False) -> str | None:
+           code: int | None = None, finished: bool = False, points: list | None = None) -> str | None:
     """終了を記録したらログ末尾を返す。開始時、ログ欠落、確定済みの場合は None。"""
-    if folder.resolve() != folder.absolute() or folder.name != run["id"]:
-        raise ValueError("実験の保存先を確認できません。")
-    log = folder / "output.log"
+    log = _output_log(folder, run)
     status = "running"
     if finished:
         status = "unknown" if code is None else "succeeded" if code == 0 else "failed"
@@ -146,7 +155,47 @@ def record(work_dir: Path, key: str, run: dict, folder: Path, *,
               status, code if finished else None, str(log), str(folder / "returncode")))
         if finished:
             db.execute("DELETE FROM metrics WHERE thread_key=?", (key,))
-            digest, invalid, tail = _measurements(db, key, log)
+            def store(row):
+                db.execute("INSERT INTO metrics VALUES (?, ?, ?, ?, ?, ?)", (key, *row))
+                # 終了時はログを一度だけ読み、作図にも同じ行を使う。上限を超えた系列は丸ごと省く。
+                if points is not None and code == 0 and len(points) <= MAX_FIGURE_POINTS:
+                    points.append(row[:4])  # 行番号、指標名、値、単位。原文は実験ノートに残す。
+
+            digest, invalid, tail = _measurements(log, store)
+            if points is not None and (invalid or len(points) > MAX_FIGURE_POINTS):
+                points.clear()
             db.execute("UPDATE experiments SET output_sha256=?, invalid_metrics=? WHERE thread_key=?",
                        (digest, invalid, key))
             return tail
+
+
+def figure_data(work_dir: Path, key: str, run: dict, folder: Path) -> list[tuple]:
+    """実験ノートの全測定行と元ログが一致した場合だけ、ログから読み直した値を返す。"""
+    try:
+        log = _output_log(folder, run)
+        with _database(work_dir, readonly=True) as db:
+            experiment = db.execute("""
+                SELECT output_sha256 FROM experiments
+                WHERE thread_key=? AND run_id=? AND output_log=?
+                  AND status='succeeded' AND exit_code=0 AND invalid_metrics=0
+            """, (key, run["id"], str(log))).fetchone()
+            if not experiment or not experiment[0]:
+                raise ValueError(_MISMATCH)
+            rows = db.execute("""
+                SELECT line_no, name, value, unit, raw_line FROM metrics WHERE thread_key=? ORDER BY line_no
+            """, (key,))
+            points = []
+
+            def verify(row):
+                if len(points) >= MAX_FIGURE_POINTS:
+                    raise ValueError("可視化できる測定点の上限を超えています。")
+                if next(rows, None) != row:
+                    raise ValueError(_MISMATCH)
+                points.append(row[:4])
+
+            digest, invalid, _ = _measurements(log, verify)
+            if invalid or digest != experiment[0] or next(rows, None) is not None:
+                raise ValueError(_MISMATCH)
+            return points
+    except (OSError, sqlite3.Error, RuntimeError) as exc:
+        raise ValueError(_MISMATCH) from exc
