@@ -75,6 +75,7 @@ class RestartTestCase(unittest.TestCase):
             (feedback, "enabled", lambda: False),
             (profiles, "for_channel", lambda client, channel: self.profile),
             (self.bot, "RUNTIME_DIR", self.folder),
+            (self.bot, "ALLOWED_USER_IDS", {"U1"}),
             (self.bot, "WORK_DIR", self.folder / "work"),
             (self.bot, "run_claude", self.fake_claude),
             (self.bot, "post_reply", self.fake_post),
@@ -219,6 +220,32 @@ class ResumeTest(RestartTestCase):
         self.during_claude = init
         self.start_bot()
         self.assertEqual(self.runs()[1]["session"], "older-session")
+
+    def test_revoked_user_is_not_resumed_or_notified(self):
+        self.during_claude = init_and_die
+        self.killed_in(self.request)
+        self.during_claude = init
+        with mock.patch.object(self.bot, "ALLOWED_USER_IDS", set()):
+            self.start_bot()
+        self.assertEqual(len(self.runs()), 1)
+        self.assertFalse(self.posts())
+
+    def test_changed_workspace_is_not_resumed(self):
+        self.during_claude = init_and_die
+        self.killed_in(self.request)
+        self.profile = replace(self.profile, work_dir=self.folder / "other")
+        self.during_claude = init
+        self.start_bot()
+        self.assertEqual(len(self.runs()), 1)
+        self.assertIn("作業場", self.posts()[-1])
+
+    def test_legacy_session_is_only_for_claude(self):
+        sessions.SESSIONS_FILE.write_text(json.dumps({KEY: "legacy"}))
+        self.assertIsNone(sessions.get(KEY, "codex"))
+        sessions.save(KEY, "thread", "codex", ["one"])
+        self.assertEqual(sessions.get(KEY), "legacy")
+        self.assertIsNone(sessions.get(KEY, "codex", ["two"]))
+        self.assertEqual(sessions.get(KEY, "codex", ["one"]), "thread")
 
     def test_model_and_effort_are_kept(self):
         self.during_claude = init_and_die

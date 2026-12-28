@@ -1,8 +1,4 @@
-"""Slack スレッドと Claude セッションの対応表（runtime/sessions.json）。
-
-キーは "チャンネルID:スレッドts"。メンションされたスレッドは値 None で登録され、
-初回の実行後に Claude のセッション ID が入る。登録済みのスレッドではメンションなしでも応じる。
-"""
+"""Slack のスレッドごとに CLI と作業場を照合してセッションを再開する。"""
 
 import json
 import threading
@@ -26,14 +22,28 @@ def is_registered(key):
     return key in load()
 
 
-def get(key):
-    return load().get(key)
+def _by_provider(value):
+    # 旧形式では ID だけを保存していた。旧 ID を Codex に渡さない。
+    if isinstance(value, str):
+        return {"claude": {"id": value}}
+    return value or {}
 
 
-def save(key, session_id):
+def get(key, provider="claude", scope=None):
+    record = _by_provider(load().get(key)).get(provider, {})
+    if scope is not None and record.get("scope", scope) != scope:
+        return None
+    return record.get("id")
+
+
+def save(key, session_id, provider="claude", scope=None):
     with _lock:
         sessions = load()
-        sessions[key] = session_id
+        current = _by_provider(sessions.get(key))
+        current[provider] = {"id": session_id}
+        if scope is not None:
+            current[provider]["scope"] = scope
+        sessions[key] = current
         _write(sessions)
 
 

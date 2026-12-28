@@ -149,7 +149,7 @@ def thread_history(client, channel, thread_ts, exclude_ts):
     lines = [
         f"{'bot' if m.get('bot_id') else '利用者'}: {m.get('text', '')}"
         for m in messages
-        if m.get("ts") != exclude_ts and m.get("text")
+        if m.get("ts") != exclude_ts and m.get("text") and m.get("user") in ALLOWED_USER_IDS
     ]
     return "\n".join(lines)[-THREAD_HISTORY_MAX_LEN:]
 
@@ -421,7 +421,7 @@ def run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_even
     return TIMEOUT_GIVE_UP.format(minutes=minutes, times=continues + 1), session["id"], True
 
 
-def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False):
+def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False, saved_scope=None):
     """1 件の依頼を処理する：claude 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
@@ -436,6 +436,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     key = sessions.thread_key(channel, thread_ts)
 
     profile = profiles.for_channel(client, channel)
+    scope = [str(profile.work_dir.resolve()), profile.name, profile.guard]
+    if saved_scope is not None and scope != saved_scope:
+        post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
+        return
     # メッセージで opus を指定しなかったときは、チャンネルの既定のモデルを使う
     if model == DEFAULT_MODEL and profile.model:
         model = profile.model
@@ -447,7 +451,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     # スレッドの前の投稿で Claude に届いていないものを渡す。セッションがまだなければ、bot を呼ぶ前に書いた文も全部。
     # フィードバックは別のセッションなので、次のターンに回す。再起動の続きでは、元の依頼の記録に入っている
     if not feedback_mode and event.get("thread_ts"):
-        new_session = not resumed and not sessions.get(key)
+        new_session = not resumed and not sessions.get(key, scope=scope)
         if found := attachments.earlier(client, channel, thread_ts, ts, new_session):
             prompt += "\n\n" + attachments.describe_earlier(found)
     outbox = None
@@ -468,7 +472,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     turn = nullcontext()
     if not feedback_mode:
         # 順番待ちのあいだも記録する。Claude に届く前に止まっても続けられるよう、依頼の文も残す
-        turn = threadstate.turn(key, ts, user=event.get("user"), prompt=prompt, model=model, effort=effort, resumed=resumed)
+        turn = threadstate.turn(key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort, resumed=resumed, scope=scope)
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
     with turn, thread_locks[key], workspace.synced(profile, commit_message) as sync_errors:
         status = StatusReporter(client, channel, thread_ts, MODELS[model]["label"], profile.effort)
@@ -480,12 +484,12 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             status.on_event(event)
             plan.on_event(event)
             # bot が途中で止まっても同じセッションで続けられるよう、分かったらすぐに残す
-            if not feedback_mode and (session := event.get("session_id")) and session != sessions.get(key):
-                sessions.save(key, session)
+            if not feedback_mode and (session := event.get("session_id")) and session != sessions.get(key, scope=scope):
+                sessions.save(key, session, scope=scope)
 
         try:
             # フィードバックは、スレッドのセッションとは別のセッションで扱う
-            resume = feedback.session() if feedback_mode else sessions.get(key)
+            resume = feedback.session() if feedback_mode else sessions.get(key, scope=scope)
             continues = 0 if feedback_mode else TIMEOUT_CONTINUES
             result, session_id, is_error = run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_event, env, continues)
             if is_error and resume and "No conversation found" in result:
@@ -499,7 +503,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if feedback_mode:
                 feedback.set_session(session_id)
             else:
-                sessions.save(key, session_id)
+                sessions.save(key, session_id, scope=scope)
 
         status.stop()
         try:
@@ -530,6 +534,9 @@ def resume_thread(key, turns):
     """
     channel, thread_ts = key.split(":", 1)
     client = app.client
+    turns = {ts: turn for ts, turn in turns.items() if turn.get("user") in ALLOWED_USER_IDS}
+    if not turns:
+        return
     fresh = {ts: turn for ts, turn in turns.items() if not turn.get("resumed")}
     log.info("resuming %d of %d unfinished turns in %s", len(fresh), len(turns), key)
     lines = ([RESTART_GIVE_UP] if len(fresh) < len(turns) else []) + ([RESTART_NOTICE] if fresh else [])
@@ -544,7 +551,7 @@ def resume_thread(key, turns):
         event = {"channel": channel, "ts": ts, "thread_ts": thread_ts, "user": turn.get("user")}
         prompt = RESTART_PROMPT.format(now=time.strftime("%m/%d %H:%M"), prompt=turn["prompt"])
         try:
-            handle_request(client, event, prompt, turn["model"], turn.get("effort"), resumed=True)
+            handle_request(client, event, prompt, turn["model"], turn.get("effort"), resumed=True, saved_scope=turn.get("scope"))
         except Exception:
             log.exception("failed to resume the turn %s in %s", ts, key)
 

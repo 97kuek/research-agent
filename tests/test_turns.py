@@ -182,7 +182,7 @@ class TurnsInAThreadTest(BotTestCase):
         self.turn(lambda: subprocess.TimeoutExpired("claude", 1800), prompt="長い依頼")
         self.assertEqual(len(self.prompts), 2)
         self.assertEqual(self.posted[-1], "30 分の上限を 2 回使っても終わらなかったから、ここで止めたよ")
-        self.assertEqual(json.loads((self.folder / "sessions.json").read_text())[self.KEY], "session-1")
+        self.assertEqual(json.loads((self.folder / "sessions.json").read_text())[self.KEY]["claude"]["id"], "session-1")
 
 
 class ApprovalMessagesTest(BotTestCase):
