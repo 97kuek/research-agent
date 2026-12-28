@@ -7,7 +7,9 @@
 - `src/bot.py` が Slack Bolt の入口。依頼、進捗、承認、返信、復旧は両 CLI で共有する。Slack に出す印は段取りの ⬜ ⏳ ✅ と承認待ちの 🔐 に限る。
 - `src/cli.py` が子プロセスを管理し、`src/claude.py` が `claude -p`、`src/codex.py` が `codex exec --json` の引数とイベントを扱う。モデル名と実際に渡す ID は `src/config.py` の `MODELS` を参照する。
 - `src/guard.py` が研究用のコマンドを判定する。Claude Code は Bash の PreToolUse、Codex は直接のシェルを無効にし `src/guarded_shell.py` のローカル MCP ツールを経由する。Codex の研究用コマンドは1回120秒、返す出力は32 KiB まで。
-- `.agents/profiles/` に Slack 向けの指示と権限を置く。研究内容は各チャンネルの作業場に置く。Bot の開発文書を自動で読ませないよう、Claude Code は `claudeMdExcludes`、Codex は [作業場をルートとする設定](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection) を使う。
+- [`.agents/`](.agents/README.md) に指示、権限、補助コマンド、スキルをまとめる。研究内容は各チャンネルの作業場に置く。Bot の開発文書を自動で読ませないよう、Claude Code は `claudeMdExcludes`、Codex は [作業場をルートとする設定](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection) を使う。
+- `src/request_tools.py` が対話中のモデルに改善案と定期実行のツールを提供する。`src/controls.py` が依頼者と送信先を照合し、改善案は `src/improvements.py` で管理者、予定は元のスレッドで依頼者が確定する。[設定と操作例](docs/operations.md)
+- `src/jobs.py` が予定と実行状況を保存し、`src/scheduler.py` が実行と配信を担当する。定期実行は毎回新しいセッションで共通の `run_turn` を使う。対話の添付、承認、予定変更用のツールは引き継がない。
 - `config/.env` の値は読まない・表示しない。`runtime/` のログや会話は Git に入れない。テストは架空のデータを使う。
 
 ## セッションと計測
@@ -22,4 +24,4 @@
 
 - `uv run python -m unittest discover -s tests` で Slack とモデル API を呼ばずに試す。CLI の更新時は再開、権限、利用量の形式を確認する。
 - `src/`、`scripts/`、依存関係、環境変数の変更は再起動で反映する。`.agents/profiles/` とチャンネル設定の内容は依頼ごとに読む。
-- 再起動で停止した通常の依頼は、次回起動時に1回だけ続行を試みる。前のコマンドの完了は保証されない。作業場を移動したら新しいセッションで始める。
+- 再起動で停止した通常の依頼は、次回起動時に1回だけ続行を試みる。定期実行は保存済みの配信待ちを引き継ぐ。実行中や送信中に停止して結果が不明な回は再試行しない。

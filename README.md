@@ -2,9 +2,9 @@
 
 ## 概要
 
-Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り替えながら、依頼、添付、進捗、承認、結果を同じ場所で扱う。Socket Mode で待ち受けるので公開 URL は不要。実験終了の自動監視は未実装。
+Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り替えながら、依頼、添付、進捗、承認、結果を同じ場所で扱う。繰り返す作業は定期実行できる。Socket Mode で待ち受けるので公開 URL は不要。
 
-[開発方針](AGENTS.md) · [常駐型エージェントの競合調査と改善案](docs/always-on-research.md) · [研究スキルの配置案](.agents/skills/README.md)
+[定期実行と改善の承認](docs/operations.md) · [エージェントの設定とスキル](.agents/README.md) · [開発方針](AGENTS.md) · [競合調査と改善案](docs/always-on-research.md)
 
 ## 呼び出し方
 
@@ -15,6 +15,8 @@ Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り
 | `結果を図にして` | メンションなしで Astra を継続 |
 | `@Research Agent --low` | エフォートだけ変更。モデル呼び出しなし |
 | `@Research Agent opus` | Opus に戻す。エフォートは low のまま |
+| `毎週金曜17時に今週の実験を集計して` | 内容と日時を確認し、本人がボタンで登録 |
+| `今後は実験条件ごとの比較を表にしてほしい` | 継続的な改善を会話から判断し、設定済みの管理チャンネルに提案 |
 
 実際のアプリをメンションし、直後にモデル名、その次にエフォートを書く。どちらも省略可。エフォートだけを指定して依頼するときは `--high 調べて` のように書く。
 
@@ -44,4 +46,4 @@ Claude Code は [権限設定](.agents/claude-settings.json) と研究用の Bas
    ```
 
 4. `tmux new-session -d -s research-agent scripts/run.sh` で起動し、対象チャンネルで `/invite @research-agent` を実行する。ログは `runtime/bot.log`。
-5. 設定変更の `fb` と作業場の `git_sync` は依頼文が Git に入る。使う場合は非公開の専用リポジトリを用意する。公開リポジトリでは無効のままにする。
+5. 改善案を受け取る場合は、[非公開の管理チャンネルと管理者](docs/operations.md#改善案を管理する)を設定する。改善の承認と定期実行は GitHub の設定なしで使える。

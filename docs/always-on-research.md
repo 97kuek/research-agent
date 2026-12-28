@@ -98,6 +98,7 @@ OpenAI は Plus 向け Dots の初期構成で主に GPT-6.2 Sol を用い、同
 
 ### 反映したこと
 
+- [定期実行と改善の承認](operations.md)を両 CLI で共有する。利用者が確定した予定は毎回新しいセッションで実行し、元のスレッドに届ける。継続的な改善要望はモデルが会話から拾い、管理者が適用範囲を決める。
 - [共通の処理](../src/bot.py)でモデルとエフォートを選び、[CLI ごとのセッション](../src/sessions.py)を再開する。切り替え時は[直近の会話](../src/threadstate.py)を引き継ぐ。作業場や許可利用者が変われば、旧セッションを再利用しない。
 - コマンド全文が Slack に届いた後だけ承認を受け付ける。承認を別のモデルや作業場へ引き継がない。[承認の記録](../src/approvals.py)
 - 投稿結果が不明なときに本文を即座に二重送信しない。書式拒否時はプレーンテキストで再送する。添付は成功分を `sent/`、容量超過や成否不明の分を `held/` に分ける。[Slack の投稿エラー](https://docs.slack.dev/reference/methods/chat.postMessage/)・[ファイル共有の応答](https://docs.slack.dev/reference/methods/files.completeUploadExternal/)
@@ -110,7 +111,7 @@ OpenAI は Plus 向け Dots の初期構成で主に GPT-6.2 Sol を用い、同
 | 1 | [受付と返信](../src/bot.py)の重複判定はプロセス内だけで、再起動時に未完了の記録を先に取り出す。受付、CLI 終了、返信先の投稿 ID を永続化し、結果保存後は配信だけを復旧する。[Socket Mode の受信確認](https://docs.slack.dev/apis/events-api/using-socket-mode/#acknowledge-events) | 同じイベントの再送、CLI 終了直後の停止、投稿タイムアウトを再現する。実験の二重実行ゼロ。成否不明の送信を確認なしに繰り返さない。 |
 | 2 | 実験終了を自動検知していない。まず合意した1件の実行 ID と期待する出力を保存し、既存の実行先の終了記録を照合する。変化がなければモデルを呼ばない。[常駐の設計](https://claude.com/resources/articles/building-always-on-agents) | 出力欠落、旧版の結果、途中停止、重複通知を区別する。本文と図の条件が一致し、結果と未完了分を依頼スレッドから追える。 |
 | 3 | [進捗](../src/status.py)と[手順](../src/plan.py)と分割投稿を同じチャンネルに連続送信し得る。重複更新をまとめ、429 の待ち時間を尊重する。Slack が案内する新しいセッション API は通常のチャンネルで使える範囲を先に試す。[投稿制限](https://docs.slack.dev/apis/web-api/rate-limits/)・[ステータス API](https://docs.slack.dev/reference/methods/assistant.threads.setStatus/) | 同時依頼で進捗が重複せず、承認待ちと最終結果が埋もれない。 |
-| 4 | 手元の記録は CLI の実行成否が中心。定期確認を導入する場合は登録した範囲、最終確認時刻、期限、終了理由を残す。 | 変化なし、未登録、確認失敗を区別できる。終了後に通知が戻らない。 |
+| 4 | [定期実行の記録](../src/jobs.py)から、前回の実行時刻と配信状況を本人が Slack で確かめられるようにする。 | 変化なし、未登録、実行失敗、配信の成否不明を区別できる。 |
 
 ## 改善の測り方
 
