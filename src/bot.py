@@ -37,6 +37,7 @@ from .config import (
     DEFAULT_MODEL,
     DIFF_MAX_LEN,
     EFFORT_PATTERN,
+    EFFORTS,
     FEEDBACK_PATTERN,
     LISTENER_WORKERS,
     MAX_ATTACHMENT_BYTES,
@@ -86,10 +87,13 @@ def pick_model(prompt):
     return None, prompt
 
 
-def pick_effort(prompt):
+def pick_effort(prompt, *, after_model=False):
     """メッセージからエフォートを選び、(エフォート, 指定を除いたプロンプト) を返す。指定がなければエフォートは None。"""
-    if m := EFFORT_PATTERN.search(prompt):
-        return m.group(1).lower(), EFFORT_PATTERN.sub("", prompt).strip()
+    words = prompt.split(maxsplit=1)
+    if words and (after_model or len(words) == 1) and (level := words[0].lower()) in EFFORTS:
+        return level, words[1] if len(words) > 1 else ""
+    if m := EFFORT_PATTERN.match(prompt):
+        return m.group(1).lower(), prompt[m.end():].strip()
     return None, prompt
 
 
@@ -445,7 +449,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if saved_scope is not None and scope != saved_scope:
         post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
-    model = model or threadstate.get(key).get("model") or profile.model or DEFAULT_MODEL
+    selected = threadstate.get(key)
+    model = model or selected.get("model") or profile.model or DEFAULT_MODEL
+    effort = effort or selected.get("effort")
     provider = MODELS[model]["provider"]
     if effort:
         profile = replace(profile, effort=effort)
@@ -631,18 +637,22 @@ def on_mention(event, client, context=None):
         model, prompt = pick_model(text[prefix.end():].strip())
     else:
         model, prompt = None, re.sub(mention, "", text).strip()
-    effort, prompt = pick_effort(prompt)
-    if model:
+    effort, prompt = pick_effort(prompt, after_model=bool(model)) if prefix else (None, prompt)
+    if model or effort:
         # 承認待ちの間に別の CLI へ切り替えて、同じ承認を使わせない。
         with thread_locks[key]:
             if approvals.pending(key) or (feedback.pending() or {}).get("thread") == key:
                 post_reply(client, channel, thread_ts, "先にこのスレッドの承認待ちか修正案に回答してください。")
                 return
-            threadstate.update(key, model=model)
+            choices = {"model": model, "effort": effort}
+            threadstate.update(key, **{k: v for k, v in choices.items() if v})
     if not prompt and not event.get("files"):
-        if model:
+        if model or effort:
             sessions.register(key)
-            text = f"このスレッドでは {MODELS[model]['label']} を使います。"
+            selected = threadstate.get(key)
+            defaults = profiles.for_channel(client, channel)
+            label = MODELS[selected.get("model") or defaults.model or DEFAULT_MODEL]["label"]
+            text = f"このスレッドでは {label} ({selected.get('effort', defaults.effort)}) を使います。"
         else:
             text = "何をしましょう？"
         client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text)

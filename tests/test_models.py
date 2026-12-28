@@ -56,6 +56,20 @@ class ModelSelectionTest(BotTestCase):
         self.mention("200.1", "そのまま", thread=None)
         self.assertEqual(self.claude.call_args.args[:3], ("そのまま", None, "opus"))
 
+    def test_switch_effort_alone_and_inherit_across_models(self):
+        self.mention("100.1", "Opus HIGH", thread=None)
+        self.assertIn("Opus (high)", self.client.chat_postMessage.call_args.kwargs["text"])
+        self.reply("100.2", "テスト")
+        self.assertEqual(self.claude.call_args.args[3].effort, "high")
+        self.mention("100.3", "Astra 続き")
+        self.assertEqual(self.codex.call_args.args[3].effort, "high")
+        self.mention("100.4", "--low")
+        self.reply("100.5", "次")
+        self.assertEqual(self.codex.call_args.args[3].effort, "low")
+        self.mention("200.1", "別の質問 --high の意味", thread=None)
+        self.assertEqual(self.claude.call_args.args[0], "別の質問 --high の意味")
+        self.assertEqual(self.claude.call_args.args[3].effort, "medium")
+
     def test_switch_back_and_forth_preserves_both_sessions(self):
         self.mention("100.2", "sonnet Claude の質問")
         self.mention("100.3", "astra $literature-review 調査")
