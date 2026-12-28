@@ -75,7 +75,9 @@ class FeedbackTest(unittest.TestCase):
         self.start()
         self.assertEqual((self.work / "README.md").read_text(), "sample\n")
         self.assertEqual(feedback.start("C2:2", "")["thread"], "C1:1")
+        self.assertFalse(feedback._allowed("skills/compare/SKILL.md"))
         for name in ("src/tool.py", "tests/test_tool.py", ".agents/skills/compare/SKILL.md",
+                     ".agents/skills/compare/assets/paper.mplstyle",
                      ".agents/profiles/feedback.md", "docs/guide.md", "config/.env.example"):
             self.write(name)
         diff = self.show()

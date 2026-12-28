@@ -111,7 +111,9 @@ def _allowed(name):
         return path.suffix == ".md"
     if any(part.startswith(".") for part in path.parts[1:]):
         return False
-    if path.parts[0] not in ("src", "scripts", "tests", "docs", "skills", ".agents"):
+    if path.is_relative_to(".agents/skills") and path.suffix == ".mplstyle":
+        return True
+    if path.parts[0] not in ("src", "scripts", "tests", "docs", ".agents"):
         return False
     return path.suffix in (".py", ".sh", ".md", ".txt", ".json", ".toml", ".yaml", ".yml") or (
         path.parent == Path(".agents/bin") and not path.suffix
