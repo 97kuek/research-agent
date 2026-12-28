@@ -20,12 +20,8 @@ def _target(client, store, run):
     """実行前・配信前に登録者、チャンネル、作業場と予定の版を再確認する。"""
     if run["owner"] not in config.ALLOWED_USER_IDS or not store.current(run["run_id"]):
         return None
-    channel = run["channel"]
-    info = client.conversations_info(channel=channel)["channel"]
-    if info["id"] != channel or info.get("is_archived") or not info.get("is_member"):
-        return None
-    profile = profiles.from_info(info)
-    if controls.scope(profile) != run["scope"] or not store.current(run["run_id"]):
+    profile = profiles.current(client, run["channel"])
+    if profile is None or controls.scope(profile) != run["scope"] or not store.current(run["run_id"]):
         return None
     return profile
 

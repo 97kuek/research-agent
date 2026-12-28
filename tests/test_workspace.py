@@ -39,6 +39,15 @@ class ChannelMappingTest(unittest.TestCase):
                 self.assertTrue(profile.guard)
                 self.assertEqual(profile.work_dir, Path("/work") / name)
 
+    def test_recheck_fails_closed_for_mismatched_or_inaccessible_channels(self):
+        client = mock.Mock()
+        active = {"id": "C1", "is_member": True, "name": "example"}
+        for change in ({"id": "C2"}, {"is_archived": True}, {"is_member": False}, {"is_im": True}, {"is_mpim": True}):
+            client.conversations_info.return_value = {"channel": active | change}
+            self.assertIsNone(profiles.current(client, "C1"))
+        client.conversations_info.return_value = {"channel": active}
+        self.assertTrue(profiles.current(client, "C1").guard)
+
     def test_invalid_private_mapping_does_not_use_the_example_workspace(self):
         self.local.write_text("example = {")
         with self.assertRaises(tomllib.TOMLDecodeError):

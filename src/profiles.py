@@ -19,6 +19,7 @@ import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from . import slack_reader
 from .config import (
     CHANNELS_FILE,
     CLAUDE_MD_EXCLUDES,
@@ -93,6 +94,12 @@ def entries():
 
 def for_channel(client, channel_id):
     return _by_name(channel_names(client, channel_id))
+
+
+def current(client, channel):
+    """実験、定期実行、既定モデルの変更では、保存済みのチャンネル名に頼らない。"""
+    info = slack_reader.member_channel(client, channel)
+    return from_info(info) if info is not None else None
 
 
 def from_info(info):

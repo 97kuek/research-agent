@@ -24,10 +24,17 @@ def _parent(channel, thread):
     return _timestamp(thread.removeprefix(channel + ":"))
 
 
-def _identity(client, channel):
+def member_channel(client, channel):
+    """保存済みの設定を使う前に、依頼先が今も Bot の参加するチャンネルか確かめる。"""
     info = client.conversations_info(channel=channel)["channel"]
     if (info.get("id") != channel or not info.get("is_member") or info.get("is_archived")
             or info.get("is_im") or info.get("is_mpim")):
+        return None
+    return info
+
+
+def _identity(client, channel):
+    if member_channel(client, channel) is None:
         raise ValueError("研究チャンネルへの参加を確認できません。")
     return client.auth_test()
 

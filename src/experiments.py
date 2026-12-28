@@ -28,11 +28,9 @@ def _folder(run):
 def _profile(client, run):
     if run["owner"] not in config.ALLOWED_USER_IDS:
         raise ValueError("依頼者の権限を確認できません。")
-    channel = run["channel"]
-    info = client.conversations_info(channel=channel)["channel"]
-    if info["id"] != channel or not info.get("is_member") or info.get("is_archived"):
+    profile = profiles.current(client, run["channel"])
+    if profile is None:
         raise ValueError("研究チャンネルを確認できません。")
-    profile = profiles.from_info(info)
     if profile.name != "research" or not profile.guard or controls.scope(profile) != run["scope"]:
         raise ValueError("作業場または権限が変わりました。実験を改めて確認してください。")
     return profile

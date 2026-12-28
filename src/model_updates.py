@@ -43,11 +43,8 @@ def default_for(channel, profile):
 
 
 def _profile(client, channel):
-    info = client.conversations_info(channel=channel)["channel"]
-    if info["id"] != channel or not info.get("is_member") or info.get("is_archived"):
-        return None
-    profile = profiles.from_info(info)
-    return profile if profile.name == "research" and profile.guard else None
+    profile = profiles.current(client, channel)
+    return profile if profile and profile.name == "research" and profile.guard else None
 
 
 def _available(candidate, effort):
