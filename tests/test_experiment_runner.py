@@ -31,15 +31,25 @@ print("diagnostic", file=sys.stderr)
 sys.exit(7)
 """
         args = ["a b", "$HOME", ";", "*.txt"]
-        env = dict(LANG="C.UTF-8", CUDA_VISIBLE_DEVICES="all", AGENT_THREAD="thread",
+        env = dict(LANG="C.UTF-8", CUDA_VISIBLE_DEVICES="all", AGENT_THREAD="thread", RESEARCH_FIGURE_DIR="outside",
                    SLACK_BOT_TOKEN="test", PASSWORD="example", GITHUB_TOKEN="test", PYTHONPATH="other")
         launch(self.folder, self.work, [sys.executable, "-I", "-c", command, *args], None, env)
         self.assertEqual(self.finished(), ("finished", 7))
         line, diagnostic = (self.folder / "output.log").read_text().splitlines()
         cwd, received, child_env = json.loads(line)
         self.assertEqual((cwd, received, diagnostic), (str(self.work), args, "diagnostic"))
-        self.assertEqual(child_env, {"LANG": "C.UTF-8", "CUDA_VISIBLE_DEVICES": ""})
+        figures = self.folder / "figures"
+        self.assertEqual(child_env, {"LANG": "C.UTF-8", "CUDA_VISIBLE_DEVICES": "", "RESEARCH_FIGURE_DIR": str(figures)})
+        self.assertTrue(figures.is_dir())
+        self.assertEqual(figures.stat().st_mode & 0o777, 0o700)
         self.assertFalse((self.folder / "returncode.tmp").exists())
+
+    def test_existing_figure_directory_cannot_be_reused(self):
+        self.folder.mkdir(parents=True)
+        (self.folder / "figures").symlink_to(self.work)
+        with self.assertRaises(FileExistsError):
+            launch(self.folder, self.work, [sys.executable, "-I", "-c", "pass"], None, {})
+        self.assertFalse(list(self.work.iterdir()))
 
     def test_uuid_overrides_environment_without_accessing_hardware(self):
         command = "import os; print(os.environ['CUDA_VISIBLE_DEVICES'])"
