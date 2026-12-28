@@ -1,6 +1,8 @@
 """実験の測定値と図の指定を分け、同じ系列から Slack 用と論文用の図を描く。"""
 
+import base64
 import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -10,12 +12,34 @@ from pathlib import Path
 from .prompts import AGENTS_DIR
 
 SKILL = AGENTS_DIR / "skills" / "scientific-figures"
+GUIDES = {
+    "目的から選ぶ": "SKILL.md",
+    "比較と構成": "references/comparisons.md",
+    "推移と関係": "references/relationships.md",
+    "分布とばらつき": "references/distributions.md",
+    "論文と発表": "references/communication.md",
+    "作図と検査": "assets/DESIGN.md",
+}
 
 
-def instructions(*, paper=False):
-    # 二つの場面で同じスキルを参照し、今回使う節だけを渡す。
-    _, report, publication = (SKILL / "SKILL.md").read_text().split("\n## ", 2)
-    return "## " + (publication if paper else report)
+def instructions(topic="目的から選ぶ"):
+    text = (SKILL / GUIDES[topic]).read_text()
+    if text.startswith("---\n"):
+        text = text.split("---\n", 2)[2].strip()
+    if topic == "作図と検査":
+        text += f"\n\n作図用 Python は {sys.executable}、assets は {SKILL / 'assets'}。"
+    return text
+
+
+def thumbnail(content):
+    """実験が作った図はモデルが選んだときだけ、縮小して見せる。"""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(content)) as image:
+        image.thumbnail((1200, 1000))
+        out = io.BytesIO()
+        image.save(out, format="PNG")
+        return base64.b64encode(out.getvalue()).decode("ascii")
 
 
 def series(points):

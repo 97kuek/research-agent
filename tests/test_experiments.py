@@ -1,5 +1,6 @@
 """一時作業場に置いた短い CPU 処理を、開始確認から終了報告まで通す。"""
 
+import base64
 import json
 import os
 import re
@@ -180,7 +181,7 @@ class ExperimentTest(unittest.TestCase):
         self.turn.assert_called_once()
         _, _, _, prompt, _, _, profile, *_ = self.turn.call_args.args
         self.assertIn(figures.instructions(), profile.prompt)
-        self.assertNotIn(figures.instructions(paper=True), profile.prompt)
+        self.assertNotIn(figures.instructions("作図と検査"), profile.prompt)
         self.assertIn("正解率が90%に届くか", prompt)
         self.assert_parent(2, "▶︎正解率の推移")
         self.assertEqual(context["metrics"]["m1"]["count"], 3)
@@ -213,6 +214,38 @@ class ExperimentTest(unittest.TestCase):
             experiments.publish_figure(self.client, self.run_key, "U1", self.scope,
                                        {"venue": "Test", "width_mm": 85, "font_pt": 8})
         self.client.files_upload_v2.assert_called_once()
+
+    def test_select_custom_figure_by_id_instead_of_replotting_by_record_order(self):
+        self.script.write_text(
+            "from PIL import Image\nfrom pathlib import Path\nimport os\n"
+            "for name in ('a', 'b'):\n"
+            "    Image.new('RGB', (60, 30), 'red' if name=='a' else 'blue').save("
+            "Path(os.environ['RESEARCH_FIGURE_DIR']) / (name+'.png'))\n"
+        )
+        def select(client, channel, thread, prompt, resume, model, profile, *args):
+            folder = profile.request_dir
+            ctx = json.loads((folder / "context.json").read_text())
+            self.assertEqual(ctx["candidates"], {"f1": "a", "f2": "b"})
+            self.assertNotIn("metrics", ctx)
+            with self.assertRaises(ValueError):
+                request_tools._call(folder, ctx, "attach_figure", {"id": "../other.png"})
+            view = request_tools._call(folder, ctx, "view_figure", {"id": "f2"})
+            self.assertTrue(base64.b64decode(view["content"][0]["data"]).startswith(b"\x89PNG"))
+            request_tools._call(folder, ctx, "attach_figure", {"id": "f2"})
+            return "比較例を示します。", "session", False
+
+        self.turn.side_effect = select
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.poll()
+        self.poll(recover=True)
+        self.client.files_upload_v2.assert_called_once()
+        self.assert_upload(".png", b"\x89PNG")
+        run = threadstate.get(self.run_key)["experiment"]
+        self.assertEqual(run["artifact"]["name"], "b")
+        self.assertNotIn("figure", run)
+        self.assertNotIn("previews", run)
 
     def test_uncertain_plot_upload_keeps_the_text_and_is_not_retried(self):
         self.client.files_upload_v2.side_effect = TimeoutError

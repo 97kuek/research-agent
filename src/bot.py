@@ -30,7 +30,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import approvals, attachments, config, controls, experiments, feedback, figures, model_updates
+from . import approvals, attachments, config, controls, experiments, feedback, model_updates
 from . import profiles, scheduler, sessions, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
@@ -578,7 +578,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if prepared[0]["experiments"]:
                 hint += "\n" + render("experiment")
                 if prepared[0]["paper"]:
-                    hint += "\n" + figures.instructions(paper=True)
+                    hint += "\n" + render("paper_figure")
             if prepared[0]["improvements"]:
                 hint += "\n" + render("improvement")
                 if prepared[0]["experiments"]:
@@ -595,6 +595,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 if prepared and prepared[0]["paper"]:
                     plot = run["figure"]
                     prompt += f"\n終了時の図（資料）　{plot['kind']}　指標名と単位 {json.dumps(plot['labels'], ensure_ascii=False)}"
+                elif run.get("artifact") and run["owner"] == event.get("user"):
+                    prompt += f"\n実験が生成した図（資料）　{run['artifact']['name']}.png　出所は同じ実験の出力ログを参照。"
             if prior and history:
                 prompt += "\n前の添付ファイル\n" + "\n".join(prior)
             files_for_cli = [*map(Path, prior), *files]

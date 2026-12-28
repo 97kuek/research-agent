@@ -1,5 +1,6 @@
 """Slack の1スレッドに実験を1件だけ結び付け、終了記録ができたときに一度報告する。"""
 
+import hashlib
 import json
 import logging
 import secrets
@@ -10,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
-from . import figures, profiles, request_tools, sessions, threadstate
+from . import figure_candidates, figures, profiles, request_tools, sessions, threadstate
 from .prompts import render
 from .usage import Usage
 
@@ -159,17 +160,22 @@ def _start(client, run):
         log.exception("experiment started but could not post conditions")
 
 
-def _analyze(client, key, run, profile, code, tail, run_turn, groups):
+def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates):
     """終了記録を資料として渡す。対話のセッションや承認、予定の変更権限は引き継がない。"""
     question = f"\n確かめたいこと　{run['question']}" if run.get("question") else ""
     prompt = render("experiment_result", title=run["title"], question=question, command=run["command"], code=code, log=tail)
     channel, thread = key.split(":", 1)
     ctx = {"experiments": True, "report": True}
     profile = controls.improved(profile, channel)
+    if code == 0:
+        profile = replace(profile, prompt=profile.prompt + "\n\n" + figures.instructions())
     if groups:
         ctx["metrics"] = figures.summary(groups)
         prompt += "\n実験ノートの測定値（資料）\n" + json.dumps(ctx["metrics"], ensure_ascii=False)
-        profile = replace(profile, prompt=profile.prompt + "\n\n" + figures.instructions())
+    if candidates:
+        ctx["candidates"] = {mid: name for mid, (name, _) in candidates.items()}
+        ctx["previews"] = {mid: figures.thumbnail(data) for mid, (_, data) in candidates.items()}
+        prompt += "\n実験で作った図の候補（資料）\n" + json.dumps(ctx["candidates"], ensure_ascii=False)
     usage = Usage(key, run["model"], run["effort"], None, False, experiment=True)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -187,9 +193,8 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups):
         return result, footer, {item["name"]: item["arguments"] for item in requests}
 
 
-def _send_figure(client, key, run, groups, spec, paper=None):
+def _send_figure(client, key, run, content, *, paper=False):
     channel, thread = key.split(":", 1)
-    content, digest = figures.draw(groups, spec, paper)
     if len(content) > config.MAX_ATTACHMENT_BYTES:
         raise ValueError("図が添付サイズの上限を超えました。")
     _profile(client, run)
@@ -197,7 +202,6 @@ def _send_figure(client, key, run, groups, spec, paper=None):
                                       filename="figure.pdf" if paper else "figure.png", title=run["title"])
     if not response.get("ok") or not response.get("files"):
         raise ValueError("図の添付を確認できませんでした。")
-    return digest
 
 
 def can_publish(run, owner, channel, target):
@@ -213,7 +217,8 @@ def publish_figure(client, key, owner, target, args):
     profile = _profile(client, run)
     points = experiment_records.figure_data(profile.work_dir, key, run, _folder(run))
     try:
-        _send_figure(client, key, run, figures.series(points), run["figure"], args)
+        pdf, _ = figures.draw(figures.series(points), run["figure"], args)
+        _send_figure(client, key, run, pdf, paper=True)
     except Exception as exc:
         log.exception("paper figure delivery unconfirmed")
         raise ValueError("論文用の図を確認できませんでした。測定値と掲載サイズを確認してください。") from exc
@@ -249,10 +254,17 @@ def _finish(client, key, run, code, run_turn, post_reply):
         text = f"{status}　{max(0, int(run['ended'] - run['started']))}秒"
         footer, proposals = None, {}
         if code is not None and tail is not None:
+            candidates = {}
+            if code == 0:
+                try:
+                    files = figure_candidates.collect(_folder(run))
+                    candidates = {f"f{i}": item for i, item in enumerate(files.items(), 1)}
+                except Exception:
+                    log.exception("could not read experiment figures")
             try:
                 groups = figures.series(points)
                 del points
-                result, footer, proposals = _analyze(client, key, run, profile, code, tail, run_turn, groups)
+                result, footer, proposals = _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates)
                 text += "\n" + result
             except Exception:
                 log.exception("experiment analysis failed")
@@ -262,14 +274,19 @@ def _finish(client, key, run, code, run_turn, post_reply):
         text += f"\n実行記録　`runtime/experiments/{run['id']}/output.log`"
         run["phase"] = "sending"
         threadstate.update(key, experiment=run)
-        if plot := proposals.get("plot_metrics"):
-            try:
-                digest = _send_figure(client, key, run, groups, plot)
+        try:
+            if chosen := proposals.get("attach_figure"):
+                name, png = candidates[chosen["id"]]
+                _send_figure(client, key, run, png)
+                run["artifact"] = {"name": name, "digest": hashlib.sha256(png).hexdigest()}
+            elif plot := proposals.get("plot_metrics"):
+                png, digest = figures.draw(groups, plot)
+                _send_figure(client, key, run, png)
                 labels = [[groups[mid]["name"], groups[mid]["unit"]] for mid in plot["metrics"]]
                 run["figure"] = {**plot, "digest": digest, "labels": labels}
-            except Exception:
-                log.exception("experiment figure delivery unconfirmed")
-                text += "\n図の添付を確認できませんでした。"
+        except Exception:
+            log.exception("experiment figure delivery unconfirmed")
+            text += "\n図の添付を確認できませんでした。"
         _profile(client, run)
         post_reply(client, channel, thread, text, footer=footer)
         run["phase"] = "sent"

@@ -8,16 +8,17 @@ import stat
 import sys
 from pathlib import Path
 
+from . import figures
 from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
 
 log = logging.getLogger(__name__)
 NAMES = ("propose_experiment", "propose_default_model", "propose_improvement", "schedule_task", "list_tasks",
-         "manage_task", "plot_metrics", "prepare_paper_figure")
+         "manage_task", "plot_metrics", "prepare_paper_figure", "read_figure_guide", "view_figure", "attach_figure")
 FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propose_improvement",),
          "model.json": ("propose_default_model",),
          "schedule.json": ("schedule_task", "manage_task"),
-         "figure.json": ("plot_metrics", "prepare_paper_figure")}
+         "figure.json": ("plot_metrics", "attach_figure", "prepare_paper_figure")}
 MAX_BYTES = 16 * 1024
 
 
@@ -42,6 +43,11 @@ def _tools(context):
     tools = []
     if context.get("experiments"):
         tools.append(_tool(
+            "read_figure_guide",
+            "実験の準備や図表、論文、発表の依頼では「目的から選ぶ」を読み、必要な作図・検証手順を参照する。",
+            {"topic": {"type": "string", "enum": list(figures.GUIDES)}}, ["topic"],
+        ))
+        tools.append(_tool(
             "propose_experiment",
             "実験の開始を本人に提案。title は短く平易な実験名。先頭の▶︎はBotが付ける。"
             "比較したい条件や判断の基準があれば question に一文で残し、終了分析に引き継ぐ。"
@@ -52,6 +58,10 @@ def _tools(context):
             ["title", "command", "gpu_index"],
         ))
     if context.get("report"):
+        if candidates := context.get("candidates"):
+            ids = {"id": {"type": "string", "enum": list(candidates)}}
+            tools.append(_tool("view_figure", "実験で作った図の内容を確認する。", ids, ["id"]))
+            tools.append(_tool("attach_figure", "確認した図を1枚だけ終了報告に添える。", ids, ["id"]))
         if metrics := context.get("metrics"):
             tools.append(_tool(
                 "plot_metrics",
@@ -190,6 +200,11 @@ def read_requests(directory: Path, context: dict) -> list[dict]:
 
 def _call(directory, context, name, args):
     item = _validate(name, args, context)
+    if name == "read_figure_guide":
+        return _result(figures.instructions(args["topic"]))
+    if name == "view_figure":
+        data = context["previews"][args["id"]]
+        return {"content": [{"type": "image", "mimeType": "image/png", "data": data}], "isError": False}
     if name == "list_tasks":
         if context is None:
             return _result("定期実行の設定を確認できませんでした。", True)
@@ -209,7 +224,7 @@ def _call(directory, context, name, args):
         return _result("既定モデルの候補を受け付けました。利用可否を確認し、管理者が採否を決めます。")
     if name == "propose_experiment":
         return _result("実験案を受け付けました。まだ開始していません。起動と終了検知は Bot が担当します。")
-    if name == "plot_metrics":
+    if name in ("plot_metrics", "attach_figure"):
         return _result("終了報告に添える図の指定を受け付けました。")
     if name == "prepare_paper_figure":
         return _result("論文用の図の指定を受け付けました。")

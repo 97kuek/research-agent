@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from src import figures
 from src.request_tools import NAMES, read_requests
 
 SCHEDULE = {"task": "公開論文を調べる", "cron": "0 9 * * 1-5"}
@@ -49,7 +50,7 @@ class RequestToolsTest(unittest.TestCase):
         )
         self.assertEqual(init["result"]["serverInfo"]["name"], "requests")
         schemas = {tool["name"]: tool["inputSchema"] for tool in listing["result"]["tools"]}
-        self.assertEqual(set(schemas), set(NAMES) - {"plot_metrics", "prepare_paper_figure"})
+        self.assertEqual(set(schemas), set(NAMES) - {"plot_metrics", "prepare_paper_figure", "view_figure", "attach_figure"})
         self.assertEqual(schemas["schedule_task"]["properties"]["timezone"]["default"], CONTEXT["timezone"])
         for reply in jobs, after:
             self.assertEqual(json.loads(reply["result"]["content"][0]["text"]), [JOB])
@@ -74,25 +75,34 @@ class RequestToolsTest(unittest.TestCase):
             {"name": "propose_improvement", "arguments": IMPROVEMENT}, first["params"],
         ])
 
-    def test_experiment_report_can_only_propose_a_followup(self):
+    def test_report_can_read_guide_but_only_propose_a_followup_without_results(self):
         args = {"title": "条件を比較", "command": "python run.py", "gpu_index": 0}
         context = {"report": True, "experiments": True}
         listing, denied, invalid, proposal = self.run_stdio(
             LIST, call("schedule_task", **SCHEDULE), call("propose_experiment", **{**args, "gpu_index": True}),
             call("propose_experiment", **args), context=context)
-        self.assertEqual([t["name"] for t in listing["result"]["tools"]], ["propose_experiment"])
+        self.assertEqual([t["name"] for t in listing["result"]["tools"]], ["read_figure_guide", "propose_experiment"])
         self.assertIn("error", denied)
         self.assertIn("error", invalid)
         self.assertEqual(read_requests(self.root, context), [{"name": "propose_experiment", "arguments": args}])
         with self.assertRaises(ValueError):
             read_requests(self.root, {**CONTEXT, "experiments": False})
 
+    def test_figure_guide_only_reads_packaged_japanese_topics(self):
+        for context in (CONTEXT, REPORT):
+            *guides, denied = self.run_stdio(*(call("read_figure_guide", topic=t) for t in figures.GUIDES),
+                                           call("read_figure_guide", topic="../unsafe"), context=context)
+            for topic, reply in zip(figures.GUIDES, guides, strict=True):
+                self.assertEqual(reply["result"]["content"][0]["text"], figures.instructions(topic))
+            self.assertEqual(denied["error"]["code"], -32602)
+            self.assertEqual(read_requests(self.root, context), [])
+
     def test_report_saves_only_series_ids_alongside_the_next_experiment(self):
         experiment = call("propose_experiment", title="次の比較", command="python run.py", gpu_index=-1)
         plot = call("plot_metrics", kind="line", metrics=["m2", "m1"])
         listing, first, second, duplicate = self.run_stdio(LIST, plot, experiment, plot, context=REPORT)
         schemas = {tool["name"]: tool["inputSchema"] for tool in listing["result"]["tools"]}
-        self.assertEqual(set(schemas), {"propose_experiment", "plot_metrics"})
+        self.assertEqual(set(schemas), {"read_figure_guide", "propose_experiment", "plot_metrics"})
         self.assertEqual(schemas["plot_metrics"]["properties"]["metrics"]["items"]["enum"], list(METRICS))
         self.assertFalse(first["result"]["isError"])
         self.assertFalse(second["result"]["isError"])
