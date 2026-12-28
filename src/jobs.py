@@ -1,0 +1,209 @@
+"""定期実行の予定と履歴。準備中・配信中に止まった処理は自動でやり直さない。"""
+
+import re
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from croniter import croniter
+
+_PART = re.compile(r"(?:\*|[0-9]{1,2}(?:-[0-9]{1,2})?)(?:/[0-9]{1,2})?")
+_CURRENT = """
+    FROM runs r JOIN jobs j ON r.job_id=j.id AND r.revision=j.revision
+    WHERE j.active=1
+"""
+
+
+def _schedule(cron, timezone, now):
+    fields = cron.split() if isinstance(cron, str) else []
+    if len(fields) != 5 or any("," in f and "*" in f for f in fields) or not all(
+        _PART.fullmatch(p) for f in fields for p in f.split(",")
+    ):
+        raise ValueError("cron は分・時・日・月・曜日の5項目を数字と * , - / で指定してください。")
+    try:
+        zone = ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, TypeError, ValueError, OSError):
+        raise ValueError("タイムゾーンは Asia/Tokyo などの地域名で指定してください。") from None
+    try:
+        return croniter(" ".join(fields), datetime.fromtimestamp(now, zone))
+    except (OverflowError, OSError, ValueError):
+        raise ValueError("cron の時刻、日付、曜日の範囲を確認してください。") from None
+
+
+def next_time(cron, timezone, lead_minutes, now):
+    """登録・再開後の最初の配信予定。準備時刻が過ぎていればすぐに準備する。"""
+    if type(lead_minutes) is not int or lead_minutes < 0:
+        raise ValueError("準備時間は0分以上の整数で指定してください。")
+    schedule = _schedule(cron, timezone, now)
+    try:
+        datetime.fromtimestamp(now + lead_minutes * 60, schedule.tzinfo)
+        return schedule.get_next(float)
+    except (OverflowError, OSError, ValueError):
+        raise ValueError("指定した日時に実行できません。日付と準備時間を確認してください。") from None
+
+
+def describe(cron):
+    """よく使う予定を短く表示し、複雑な指定は元の式をそのまま見せる。"""
+    minute, hour, day, month, weekday = _schedule(cron, "UTC", 0).expanded
+    if hour == day == month == weekday == ["*"]:
+        if minute == ["*"]:
+            return "毎分"
+        if len(minute) == 1:
+            return f"毎時{minute[0]}分"
+        step = minute[1] - minute[0]
+        if minute == list(range(0, 60, step)):
+            return ("" if 60 % step == 0 else "毎時0分から") + f"{step}分ごと"
+    if month == ["*"] and len(hour) == len(minute) == 1 and "*" not in hour + minute:
+        at = f"{hour[0]}:{minute[0]:02d}"
+        if weekday == ["*"] and day != ["*"] and len(day) == 1:
+            return f"毎月{day[0]}日 {at}"
+        if day == ["*"]:
+            if weekday == ["*"]:
+                return f"毎日 {at}"
+            if weekday == [1, 2, 3, 4, 5]:
+                return f"月〜金曜 {at}"
+            return "毎週" + "・".join("日月火水木金土"[d] for d in weekday) + f"曜 {at}"
+    return cron
+
+
+class Store:
+    def __init__(self, path: Path):
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._db() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY, revision INTEGER NOT NULL, active INTEGER NOT NULL,
+                    owner TEXT NOT NULL, channel TEXT NOT NULL, thread TEXT NOT NULL,
+                    task TEXT NOT NULL, cron TEXT NOT NULL, timezone TEXT NOT NULL,
+                    lead_minutes INTEGER NOT NULL, model TEXT, effort TEXT, scope TEXT NOT NULL,
+                    next_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS runs (
+                    run_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                    due_at REAL NOT NULL, started_at REAL NOT NULL, ready_at REAL,
+                    status TEXT NOT NULL, result TEXT, UNIQUE(job_id, revision, due_at)
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS one_active_run ON runs(job_id)
+                    WHERE status IN ('running','ready','sending');
+            """)
+
+    @contextmanager
+    def _db(self, *, write=False):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.row_factory = sqlite3.Row
+            if write:
+                # 候補の選択と予約を同じトランザクション内で直列化する。
+                db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def list(self, owner, channel, thread):
+        with self._db() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM jobs WHERE owner=? AND channel=? AND thread=? ORDER BY next_at, id",
+                (owner, channel, thread),
+            )]
+
+    @staticmethod
+    def _edit(db, job_id, revision, owner, channel, thread):
+        row = db.execute(
+            "SELECT * FROM jobs WHERE id=? AND revision=? AND owner=? AND channel=? AND thread=?",
+            (job_id, revision, owner, channel, thread),
+        ).fetchone()
+        if not row:
+            raise ValueError("この予定は変更できません。元のスレッドで最新の一覧を確認してください。")
+        db.execute("UPDATE runs SET status='cancelled', result=NULL WHERE job_id=? AND status='ready'", (job_id,))
+        return dict(row)
+
+    def save(self, *, owner, channel, thread, task, cron, timezone, lead_minutes=0, model, effort,
+             scope, now, job_id=None, revision=None):
+        if not all(isinstance(v, str) and v.strip() for v in (owner, channel, thread, task, scope)):
+            raise ValueError("予定の内容、依頼者、スレッド、作業場を確認してください。")
+        due = next_time(cron, timezone, lead_minutes, now)
+        with self._db(write=True) as db:
+            if job_id is None and revision is None:
+                job_id = uuid4().hex
+                db.execute("INSERT INTO jobs VALUES (?,1,1,?,?,?,?,?,?,?,?,?,?,?)",
+                           (job_id, owner, channel, thread, task, cron, timezone, lead_minutes, model, effort, scope, due))
+            else:
+                self._edit(db, job_id, revision, owner, channel, thread)
+                db.execute("""UPDATE jobs SET revision=revision+1, task=?, cron=?, timezone=?,
+                              lead_minutes=?, model=?, effort=?, scope=?, next_at=? WHERE id=?""",
+                           (task, cron, timezone, lead_minutes, model, effort, scope, due, job_id))
+            return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+
+    def change(self, job_id, revision, owner, channel, thread, action, now):
+        if action not in ("pause", "resume", "delete"):
+            raise ValueError("予定の操作は休止、再開、削除から選んでください。")
+        with self._db(write=True) as db:
+            job = self._edit(db, job_id, revision, owner, channel, thread)
+            job.update(active=int(action == "resume"), revision=job["revision"] + 1)
+            if action == "delete":
+                db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+            else:
+                if action == "resume":
+                    job["next_at"] = next_time(job["cron"], job["timezone"], job["lead_minutes"], now)
+                db.execute("UPDATE jobs SET active=:active, revision=:revision, next_at=:next_at WHERE id=:id", job)
+            return job
+
+    def claim(self, now):
+        """準備を始める1件を予約する。停止中に複数回分がたまっていたら直近の1回だけを選ぶ。"""
+        with self._db(write=True) as db:
+            row = db.execute("""
+                SELECT * FROM jobs WHERE active=1 AND next_at - lead_minutes*60 <= ?
+                AND NOT EXISTS (SELECT 1 FROM runs WHERE job_id=jobs.id AND status IN ('running','ready','sending'))
+                ORDER BY next_at, id LIMIT 1
+            """, (now,)).fetchone()
+            if row is None:
+                return None
+            job = dict(row)
+            # 準備時間が周期より長くても、次回予告した未来の配信を飛ばさない。
+            schedule = _schedule(job["cron"], job["timezone"], max(now, job["next_at"]))
+            job["next_at"] = schedule.get_next(float)
+            due = schedule.get_prev(float)
+            if due < now and job["next_at"] - job["lead_minutes"] * 60 <= now:
+                due = job["next_at"]
+                job["next_at"] = _schedule(job["cron"], job["timezone"], due).get_next(float)
+            job.update(run_id=uuid4().hex, due_at=due, result=None)
+            db.execute("UPDATE jobs SET next_at=:next_at WHERE id=:id", job)
+            db.execute("INSERT INTO runs(run_id,job_id,revision,due_at,started_at,status) VALUES (?,?,?,?,?,'running')",
+                       (job["run_id"], job["id"], job["revision"], job["due_at"], now))
+            return job
+
+    def current(self, run_id):
+        with self._db() as db:
+            return bool(db.execute("SELECT 1 " + _CURRENT +
+                                   " AND run_id=? AND status IN ('running','ready','sending')", (run_id,)).fetchone())
+
+    def complete(self, run_id, result, now):
+        with self._db(write=True) as db:
+            # 実行中の変更は準備終了まで待ち、古い結果を配信しない。
+            if not db.execute("SELECT 1 " + _CURRENT + " AND run_id=?", (run_id,)).fetchone():
+                db.execute("UPDATE runs SET status='cancelled' WHERE run_id=? AND status='running'", (run_id,))
+                return
+            db.execute("UPDATE runs SET status='ready', result=?, ready_at=? WHERE run_id=? AND status='running'",
+                       (result, now, run_id))
+
+    def take_ready(self, now):
+        with self._db(write=True) as db:
+            row = db.execute("SELECT j.*, r.run_id, r.due_at, r.result " + _CURRENT +
+                             " AND status='ready' AND due_at<=? ORDER BY due_at, run_id LIMIT 1", (now,)).fetchone()
+            if row is None:
+                return None
+            db.execute("UPDATE runs SET status='sending' WHERE run_id=?", (row["run_id"],))
+            return dict(row)
+
+    def finish(self, run_id, status):
+        if not status or status in ("running", "ready", "sending"):
+            raise ValueError("終了状態を指定してください。")
+        with self._db(write=True) as db:
+            db.execute("""UPDATE runs SET status=?, result=NULL
+                          WHERE run_id=? AND status IN ('running','sending')""", (status, run_id))
+
+    def recover(self):
+        """起動時に1回だけ呼ぶ。配信待ちは残し、結果不明の処理は再実行しない。"""
+        with self._db(write=True) as db:
+            db.execute("UPDATE runs SET status='interrupted', result=NULL WHERE status IN ('running','sending')")
