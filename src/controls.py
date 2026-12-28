@@ -45,6 +45,15 @@ def scope(profile):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
+def current_profile(client, channel, expected_scope):
+    """配信前はキャッシュを使わず、チャンネルの改名や作業場の変更を確認する。"""
+    info = client.conversations_info(channel=channel)["channel"]
+    if info["id"] != channel or info.get("is_archived") or not info.get("is_member"):
+        return None
+    profile = profiles.from_info(info)
+    return profile if scope(profile) == expected_scope else None
+
+
 def prepare(directory, owner, channel, thread, *, experiments=False, paper=False):
     """実行先や権限を決める情報は bot 側に残す。予定は本人の同じスレッド分だけ。"""
     rows = store().list(owner, channel, thread)

@@ -13,7 +13,7 @@ from unittest import mock
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
-from src import approvals, config, controls, guard, profiles, scheduler, sessions, threadstate, workspace
+from src import approvals, config, controls, guard, profiles, request_tools, scheduler, sessions, threadstate, workspace
 from src.usage import Usage
 
 
@@ -78,7 +78,7 @@ class SchedulerTest(unittest.TestCase):
         self.assertNotIn("対話の内容", prompt + profile.prompt)
         self.assertFalse(profile.git_sync)
         self.assertFalse(json.loads(profile.settings)["autoMemoryEnabled"])
-        self.assertIsNone(profile.request_dir)
+        self.assertFalse(profile.request_dir.exists())
         self.assertNotIn("schedule_task", profile.prompt)
         self.assertNotIn("propose_improvement", profile.prompt)
         self.assertEqual(env, {"AGENT_THREAD": f"scheduled:{run['run_id']}", "AGENT_SCOPE": self.job["scope"]})
@@ -89,10 +89,29 @@ class SchedulerTest(unittest.TestCase):
         self.deliver(self.store.take_ready(self.due))
         self.post.assert_called_once_with(self.client, "C1", "100.1", "集計結果", footer=mock.ANY)
         self.assertIn("(high) / 230 tokens", self.post.call_args.kwargs["footer"])
-        self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox)
+        self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, limit=config.MAX_UPLOADS)
         self.assertEqual(sessions.get(key, "codex"), "manual-session")
         self.assertFalse(self.store.current(run["run_id"]))
         self.assertIsNone(self.store.take_ready(self.due))
+
+    def test_scheduled_report_waits_for_delivery_and_only_receives_the_report_tool(self):
+        def draft(*args):
+            directory = args[6].request_dir
+            ctx = json.loads((directory / "context.json").read_text())
+            self.assertEqual([tool["name"] for tool in request_tools._tools(ctx)], ["create_report"])
+            request_tools._call(directory, ctx, "create_report",
+                                {"title": "定期報告", "summary": "完了", "body": "## 根拠\n\n3件"})
+            return run_turn(*args)
+
+        self.client.files_upload_v2 = mock.Mock(return_value={"ok": True, "files": [{"id": "F1"}]})
+        self.turn.side_effect = draft
+        self.prepare()
+        self.client.files_upload_v2.assert_not_called()
+        self.deliver(self.store.take_ready(self.due))
+        self.client.files_upload_v2.assert_called_once()
+        self.assertIn("根拠", self.client.files_upload_v2.call_args.kwargs["file"].decode())
+        self.assertIn("添付しました", self.post.call_args.args[3])
+        self.assertEqual(self.upload.call_args.kwargs["limit"], config.MAX_UPLOADS - 1)
 
     def test_next_occurrence_keeps_no_session_or_attachments_from_previous_run(self):
         self.prepare()

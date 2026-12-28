@@ -7,13 +7,15 @@
 """
 
 import logging
+import secrets
 import subprocess
 import threading
 from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 
-from .config import CLI_ENV, GIT_AUTHOR
+from . import figure_candidates, reports
+from .config import CLI_ENV, GIT_AUTHOR, MAX_ATTACHMENT_BYTES, MAX_UPLOADS
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +63,59 @@ def archive(path, *, sent):
     path.replace(folder / path.name)
 
 
+def report_reply(client, channel, thread, outbox, report, *, images=None):
+    """Slack と報告書の冒頭は同じ原稿を使う。"""
+    text = report["summary"]
+    if step := report.get("next_step"):
+        text += f"\n\n次の判断　{step}"
+    return text + attach_report(client, channel, thread, outbox, report, images=images)
+
+
+def attach_report(client, channel, thread, outbox, report, *, images=None):
+    """同じスレッドに報告書を一度だけ添付し、返信に足す案内を返す。"""
+    filename = f"report-{secrets.token_hex(8)}.html"
+    try:
+        if images is None:
+            names = reports.image_names(report)
+            images = figure_candidates.attachments(outbox, [p for p in unsent(outbox)[:MAX_UPLOADS - 1]
+                                                             if p.name in names])
+        content = reports.render(report, images)
+        if len(content) > MAX_ATTACHMENT_BYTES:
+            raise ValueError("報告書が添付サイズの上限を超えました。")
+    except Exception:
+        log.exception("could not render report")
+        return "\n\n報告書を作成できませんでした。"
+
+    sent = False
+    try:
+        response = client.files_upload_v2(channel=channel, thread_ts=thread, file=content,
+                                          filename=filename, title=report["title"])
+        files = response.get("files") or []
+        sent = response.get("ok") is True and len(files) == 1 and bool(files[0].get("id"))
+    except Exception:
+        log.exception("report upload unconfirmed")
+
+    try:
+        if not outbox.parent.is_symlink() and not outbox.is_symlink():
+            outbox.mkdir(exist_ok=True, parents=True)
+        if not _safe_outbox(outbox):
+            raise ValueError("報告書の保存先を確認できません。")
+        folder = outbox / (SENT if sent else HELD)
+        folder.mkdir(exist_ok=True)
+        with (folder / filename).open("xb") as output:
+            output.write(content)
+    except (OSError, ValueError):
+        log.exception("could not retain local report")
+    if not sent:
+        return "\n\n報告書の添付を確認できませんでした。"
+    try:
+        if url := reports.file_link(client, response["files"][0]):
+            return f"\n\n[詳しい報告書を開く]({url})"
+    except Exception:
+        log.warning("report uploaded but permalink unavailable")
+    return "\n\n詳しい報告書はこのスレッドに添付しました。"
+
+
 @contextmanager
 def synced(profile, message):
     """依頼のあいだ、作業場を git でそろえる。同期に失敗したときの説明を、yield したリストに入れる。
@@ -102,7 +157,8 @@ def _pull(work_dir):
 
 
 def _commit(work_dir, message):
-    _git(work_dir, "add", "-A", "--", ".", ":(exclude)EXPERIMENTS.sqlite3*")
+    _git(work_dir, "add", "-A", "--", ".", ":(exclude)EXPERIMENTS.sqlite3*",
+         ":(exclude,glob)outbox/*/sent/report-*.html", ":(exclude,glob)outbox/*/held/report-*.html")
     if _git(work_dir, "diff", "--cached", "--name-only").strip():
         _git(work_dir, "commit", "--quiet", "-m", message)
 

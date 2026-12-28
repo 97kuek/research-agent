@@ -11,10 +11,12 @@ from pathlib import Path
 from . import figures
 from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
+from .prompts import AGENTS_DIR
 
 log = logging.getLogger(__name__)
 NAMES = ("propose_experiment", "propose_default_model", "propose_improvement", "schedule_task", "list_tasks",
-         "manage_task", "plot_metrics", "prepare_paper_figure", "read_figure_guide", "view_figure", "attach_figure")
+         "manage_task", "plot_metrics", "prepare_paper_figure", "read_figure_guide", "view_figure", "attach_figure",
+         "create_report")
 FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propose_improvement",),
          "model.json": ("propose_default_model",),
          "schedule.json": ("schedule_task", "manage_task"),
@@ -36,11 +38,28 @@ def _tool(name, description, properties, required):
     }
 
 
+def report_only(directory: Path):
+    """定期実行や承認後の続きには、新しい操作を提案する権限を渡さない。"""
+    context = {"report_only": True}
+    (directory / "context.json").write_text(json.dumps(context))
+    return context
+
+
 def _tools(context):
     listing = _tool("list_tasks", "この利用者の定期実行の一覧と ID を確認する。", {}, [])
     if context is None:
         return [listing]
-    tools = []
+    try:
+        guide = (AGENTS_DIR / "skills/research-report/SKILL.md").read_text().partition("\n---\n")[2].strip()
+    except (OSError, UnicodeError):
+        guide = ""
+    guide = guide or "研究報告書を作成する。body は Markdown。"
+    tools = [_tool("create_report", guide, {
+        "title": _text(100), "summary": _text(500), "body": _text(16000),
+        "next_step": _text(300), "appendix": _text(12000),
+    }, ["title", "summary", "body"])]
+    if context.get("report_only"):
+        return tools
     if context.get("experiments"):
         tools.append(_tool(
             "read_figure_guide",
@@ -138,7 +157,8 @@ def _validate(name, args, context):
                 raise ValueError(f"{key} の値が不正です。")
         elif not isinstance(value, str) or not value.strip() or len(value) > rule["maxLength"]:
             raise ValueError(f"{key} には上限内の空でない文字列を指定してください。")
-        elif any(not ch.isprintable() and ch != "　" and not (key == "task" and ch == "\n") for ch in value):
+        elif any(not ch.isprintable() and ch != "　" and not (key in ("task", "body", "appendix") and ch == "\n")
+                 for ch in value):
             # 確認画面の文字の順序や表示を変える制御文字は受け付けない。
             raise ValueError(f"{key} に表示できない文字が含まれています。")
     if "job_id" in args and not any(job["id"] == args["job_id"] for job in context["jobs"]):
@@ -171,13 +191,25 @@ def _read_request(path, names, context):
     with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("提案のファイルが不正です。")
-        data = f.read(MAX_BYTES + 1)
-        if len(data) > MAX_BYTES:
+        limit = 128 * 1024 if names == ("create_report",) else MAX_BYTES
+        data = f.read(limit + 1)
+        if len(data) > limit:
             raise ValueError("提案が大きすぎます。")
         item = json.loads(data)
     if not isinstance(item, dict) or set(item) != {"name", "arguments"} or item["name"] not in names:
         raise ValueError("提案の種類が不正です。")
     return _validate(item["name"], item["arguments"], context)
+
+
+def read_report(directory: Path, context: dict):
+    """報告書の失敗で、短い返信や他の提案を失わない。"""
+    try:
+        return _read_request(directory / "report.json", ("create_report",), context)["arguments"]
+    except FileNotFoundError:
+        return None
+    except (ValueError, OSError, RecursionError):
+        log.warning("報告書の指定を読み取れませんでした。")
+        return None
 
 
 def read_requests(directory: Path, context: dict) -> list[dict]:
@@ -209,7 +241,7 @@ def _call(directory, context, name, args):
         if context is None:
             return _result("定期実行の設定を確認できませんでした。", True)
         return _result(json.dumps(context["jobs"], ensure_ascii=False))
-    filename = next(filename for filename, names in FILES.items() if name in names)
+    filename = "report.json" if name == "create_report" else next(f for f, names in FILES.items() if name in names)
     try:
         fd = os.open(directory / filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -218,6 +250,8 @@ def _call(directory, context, name, args):
         return _result("同じ種類の提案は1回の依頼につき1件までです。先の提案を残しました。", True)
     except OSError:
         return _result("提案を保存できませんでした。", True)
+    if name == "create_report":
+        return _result("原稿を受け取りました。Bot が要点と添付を届けます。報告書の本文を再掲する必要はありません。")
     if name == "propose_improvement":
         return _result("改善案を用意しました。bot が確認を進め、管理者が採否を決めます。まだ反映されていません。")
     if name == "propose_default_model":

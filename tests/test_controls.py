@@ -53,6 +53,39 @@ class ControlsTest(BotTestCase):
     def tasks(self):
         return controls.store().list("U1", "C1", "100.1")
 
+    def test_both_engines_attach_the_report_to_the_same_thread_and_preserve_earlier_files(self):
+        link = "https://example.slack.com/files/U1/F1"
+        self.client.conversations_info.return_value = {"channel": {"id": "C1", "is_member": True}}
+        self.enterContext(mock.patch.object(profiles, "from_info", return_value=self.profile))
+        self.client.files_upload_v2.return_value = {"ok": True, "files": [{"id": "F1", "permalink": link}]}
+        args = dict(title="検証", summary="変化あり", body="## 結果\n\n結果の詳細")
+        for index, model in enumerate(("astra", "opus")):
+            self.request("create_report", args, f"101.{index}", model)
+            upload = self.client.files_upload_v2.call_args.kwargs
+            self.assertEqual((upload["channel"], upload["thread_ts"]), ("C1", "100.1"))
+            self.assertIn("結果の詳細", upload["file"].decode())
+            text = self.client.chat_postMessage.call_args.kwargs["text"]
+            self.assertIn(link, text)
+            self.assertIn("変化あり", text)
+            self.assertIn("create_report", self.runs[-1][1].prompt)
+            self.assertNotIn("結果の詳細", text)
+        self.request("create_report", args, "101.3", failed=True)
+        self.assertEqual(self.client.files_upload_v2.call_count, 2)
+        self.assertEqual(len(list((self.folder / "outbox/100.1/sent").glob("*.html"))), 2)
+
+    def test_channel_change_holds_report_and_other_attachments(self):
+        folder = self.folder / "outbox/100.1"
+        folder.mkdir(parents=True)
+        (folder / "data.csv").write_text("sample")
+        self.client.conversations_info.return_value = {"channel": {"id": "C1", "is_member": True}}
+        with mock.patch.object(profiles, "from_info", return_value=replace(self.profile, work_dir=self.folder / "other")):
+            self.request("create_report", dict(title="検証", summary="変化あり", body="## 結果"))
+        self.client.files_upload_v2.assert_not_called()
+        self.assertTrue((folder / "held/data.csv").exists())
+        text = self.client.chat_postMessage.call_args.kwargs["text"]
+        self.assertIn("保留", text)
+        self.assertNotIn("変化あり", text)
+
     def test_only_owner_can_confirm_the_exact_card_once(self):
         self.request("schedule_task", self.schedule)
         self.assertIn("いつもの集計", self.runs[0][0])

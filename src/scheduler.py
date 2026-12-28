@@ -2,14 +2,16 @@
 
 import json
 import logging
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, controls, experiments, model_updates, profiles, workspace
+from . import config, controls, experiments, model_updates, profiles, request_tools, workspace
 from .prompts import render
 from .usage import Usage
 
@@ -20,14 +22,8 @@ def _target(client, store, run):
     """実行前・配信前に登録者、チャンネル、作業場と予定の版を再確認する。"""
     if run["owner"] not in config.ALLOWED_USER_IDS or not store.current(run["run_id"]):
         return None
-    channel = run["channel"]
-    info = client.conversations_info(channel=channel)["channel"]
-    if info["id"] != channel or info.get("is_archived") or not info.get("is_member"):
-        return None
-    profile = profiles.from_info(info)
-    if controls.scope(profile) != run["scope"] or not store.current(run["run_id"]):
-        return None
-    return profile
+    profile = controls.current_profile(client, run["channel"], run["scope"])
+    return profile if store.current(run["run_id"]) else None
 
 
 def _outbox(profile, run):
@@ -52,13 +48,23 @@ def execute(client, store, run, run_turn):
     prompt = render("scheduled", due=due, timezone=run["timezone"], task=run["task"])
     key = f"scheduled:{rid}"
     usage = Usage(key, run["model"], run["effort"], None, False, scheduled=True)
+    report = None
     try:
-        result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, run["model"],
-                                    profile, usage.on_event, {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}, 0)
+        with tempfile.TemporaryDirectory() as directory:
+            # 対話用の予定変更や実験開始は許さず、報告書の原稿だけを受け取る。
+            root = Path(directory)
+            ctx = request_tools.report_only(root)
+            result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, run["model"],
+                                        replace(profile, request_dir=root), usage.on_event,
+                                        {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}, 0)
+            if not error:
+                report = request_tools.read_report(root, ctx)
     except Exception as exc:
         log.error("scheduled CLI failed (%s)", type(exc).__name__)
         result, error = "今回の定期実行でエラーが起きました。モデルと作業場の設定を確認してください。", True
     payload = {"text": result, "footer": usage.finish(error), "error": error}
+    if report:
+        payload["report"] = report
     store.complete(rid, json.dumps(payload, ensure_ascii=False), time.time())
 
 
@@ -69,9 +75,13 @@ def deliver(client, store, run, post_reply, upload_outbox):
         store.finish(rid, "access_changed")
         return
     payload = json.loads(run["result"])
+    if not payload["error"] and payload.get("report"):
+        payload["text"] = workspace.report_reply(client, run["channel"], run["thread"],
+                                                  _outbox(profile, run), payload["report"])
     post_reply(client, run["channel"], run["thread"], payload["text"], footer=payload["footer"])
     if not payload["error"] and store.current(rid):
-        upload_outbox(client, run["channel"], run["thread"], _outbox(profile, run))
+        upload_outbox(client, run["channel"], run["thread"], _outbox(profile, run),
+                      limit=config.MAX_UPLOADS - int("report" in payload))
     store.finish(rid, "failed" if payload["error"] else "sent")
 
 

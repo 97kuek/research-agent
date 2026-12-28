@@ -48,6 +48,10 @@ class WorkspaceSyncTest(unittest.TestCase):
                 with workspace.synced(self.profile, "parallel"):
                     (self.local / "result.txt").write_text("local file")
                     (self.local / "EXPERIMENTS.sqlite3").write_text("local metrics")
+                    for status in ("sent", "held"):
+                        folder = self.local / "outbox/100.1" / status
+                        folder.mkdir(parents=True)
+                        (folder / "report-example.html").write_text("local report")
                 self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), head)
         self.assertFalse(errors)
         commands = [call.args[1] for call in run.call_args_list]
@@ -56,6 +60,7 @@ class WorkspaceSyncTest(unittest.TestCase):
         self.assertNotIn("push", commands)
         self.assertEqual(self.git(self.local, "show", "HEAD:result.txt"), "local file")
         self.assertNotIn("EXPERIMENTS.sqlite3", self.git(self.local, "ls-files"))
+        self.assertNotIn("report-example.html", self.git(self.local, "ls-files"))
         self.assertEqual(self.git(self.upstream, "rev-parse", "HEAD"), head)
         self.assertFalse((self.local / "after-hook").exists())
 
