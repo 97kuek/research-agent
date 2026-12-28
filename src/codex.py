@@ -1,0 +1,107 @@
+"""Codex CLI の JSON Lines を Slack のターンとして扱う。"""
+
+import json
+import logging
+import shutil
+import sys
+from pathlib import Path
+from uuid import UUID
+
+from .cli import stream
+from .config import ATTACHMENTS_DIR, CODEX_BIN, PROFILES_DIR, ROOT_DIR
+
+log = logging.getLogger(__name__)
+
+
+def _quote(value):
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _filesystem(binary, profile):
+    """作業場・この依頼の添付・返信用の書き込み先だけを許す。"""
+    root = profile.work_dir.resolve()
+    if root == ROOT_DIR or ROOT_DIR.is_relative_to(root):
+        raise ValueError("Bot やホームディレクトリを含まない専用の work_dir を指定してください。")
+    allow = json.loads(profile.settings).get("permissions", {}).get("allow", [])
+    if profile.guard and "Bash" not in allow:
+        raise ValueError("ガード付き Codex には Bash を使用できるプロファイルが必要です。")
+    editable = profile.guard and {"Edit", "Write"}.issubset(allow)
+    access = "write" if editable or profile.edit_dir == profile.work_dir else "read"
+    entries = [
+        "glob_scan_max_depth=12",
+        '":minimal"="read"',
+        f'{_quote(binary)}="read"',
+        f'":workspace_roots"={{"."="{access}","**/.env"="deny","**/.ssh"="deny","**/.codex"="deny",".git"="read"}}',
+    ]
+    if profile.edit_dir is not None and access == "read":
+        if not profile.edit_dir.resolve().is_relative_to(root):
+            raise ValueError("返信用フォルダが作業場の外を指しています。")
+        profile.edit_dir.mkdir(parents=True, exist_ok=True)
+        entries.append(f'{_quote(profile.edit_dir.resolve())}="write"')
+    for path in dict.fromkeys(profile.attachments):
+        path = Path(path)
+        if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(ATTACHMENTS_DIR.resolve()):
+            entries.append(f'{_quote(path.resolve())}="read"')
+    return "permissions.slack.filesystem={" + ",".join(entries) + "}"
+
+
+def command(model_id, profile, session_id):
+    binary = shutil.which(CODEX_BIN)
+    if not binary:
+        raise FileNotFoundError("Codex CLI が見つかりません。CODEX_BIN を確認してください。")
+    binary = str(Path(binary).resolve())
+    filesystem = _filesystem(binary, profile)
+    args = [
+        binary, "exec", "--json", "--ignore-user-config", "--strict-config",
+        "--skip-git-repo-check", "-C", str(profile.work_dir.resolve()), "--model", model_id,
+        "-c", 'approval_policy="never"', "-c", 'default_permissions="slack"', "-c", filesystem,
+        "-c", 'permissions.slack.network.enabled=false', "-c", 'shell_environment_policy.inherit="core"',
+        "-c", f"model_reasoning_effort={_quote(profile.effort)}",
+        "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "--disable", "computer_use",
+    ]
+    if profile.guard:
+        # CLI 引数だけで渡した PreToolUse は未信頼のまま実行されないことがある。
+        # 直接のシェルを止め、ガードとサンドボックスを両方通すローカルツールに限定する。
+        guard = PROFILES_DIR / profile.name / "guard.toml"
+        argv = ["-I", "-m", "src.guarded_shell", str(guard), binary, filesystem]
+        server = (
+            f'mcp_servers.research={{command={_quote(sys.executable)},args={json.dumps(argv, ensure_ascii=False)},'
+            'env_vars=["AGENT_THREAD","CODEX_HOME"],required=true,tool_timeout_sec=150,tools.run_command.approval_mode="approve"}'
+        )
+        args += ["--disable", "shell_tool", "--disable", "unified_exec", "-c", server]
+    if session_id:
+        args += ["resume", str(UUID(session_id))]
+    return [*args, "-"]
+
+
+def run_codex(prompt, session_id, model, profile, on_event, env=None):
+    """同じ Slack スレッドで保存した ID だけを再開する。途中報告やエラーの生データは送らない。"""
+    cmd = command(model, profile, session_id)
+    instructions = profile.prompt
+    if profile.guard:
+        instructions += "\nコマンドは research の run_command を使う。承認待ちなら操作を止めて報告する。"
+    text = f"{instructions}\n\n## Slack の依頼\n\n{prompt}"
+    reply = None
+    completed = failed = False
+
+    def receive(event):
+        nonlocal session_id, reply, completed, failed
+        kind = event.get("type")
+        if kind == "thread.started":
+            session_id = str(UUID(event["thread_id"]))
+            event["session_id"] = session_id
+        elif kind == "item.completed":
+            item = event.get("item") or {}
+            if item.get("type") == "agent_message" and item.get("phase") in (None, "final_answer"):
+                reply = item.get("text")
+        elif kind == "turn.completed":
+            completed = True
+        elif kind == "turn.failed":
+            failed = True
+        on_event(event)
+
+    code = stream(cmd, text, profile.work_dir, env, receive)
+    if code or failed or not completed or not reply:
+        log.warning("Codex turn incomplete (model=%s exit=%d completed=%s)", model, code, completed)
+        return f"Codex から最終回答を受け取れませんでした。CLI のログインと {model} の利用可否を確認してください。", session_id, True
+    return reply, session_id, False

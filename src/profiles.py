@@ -50,7 +50,9 @@ class Profile:
     git_sync: bool = False  # 依頼の前後に work_dir を git で pull・push する
     guard: bool = False  # ガードを付けている（承認を受け付けるスレッドを claude に渡す）
     model: str | None = None  # このチャンネルの既定のモデル（メッセージで opus を指定しなかったとき）
-    effort: str = DEFAULT_EFFORT  # claude --effort に渡す値
+    effort: str = DEFAULT_EFFORT
+    edit_dir: Path | None = None
+    attachments: tuple[Path, ...] = ()
 
 
 def _normalize(name):
@@ -151,7 +153,8 @@ def load(name, channel=None):
         permissions = settings.setdefault("permissions", {})
         permissions["deny"] = permissions.get("deny", []) + [f"Edit(/{ROOT_DIR}/**)"]
     work_dir = Path(channel["work_dir"]).expanduser() if "work_dir" in channel else WORK_DIR
-    if (model := channel.get("model")) and model not in MODELS:
+    model = channel.get("model", "").lower() or None
+    if model and model not in MODELS:
         log.warning("unknown model %s for profile %s; using the default", model, name)
         model = None
     if (effort := channel.get("effort", DEFAULT_EFFORT)) not in EFFORTS:
@@ -173,4 +176,4 @@ def allow_edit(profile, folder):
     """folder の下にだけファイルを書けるようにしたプロファイルを返す（// で始まる規則は絶対パス）。"""
     settings = json.loads(profile.settings)
     settings.setdefault("permissions", {}).setdefault("allow", []).append(f"Edit(/{folder}/**)")
-    return replace(profile, settings=json.dumps(settings, ensure_ascii=False))
+    return replace(profile, settings=json.dumps(settings, ensure_ascii=False), edit_dir=folder)
