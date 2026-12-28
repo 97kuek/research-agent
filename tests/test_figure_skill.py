@@ -14,6 +14,11 @@ from src import figures
 
 
 class FigureSkillTest(unittest.TestCase):
+    def test_guide_links_resolve_to_the_same_topics_in_slack(self):
+        # Slack の利用者はリンクの表示名を read_figure_guide に渡す。
+        links = re.findall(r"\[([^\]\n]+)\]\(((?:references|assets)/[^)]+\.md)\)", figures.instructions())
+        self.assertEqual(dict(links), {name: path for name, path in figures.GUIDES.items() if path != "SKILL.md"})
+
     def test_first_plot_and_pdf_use_the_same_column_width_and_data(self):
         groups = figures.series([(1, "正解率", 81, "%"), (2, "正解率", 84, "%")])
         plot = {"kind": "line", "metrics": ["m1"]}
