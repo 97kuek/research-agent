@@ -53,6 +53,23 @@ class ConvertTest(unittest.TestCase):
         saved = self.run_download(lambda path: None)
         self.assertEqual(saved[0][1], "application/pptx")
         self.assertEqual(saved[0][0].suffix, ".pptx")
+        self.assertIn("原本のみ", attachments.describe(saved))
+        self.assertIn("原本のみ", attachments.describe_earlier([("", saved)]))
+
+    def test_unreported_size_is_checked_during_download(self):
+        notices = []
+        urlopen = fake_urlopen()
+        read = urlopen.return_value.__enter__.return_value.read
+        read.return_value = mock.MagicMock()
+        read.return_value.__len__.return_value = attachments.MAX_ATTACHMENT_BYTES + 1
+        with (mock.patch.object(attachments, "ATTACHMENTS_DIR", self.dir),
+              mock.patch("urllib.request.urlopen", urlopen)):
+            files = [{"id": "F1", "name": "log.txt", "url_private": "https://files.slack.com/x"}]
+            saved = attachments.fetch("C1", "101.1", files, notices)
+        read.assert_called_once_with(attachments.MAX_ATTACHMENT_BYTES + 1)
+        self.assertEqual(saved, [])
+        self.assertIn("容量", notices[0])
+        self.assertFalse((self.dir / "C1").exists())
 
     def test_missing_soffice_returns_none(self):
         with mock.patch.object(shutil, "which", return_value=None):
@@ -211,6 +228,123 @@ class TurnTest(RestartTestCase):
         self.assertIn("- 図の見直し\n", first["prompt"])
         self.assertIn("F_draft.md_draft.md", first["prompt"])
         self.assertNotIn(attachments.EARLIER_HEADING, second["prompt"])
+
+    def test_long_thread_reads_only_new_replies_after_success(self):
+        posts = [message(f"{i}.1") for i in range(100, 601)]
+        pages = []
+
+        def history(*, limit, latest, oldest="0", **kwargs):
+            matching = [m for m in posts if float(oldest) < float(m["ts"]) < float(latest)]
+            result = [{"messages": matching[i:i+limit]} for i in range(0, len(matching), limit)]
+            pages.append(len(result))
+            return result
+
+        self.client.conversations_replies.side_effect = history
+        self.request(ts="601.1")
+        posts.append(message("602.1", files=["recent.md"]))
+        self.request(ts="603.1")
+        self.assertEqual(pages, [3, 1])
+        self.assertIn("recent.md", self.runs()[-1]["prompt"])
+
+    def test_failed_submission_reuses_downloads_after_the_last_success(self):
+        self.request()
+        replies = self.client.conversations_replies
+        replies.return_value = [{"messages": [message("201.1", files=["retry.md"])]}]
+        with mock.patch.object(self.bot, "post_reply", side_effect=TimeoutError):
+            self.request(ts="202.1")
+        self.request(ts="203.1")
+        self.assertEqual(replies.call_args.kwargs["oldest"], "200.1")
+        self.assertIn("retry.md", self.runs()[-1]["prompt"])
+
+    def test_overlapping_requests_do_not_skip_a_download_in_progress(self):
+        self.request()
+        upload = message("201.1", files=["overlap.md"])
+        attachments.download({"channel": "C1", **upload})
+        replies = self.client.conversations_replies
+        replies.return_value = [{"messages": [upload]}]
+        with self.bot.threadstate.turn("C1:100.1", "201.1", user="U1"):
+            self.request(ts="202.1")
+        self.assertNotIn("oldest", replies.call_args.kwargs)
+        self.assertIn("overlap.md", self.runs()[-1]["prompt"])
+
+    def test_history_and_download_errors_do_not_skip_previous_uploads(self):
+        self.request()
+        replies = self.client.conversations_replies
+        replies.side_effect = TimeoutError()
+        self.request(ts="202.1")
+        replies.side_effect = None
+        replies.return_value = [{"messages": [message("201.1", files=["retry.md"])]}]
+        with mock.patch("urllib.request.urlopen", side_effect=TimeoutError):
+            self.request(ts="203.1")
+        self.assertNotIn("oldest", replies.call_args.kwargs)
+        self.assertIn("取得に失敗", self.runs()[-1]["prompt"])
+        self.request(ts="204.1")
+        self.assertNotIn("oldest", replies.call_args.kwargs)
+        self.assertIn("retry.md", self.runs()[-1]["prompt"])
+
+    def test_missing_file_changed_scope_and_delayed_events_require_a_full_scan(self):
+        self.request()
+        replies = self.client.conversations_replies
+        self.request(ts="199.1")
+        self.assertNotIn("oldest", replies.call_args.kwargs)
+        self.bot.ALLOWED_USER_IDS.add("U2")
+        self.request(ts="201.1")
+        self.assertNotIn("oldest", replies.call_args.kwargs)
+        replies.return_value = [{"messages": [message("202.1", files=["missing.md"])]}]
+        self.request(ts="203.1")
+        self.assertEqual(replies.call_args.kwargs["oldest"], "201.1")
+        path = attachments.saved_path("C1", "202.1", file("missing.md"))
+        path.unlink()
+        self.request(ts="204.1")
+        self.assertNotIn("oldest", replies.call_args.kwargs)
+        self.assertTrue(path.exists())
+        self.assertIn("missing.md", self.runs()[-1]["prompt"])
+
+    def test_file_only_request_reports_each_failure_without_leaking_urls_or_errors(self):
+        event = {"channel": "C1", "ts": "100.1", "user": "U1", "files": [
+            {**file("large.pdf"), "size": 21 * 1024**2},
+            file("external.pdf", url="https://example.org/private"),
+            {"id": "F3", "name": "no-url.pdf"},
+            file("network.pdf"),
+            file("login.pdf"),
+        ]}
+        login = fake_urlopen().return_value
+        login.__enter__.return_value.headers.get_content_type.return_value = "text/html"
+        with mock.patch("urllib.request.urlopen", side_effect=[TimeoutError("internal detail"), login]) as urlopen:
+            self.bot.handle_request(self.client, event, "", "opus")
+        self.assertEqual(urlopen.call_count, 2)
+        prompt = self.runs()[0]["prompt"]
+        for name, reason in (("large.pdf", "20 MiB"), ("external.pdf", "保管先以外"),
+                             ("no-url.pdf", "URL"), ("network.pdf", "取得に失敗"), ("login.pdf", "HTML")):
+            self.assertTrue(any(name in line and reason in line for line in prompt.splitlines()), prompt)
+        self.assertNotIn("https://", prompt)
+        self.assertNotIn("internal detail", prompt)
+
+    def test_earlier_failures_respect_author_and_time_and_keep_successful_files(self):
+        posts = [
+            message("101.1", files=["ok.md"]),
+            message("102.1", files=["secret.md"], user="U9"),
+            message("103.1", files=["bot.md"], bot_id="B1"),
+            message("104.1", files=["large.pdf"]),
+            message("105.1", files=["no-id.pdf"]),
+            message("106.1", files=["hidden.pdf"], hidden=True),
+            message("201.1", files=["future.pdf"]),
+        ]
+        self.client.conversations_replies.return_value = [{"messages": posts}]
+        for post in posts[1:]:
+            post["files"][0]["size"] = 21 * 1024**2
+        del posts[4]["files"][0]["id"]
+        self.request("前の添付を比較して")
+        prompt = self.runs()[0]["prompt"]
+        for visible in ("ok.md", "large.pdf", "no-id.pdf", "20 MiB"):
+            self.assertIn(visible, prompt)
+        for hidden in ("secret.md", "bot.md", "hidden.pdf", "future.pdf"):
+            self.assertNotIn(hidden, prompt)
+
+    def test_unavailable_history_does_not_claim_a_file_failed(self):
+        self.client.conversations_replies.side_effect = RuntimeError("ratelimited")
+        self.request("前の投稿に資料はある？")
+        self.assertIn("以前の添付の有無は未確認", self.runs()[0]["prompt"])
 
     def test_a_new_session_after_a_failed_first_turn_gets_them_again(self):
         # claude が動かずに失敗したら（実行エラー）、セッションはできていない

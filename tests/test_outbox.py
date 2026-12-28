@@ -8,6 +8,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # config.py は Slack のトークンを環境変数から読むので、試すときは仮の値を入れておく
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
@@ -15,6 +16,7 @@ for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
 
 from src import profiles, workspace  # noqa: E402
 from src.config import ROOT_DIR  # noqa: E402
+from test_turns import BotTestCase  # noqa: E402
 
 
 class OutboxTest(unittest.TestCase):
@@ -46,6 +48,28 @@ class OwnRepositoryTest(unittest.TestCase):
         profile = profiles.load(profiles.DEFAULT_PROFILE)
         self.assertFalse(profile.guard)
         self.assertNotIn(self.RULE, json.loads(profile.settings)["permissions"]["deny"])
+
+
+class ScheduledUploadTest(BotTestCase):
+    def test_excess_and_uncertain_files_stay_with_their_run(self):
+        outbox = workspace.outbox_dir(self.folder, "job-first")
+        outbox.mkdir(parents=True)
+        for i in range(12):
+            (outbox / f"{i:02}.csv").write_text("result")
+        client = mock.Mock()
+        client.files_upload_v2.side_effect = [TimeoutError(), *[{"ok": True}] * 9]
+        with mock.patch.object(self.bot, "post_reply") as post:
+            self.bot.upload_outbox(client, "C1", "100.1", outbox, scheduled=True)
+            self.bot.upload_outbox(client, "C1", "100.1", workspace.outbox_dir(self.folder, "job-next"), scheduled=True)
+        self.assertEqual(client.files_upload_v2.call_count, 10)
+        self.assertEqual(workspace.unsent(outbox), [])
+        self.assertEqual(sorted(p.name for p in (outbox / "held").iterdir()), ["00.csv", "10.csv", "11.csv"])
+        post.assert_called_once()
+        text = post.call_args.args[3]
+        for name in ("00.csv", "10.csv", "11.csv"):
+            self.assertIn(name, text)
+        self.assertNotIn("次の返信", text)
+        self.assertNotIn("09.csv", text)
 
 
 class UploadTest(unittest.TestCase):

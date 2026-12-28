@@ -71,7 +71,7 @@ def deliver(client, store, run, post_reply, upload_outbox):
     payload = json.loads(run["result"])
     post_reply(client, run["channel"], run["thread"], payload["text"], footer=payload["footer"])
     if not payload["error"] and store.current(rid):
-        upload_outbox(client, run["channel"], run["thread"], _outbox(profile, run))
+        upload_outbox(client, run["channel"], run["thread"], _outbox(profile, run), scheduled=True)
     store.finish(rid, "failed" if payload["error"] else "sent")
 
 

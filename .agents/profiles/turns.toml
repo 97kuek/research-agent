@@ -16,7 +16,7 @@ experiment_result = """
 出力の末尾
 {log}"""
 default_model = "この研究チャンネルの既定モデルの変更は propose_default_model で管理者に提案する。今回だけの指定とは区別する。"
-outbox = "Slack に添付する図・表・文書は {dir} に置く。Bot が返信後に送る（1件20 MBまで）。"
+outbox = "Slack に添付する図・表・文書は {dir} に置く。Bot が返信後に送る（1回10件、1件20 MiBまで）。"
 scheduled = """
 定期実行の今回分（{due:%Y-%m-%d %H:%M} {timezone}）。結果は Bot が元のスレッドに届ける。個別承認が必要な操作は止めて報告する。
 

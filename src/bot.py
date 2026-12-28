@@ -424,15 +424,18 @@ def clear_approval_messages(client, channel, key, ids=None):
     threadstate.update(key, approval_messages=[request for request in requests if request not in answered])
 
 
-def upload_outbox(client, channel, thread_ts, outbox):
+def upload_outbox(client, channel, thread_ts, outbox, *, scheduled=False):
     """Slack で成功を確認できた添付だけを送信済みにする。成否不明の自動再送は避ける。"""
     files = workspace.unsent(outbox)
     notices = []
-    for path in files[:MAX_UPLOADS]:
+    for index, path in enumerate(files):
         sent = False
         try:
-            size = path.stat().st_size
-            if size > MAX_ATTACHMENT_BYTES:
+            if index >= MAX_UPLOADS:
+                if not scheduled:
+                    break
+                notices.append(f"{path.name} は今回の添付上限（{MAX_UPLOADS}件）を超えたため添付しませんでした。")
+            elif path.stat().st_size > MAX_ATTACHMENT_BYTES:
                 notices.append(f"{path.name} は容量の上限を超えたため添付しませんでした。")
             else:
                 response = client.files_upload_v2(channel=channel, thread_ts=thread_ts, file=str(path), filename=path.name, title=path.name)
@@ -447,7 +450,7 @@ def upload_outbox(client, channel, thread_ts, outbox):
         except (OSError, ValueError):
             log.exception("failed to archive %s", path)
             notices.append(f"{path.name} の送信状態を記録できませんでした。")
-    if len(files) > MAX_UPLOADS:
+    if not scheduled and len(files) > MAX_UPLOADS:
         notices.append(f"添付は 1 回 {MAX_UPLOADS} 件までなので、残り {len(files) - MAX_UPLOADS} 件は次の返信で送ります。")
     if notices:
         post_reply(client, channel, thread_ts, "\n".join(notices))
@@ -531,15 +534,22 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         profile = replace(profile, effort=effort)
     request = prompt
     files = [Path(path) for path in saved_files]
-    if saved := attachments.download(event):
+    notices = []
+    if saved := attachments.download(event, notices):
         files.extend(path for path, _ in saved)
         prompt = "\n\n".join([prompt or "（本文なし。添付ファイルを確認して）", attachments.describe(saved)])
     if not feedback_mode and not resumed and event.get("thread_ts"):
         # CLI を替えた直後は保存済みの依頼と回答を使い、Slack の過去の全文を重ねて渡さない。
-        new_session = not sessions.get(key, provider, scope) and "context" not in selected
-        if found := attachments.earlier(client, channel, thread_ts, ts, new_session):
+        context = selected.get("context", {})
+        after = context.get("attachments_through") if context.get("scope") == scope else None
+        # 同時依頼や保存済み添付の欠落時は、確認済みの範囲も取り直す。
+        rescan = bool(after) and (bool(selected.get("turns"))
+                                  or any(not Path(path).is_file() for path, _ in context.get("files", [])))
+        if found := attachments.earlier(client, channel, thread_ts, ts, not context, notices, after=after, rescan=rescan):
             files.extend(path for _, saved in found for path, _ in saved)
             prompt += "\n\n" + attachments.describe_earlier(found)
+    if notices:
+        prompt += "\n\n【添付の取得状況】回答に必要な資料が不足するときは、ファイル名と理由を伝える。\n" + "\n".join(notices)
     outbox = None
     target = controls.scope(profile)
     if feedback_mode:
@@ -637,7 +647,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 # 配信後に添付が失敗しても、完了済みの CLI を再実行しない。
                 threadstate.end_turn(key, ts)
                 if not is_error and event.get("user") in ALLOWED_USER_IDS:
-                    threadstate.remember(key, scope, provider, event["user"], request, result, files)
+                    threadstate.remember(key, scope, provider, event["user"], request, result, files,
+                                         attachments_through=ts if not resumed and not notices else None)
                 post_approval_requests(client, channel, thread_ts, key)
                 upload_outbox(client, channel, thread_ts, outbox)
                 if not is_error and prepared and event["user"] in ALLOWED_USER_IDS:

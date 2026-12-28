@@ -89,7 +89,7 @@ class SchedulerTest(unittest.TestCase):
         self.deliver(self.store.take_ready(self.due))
         self.post.assert_called_once_with(self.client, "C1", "100.1", "集計結果", footer=mock.ANY)
         self.assertIn("(high) / 230 tokens", self.post.call_args.kwargs["footer"])
-        self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox)
+        self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, scheduled=True)
         self.assertEqual(sessions.get(key, "codex"), "manual-session")
         self.assertFalse(self.store.current(run["run_id"]))
         self.assertIsNone(self.store.take_ready(self.due))

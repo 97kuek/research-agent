@@ -104,7 +104,7 @@ def handoff(key, scope, provider, allowed):
     return "\n\n" + render("handoff") + "\n" + "\n".join(lines), files
 
 
-def remember(key, scope, provider, user, request, reply, files):
+def remember(key, scope, provider, user, request, reply, files, *, attachments_through=None):
     """Slack に返した会話だけを短く保持する。引き継ぎ文自体や CLI の内部イベントは残さない。"""
     context = get(key).get("context", {})
     if context.get("scope") != scope:
@@ -117,4 +117,5 @@ def remember(key, scope, provider, user, request, reply, files):
     known = dict(context.get("files", []))
     known.update((str(path), user) for path in files)
     context["files"] = list(known.items())[-20:]
+    context["attachments_through"] = attachments_through
     update(key, context=context)
