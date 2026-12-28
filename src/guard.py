@@ -1,4 +1,4 @@
-"""ガード。Claude Code の PreToolUse フックとして、Bash の実行前に呼ばれる。
+"""Claude Code の PreToolUse と Codex の run_command で共用するコマンド判定。
 
 コマンドの全文（ssh で送る中身も含む）を、プロファイルの guard.toml の規則（正規表現）で上から順に調べ、
 最初に当たった規則で決める。

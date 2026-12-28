@@ -1,6 +1,6 @@
 """Slack での承認の状態（runtime/approvals.json）。
 
-ガード（guard.py。Claude Code のフックとして別プロセスで動く）と bot の両方が読み書きするので、
+ガード（guard.py。Claude Code のフックと Codex のローカルツールから呼ぶ）と bot の両方が読み書きするので、
 ファイルロックをかけて扱う。スレッドごとに次の 2 つを持つ。
 - pending: 承認待ちのコマンド。ガードが積み、bot がスレッドで承認を求める。
   その操作をせずに済ませるときは、Claude が agent-approval で取り下げる（取り下げたものは、bot がスレッドに出さない）
