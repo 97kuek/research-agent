@@ -455,12 +455,14 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     provider = MODELS[model]["provider"]
     if effort:
         profile = replace(profile, effort=effort)
+    request = prompt
     files = [Path(path) for path in saved_files]
     if saved := attachments.download(event):
         files.extend(path for path, _ in saved)
         prompt = "\n\n".join([prompt or "（本文なし。添付ファイルを確認して）", attachments.describe(saved)])
     if not feedback_mode and not resumed and event.get("thread_ts"):
-        new_session = not sessions.get(key, provider, scope)
+        # CLI を替えた直後は保存済みの依頼と回答を使い、Slack の過去の全文を重ねて渡さない。
+        new_session = not sessions.get(key, provider, scope) and "context" not in selected
         if found := attachments.earlier(client, channel, thread_ts, ts, new_session):
             files.extend(path for _, saved in found for path, _ in saved)
             prompt += "\n\n" + attachments.describe_earlier(found)
@@ -480,8 +482,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if provider == "claude":
         profile = replace(profile, prompt="\n\n".join((STATUS_HINT, profile.prompt, PLAN_HINT)))
         env.update(PLAN_ENV)
-    else:
-        profile = replace(profile, attachments=tuple(files))
     commit_message = "agent: " + (prompt.strip().splitlines() or [""])[0][:60]
     turn = nullcontext()
     if not feedback_mode:
@@ -492,6 +492,16 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         )
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
     with turn, thread_locks[key], workspace.synced(profile, commit_message) as sync_errors:
+        if not feedback_mode:
+            history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
+            if not resumed:
+                prompt += history
+            if prior and history:
+                prompt += "\n前の添付ファイル\n" + "\n".join(prior)
+            files_for_cli = [*map(Path, prior), *files]
+        else:
+            files_for_cli = files
+        profile = replace(profile, attachments=tuple(dict.fromkeys(files_for_cli)))
         status = StatusReporter(client, channel, thread_ts, MODELS[model]["label"], profile.effort)
         status.start()
         plan = PlanReporter(client, channel, thread_ts, None if feedback_mode else key, on_post=status.refresh)
@@ -533,10 +543,12 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if feedback_mode:
                 post_proposal(client, channel, thread_ts, result, is_error)
             else:
+                # 配信後に添付が失敗しても、完了済みの CLI を再実行しない。
+                threadstate.end_turn(key, ts)
+                if not is_error and event.get("user") in ALLOWED_USER_IDS:
+                    threadstate.remember(key, scope, provider, event["user"], request, result, files)
                 post_approval_requests(client, channel, thread_ts, key)
                 upload_outbox(client, channel, thread_ts, outbox)
-                # 返信が届いたら、このあと止まっても続きは要らない
-                threadstate.end_turn(key, ts)
         except Exception:
             log.exception("failed to post reply")
             status.clear()

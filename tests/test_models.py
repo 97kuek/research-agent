@@ -41,7 +41,7 @@ class ModelSelectionTest(BotTestCase):
             with self.subTest(name=name):
                 self.mention(f"200.{index}", f"{name} --high\nOpus と Sol を比較して")
                 prompt, _, actual, profile, _, _ = runner.call_args.args
-                self.assertEqual((prompt, actual, profile.effort), ("Opus と Sol を比較して", model, "high"))
+                self.assertEqual((prompt.splitlines()[0], actual, profile.effort), ("Opus と Sol を比較して", model, "high"))
                 self.assertEqual("TaskCreate" in profile.prompt, runner is self.claude)
 
     def test_model_only_persists_for_this_thread_and_runs_no_model(self):
@@ -77,8 +77,29 @@ class ModelSelectionTest(BotTestCase):
         self.mention("100.5", "sol 続き")
         self.assertEqual([c.args[1] for c in self.claude.call_args_list], [None, "C"])
         self.assertEqual([c.args[1] for c in self.codex.call_args_list], [None, "X"])
-        self.assertEqual(self.claude.call_args.args[0], "/literature-review 追加")
-        self.assertEqual(self.codex.call_args_list[0].args[0], "$literature-review 調査")
+        self.assertTrue(self.claude.call_args.args[0].startswith("/literature-review 追加"))
+        self.assertTrue(self.codex.call_args_list[0].args[0].startswith("$literature-review 調査"))
+
+    def test_only_intervening_questions_and_answers_cross_providers(self):
+        self.claude.return_value = ("仮説は A", "C", False)
+        self.mention("100.2", "opus 仮説を立てて")
+        self.codex.return_value = ("棄却できない", "X", False)
+        self.mention("100.3", "astra 検証")
+        self.assertIn("仮説を立てて", self.codex.call_args.args[0])
+        self.assertIn("仮説は A", self.codex.call_args.args[0])
+        self.reply("100.4", "もう一度")
+        self.assertEqual(self.codex.call_args.args[0], "もう一度")
+        self.mention("100.5", "sonnet 次の実験は？")
+        prompt, resume = self.claude.call_args.args[:2]
+        self.assertEqual(resume, "C")
+        self.assertIn("棄却できない", prompt)
+        self.assertIn("もう一度", prompt)
+        self.assertNotIn("仮説を立てて", prompt)
+
+    def test_handoff_excludes_other_workspaces_and_revoked_users(self):
+        threadstate.remember(self.KEY, ["ws"], "claude", "U1", "秘密", "結果", ["data"])
+        for scope, allowed in [(["other"], {"U1"}), (["ws"], {"U2"})]:
+            self.assertEqual(threadstate.handoff(self.KEY, scope, "codex", allowed), ("", []))
 
     def test_mentions_in_text_and_unregistered_models_are_not_options(self):
         self.mention("100.2", "solution Opus の評価")
