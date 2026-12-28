@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -12,7 +13,7 @@ from unittest import mock
 
 with (mock.patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
       mock.patch("dotenv.load_dotenv"), mock.patch("dotenv.dotenv_values", return_value={})):
-    from src import config, controls, experiment_runner, experiments, gpu, profiles, request_tools, sessions, threadstate
+    from src import config, controls, experiment_runner, experiments, figures, gpu, profiles, request_tools, sessions, threadstate
 
 
 class ExperimentTest(unittest.TestCase):
@@ -37,7 +38,9 @@ class ExperimentTest(unittest.TestCase):
         self.enterContext(mock.patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, CLI_ENV={"LANG": "C.UTF-8"}))
         self.info = {"id": "C1", "name": "lab", "is_member": True}
         self.scope = controls.scope(profiles.from_info(self.info))
-        self.client = mock.Mock(spec=["chat_postMessage", "chat_update", "chat_getPermalink", "conversations_info"])
+        self.client = mock.Mock(spec=["chat_postMessage", "chat_update", "chat_getPermalink",
+                                      "conversations_info", "files_upload_v2"])
+        self.client.files_upload_v2.return_value = {"ok": True, "files": [{"id": "F1"}]}
         self.client.conversations_info.return_value = {"channel": self.info}
         self.client.chat_postMessage.side_effect = lambda **kw: {"ts": f"200.{self.client.chat_postMessage.call_count}"}
         self.client.chat_getPermalink.side_effect = lambda channel, message_ts: {
@@ -48,8 +51,8 @@ class ExperimentTest(unittest.TestCase):
         self.turn = mock.Mock(return_value=("分析結果", "report-session", False))
         self.post = mock.Mock()
 
-    def preview(self, index=-1, *, key=None, title="合計を確認"):
-        args = {"title": title, "command": "python sum.py 5", "gpu_index": index}
+    def preview(self, index=-1, *, key=None, title="合計を確認", **extra):
+        args = {"title": title, "command": "python sum.py 5", "gpu_index": index, **extra}
         experiments.preview(self.client, key or self.key, "U1", "opus", "high", self.scope, args)
 
     def press(self, *, owner="U1", channel="C1", thread=None, ts=None, nonce=None, dismiss=False):
@@ -141,6 +144,86 @@ class ExperimentTest(unittest.TestCase):
             """, (self.run_key,)).fetchall()
         output = folder / "output.log"
         self.assertEqual(rows, [("succeeded", 0, str(output), 2, "sum", 10, "1", output.read_text().splitlines()[1])])
+        self.client.files_upload_v2.assert_not_called()
+
+    def finish_with_plot(self):
+        self.script.write_text(
+            "import json\n"
+            "for value in (81, 84, 90):\n"
+            "    print('METRIC', json.dumps(dict(name='accuracy', value=value, unit='%')))\n"
+        )
+
+        context = {}
+
+        def analyze(client, channel, thread, prompt, resume, model, profile, on_event, env, continues):
+            directory = profile.request_dir
+            context.update(json.loads((directory / "context.json").read_text()))
+            request_tools._call(directory, context, "plot_metrics", {"kind": "line", "metrics": ["m1"]})
+            return "正解率は81%から90%に上がったよ。", "report-session", False
+
+        self.turn.side_effect = analyze
+        self.preview(title="正解率の推移", question="正解率が90%に届くか")
+        self.press()
+        self.wait_for_exit()
+        self.poll()
+        self.poll(recover=True)
+        return context
+
+    def assert_upload(self, extension, signature):
+        sent = self.client.files_upload_v2.call_args.kwargs
+        self.assertEqual((sent["channel"], sent["thread_ts"]), ("C1", "200.2"))
+        self.assertTrue(sent["filename"].endswith(extension))
+        self.assertTrue(sent["file"].startswith(signature))
+
+    def test_plot_is_uploaded_once_and_only_the_owner_can_request_the_paper_pdf(self):
+        context = self.finish_with_plot()
+        self.turn.assert_called_once()
+        _, _, _, prompt, _, _, profile, *_ = self.turn.call_args.args
+        self.assertIn(figures.instructions(), profile.prompt)
+        self.assertNotIn(figures.instructions(paper=True), profile.prompt)
+        self.assertIn("正解率が90%に届くか", prompt)
+        self.assert_parent(2, "▶︎正解率の推移")
+        self.assertEqual(context["metrics"]["m1"]["count"], 3)
+        self.assertIn(json.dumps(context["metrics"], ensure_ascii=False), prompt)
+        self.client.files_upload_v2.assert_called_once()
+        self.assert_upload(".png", b"\x89PNG\r\n\x1a\n")
+        self.post.assert_called_once()
+        paper = {"venue": "Test", "width_mm": 85, "font_pt": 8}
+        for owner, scope in (("U2", self.scope), ("U1", "other")):
+            with self.subTest(owner=owner, scope=scope), self.assertRaises(ValueError):
+                experiments.publish_figure(self.client, self.run_key, owner, scope, paper)
+        self.client.files_upload_v2.assert_called_once()
+        notice = experiments.publish_figure(self.client, self.run_key, "U1", self.scope, paper)
+        self.assertIsInstance(notice, str)
+        self.assertIn("PDF", notice)
+        self.assertEqual(self.client.files_upload_v2.call_count, 2)
+        self.assert_upload(".pdf", b"%PDF-")
+        pdf = self.client.files_upload_v2.call_args.kwargs["file"]
+        media = re.search(rb"/MediaBox\s*\[\s*0 0 ([\d.]+)", pdf)
+        self.assertAlmostEqual(float(media[1]) * 25.4 / 72, 85, places=3)
+        self.assertNotIn(b"/Subtype /Type3", pdf)
+
+    def test_tampered_measurements_are_not_published(self):
+        self.finish_with_plot()
+        self.client.files_upload_v2.assert_called_once()
+        with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db, db:
+            changed = db.execute("UPDATE metrics SET value=999 WHERE thread_key=?", (self.run_key,))
+            self.assertEqual(changed.rowcount, 3)
+        with self.assertRaises(ValueError):
+            experiments.publish_figure(self.client, self.run_key, "U1", self.scope,
+                                       {"venue": "Test", "width_mm": 85, "font_pt": 8})
+        self.client.files_upload_v2.assert_called_once()
+
+    def test_uncertain_plot_upload_keeps_the_text_and_is_not_retried(self):
+        self.client.files_upload_v2.side_effect = TimeoutError
+        with self.assertLogs(experiments.log, level="ERROR"):
+            self.finish_with_plot()
+        self.client.files_upload_v2.assert_called_once()
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.2"))
+        self.assertIn("81%から90%", self.post.call_args.args[3])
+        self.assertIn("図の添付を確認できませんでした", self.post.call_args.args[3])
+        self.assertNotIn("figure", threadstate.get(self.run_key)["experiment"])
 
     def test_cancel_and_old_confirmation_cannot_start(self):
         self.preview()

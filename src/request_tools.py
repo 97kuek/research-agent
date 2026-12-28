@@ -1,6 +1,7 @@
 """対話 1 回分の提案を受け取る MCP。宛先の決定、権限確認と実行は Bot が行う。"""
 
 import json
+import logging
 import os
 import re
 import stat
@@ -10,10 +11,13 @@ from pathlib import Path
 from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
 
-NAMES = ("propose_experiment", "propose_default_model", "propose_improvement", "schedule_task", "list_tasks", "manage_task")
+log = logging.getLogger(__name__)
+NAMES = ("propose_experiment", "propose_default_model", "propose_improvement", "schedule_task", "list_tasks",
+         "manage_task", "plot_metrics", "prepare_paper_figure")
 FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propose_improvement",),
          "model.json": ("propose_default_model",),
-         "schedule.json": ("schedule_task", "manage_task")}
+         "schedule.json": ("schedule_task", "manage_task"),
+         "figure.json": ("plot_metrics", "prepare_paper_figure")}
 MAX_BYTES = 16 * 1024
 
 
@@ -39,14 +43,34 @@ def _tools(context):
     if context.get("experiments"):
         tools.append(_tool(
             "propose_experiment",
-            "実験の開始を本人に提案。title は何を試すかが伝わる短く平易な実験名。先頭の▶︎はBotが付ける。"
+            "実験の開始を本人に提案。title は短く平易な実験名。先頭の▶︎はBotが付ける。"
+            "比較したい条件や判断の基準があれば question に一文で残し、終了分析に引き継ぐ。"
             "command は作業場の python ファイル.py または python -m モジュール と引数。"
             "GPU は物理番号を1つ、CPU は -1。Bot が空きを再確認して開始し、終了後に結果を届ける。",
-            {"title": _text(50), "command": _text(1000), "gpu_index": {"type": "integer", "minimum": -1, "maximum": 999}},
+            {"title": _text(50), "question": _text(180), "command": _text(1000),
+             "gpu_index": {"type": "integer", "minimum": -1, "maximum": 999}},
             ["title", "command", "gpu_index"],
         ))
     if context.get("report"):
+        if metrics := context.get("metrics"):
+            tools.append(_tool(
+                "plot_metrics",
+                "終了報告に実測値の図を添える。記録順の推移は line、比較や推移は dot、"
+                "各系列が1点なら bar、1系列の分布は histogram。同じ単位・件数の指標 ID だけを選ぶ。",
+                {"kind": {"type": "string", "enum": ["line", "dot", "bar", "histogram"]},
+                 "metrics": {"type": "array", "items": {"type": "string", "enum": list(metrics)},
+                             "minItems": 1, "maxItems": 5, "uniqueItems": True}},
+                ["kind", "metrics"],
+            ))
         return tools
+    if context.get("experiments") and context.get("paper") is True:
+        tools.append(_tool(
+            "prepare_paper_figure",
+            "本人が論文に使うと決めた図を、投稿先の掲載幅（mm）と文字サイズ（pt）に合わせる。",
+            {"venue": _text(80), "width_mm": {"type": "number", "minimum": 45, "maximum": 250},
+             "font_pt": {"type": "number", "minimum": 6, "maximum": 16}},
+            ["venue", "width_mm", "font_pt"],
+        ))
     if context["improvements"] is True:
         if context.get("experiments"):
             tools.append(_tool(
@@ -91,9 +115,14 @@ def _validate(name, args, context):
     args = {**{key: rule["default"] for key, rule in props.items() if "default" in rule}, **args}
     for key, value in args.items():
         rule = props[key]
-        if rule["type"] == "integer":
-            if type(value) is not int or not rule["minimum"] <= value <= rule["maximum"]:
+        if rule["type"] in ("integer", "number"):
+            types = (int,) if rule["type"] == "integer" else (int, float)
+            if type(value) not in types or not rule["minimum"] <= value <= rule["maximum"]:
                 raise ValueError(f"{key} の範囲または型が不正です。")
+        elif rule["type"] == "array":
+            if (not isinstance(value, list) or not rule["minItems"] <= len(value) <= rule["maxItems"]
+                    or any(item not in rule["items"]["enum"] for item in value) or len(set(value)) != len(value)):
+                raise ValueError("一覧の指標 ID を重複なく1〜5個指定してください。")
         elif "enum" in rule:
             if value not in rule["enum"]:
                 raise ValueError(f"{key} の値が不正です。")
@@ -106,6 +135,20 @@ def _validate(name, args, context):
         raise ValueError("一覧にある定期実行の ID を指定してください。")
     if name == "propose_improvement":
         args["reason"], args["instruction"] = validate_improvement(args["reason"], args["instruction"])
+    if name == "plot_metrics":
+        series = [context["metrics"][mid] for mid in args["metrics"]]
+        if len({(s["unit"], s["count"]) for s in series}) != 1:
+            raise ValueError("単位と件数が同じ指標を選んでください。")
+        count = series[0]["count"]
+        kind = args["kind"]
+        if kind == "bar" and count != 1:
+            raise ValueError("棒グラフには各系列が1点の指標を選んでください。")
+        if kind == "line" and count < 2:
+            raise ValueError("折れ線には2点以上が必要です。")
+        if kind == "histogram" and (len(series) != 1 or count < 2):
+            raise ValueError("ヒストグラムには2点以上の指標を1つ選んでください。")
+    if name == "prepare_paper_figure" and re.search(r"[<>`\\]|://|^\s*[.~]*/", args["venue"]):
+        raise ValueError("投稿先の名前を平文で指定してください。")
     if name == "schedule_task":
         fields = args["cron"].split()
         if len(fields) != 5 or not all(re.fullmatch(r"[0-9*,/-]+", part) for part in fields):
@@ -113,26 +156,35 @@ def _validate(name, args, context):
     return {"name": name, "arguments": args}
 
 
+def _read_request(path, names, context):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("提案のファイルが不正です。")
+        data = f.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError("提案が大きすぎます。")
+        item = json.loads(data)
+    if not isinstance(item, dict) or set(item) != {"name", "arguments"} or item["name"] not in names:
+        raise ValueError("提案の種類が不正です。")
+    return _validate(item["name"], item["arguments"], context)
+
+
 def read_requests(directory: Path, context: dict) -> list[dict]:
     """bot が保持する設定と予定一覧で、ファイルの種類、権限、引数を再検査する。"""
     requests = []
     for filename, names in FILES.items():
         try:
-            fd = os.open(directory / filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as f:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    raise ValueError("提案のファイルが不正です。")
-                data = f.read(MAX_BYTES + 1)
-                if len(data) > MAX_BYTES:
-                    raise ValueError("提案が大きすぎます。")
-                item = json.loads(data)
+            requests.append(_read_request(directory / filename, names, context))
         except FileNotFoundError:
             continue
-        except (OSError, RecursionError) as exc:
+        except (ValueError, OSError, RecursionError) as exc:
+            if filename == "figure.json":
+                log.warning("作図の指定が不正なため、図だけ省略しました。")
+                continue
+            if isinstance(exc, ValueError):
+                raise
             raise ValueError("提案を読み取れませんでした。") from exc
-        if not isinstance(item, dict) or set(item) != {"name", "arguments"} or item["name"] not in names:
-            raise ValueError("提案の種類が不正です。")
-        requests.append(_validate(item["name"], item["arguments"], context))
     return requests
 
 
@@ -157,6 +209,10 @@ def _call(directory, context, name, args):
         return _result("既定モデルの候補を受け付けました。利用可否を確認し、管理者が採否を決めます。")
     if name == "propose_experiment":
         return _result("実験案を受け付けました。まだ開始していません。起動と終了検知は Bot が担当します。")
+    if name == "plot_metrics":
+        return _result("終了報告に添える図の指定を受け付けました。")
+    if name == "prepare_paper_figure":
+        return _result("論文用の図の指定を受け付けました。")
     return _result("定期実行の案を用意しました。bot が確認を求めます。まだ変更されていません。")
 
 

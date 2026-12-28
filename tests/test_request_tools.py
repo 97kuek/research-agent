@@ -14,6 +14,12 @@ SCHEDULE = {"task": "公開論文を調べる", "cron": "0 9 * * 1-5"}
 IMPROVEMENT = {"reason": "結果をすぐ比べたい", "instruction": "比較には短い表を添える。"}
 JOB = {**SCHEDULE, "id": "job1", "timezone": "UTC", "lead_minutes": 10, "active": True}
 CONTEXT = {"improvements": True, "experiments": True, "jobs": [JOB], "timezone": "Asia/Tokyo"}
+METRICS = {
+    f"m{i}": {"name": f"series{i}", "unit": "%" if i != 7 else "s", "count": 2 if i <= 7 else 1}
+    for i in range(1, 10)
+}
+REPORT = {"report": True, "experiments": True, "metrics": METRICS}
+PAPER = {"venue": "IEEE/ACM", "width_mm": 85, "font_pt": 8.5}
 LIST = {"method": "tools/list"}
 
 
@@ -43,7 +49,7 @@ class RequestToolsTest(unittest.TestCase):
         )
         self.assertEqual(init["result"]["serverInfo"]["name"], "requests")
         schemas = {tool["name"]: tool["inputSchema"] for tool in listing["result"]["tools"]}
-        self.assertEqual(tuple(schemas), NAMES)
+        self.assertEqual(set(schemas), set(NAMES) - {"plot_metrics", "prepare_paper_figure"})
         self.assertEqual(schemas["schedule_task"]["properties"]["timezone"]["default"], CONTEXT["timezone"])
         for reply in jobs, after:
             self.assertEqual(json.loads(reply["result"]["content"][0]["text"]), [JOB])
@@ -80,6 +86,81 @@ class RequestToolsTest(unittest.TestCase):
         self.assertEqual(read_requests(self.root, context), [{"name": "propose_experiment", "arguments": args}])
         with self.assertRaises(ValueError):
             read_requests(self.root, {**CONTEXT, "experiments": False})
+
+    def test_report_saves_only_series_ids_alongside_the_next_experiment(self):
+        experiment = call("propose_experiment", title="次の比較", command="python run.py", gpu_index=-1)
+        plot = call("plot_metrics", kind="line", metrics=["m2", "m1"])
+        listing, first, second, duplicate = self.run_stdio(LIST, plot, experiment, plot, context=REPORT)
+        schemas = {tool["name"]: tool["inputSchema"] for tool in listing["result"]["tools"]}
+        self.assertEqual(set(schemas), {"propose_experiment", "plot_metrics"})
+        self.assertEqual(schemas["plot_metrics"]["properties"]["metrics"]["items"]["enum"], list(METRICS))
+        self.assertFalse(first["result"]["isError"])
+        self.assertFalse(second["result"]["isError"])
+        self.assertTrue(duplicate["result"]["isError"])
+        self.assertEqual(json.loads((self.root / "figure.json").read_text()), plot["params"])
+        self.assertEqual(read_requests(self.root, REPORT), [experiment["params"], plot["params"]])
+        with self.assertLogs("src.request_tools", level="WARNING"):
+            self.assertEqual(read_requests(self.root, {**REPORT, "metrics": {}}), [experiment["params"]])
+            for text in ("{", " " * 20000, json.dumps(experiment["params"])):
+                (self.root / "figure.json").write_text(text)
+                self.assertEqual(read_requests(self.root, REPORT), [experiment["params"]])
+
+    def test_chart_type_must_match_series(self):
+        for kind, ids in (("dot", list(METRICS)[:5]), ("dot", ["m8"]), ("bar", ["m8", "m9"]),
+                          ("histogram", ["m1"])):
+            with self.subTest(kind=kind, ids=ids):
+                plot = call("plot_metrics", kind=kind, metrics=ids)
+                self.run_stdio(plot, context=REPORT)
+                self.assertEqual(read_requests(self.root, REPORT), [plot["params"]])
+                (self.root / "figure.json").unlink()
+        invalid = [
+            call("plot_metrics", kind="dot", metrics=ids)
+            for ids in ([], list(METRICS)[:6], ["m1", "m1"], ["m0"], ["m1", "m7"], ["m1", "m8"], "m1", [1], [{}])
+        ]
+        invalid.extend([
+            call("plot_metrics", kind="bar", metrics=["m1"]),
+            call("plot_metrics", kind="line", metrics=["m8"]),
+            call("plot_metrics", kind="histogram", metrics=["m8"]),
+            call("plot_metrics", kind="histogram", metrics=["m1", "m2"]),
+            call("plot_metrics", kind="pie", metrics=["m1"]),
+            call("plot_metrics", kind="line", metrics=["m1"], label="自由記述"),
+            call("plot_metrics", kind="line", metrics=["m1"], values=[1, 2]),
+        ])
+        for reply in self.run_stdio(*invalid, context=REPORT):
+            self.assertEqual(reply["error"]["code"], -32602)
+        self.assertEqual(read_requests(self.root, REPORT), [])
+
+    def test_figure_tools_only_available_in_matching_context(self):
+        plot = call("plot_metrics", kind="dot", metrics=["m1"])
+        paper = call("prepare_paper_figure", **PAPER)
+        for context, denied in (({**CONTEXT, "metrics": METRICS}, [plot, paper]),
+                                ({**REPORT, "metrics": {}}, [plot, paper]),
+                                ({**CONTEXT, "paper": True, "experiments": False}, [plot, paper]),
+                                ({**REPORT, "paper": True}, [paper])):
+            listing, *results = self.run_stdio(LIST, *denied, context=context)
+            for request, reply in zip(denied, results, strict=True):
+                self.assertNotIn(request["params"]["name"], [t["name"] for t in listing["result"]["tools"]])
+                self.assertEqual(reply["error"]["code"], -32602)
+
+    def test_paper_requires_venue_and_dimensions_only(self):
+        context = {**CONTEXT, "paper": True}
+        invalid = [call("prepare_paper_figure", **{k: v for k, v in PAPER.items() if k != key}) for key in PAPER]
+        for bad in ({"venue": ""}, {"venue": "x" * 81}, {"venue": "A\nB"}, {"venue": "<@U1>"},
+                    {"venue": "/tmp/image"}, {"width_mm": 44.9}, {"width_mm": 251}, {"width_mm": "85"},
+                    {"font_pt": 5.9}, {"font_pt": 16.1}, {"font_pt": True}, {"font_pt": float("nan")},
+                    {"path": "plot.pdf"}, {"values": [10]}):
+            invalid.append(call("prepare_paper_figure", **{**PAPER, **bad}))
+        paper = call("prepare_paper_figure", **PAPER)
+        listing, *denied, accepted = self.run_stdio(LIST, *invalid, paper, context=context)
+        names = [tool["name"] for tool in listing["result"]["tools"]]
+        self.assertIn("prepare_paper_figure", names)
+        self.assertNotIn("plot_metrics", names)
+        for reply in denied:
+            self.assertEqual(reply["error"]["code"], -32602)
+        self.assertFalse(accepted["result"]["isError"])
+        self.assertEqual(read_requests(self.root, context), [paper["params"]])
+        with self.assertLogs("src.request_tools", level="WARNING"):
+            self.assertEqual(read_requests(self.root, CONTEXT), [])
 
     def test_update_existing_task_preserves_explicit_settings_and_rechecks_job_id(self):
         update = call("schedule_task", **SCHEDULE, job_id="job1", timezone="UTC", lead_minutes=10)

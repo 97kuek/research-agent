@@ -135,6 +135,29 @@ class ControlsTest(BotTestCase):
         self.assertEqual([call.args[2] for call in run.call_args_list],
                          [config.MODELS[m]["id"] for m in ("sol", "sol", "astra")])
 
+    def test_both_providers_can_finish_the_same_figure_in_its_original_thread(self):
+        research = profiles.load("research", {"work_dir": str(self.folder)})
+        target = controls.scope(research)
+        experiment = dict(channel="C1", owner=self.owner, title="比較", scope=target, phase="sent", code=0,
+                          command="python train.py", figure={"kind": "line", "labels": [["accuracy", "%"]]})
+        threadstate.update(self.KEY, experiment=experiment)
+        paper = {"venue": "Test", "width_mm": 85, "font_pt": 8}
+        self.client.conversations_replies.return_value = {"messages": []}
+        with (mock.patch.object(profiles, "for_channel", return_value=research),
+              mock.patch.object(self.bot.experiments, "publish_figure", return_value="添付しました") as publish):
+            for ts, model in [("100.1", "opus"), ("100.2", "astra")]:
+                self.request("prepare_paper_figure", paper, ts, model)
+                prompt, profile, context = self.runs[-1]
+                self.assertTrue(context["paper"])
+                self.assertIn("prepare_paper_figure", profile.prompt)
+                self.assertIn("accuracy", prompt)
+                publish.assert_called_with(self.client, self.KEY, self.owner, target, paper)
+            self.assertEqual(publish.call_count, 2)
+            self.owner = "U2"
+            self.request(None, {}, "100.3")
+            self.assertFalse(self.runs[-1][2]["paper"])
+            self.assertNotIn("prepare_paper_figure", self.runs[-1][1].prompt)
+
     def test_only_advertise_configured_tools_in_both_providers(self):
         for index, (model, channel) in enumerate([("sol", ""), ("opus", ""), ("sol", "C9"), ("opus", "C9")]):
             with self.subTest(model=model, channel=channel), mock.patch.object(config, "ADMIN_CHANNEL_ID", channel):

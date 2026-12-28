@@ -30,7 +30,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import approvals, attachments, config, controls, experiments, feedback, model_updates
+from . import approvals, attachments, config, controls, experiments, feedback, figures, model_updates
 from . import profiles, scheduler, sessions, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
@@ -569,12 +569,16 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
     with turn, thread_locks[key], workspace.synced(profile, commit_message) as sync_errors, tempfile.TemporaryDirectory() as directory:
         prepared = None
+        run = threadstate.get(key).get("experiment") if not feedback_mode else None
         if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts,
-                                        experiments=profile.name == "research" and profile.guard)
+                                        experiments=profile.name == "research" and profile.guard,
+                                        paper=experiments.can_publish(run, event["user"], channel, target))
             hint = (config.PROFILES_DIR / "interactive.md").read_text()
             if prepared[0]["experiments"]:
                 hint += "\n" + render("experiment")
+                if prepared[0]["paper"]:
+                    hint += "\n" + figures.instructions(paper=True)
             if prepared[0]["improvements"]:
                 hint += "\n" + render("improvement")
                 if prepared[0]["experiments"]:
@@ -584,11 +588,13 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
             # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。
             prompt += history
-            run = threadstate.get(key).get("experiment")
             if run and run["scope"] == target and run["owner"] in ALLOWED_USER_IDS:
                 status = f"終了コード {run['code']}" if run.get("code") is not None else "終了は未確認"
                 prompt += (f"\n\n【実験ノート {key}】{run['title']}　{status}\n{run['command']}"
                            "\n測定値は作業場の EXPERIMENTS.sqlite3 で確認できる。")
+                if prepared and prepared[0]["paper"]:
+                    plot = run["figure"]
+                    prompt += f"\n終了時の図（資料）　{plot['kind']}　指標名と単位 {json.dumps(plot['labels'], ensure_ascii=False)}"
             if prior and history:
                 prompt += "\n前の添付ファイル\n" + "\n".join(prior)
             files_for_cli = [*map(Path, prior), *files]

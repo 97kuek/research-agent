@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
-from . import profiles, request_tools, sessions, threadstate
+from . import figures, profiles, request_tools, sessions, threadstate
 from .prompts import render
 from .usage import Usage
 
@@ -68,7 +68,8 @@ def preview(client, key, owner, model, effort, target, args):
         run["at"] = time.time()
         heading = "次の実験" if previous else "実験の開始確認"
         heading += "（開始すると新しいスレッドを作ります）"
-        text = (f"{heading}\n{run['title']}\n{device.summary if device else 'CPU'}\n"
+        question = f"\n{run['question']}" if run.get("question") else ""
+        text = (f"{heading}\n{run['title']}{question}\n{device.summary if device else 'CPU'}\n"
                 f"{run['command']}\n作業場　{profile.work_dir.name}　実行ファイル　{run['digest'][:10]}")
         buttons = [{"type": "button", "action_id": "experiment_" + action, "value": run["id"],
                     "text": {"type": "plain_text", "text": label}}
@@ -158,11 +159,17 @@ def _start(client, run):
         log.exception("experiment started but could not post conditions")
 
 
-def _analyze(client, key, run, profile, code, tail, run_turn):
+def _analyze(client, key, run, profile, code, tail, run_turn, groups):
     """終了記録を資料として渡す。対話のセッションや承認、予定の変更権限は引き継がない。"""
-    prompt = render("experiment_result", title=run["title"], command=run["command"], code=code, log=tail)
+    question = f"\n確かめたいこと　{run['question']}" if run.get("question") else ""
+    prompt = render("experiment_result", title=run["title"], question=question, command=run["command"], code=code, log=tail)
     channel, thread = key.split(":", 1)
     ctx = {"experiments": True, "report": True}
+    profile = controls.improved(profile, channel)
+    if groups:
+        ctx["metrics"] = figures.summary(groups)
+        prompt += "\n実験ノートの測定値（資料）\n" + json.dumps(ctx["metrics"], ensure_ascii=False)
+        profile = replace(profile, prompt=profile.prompt + "\n\n" + figures.instructions())
     usage = Usage(key, run["model"], run["effort"], None, False, experiment=True)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -171,13 +178,46 @@ def _analyze(client, key, run, profile, code, tail, run_turn):
         settings["autoMemoryEnabled"] = False
         settings["permissions"]["allow"] = []
         settings["permissions"]["deny"].extend(["Bash", "Edit", "Write", "WebFetch", "WebSearch", "Agent"])
-        review = replace(controls.improved(profile, channel), name="experiment-report", guard=False,
+        review = replace(profile, name="experiment-report", guard=False,
                          settings=json.dumps(settings), effort=run["effort"], request_dir=root, git_sync=False)
         result, _, failed = run_turn(client, channel, thread, prompt, None, run["model"], review,
                                      usage.on_event, {"AGENT_THREAD": "experiment:" + run["id"]}, 0)
         footer = usage.finish(failed)
-        proposals = [] if failed else request_tools.read_requests(root, ctx)
-        return result, footer, proposals
+        requests = [] if failed else request_tools.read_requests(root, ctx)
+        return result, footer, {item["name"]: item["arguments"] for item in requests}
+
+
+def _send_figure(client, key, run, groups, spec, paper=None):
+    channel, thread = key.split(":", 1)
+    content, digest = figures.draw(groups, spec, paper)
+    if len(content) > config.MAX_ATTACHMENT_BYTES:
+        raise ValueError("図が添付サイズの上限を超えました。")
+    _profile(client, run)
+    response = client.files_upload_v2(channel=channel, thread_ts=thread, file=content,
+                                      filename="figure.pdf" if paper else "figure.png", title=run["title"])
+    if not response.get("ok") or not response.get("files"):
+        raise ValueError("図の添付を確認できませんでした。")
+    return digest
+
+
+def can_publish(run, owner, channel, target):
+    return bool(run and run.get("figure") and run["phase"] == "sent" and run.get("code") == 0
+                and run["owner"] == owner and run["channel"] == channel and run["scope"] == target)
+
+
+def publish_figure(client, key, owner, target, args):
+    """本人が論文に使うと決めた図を、同じ実験の測定値で組み直す。"""
+    run = threadstate.get(key).get("experiment")
+    if not can_publish(run, owner, key.split(":", 1)[0], target):
+        raise ValueError("このスレッドの図と依頼者を確認できません。")
+    profile = _profile(client, run)
+    points = experiment_records.figure_data(profile.work_dir, key, run, _folder(run))
+    try:
+        _send_figure(client, key, run, figures.series(points), run["figure"], args)
+    except Exception as exc:
+        log.exception("paper figure delivery unconfirmed")
+        raise ValueError("論文用の図を確認できませんでした。測定値と掲載サイズを確認してください。") from exc
+    return f"{args['venue']} 用の PDF を添付しました（幅 {args['width_mm']} mm、文字 {args['font_pt']} pt）。"
 
 
 def _finish(client, key, run, code, run_turn, post_reply):
@@ -195,8 +235,10 @@ def _finish(client, key, run, code, run_turn, post_reply):
             run.update(phase="retry", retries=retries + 1, retry_at=time.time() + 30 * 4**retries)
             threadstate.update(key, experiment=run)
             return
+        points = []
         try:
-            tail = experiment_records.record(profile.work_dir, key, run, _folder(run), code=code, finished=True)
+            tail = experiment_records.record(profile.work_dir, key, run, _folder(run), code=code,
+                                             finished=True, points=points)
         except Exception:
             log.exception("could not update experiment record")
             tail = None
@@ -205,20 +247,30 @@ def _finish(client, key, run, code, run_turn, post_reply):
         status = "終了状態を確認できません。再実行は保留しました。" if code is None else (
             "実験終了（終了コード 0）" if code == 0 else f"実験失敗（終了コード {code}）")
         text = f"{status}　{max(0, int(run['ended'] - run['started']))}秒"
-        footer, proposals = None, []
+        footer, proposals = None, {}
         if code is not None and tail is not None:
             try:
-                result, footer, proposals = _analyze(client, key, run, profile, code, tail, run_turn)
+                groups = figures.series(points)
+                del points
+                result, footer, proposals = _analyze(client, key, run, profile, code, tail, run_turn, groups)
                 text += "\n" + result
             except Exception:
                 log.exception("experiment analysis failed")
                 text += "\n自動分析に失敗しました。"
-        _profile(client, run)
         if tail is None:
             text += "\n実験ノートまたはログを確認できず、自動分析を保留しました。"
         text += f"\n実行記録　`runtime/experiments/{run['id']}/output.log`"
         run["phase"] = "sending"
         threadstate.update(key, experiment=run)
+        if plot := proposals.get("plot_metrics"):
+            try:
+                digest = _send_figure(client, key, run, groups, plot)
+                labels = [[groups[mid]["name"], groups[mid]["unit"]] for mid in plot["metrics"]]
+                run["figure"] = {**plot, "digest": digest, "labels": labels}
+            except Exception:
+                log.exception("experiment figure delivery unconfirmed")
+                text += "\n図の添付を確認できませんでした。"
+        _profile(client, run)
         post_reply(client, channel, thread, text, footer=footer)
         run["phase"] = "sent"
         threadstate.update(key, experiment=run)
@@ -226,9 +278,9 @@ def _finish(client, key, run, code, run_turn, post_reply):
         log.exception("experiment report unconfirmed")
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
         return
-    for proposal in proposals:
+    if followup := proposals.get("propose_experiment"):
         try:
-            preview(client, key, run["owner"], run["model"], run["effort"], run["scope"], proposal["arguments"])
+            preview(client, key, run["owner"], run["model"], run["effort"], run["scope"], followup)
         except ValueError as exc:
             post_reply(client, channel, thread, str(exc))
 
