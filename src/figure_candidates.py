@@ -18,9 +18,9 @@ _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 @contextmanager
-def _directory(path):
+def _figures(folder):
     # 各階層を開いた後はその fd を使う。列挙中に別のディレクトリへ差し替えられても追わない。
-    path = path.absolute()
+    path = folder.absolute() / "figures"
     fd = os.open(path.anchor, _DIR)
     try:
         for name in path.parts[1:]:
@@ -69,23 +69,12 @@ def _png(directory, name, limit):
 
 def collect(folder: Path) -> dict[str, bytes]:
     """実験ごとの候補名と、メタデータを除いた画像を返す。読めない候補は個別に見送る。"""
-    return _collect(folder / "figures")
-
-
-def attachments(folder: Path, files: list[Path]) -> dict[str, bytes]:
-    """報告書には元のスレッドに添付する PNG だけを使う。"""
-    return _collect(folder, [path.name for path in files if path.parent == folder])
-
-
-def _collect(folder, names=None):
     result = {}
     remaining = MAX_TOTAL
     try:
-        with _directory(folder) as directory:
-            use_filename = names is not None
-            if names is None:
-                with os.scandir(directory) as entries:
-                    names = sorted(entry.name for entry in islice(entries, 32))
+        with _figures(folder) as directory:
+            with os.scandir(directory) as entries:
+                names = sorted(entry.name for entry in islice(entries, 32))
             for name in names:
                 stem = name[:-4]
                 if (not name.lower().endswith(".png") or not 1 <= len(stem) <= 64 or not stem.isprintable()
@@ -97,7 +86,7 @@ def _collect(folder, names=None):
                 except (OSError, ValueError, SyntaxError, struct.error, Image.DecompressionBombError):
                     continue
                 if data:
-                    result[name if use_filename else stem] = data
+                    result[stem] = data
                     remaining -= len(data)
                     if len(result) == MAX_FILES:
                         break

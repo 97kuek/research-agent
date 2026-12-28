@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
-from . import figure_candidates, figures, request_tools, sessions, threadstate, workspace
+from . import figure_candidates, figures, profiles, request_tools, sessions, threadstate
 from .prompts import render
 from .usage import Usage
 
@@ -27,8 +27,12 @@ def _folder(run):
 def _profile(client, run):
     if run["owner"] not in config.ALLOWED_USER_IDS:
         raise ValueError("依頼者の権限を確認できません。")
-    profile = controls.current_profile(client, run["channel"], run["scope"])
-    if not profile or profile.name != "research" or not profile.guard:
+    channel = run["channel"]
+    info = client.conversations_info(channel=channel)["channel"]
+    if info["id"] != channel or not info.get("is_member") or info.get("is_archived"):
+        raise ValueError("研究チャンネルを確認できません。")
+    profile = profiles.from_info(info)
+    if profile.name != "research" or not profile.guard or controls.scope(profile) != run["scope"]:
         raise ValueError("作業場または権限が変わりました。実験を改めて確認してください。")
     return profile
 
@@ -186,10 +190,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
                                      usage.on_event, {"AGENT_THREAD": "experiment:" + run["id"]}, 0)
         footer = usage.finish(failed)
         requests = [] if failed else request_tools.read_requests(root, ctx)
-        proposals = {item["name"]: item["arguments"] for item in requests}
-        if not failed and (report := request_tools.read_report(root, ctx)):
-            proposals["create_report"] = report
-        return result, footer, proposals
+        return result, footer, {item["name"]: item["arguments"] for item in requests}
 
 
 def _send_figure(client, key, run, content, *, paper=False):
@@ -264,36 +265,29 @@ def _finish(client, key, run, code, run_turn, post_reply):
                 groups = figures.series(points)
                 del points
                 result, footer, proposals = _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates)
-                if "create_report" not in proposals:
-                    text += "\n" + result
+                text += "\n" + result
             except Exception:
                 log.exception("experiment analysis failed")
                 text += "\n自動分析に失敗しました。"
         if tail is None:
             text += "\n実験ノートまたはログを確認できず、自動分析を保留しました。"
+        text += f"\n実行記録　`runtime/experiments/{run['id']}/output.log`"
         run["phase"] = "sending"
         threadstate.update(key, experiment=run)
-        images = {}
         try:
             if chosen := proposals.get("attach_figure"):
                 name, png = candidates[chosen["id"]]
                 _send_figure(client, key, run, png)
-                images["figure.png"] = png
                 run["artifact"] = {"name": name, "digest": hashlib.sha256(png).hexdigest()}
             elif plot := proposals.get("plot_metrics"):
                 png, digest = figures.draw(groups, plot)
                 _send_figure(client, key, run, png)
-                images["figure.png"] = png
                 labels = [[groups[mid]["name"], groups[mid]["unit"]] for mid in plot["metrics"]]
                 run["figure"] = {**plot, "digest": digest, "labels": labels}
         except Exception:
             log.exception("experiment figure delivery unconfirmed")
             text += "\n図の添付を確認できませんでした。"
-        profile = _profile(client, run)
-        if report := proposals.get("create_report"):
-            outbox = workspace.outbox_dir(profile.work_dir, thread)
-            text += "\n" + workspace.report_reply(client, channel, thread, outbox, report, images=images)
-        text += f"\n実行記録　`runtime/experiments/{run['id']}/output.log`"
+        _profile(client, run)
         post_reply(client, channel, thread, text, footer=footer)
         run["phase"] = "sent"
         threadstate.update(key, experiment=run)

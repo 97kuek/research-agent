@@ -147,7 +147,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(rows, [("succeeded", 0, str(output), 2, "sum", 10, "1", output.read_text().splitlines()[1])])
         self.client.files_upload_v2.assert_not_called()
 
-    def finish_with_plot(self, *, report=False):
+    def finish_with_plot(self):
         self.script.write_text(
             "import json\n"
             "for value in (81, 84, 90):\n"
@@ -160,9 +160,6 @@ class ExperimentTest(unittest.TestCase):
             directory = profile.request_dir
             context.update(json.loads((directory / "context.json").read_text()))
             request_tools._call(directory, context, "plot_metrics", {"kind": "line", "metrics": ["m1"]})
-            if report:
-                request_tools._call(directory, context, "create_report", {
-                    "title": "正解率の推移", "summary": "90%に到達", "body": "## 結果\n\n![正解率](figure.png)"})
             return "正解率は81%から90%に上がったよ。", "report-session", False
 
         self.turn.side_effect = analyze
@@ -178,16 +175,6 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual((sent["channel"], sent["thread_ts"]), ("C1", "200.2"))
         self.assertTrue(sent["filename"].endswith(extension))
         self.assertTrue(sent["file"].startswith(signature))
-
-    def test_html_report_uses_the_same_image_as_the_experiment_reply(self):
-        link = "https://example.slack.com/files/F1/report.html"
-        self.client.files_upload_v2.return_value = {"ok": True, "files": [{"id": "F1", "permalink": link}]}
-        self.finish_with_plot(report=True)
-        figure, report = self.client.files_upload_v2.call_args_list
-        self.assert_upload(".html", b"<!doctype html>")
-        self.assertIn(base64.b64encode(figure.kwargs["file"]), report.kwargs["file"])
-        self.assertIn(link, self.post.call_args.args[3])
-        self.assertIn("90%に到達", self.post.call_args.args[3])
 
     def test_plot_is_uploaded_once_and_only_the_owner_can_request_the_paper_pdf(self):
         context = self.finish_with_plot()

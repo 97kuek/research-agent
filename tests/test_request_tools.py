@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from src import figures
-from src.request_tools import NAMES, read_report, read_requests
+from src.request_tools import NAMES, read_requests
 
 SCHEDULE = {"task": "公開論文を調べる", "cron": "0 9 * * 1-5"}
 IMPROVEMENT = {"reason": "結果をすぐ比べたい", "instruction": "比較には短い表を添える。"}
@@ -81,8 +81,7 @@ class RequestToolsTest(unittest.TestCase):
         listing, denied, invalid, proposal = self.run_stdio(
             LIST, call("schedule_task", **SCHEDULE), call("propose_experiment", **{**args, "gpu_index": True}),
             call("propose_experiment", **args), context=context)
-        self.assertEqual([t["name"] for t in listing["result"]["tools"]],
-                         ["create_report", "read_figure_guide", "propose_experiment"])
+        self.assertEqual([t["name"] for t in listing["result"]["tools"]], ["read_figure_guide", "propose_experiment"])
         self.assertIn("error", denied)
         self.assertIn("error", invalid)
         self.assertEqual(read_requests(self.root, context), [{"name": "propose_experiment", "arguments": args}])
@@ -98,28 +97,12 @@ class RequestToolsTest(unittest.TestCase):
             self.assertEqual(denied["error"]["code"], -32602)
             self.assertEqual(read_requests(self.root, context), [])
 
-    def test_report_only_server_does_not_grant_scheduling_or_experiment_permissions(self):
-        ctx = {"report_only": True}
-        args = dict(title="測定結果", summary="5回測定した", body="## 条件\n\n" + "日" * 6000)
-        listing, denied, create, duplicate = self.run_stdio(
-            LIST, call("schedule_task", **SCHEDULE), call("create_report", **args),
-            call("create_report", **args), context=ctx)
-        self.assertEqual([tool["name"] for tool in listing["result"]["tools"]], ["create_report"])
-        self.assertIn("error", denied)
-        self.assertFalse(create["result"]["isError"])
-        self.assertTrue(duplicate["result"]["isError"])
-        self.assertEqual(read_report(self.root, ctx), args)
-        self.assertEqual(read_requests(self.root, ctx), [])
-        path = self.root / "report.json"
-        path.write_text(json.dumps(call("create_report", **args, channel="C2")["params"]))
-        self.assertIsNone(read_report(self.root, ctx))
-
     def test_report_saves_only_series_ids_alongside_the_next_experiment(self):
         experiment = call("propose_experiment", title="次の比較", command="python run.py", gpu_index=-1)
         plot = call("plot_metrics", kind="line", metrics=["m2", "m1"])
         listing, first, second, duplicate = self.run_stdio(LIST, plot, experiment, plot, context=REPORT)
         schemas = {tool["name"]: tool["inputSchema"] for tool in listing["result"]["tools"]}
-        self.assertEqual(set(schemas), {"create_report", "read_figure_guide", "propose_experiment", "plot_metrics"})
+        self.assertEqual(set(schemas), {"read_figure_guide", "propose_experiment", "plot_metrics"})
         self.assertEqual(schemas["plot_metrics"]["properties"]["metrics"]["items"]["enum"], list(METRICS))
         self.assertFalse(first["result"]["isError"])
         self.assertFalse(second["result"]["isError"])

@@ -31,7 +31,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
-from . import profiles, ratings, request_tools, scheduler, sessions, threadstate, workspace
+from . import profiles, ratings, scheduler, sessions, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -437,11 +437,11 @@ def clear_approval_messages(client, channel, key, ids=None):
     threadstate.update(key, approval_messages=[request for request in requests if request not in answered])
 
 
-def upload_outbox(client, channel, thread_ts, outbox, *, limit=MAX_UPLOADS):
+def upload_outbox(client, channel, thread_ts, outbox):
     """Slack で成功を確認できた添付だけを送信済みにする。成否不明の自動再送は避ける。"""
     files = workspace.unsent(outbox)
     notices = []
-    for path in files[:limit]:
+    for path in files[:MAX_UPLOADS]:
         sent = False
         try:
             size = path.stat().st_size
@@ -460,8 +460,8 @@ def upload_outbox(client, channel, thread_ts, outbox, *, limit=MAX_UPLOADS):
         except (OSError, ValueError):
             log.exception("failed to archive %s", path)
             notices.append(f"{path.name} の送信状態を記録できませんでした。")
-    if len(files) > limit:
-        notices.append(f"添付は 1 回 {MAX_UPLOADS} 件までなので、残り {len(files) - limit} 件は次の返信で送ります。")
+    if len(files) > MAX_UPLOADS:
+        notices.append(f"添付は 1 回 {MAX_UPLOADS} 件までなので、残り {len(files) - MAX_UPLOADS} 件は次の返信で送ります。")
     if notices:
         post_reply(client, channel, thread_ts, "\n".join(notices))
 
@@ -489,8 +489,6 @@ def thread_brief(client, channel, thread_ts, key):
 def run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_event, env, continues):
     """選択した CLI を動かす。時間切れになったら、同じセッションで continues 回まで続きをさせる。"""
     spec = MODELS[model]
-    if profile.request_dir:
-        profile = replace(profile, prompt=profile.prompt + "\n\n" + render("research_report"))
     runner = run_codex if spec["provider"] == "codex" else run_claude
     session = {"id": resume}
 
@@ -581,7 +579,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
     with turn, thread_locks[key], workspace.synced(profile, commit_message) as sync_errors, tempfile.TemporaryDirectory() as directory:
         prepared = None
-        report_context = None
         run = threadstate.get(key).get("experiment") if not feedback_mode else None
         if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts,
@@ -597,10 +594,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 if prepared[0]["experiments"]:
                     hint += "\n" + render("default_model")
             profile = replace(profile, request_dir=Path(directory), prompt=profile.prompt + "\n\n" + hint)
-            report_context = prepared[0]
-        elif not feedback_mode and approved_scopes and event.get("user") in ALLOWED_USER_IDS:
-            report_context = request_tools.report_only(Path(directory))
-            profile = replace(profile, request_dir=Path(directory))
         if not feedback_mode:
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
             # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。
@@ -660,24 +653,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         except Exception:
             log.exception("failed to finish the plan")
         try:
-            report = None
-            if report_context and not is_error:
-                report = request_tools.read_report(Path(directory), report_context)
-            if report:
-                try:
-                    valid = (event.get("user") in ALLOWED_USER_IDS
-                             and controls.current_profile(client, channel, target) is not None)
-                except Exception:
-                    log.exception("could not verify report destination")
-                    valid = False
-                if not valid:
-                    for path in workspace.unsent(outbox):
-                        workspace.archive(path, sent=False)
-                    post_reply(client, channel, thread_ts, "送信先と権限を確認できず、回答と添付を保留しました。")
-                    return
-                # この後に中断したら、添付の成否が分からないので自動で再実行しない。
-                threadstate.end_turn(key, ts)
-                result = workspace.report_reply(client, channel, thread_ts, outbox, report)
             post_reply(client, channel, thread_ts, result, footer=footer)
             if feedback_mode:
                 post_proposal(client, channel, thread_ts, is_error)
@@ -687,7 +662,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 if not is_error and event.get("user") in ALLOWED_USER_IDS:
                     threadstate.remember(key, scope, provider, event["user"], request, result, files)
                 post_approval_requests(client, channel, thread_ts, key)
-                upload_outbox(client, channel, thread_ts, outbox, limit=MAX_UPLOADS - int(bool(report)))
+                upload_outbox(client, channel, thread_ts, outbox)
                 if not is_error and prepared and event["user"] in ALLOWED_USER_IDS:
                     notice = controls.submit(client, key, event["user"], model, profile.effort, target, directory, prepared)
                     if notice:

@@ -103,8 +103,7 @@ def _allowed(name):
         return False
     if path.stem.lower() in ("credentials", "secrets", "auth", "token", "id_rsa", "id_ed25519"):
         return False
-    if name in ("config/.env.example", "config/slack-manifest.yaml", "pyproject.toml", "uv.lock",
-                ".agents/skills/research-report/assets/report.html"):
+    if name in ("config/.env.example", "config/slack-manifest.yaml", "pyproject.toml", "uv.lock"):
         return True
     if path.parent == Path("config"):
         return ".example." in name and path.suffix in (".toml", ".json", ".yaml", ".yml")
