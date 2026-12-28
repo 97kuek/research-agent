@@ -120,8 +120,6 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
                 if exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
                     raise
                 continue
-            if last and rate:
-                ratings.register(channel, thread_ts, res, reply_id)
             break
         else:
             # どのブロックも使えなければ本文だけ届け、押せないボタンの評価は登録しない。
@@ -130,6 +128,14 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
                 posted.append(res["ts"])
                 res = client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                                text="直前のコマンドを確認してください。", blocks=list(last_blocks))
+            variant = None
+        if rate and (not res.get("ts") or res.get("ok", True) is not True or res.get("channel", channel) != channel):
+            raise ValueError("Slack の返信先を確認できませんでした。")
+        if last and rate:
+            status = "no_buttons"
+            if variant is not None:
+                status = "registered" if ratings.register(channel, thread_ts, res["ts"], reply_id) else "unconfirmed"
+            log.info("reply sent reply_id=%s ratings=%s", reply_id, status)
         posted.append(res["ts"])
     return posted
 
@@ -140,7 +146,13 @@ _NOTICE = object()
 def post_reply(client, channel, thread_ts, text, footer=_NOTICE, *, reply_id=None):
     """通常・実験・定期の最終回答は footer を渡す（計測不能なら None）。通知には評価を付けない。"""
     final = footer is not _NOTICE
-    return post_chunks(client, channel, thread_ts, text, footer=footer if final else None, rate=final, reply_id=reply_id)[-1]
+    try:
+        return post_chunks(client, channel, thread_ts, text, footer=footer if final else None,
+                           rate=final, reply_id=reply_id)[-1]
+    except Exception:
+        if reply_id:
+            log.warning("reply unconfirmed reply_id=%s", reply_id)
+        raise
 
 
 def accept(event):

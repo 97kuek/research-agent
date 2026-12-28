@@ -56,19 +56,17 @@ def _write(sql, params):
             # 既存の評価を保ち、以前の回答に ID を推測で割り当てない。
             if "reply_id" not in {row[1] for row in db.execute("PRAGMA table_info(replies)")}:
                 db.execute("ALTER TABLE replies ADD COLUMN reply_id TEXT")
-            db.execute(sql, params)
+            return db.execute(sql, params).rowcount == 1
     except (OSError, sqlite3.Error):
         # 返信は既に届いている。記録の失敗で配信や実験をやり直さない。
         log.exception("could not save reply rating")
+        return False
 
 
-def register(channel, thread, response, reply_id=None):
-    """ボタンを送れた投稿だけを登録する。評価行のない回答は未評価。"""
-    ts = response.get("ts")
-    if not ts or response.get("ok", True) is not True or response.get("channel", channel) != channel:
-        return
-    _write("INSERT OR IGNORE INTO replies (channel, thread_ts, message_ts, reply_id) VALUES (?, ?, ?, ?)",
-           (channel, thread or ts, ts, reply_id))
+def register(channel, thread, ts, reply_id=None):
+    """送信先を確認し、評価ボタンを付けた最後の投稿だけを登録する。"""
+    return _write("INSERT OR IGNORE INTO replies (channel, thread_ts, message_ts, reply_id) VALUES (?, ?, ?, ?)",
+                  (channel, thread or ts, ts, reply_id))
 
 
 def record(body, bot_id, allowed_users):

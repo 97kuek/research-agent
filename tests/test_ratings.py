@@ -126,6 +126,19 @@ class RatingsTest(BotTestCase):
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.assertFalse(self.db.exists())
 
+    def test_delivery_log_distinguishes_plain_and_unconfirmed_without_recording_content(self):
+        rejected = self.bot.SlackApiError("Slack", {"error": "invalid_blocks"})
+        self.client.chat_postMessage.side_effect = [
+            rejected, rejected, {"ts": "200.1"}, {"ts": "200.2", "channel": "C2"},
+        ]
+        with mock.patch.object(self.bot.log, "info") as info, mock.patch.object(self.bot.log, "warning") as warning:
+            self.bot.post_reply(self.client, "C1", "100.1", "本文", footer="1s", reply_id="first")
+            info.assert_called_once_with("reply sent reply_id=%s ratings=%s", "first", "no_buttons")
+            with self.assertRaises(ValueError):
+                self.bot.post_reply(self.client, "C1", "100.1", "本文", footer="1s", reply_id="second")
+            warning.assert_called_once_with("reply unconfirmed reply_id=%s", "second")
+        self.assertFalse(self.db.exists())
+
     def test_storage_failure_does_not_repeat_a_delivered_reply(self):
         self.db.mkdir()
         ts = self.bot.post_reply(self.client, "C1", "100.1", "結果", footer="1s")
