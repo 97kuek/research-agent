@@ -2,7 +2,7 @@
 
 ## 概要
 
-Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り替えながら、依頼、添付、進捗、承認、結果を同じ場所で扱う。繰り返す作業は定期実行できる。Socket Mode で待ち受けるので公開 URL は不要。
+Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り替えながら、依頼、添付、進捗、承認、結果を同じ場所で扱う。繰り返す作業は定期実行できる。Socket Mode で待ち受けるので公開 URL は不要。[機能一覧と制約](docs/features.md)
 
 [定期実行と改善の承認](docs/operations.md) · [エージェントの設定とスキル](.agents/README.md) · [設計思想](AGENTS.md) · [開発ガイド](CONTRIBUTING.md) · [競合調査と改善案](docs/always-on-research.md)
 
