@@ -81,7 +81,7 @@ def run_command(command, rules_path, codex, permissions, thread):
     return _execute([codex, "sandbox", "-P", "slack", "-c", permissions, "--", "/bin/bash", "-c", command])
 
 
-def handle(request, run):
+def mcp_response(request, server, tools, call):
     if "id" not in request:
         return None
     response = {"jsonrpc": "2.0", "id": request["id"]}
@@ -92,25 +92,48 @@ def handle(request, run):
         response["result"] = {
             "protocolVersion": version if version in ("2024-11-05", "2025-03-26", "2025-06-18") else "2025-11-25",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "research", "version": "1.0"},
+            "serverInfo": {"name": server, "version": "1.0"},
         }
     elif method == "ping":
         response["result"] = {}
     elif method == "tools/list":
-        response["result"] = {"tools": [TOOL]}
+        response["result"] = {"tools": tools}
     elif method == "tools/call":
-        args = params.get("arguments")
-        if (params.get("name") != TOOL["name"] or not isinstance(args, dict) or set(args) != {"command"}
-                or not isinstance(args["command"], str) or not args["command"].strip() or "\0" in args["command"]):
-            response["error"] = {"code": -32602, "message": "run_command には文字列の command だけを指定してください。"}
-        else:
-            try:
-                response["result"] = run(args["command"])
-            except Exception:
-                response["result"] = _result("ガードの照合またはサンドボックスでの実行に失敗しました。", True)
+        try:
+            response["result"] = call(params.get("name"), params.get("arguments", {}))
+        except ValueError as exc:
+            response["error"] = {"code": -32602, "message": str(exc)}
     else:
         response["error"] = {"code": -32601, "message": "Method not found"}
     return response
+
+
+def serve(handle):
+    for line in sys.stdin:
+        try:
+            request = json.loads(line)
+        except json.JSONDecodeError:
+            response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        else:
+            if not isinstance(request, dict) or request.get("jsonrpc") != "2.0" or not isinstance(request.get("params", {}), dict):
+                response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+            else:
+                response = handle(request)
+        if response is not None:
+            print(json.dumps(response, ensure_ascii=False), flush=True)
+
+
+def handle(request, run):
+    def call(name, args):
+        if (name != TOOL["name"] or not isinstance(args, dict) or set(args) != {"command"}
+                or not isinstance(args["command"], str) or not args["command"].strip() or "\0" in args["command"]):
+            raise ValueError("run_command には文字列の command だけを指定してください。")
+        try:
+            return run(args["command"])
+        except Exception:
+            return _result("ガードの照合またはサンドボックスでの実行に失敗しました。", True)
+
+    return mcp_response(request, "research", [TOOL], call)
 
 
 def main():
@@ -122,18 +145,7 @@ def main():
     def run(command):
         return run_command(command, rules_path, codex, permissions, thread)
 
-    for line in sys.stdin:
-        try:
-            request = json.loads(line)
-        except json.JSONDecodeError:
-            response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
-        else:
-            if not isinstance(request, dict) or request.get("jsonrpc") != "2.0" or not isinstance(request.get("params", {}), dict):
-                response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
-            else:
-                response = handle(request, run)
-        if response is not None:
-            print(json.dumps(response, ensure_ascii=False), flush=True)
+    serve(lambda request: handle(request, run))
 
 
 if __name__ == "__main__":

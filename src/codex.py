@@ -71,6 +71,11 @@ def command(model_id, profile, session_id):
             'env_vars=["AGENT_THREAD","AGENT_SCOPE","CODEX_HOME"],required=true,tool_timeout_sec=150,tools.run_command.approval_mode="approve"}'
         )
         args += ["--disable", "shell_tool", "--disable", "unified_exec", "-c", server]
+    if profile.request_dir:
+        from .request_tools import NAMES
+        argv = ["-I", "-m", "src.request_tools", str(profile.request_dir)]
+        tools = ",".join(f'tools.{name}.approval_mode="approve"' for name in NAMES)
+        args += ["-c", f'mcp_servers.requests={{command={_quote(sys.executable)},args={json.dumps(argv)},required=true,{tools}}}']
     if session_id:
         args += ["resume", str(UUID(session_id))]
     return [*args, "-"]

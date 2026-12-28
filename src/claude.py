@@ -1,5 +1,7 @@
 """Claude Code の引数と stream-json を共通のターンに変換する。"""
 
+import json
+import sys
 import tempfile
 
 from .cli import stream
@@ -18,6 +20,11 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         "--output-format", "stream-json", "--verbose",
         "--settings", profile.settings,
     ]
+    if profile.request_dir:
+        from .request_tools import NAMES
+        server = {"command": sys.executable, "args": ["-I", "-m", "src.request_tools", str(profile.request_dir)]}
+        cmd += ["--mcp-config", json.dumps({"mcpServers": {"requests": server}}),
+                "--allowedTools", ",".join(f"mcp__requests__{name}" for name in NAMES)]
     if session_id:
         cmd += ["--resume", session_id]
     result = None

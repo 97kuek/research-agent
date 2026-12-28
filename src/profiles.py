@@ -52,6 +52,7 @@ class Profile:
     effort: str = DEFAULT_EFFORT
     edit_dir: Path | None = None
     attachments: tuple[Path, ...] = ()
+    request_dir: Path | None = None  # この依頼だけで使う MCP ツールの受け渡し先
 
 
 def _normalize(name):
