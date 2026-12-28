@@ -3,9 +3,9 @@
 | 変更したいこと | 編集するファイル |
 | --- | --- |
 | Slack の返信全体 | [persona.md](profiles/persona.md) |
-| 研究の報告、実験ノート、承認 | [research/prompt.md](profiles/research/prompt.md) |
-| 定期実行の提案 | [interactive.md](profiles/interactive.md) |
-| 実験の開始と終了報告、管理者への改善提案、引き継ぎ、承認、再起動など場面ごとの指示 | [turns.toml](profiles/turns.toml) |
+| 研究の報告、実験ノート、公開前の確認 | [research/prompt.md](profiles/research/prompt.md) |
+| 実験、定期実行、管理者への提案など対話で使える機能の案内 | [turns.toml](profiles/turns.toml) の `[interactive]` |
+| 終了報告、引き継ぎ、承認、再起動など場面ごとの指示 | [turns.toml](profiles/turns.toml) |
 | Codex のコマンド実行 | [codex.md](profiles/codex.md) |
 | 管理者が確認するコードと設定の修正案 | [feedback.md](profiles/feedback.md) |
 | 研究チャンネルの権限とコマンドの承認 | [permissions.json](profiles/research/permissions.json)・[guard.toml](profiles/research/guard.toml)・[承認の取り下げ](bin/agent-approval) |
@@ -14,4 +14,4 @@
 
 共通の指示は、研究者が大切にすることと、この Bot 固有の動きに絞ります。特定の作業だけで使う手順は該当するスキルに置きます。
 
-[設計思想](../AGENTS.md)と[開発手順](../CONTRIBUTING.md)は開発用です。チャンネルと作業場の対応は [channels.toml](../config/channels.toml) で設定します。個人の会話、研究データ、認証情報はこのフォルダに置きません。
+[設計思想](../AGENTS.md)と[開発手順](../CONTRIBUTING.md)は開発用です。導入先のチャンネルと作業場は [channels.toml](../config/channels.toml) を参考に `config/channels.local.toml` で設定します。個人の会話、研究データ、認証情報はこのフォルダに置きません。

@@ -509,7 +509,7 @@ class ThreadBriefTest(BotTestCase):
         self.assertIn("題：前処理の実装", brief)
         self.assertIn("URL：https://slack/p1001", brief)
         self.assertIn("スレッドの番号：100.1", brief)
-        # システムプロンプトを変えないよう、題を編集しても最初の値を使う
+        # 題を編集しても最初の値を再利用する
         client.conversations_replies.return_value = {"messages": [{"user": "test", "text": "別の題"}]}
         self.assertEqual(self.bot.thread_brief(client, "C1", "100.1", self.KEY), brief)
         client.conversations_replies.assert_called_once()

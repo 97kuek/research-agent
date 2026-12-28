@@ -61,7 +61,7 @@ from .config import (
     TIMEOUT_SEC,
     WORK_DIR,
 )
-from .prompts import render
+from .prompts import interactive, render
 from .status import StatusReporter
 from .usage import Usage
 
@@ -464,10 +464,7 @@ def upload_outbox(client, channel, thread_ts, outbox, *, scheduled=False):
 
 
 def thread_brief(client, channel, thread_ts, key):
-    """スレッドの題と URL を、システムプロンプトに足す文にする。
-
-    システムプロンプトが変わると Claude のキャッシュが切れるので、一度取ったら取り直さない。
-    """
+    """依頼者の参考資料としてスレッドの題と URL を一度取得する。"""
     brief = threadstate.get(key).get("brief")
     if not brief or brief.get("user") not in ALLOWED_USER_IDS:
         try:
@@ -475,7 +472,7 @@ def thread_brief(client, channel, thread_ts, key):
         except Exception:
             log.warning("could not read the first message of %s:%s", channel, thread_ts)
             return render("thread", title="分からない", url="分からない", thread_ts=thread_ts)
-        # ほかの人が立てたスレッドの本文は、システムプロンプトに入れない
+        # 許可されていない人が立てたスレッドの本文は渡さない。
         text = root.get("text", "") if root.get("user") in ALLOWED_USER_IDS else ""
         _, text = pick_effort(re.sub(r"<@[A-Z0-9]+>", "", text).strip())
         brief = {"title": (text.splitlines() or [""])[0][:100], "url": permalink(client, channel, thread_ts), "user": root.get("user")}
@@ -566,8 +563,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         outbox = workspace.outbox_dir(profile.work_dir, thread_ts)
         profile = profiles.allow_edit(profile, outbox)
         profile = replace(profile, prompt=profile.prompt + "\n\n" + render("outbox", dir=outbox))
-        if profile.guard:
-            profile = replace(profile, prompt=profile.prompt + "\n\n" + thread_brief(client, channel, thread_ts, key))
     env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope, "AGENT_OWNER": event.get("user") or ""}
     turn = nullcontext()
     if not feedback_mode:
@@ -585,19 +580,15 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             prepared = controls.prepare(directory, event["user"], channel, thread_ts,
                                         experiments=profile.name == "research" and profile.guard,
                                         paper=experiments.can_publish(run, event["user"], channel, target))
-            hint = (config.PROFILES_DIR / "interactive.md").read_text()
-            if prepared[0]["experiments"]:
+            tool_context = prepared[0]
+            if tool_context["experiments"]:
                 reader = controls.reader(client, channel, event["user"], ALLOWED_USER_IDS, target,
-                                         Path(directory), prepared[0], env)
-                hint += "\n" + render("experiment")
-                if prepared[0]["paper"]:
-                    hint += "\n" + render("paper_figure")
-            if prepared[0]["improvements"]:
-                hint += "\n" + render("improvement")
-                if prepared[0]["experiments"]:
-                    hint += "\n" + render("default_model")
-            profile = replace(profile, request_dir=Path(directory), prompt=profile.prompt + "\n\n" + hint)
+                                         Path(directory), tool_context, env)
+            profile = replace(profile, request_dir=Path(directory),
+                              prompt=profile.prompt + "\n\n" + interactive(tool_context))
         if not feedback_mode:
+            if profile.guard:
+                prompt += "\n\n" + thread_brief(client, channel, thread_ts, key)
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
             # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。
             prompt += history

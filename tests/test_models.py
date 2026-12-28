@@ -382,6 +382,16 @@ class ModelSelectionTest(BotTestCase):
         self.assertEqual(self.codex.call_args.args[3].attachments, (path,))
         self.assertIn("figure.png", self.codex.call_args.args[0])
 
+    def test_thread_title_is_reference_material_outside_system_instructions(self):
+        profile = profiles.load("research", {"work_dir": str(self.folder)})
+        self.client.conversations_replies.return_value = {"messages": [{"user": "U1", "text": "親投稿の依頼"}]}
+        self.client.chat_getPermalink.return_value = {"permalink": "https://example.invalid"}
+        with mock.patch.object(profiles, "for_channel", return_value=profile):
+            self.mention("100.2", "sonnet 今回の質問")
+        prompt, _, _, profile, *_ = self.claude.call_args.args
+        self.assertIn("親投稿の依頼", prompt)
+        self.assertNotIn("親投稿の依頼", profile.prompt)
+
     def test_both_providers_attach_usage_to_final_reply(self):
         def claude(prompt, resume, model, profile, on_event, env):
             on_event({"type": "result", "usage": {"input_tokens": 10, "cache_creation_input_tokens": 5,
