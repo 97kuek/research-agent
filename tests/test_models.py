@@ -1,5 +1,6 @@
 """Slack の呼び分けから CLI の選択とセッション再開まで。外部 API は使わない。"""
 
+import json
 import os
 from types import SimpleNamespace
 from unittest import mock
@@ -44,6 +45,12 @@ class ModelSelectionTest(BotTestCase):
                 prompt, _, actual, profile, _, _ = runner.call_args.args
                 self.assertEqual((prompt.splitlines()[0], actual, profile.effort), ("Opus と Sol を比較して", model, "high"))
                 self.assertEqual("TaskCreate" in profile.prompt, runner is self.claude)
+
+    def test_only_bot_development_files_are_excluded(self):
+        excluded = json.loads(self.profile.settings)["claudeMdExcludes"]
+        for name in ("AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"):
+            self.assertIn(str(profiles.ROOT_DIR / name), excluded)
+            self.assertNotIn(str(self.folder / name), excluded)
 
     def test_model_only_persists_for_this_thread_and_runs_no_model(self):
         self.mention("100.1", "astra", thread=None)

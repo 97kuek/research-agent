@@ -130,7 +130,7 @@ def find_channel(client, name):
 
 
 def base_settings():
-    """共通の設定（.agents/claude-settings.json）に、リポジトリの CLAUDE.md を読ませない指定を足して返す。"""
+    """Claude Code の共通設定に、Bot の開発文書を除外する指定を足す。"""
     settings = json.loads(SETTINGS_FILE.read_text())
     settings["claudeMdExcludes"] = settings.get("claudeMdExcludes", []) + CLAUDE_MD_EXCLUDES
     return settings

@@ -34,9 +34,8 @@ CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
 WORK_DIR = ROOT_DIR / Path(os.environ.get("CLAUDE_WORK_DIR", "runtime/workspace")).expanduser()
 # 許可するツールと、読ませない認証情報の一覧（claude --settings で渡す）
 SETTINGS_FILE = Path(os.environ.get("CLAUDE_SETTINGS", AGENTS_DIR / "claude-settings.json")).expanduser()
-# リポジトリの CLAUDE.md は bot を開発する Claude Code 向け。作業場（runtime/workspace）はリポジトリの中にあり、
-# Claude Code は親ディレクトリの CLAUDE.md も読むので、bot として動かす claude には読ませない（claudeMdExcludes で渡す）
-CLAUDE_MD_EXCLUDES = [str(ROOT_DIR / "CLAUDE.md"), str(ROOT_DIR / ".claude" / "CLAUDE.md")]
+# Bot の開発文書だけを除き、各作業場の同名ファイルは読めるようにする。
+CLAUDE_MD_EXCLUDES = [str(ROOT_DIR / name) for name in ("CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md")]
 # サービスから直接渡された場合も、Slack と GitHub の認証情報は子プロセスに渡さない。
 _PRIVATE = set(dotenv_values(ENV_FILE)) | {
     "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS", "ADMIN_USER_IDS", "ADMIN_CHANNEL_ID",
