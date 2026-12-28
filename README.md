@@ -1,58 +1,47 @@
-# research-agent
+# Research Agent
 
 ## 概要
 
-Slack のメンションを、サーバー上の Claude Code（`claude -p`）に渡して、結果を同じスレッドに返す bot。
-1 スレッド = 1 つの Claude セッションで、続けて話すと文脈を引き継ぐ。Socket Mode で動くので、サーバーに公開 URL はいらない。
+Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り替えながら、依頼、添付、進捗、承認、結果を同じ場所で扱う。Socket Mode で待ち受けるので公開 URL は不要。実験終了の自動監視は未実装。
+
+[開発方針](AGENTS.md) · [常駐型エージェントの競合調査と改善案](docs/always-on-research.md) · [研究スキルの配置案](docs/skills.md)
 
 ## 呼び出し方
 
-| 送り方 | モデル |
-|---|---|
-| `@research-agent 依頼` | Sonnet |
-| `@research-agent opus 依頼` | Opus |
-| 一度メンションしたスレッドで、メンションなしの返信 | Sonnet |
+| 同じスレッドでの投稿例 | 動き |
+| --- | --- |
+| `@Research Agent opus high 仮説を整理して` | Opus で開始 |
+| `@Research Agent astra medium この仮説を検証して` | 直近のやりとりを引き継いで Astra に切り替え |
+| `結果を図にして` | メンションなしで Astra を継続 |
+| `@Research Agent --low` | エフォートだけ変更。モデル呼び出しなし |
+| `@Research Agent opus` | Opus に戻す。エフォートは low のまま |
 
-メンションに `--max` のように付けると、エフォート（low・medium・high・xhigh・max）も変えられる。
-画像などの添付ファイルも Claude に渡る。
-`@research-agent fb 変えてほしいルール` と送ると、bot の設定（`profiles/`）の修正案を PR にする。
+実際のアプリをメンションし、直後にモデル名、その次にエフォートを書く。どちらも省略可。エフォートだけを指定して依頼するときは `--high 調べて` のように書く。
+
+- Claude Code は `opus`、`sonnet`、`haiku`。Codex は `astra`、`sol`、`luna`、`terra`。
+- エフォートは `low`、`medium`、`high`、`xhigh`、`max`。利用可否は CLI・モデル・契約による。
+- 指定はスレッドごとに保持する。未指定の項目は [channels.toml](config/channels.toml) の設定を使い、既定は Sonnet・medium。承認や修正案の確認中は先に回答する。
+- 最終回答の末尾に実行時間、モデル、指定エフォート、トークン内訳を表示する。取得できない値は「未取得」。[計測と引き継ぎの範囲](CLAUDE.md#セッションと計測)も参照。
 
 ## 権限
 
-共通の設定は `config/claude-settings.json`、チャンネルごとの追加分は `profiles/<名前>/permissions.json` で管理する。
+`ALLOWED_USER_IDS` に信頼できる人だけを登録する。両 CLI から Bot の Slack・GitHub トークンを除き、研究用コマンドには共通の [guard.toml](profiles/research/guard.toml) を使う。ガードは操作ミスを防ぐための照合で、スクリプト内部の処理までは検査しない。
 
-- 許可: ファイルの読み取り、`ls` などの読み取り系コマンド、WebSearch / WebFetch
-- 禁止: SSH 鍵、各種認証情報、`.env` の読み取り
-- `config/.env` の値は Claude に渡さない
-- 指示できるのは `ALLOWED_USER_IDS` に書いたユーザーだけ
-- `guard.toml` のあるプロファイルでは、Bash のコマンドを実行前に調べ、規則に当たるものは止めるか、スレッドでの承認を待つ
-
-`profiles/research` は Bash とファイルの編集を許す。ガードは操作の誤りを防ぐもので、サンドボックスではない。`ALLOWED_USER_IDS` には信頼できる人だけを入れる。
+Claude Code は [権限設定](config/claude-settings.json) と研究用の Bash フックを使用。Codex は作業場と対象の添付にアクセスを絞り、研究用のコマンドはローカルツール経由で実行する。Codex のシェルは外部通信不可。承認してもこの制限は変わらない。会話や添付は Git 管理外の `runtime/` と各 CLI の履歴に残る。
 
 ## 初回セットアップ
 
-前提: サーバーに Claude Code 2.1.295 以降（ログイン済み）、[uv](https://docs.astral.sh/uv/)、tmux。Office の添付も読ませるなら LibreOffice。
-Claude Code がこれより古いと、ガードのフックが落ちたときにコマンドが止まらない。
-
-1. [api.slack.com/apps](https://api.slack.com/apps) で **From a manifest** を選び、`config/slack-manifest.yaml` を貼ってアプリを作る。App-Level Token（`connections:write`）と Bot Token を発行する
-2. サーバーに clone して、トークンと自分の Slack member ID を書く
+1. Linux に [uv](https://docs.astral.sh/uv/) と tmux を用意し、使う CLI に Bot の実行ユーザーでログインする。Claude Code は 2.1.295 以降、Codex CLI の動作確認版は 0.177.4。Office 添付の PDF 変換には LibreOffice が必要。
+2. [Slack アプリ作成画面](https://api.slack.com/apps) の **From a manifest** で [マニフェスト](config/slack-manifest.yaml) を使い、App-Level Token（`connections:write`）と Bot Token を発行する。
+3. 下記を実行し、`config/.env` に両トークンと Slack メンバー ID を設定する。[channels.toml](config/channels.toml) のチャンネル名と作業場を合わせる。研究用にはこのリポジトリの外に専用の作業場を作る。
 
    ```bash
-   git clone https://github.com/97kuek/research-agent.git && cd research-agent
-   cp config/.env.example config/.env && chmod 600 config/.env
+   git clone https://github.com/97kuek/research-agent.git
+   cd research-agent
+   cp config/.env.example config/.env
+   chmod 600 config/.env
+   mkdir -p ~/research-workspace
    ```
 
-3. 起動する
-
-   ```bash
-   tmux new-session -d -s research-agent scripts/run.sh
-   ```
-
-   ログは `runtime/bot.log` に出る。
-
-4. 使うチャンネルで `/invite @research-agent` し、`config/channels.toml` でチャンネルとプロファイルを対応づける。`work_dir` のディレクトリは先に作っておく
-5. `fb` を使うなら、この clone を自分の private リポジトリに push し、そのリポジトリを `GITHUB_REPO` に、トークンを `GITHUB_TOKEN` に書く。commit と PR に Slack の依頼の文とリンクが入るので、public のリポジトリには使わない
-
----
-
-Slack と Claude は、それぞれの権利者の商標です。このプロジェクトは個人のもので、Slack と Anthropic の公式のものではありません。
+4. `tmux new-session -d -s research-agent scripts/run.sh` で起動し、対象チャンネルで `/invite @research-agent` を実行する。ログは `runtime/bot.log`。
+5. 設定変更の `fb` と作業場の `git_sync` は依頼文が Git に入る。使う場合は非公開の専用リポジトリを用意する。公開リポジトリでは無効のままにする。

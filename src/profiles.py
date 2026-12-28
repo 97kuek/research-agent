@@ -3,7 +3,7 @@
 システムプロンプトには、どのチャンネルでも profiles/persona.md（共通のペルソナ）を入れる。
 そのうえで config/channels.toml でチャンネル名とプロファイル名を対応づけ、
 profiles/<名前>/prompt.md（システムプロンプトに追記）と permissions.json（許可・禁止を追加）を読む。
-guard.toml があるプロファイルでは、それを規則にしたガード（guard.py）を PreToolUse フックとして付け、bot のリポジトリを Edit できなくする。
+guard.toml があるプロファイルでは、それを規則にしたガード（guard.py）を Claude の PreToolUse または Codex の run_command から使う。
 channels.toml では、チャンネルごとに作業場（work_dir）と、その git での同期（git_sync）、既定のモデル（model）とエフォート（effort）も決められる。
 対応づけのないチャンネルは、ペルソナと共通の設定（config/claude-settings.json）だけで動く。
 channels.toml の [feedback] report には、フィードバックの PR を報告するチャンネルを書く。
@@ -43,11 +43,11 @@ _channel_ids = {}
 @dataclass
 class Profile:
     name: str
-    prompt: str  # claude --append-system-prompt-file で渡す全文
+    prompt: str  # 両 CLI に渡す共通の指示
     settings: str  # claude --settings に渡す JSON
-    work_dir: Path = WORK_DIR  # claude を動かすディレクトリ
+    work_dir: Path = WORK_DIR  # CLI を動かすディレクトリ
     git_sync: bool = False  # 依頼の前後に work_dir を git で pull・push する
-    guard: bool = False  # ガードを付けている（承認を受け付けるスレッドを claude に渡す）
+    guard: bool = False  # ガードを付けている（承認を受け付けるスレッドを CLI に渡す）
     model: str | None = None  # このチャンネルの既定のモデル（スレッドで未指定のとき）
     effort: str = DEFAULT_EFFORT
     edit_dir: Path | None = None

@@ -1,39 +1,25 @@
-# research-agent-for-slack
+# Research Agent の開発
 
-Slack のメンションを Claude Code（`claude -p`）に渡し、結果をスレッドに返す bot。Python 3.12 + slack-bolt（Socket Mode）を uv で動かす。
+[AGENTS.md](AGENTS.md) にプロダクトの目標と両 CLI 共通の開発方針をまとめている。変更前に読むこと。README は概要・呼び出し方・権限・初回セットアップの4節に絞る。コメント、docstring、利用者向けの説明は日本語で書く。
 
-## Architecture
+## コードの構成
 
-```
-research-agent-for-slack/
-├── src/                 # bot 本体（入口は bot.py、claude -p の実行は claude.py）
-├── profiles/            # 指示と権限（persona.md + <プロファイル>/）。fb の PR が書き換える
-├── config/              # channels.toml（チャンネル ↔ プロファイル・作業場・モデル）、claude-settings.json（共通の権限）
-├── bin/                 # Claude が Bash から使うコマンド（bot が PATH に入れる）
-├── scripts/run.sh       # bot を常駐させる
-├── tests/               # unittest
-└── runtime/             # 状態・ログ・作業場（git 管理外）
-```
+- `src/bot.py` が Slack Bolt の入口。依頼、進捗、承認、返信、復旧は両 CLI で共有する。Slack に出す印は段取りの ⬜ ⏳ ✅ と承認待ちの 🔐 に限る。
+- `src/cli.py` が子プロセスを管理し、`src/claude.py` が `claude -p`、`src/codex.py` が `codex exec --json` の引数とイベントを扱う。モデル名と実際に渡す ID は `src/config.py` の `MODELS` を参照する。
+- `src/guard.py` が研究用のコマンドを判定する。Claude Code は Bash の PreToolUse、Codex は直接のシェルを無効にし `src/guarded_shell.py` のローカル MCP ツールを経由する。Codex の研究用コマンドは1回120秒、返す出力は32 KiB まで。
+- `profiles/` に Slack 向けの指示と権限を置く。研究内容は各チャンネルの作業場に置く。Bot の開発文書を自動で読ませないよう、Claude Code は `claudeMdExcludes`、Codex は [作業場をルートとする設定](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection) を使う。
+- `config/.env` の値は読まない・表示しない。`runtime/` のログや会話は Git に入れない。テストは架空のデータを使う。
 
-## Commands
+## セッションと計測
 
-- `uv run python -m unittest discover -s tests`: テストを実行する
-- `tmux kill-session -t research-agent; tmux new-session -d -s research-agent scripts/run.sh`: bot を再起動する
-- `tail -n 50 runtime/bot.log`: ログを見る（ガードは `runtime/guard.log`）
+- 同じスレッドでも Claude Code と Codex のセッション ID は別々に保存する。同じ CLI 内のモデル変更ではセッションを再開する。作業場、プロファイル名、ガード有無、許可利用者の組み合わせが変わると以前のセッションを使わない。
+- CLI を切り替えたときだけ、直前の CLI が続けて担当した最大6往復を補う。1往復につき依頼の先頭1,000文字、回答の先頭3,000文字まで。入力添付は直近20件の参照を保持する。CLI 内部の推論や全履歴は転送しない。長期的な研究判断は作業場に残す。
+- `runtime/usage.jsonl` は CLI の実行時間、モデル、指定エフォート、成否、利用量を記録する。待ち行列や Slack 配信は計測に含めない。成否は CLI の結果であり、研究の正しさや添付の到達は別に確かめる。
+- Claude Code は初期イベントのモデルと最終イベントの `usage` を使用。キャッシュ作成分は入力、読み取り分は cache に数える。[Claude のキャッシュ計測](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#tracking-cache-performance)
+- Codex は指定したモデル ID を表示する。0.177.4 の模擬応答試験で [turn.completed](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L116-L126) が再開時に累積値を返すことを確認した。同じセッションの前回値との差を使い、入力からキャッシュ読み取りを除く。推論分を出力に二重加算しない。基準値がない場合や内訳の欠落は未取得とする。
 
-## Critical Rules
+## 動作確認と更新
 
-- `config/.env` の値は読まない・表示しない
-- **README は短く保つ**: 概要 / 呼び出し方 / 権限 / 初回セットアップの 4 節だけ。機能を足しても README には書かず、仕組みの説明は各モジュールの docstring に書く
-- この CLAUDE.md は bot に読ませていない（`config.py` の `CLAUDE_MD_EXCLUDES`）。場所を変えたらそこも直す
-- `src/`・`scripts/`・`pyproject.toml`・`uv.lock`・`config/.env` を変えたら再起動する。`profiles/` とほかの `config/` は依頼ごとに読み直すので不要
-- 再起動すると実行中のターンは止まる。次の起動でスレッドに知らせて 1 回だけ続けさせる（`bot.resume_thread`）が、途中のコマンドはやり直しになる
-- 作業場（`work_dir`）を動かすと `--resume` が切れる。動かすなら `~/.claude/projects/` の古いパスのディレクトリを新しいパス名でコピーする
-- ガードのあるプロファイルの `work_dir` は、このリポジトリの外に置く（リポジトリの中は Edit できない）
-- 研究の文脈（テーマの CLAUDE.md やノート）はこのリポジトリに入れず、各チャンネルの作業場のリポジトリに置く
-- 好みは bot の自動メモリ、ルールや手順は `fb` で `profiles/` に。自動メモリは作業場ごとに分かれるので、全チャンネルに効かせる書き方は `persona.md` に書く
-
-## For Claude
-
-- コメント・docstring・README は日本語、コミットメッセージは英語の命令形（例: `Show the model and effort in the thread status`）
-- Slack に出す文には絵文字もリアクションも付けない。使うのは段取りの印（⬜ ⏳ ✅）と承認待ちの 🔐 だけで、失敗も文で伝える
+- `uv run python -m unittest discover -s tests` で Slack とモデル API を呼ばずに試す。CLI の更新時は再開、権限、利用量の形式を確認する。
+- `src/`、`scripts/`、依存関係、環境変数の変更は再起動で反映する。`profiles/` とチャンネル設定の内容は依頼ごとに読む。
+- 再起動で停止した通常の依頼は、次回起動時に1回だけ続行を試みる。前のコマンドの完了は保証されない。作業場を移動したら新しいセッションで始める。

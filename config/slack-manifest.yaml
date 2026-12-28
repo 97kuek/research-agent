@@ -1,6 +1,6 @@
 display_information:
   name: research-agent
-  description: Claude Code に研究タスクを依頼する
+  description: Claude Code または Codex に研究タスクを依頼する
   background_color: "#2c2d30"
 features:
   bot_user:

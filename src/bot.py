@@ -2,9 +2,9 @@
 
 先頭に fb を付けた依頼は、bot 自身の設定（profiles/）を直すフィードバックとして feedback.py で扱う。
 ガードが止めた操作は、依頼のメッセージのボタンか、スレッドへの「承認」の返信で実行させる（approvals.py）。答えが出たら、依頼のメッセージは消す。
-Claude がその操作をせずに済ませて取り下げた依頼は、スレッドに出さない（出していたら消す）。
-スレッドの前の投稿で Claude に届いていないもの（bot を呼ぶ前に書いた文や、まだ渡していない添付）も、依頼に添えて渡す（attachments.py）。
-Claude が作業場の outbox に置いたファイルは、返信のあとにスレッドへ添付する（workspace.py）。
+エージェントがその操作をせずに済ませて取り下げた依頼は、スレッドに出さない（出していたら消す）。
+スレッドの前の投稿で CLI に届いていないもの（bot を呼ぶ前に書いた文や、まだ渡していない添付）も、依頼に添えて渡す（attachments.py）。
+エージェントが作業場の outbox に置いたファイルは、返信のあとにスレッドへ添付する（workspace.py）。
 1 つのスレッドでターンが続いても、段取りは引き継ぐ（plan.py）。
 bot の再起動で止まったターンは、次の起動でスレッドに知らせて、同じセッションで 1 回だけ続けさせる（resume_thread）。
 """
@@ -153,7 +153,7 @@ def permalink(client, channel, ts):
 
 
 def thread_history(client, channel, thread_ts, exclude_ts):
-    """スレッドのやりとりを「利用者: / bot:」の行にして返す（フィードバックの文脈として Claude に渡す）。"""
+    """スレッドのやりとりを「利用者: / bot:」の行にして返す（フィードバックの文脈として CLI に渡す）。"""
     try:
         messages = client.conversations_replies(channel=channel, ts=thread_ts, limit=100)["messages"]
     except Exception:
@@ -278,7 +278,7 @@ def finish_feedback(client, event, approve):
 
 
 def finish_approval(client, event, model, effort, approve, ids=None, message_ts=None):
-    """承認待ちの操作を閉じ、結果を伝えて Claude に続きをさせる。承認なら、同じコマンドが 1 回だけ通るようになる。
+    """承認待ちの操作を閉じ、結果を伝えて CLI に続きをさせる。承認なら、同じコマンドが 1 回だけ通るようになる。
 
     ボタンは押したメッセージの分だけ、返信は投稿時点で全文を掲示済みの分だけに答える。
     もう答えが出ていたら、何もしない（ボタンの 2 度押しなど）。
@@ -337,9 +337,9 @@ def approval_buttons(ids):
 def post_approval_requests(client, channel, thread_ts, key):
     """ガードが承認待ちに積んだ操作を、ボタンを付けてスレッドに出す。ターンの終わりに呼ぶ。
 
-    Claude が取り下げた操作（agent-approval）は出さない。前に出した依頼を取り下げていたら、そのメッセージを消し、
+    エージェントが取り下げた操作（agent-approval）は出さない。前に出した依頼を取り下げていたら、そのメッセージを消し、
     同じメッセージで待っていた残りは、新しいものと一緒に出し直す。
-    理由は Claude 向けの説明が続くので、1 文目からカッコ書きを除いて見せる。コマンドは、承認すると走るものなので削らない。
+    理由はエージェント向けの説明が続くので、1 文目からカッコ書きを除いて見せる。コマンドは、承認すると走るものなので削らない。
     """
     # Slack への投稿が全部成功したときだけ、メッセージとその承認 ID を一緒に記録する。
     pending = {item["id"]: item for item in approvals.pending(key)}
@@ -363,7 +363,7 @@ def post_approval_requests(client, channel, thread_ts, key):
 def clear_approval_messages(client, channel, key, ids=None):
     """答えが出たか、取り下げた承認の依頼のメッセージを消す。スマホで読むときに邪魔になるため。ids を渡すと、その承認 ID のメッセージだけ。
 
-    Claude はこのメッセージを読んでいない（コマンドはガードの返事と【承認】の依頼で受け取る）ので、消しても文脈は変わらない。
+    CLI はこのメッセージを読んでいない（コマンドはガードの返事と【承認】の依頼で受け取る）ので、消しても文脈は変わらない。
     何を承認したかは guard.log に残る。
     """
     requests = threadstate.get(key).get("approval_messages", [])
@@ -509,7 +509,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     commit_message = "agent: " + (prompt.strip().splitlines() or [""])[0][:60]
     turn = nullcontext()
     if not feedback_mode:
-        # 順番待ちのあいだも記録する。Claude に届く前に止まっても続けられるよう、依頼の文も残す
+        # 順番待ちのあいだも記録する。CLI に届く前に止まっても続けられるよう、依頼の文も残す
         turn = threadstate.turn(
             key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort,
             resumed=resumed, scope=scope, files=[str(path) for path in files],
@@ -632,7 +632,7 @@ def refresh_plan(key):
 def answer_approval_button(client, body, approve):
     """承認・却下のボタンが押されたら、返信で答えたときと同じように進める。
 
-    許可していない人のボタンは無視する。Claude を動かすあいだ Slack を待たせないよう、別スレッドで進める。
+    許可していない人のボタンは無視する。CLI を動かすあいだ Slack を待たせないよう、別スレッドで進める。
     """
     user = body["user"]["id"]
     if user not in ALLOWED_USER_IDS:
@@ -722,7 +722,7 @@ def main():
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     log.info("starting: work_dir=%s allowed_users=%s", WORK_DIR, sorted(ALLOWED_USER_IDS))
-    # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの claude と記録を巻き込まないため）
+    # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
     unfinished = threadstate.take_unfinished_turns()
     if feedback.enabled():

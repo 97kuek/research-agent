@@ -1,10 +1,10 @@
-"""スレッドごとの状態（runtime/threads.json）。Claude のセッションの外で、bot がスレッドについて覚えておくこと。
+"""スレッドごとの状態（runtime/threads.json）。CLI のセッションの外で、bot がスレッドについて覚えておくこと。
 
-1 つのスレッドで研究を進めると、ターン（claude -p の 1 回の実行）がいくつも続く。ターンをまたいで要るものをここに置く。
+1 つのスレッドで研究を進めると、ターン（Slack の依頼を処理する単位）がいくつも続く。ターンをまたいで要るものをここに置く。
 - plan: 段取りのメッセージ（plan.py）
 - brief: スレッドの題と URL（bot.thread_brief）
 - turns: 受けたのに、まだ終わっていない依頼（順番待ちも含む）。bot が途中で止まるとここに残り、次の起動で続きをさせる（bot.resume_thread）
-- approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、Claude が取り下げたときに消す（bot.clear_approval_messages）
+- approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、エージェントが取り下げたときに消す（bot.clear_approval_messages）
 """
 
 import json

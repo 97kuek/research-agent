@@ -12,7 +12,7 @@ PROFILES_DIR = ROOT_DIR / "profiles"
 # 全チャンネル共通のペルソナ（口調・振る舞い）
 PERSONA_FILE = PROFILES_DIR / "persona.md"
 CHANNELS_FILE = CONFIG_DIR / "channels.toml"
-# git 管理外。スレッドとセッションの対応表、ログ、添付ファイル、Claude の作業場所を置く
+# git 管理外。スレッドとセッションの対応表、ログ、添付ファイル、CLI の作業場所を置く
 RUNTIME_DIR = ROOT_DIR / "runtime"
 ATTACHMENTS_DIR = RUNTIME_DIR / "attachments"
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -51,7 +51,7 @@ TIMEOUT_PROMPT = (
 )
 TIMEOUT_GIVE_UP = "{minutes} 分の上限を {times} 回使っても終わらなかったから、ここで止めたよ"
 # bot の再起動で止まったターンは、次の起動で同じセッションで 1 回だけ続けさせる（bot.resume_thread）。
-# 依頼が Claude に届く前に止まったかもしれないので、元の依頼も渡す
+# 依頼が CLI に届く前に止まったかもしれないので、元の依頼も渡す
 RESTART_NOTICE = "再起動で作業が途中で止まったから、続きをやるね"
 RESTART_PROMPT = (
     "【再起動】{now} に bot が再起動して、次の依頼の処理が途中で止まった（始まる前だったかもしれない）。"
@@ -59,7 +59,7 @@ RESTART_PROMPT = (
     "【元の依頼】\n{prompt}"
 )
 RESTART_GIVE_UP = "続きをやっている途中でまた再起動が入ったから、ここで止めたよ。続けるなら声をかけてね"
-# 前の bot が残した claude に SIGTERM を送ってから、止まるのを待つ時間（claude.stop_leftovers）
+# 前の bot が残した CLI に SIGTERM を送ってから、止まるのを待つ時間（cli.stop_leftovers）
 STOP_WAIT_SEC = 10
 
 # fb で受けたフィードバックを、profiles/ を直す PR にする（どちらかが空なら使わない）
@@ -72,7 +72,7 @@ GIT_AUTHOR = ("research-agent", "research-agent@localhost")
 # マージされた PR を取り込むため、origin/main を確認する間隔
 SYNC_INTERVAL_SEC = 300
 DIFF_MAX_LEN = 3000
-# フィードバックの文脈として Claude に渡すスレッドのやりとりの上限（文字数、新しい方を残す）
+# フィードバックの文脈として CLI に渡すスレッドのやりとりの上限（文字数、新しい方を残す）
 THREAD_HISTORY_MAX_LEN = 8000
 # 先頭の "fb" でフィードバック反映モードにする（"FB:" "fb：" なども可）
 FEEDBACK_PATTERN = re.compile(r"^fb(?![A-Za-z0-9])[\s:：]*", re.IGNORECASE)
@@ -89,10 +89,10 @@ REJECT_PATTERN = re.compile(r"^(却下|やめる|やめて|やめます|キャ�
 APPROVE_ACTION = "approval_approve"
 REJECT_ACTION = "approval_reject"
 # Bolt がリスナーを動かすスレッドの数。既定の 5 本では、メンションの処理がターンのあいだ 1 本ずつ使うので、
-# 埋まるとボタンに 3 秒以内に返せなくなる。ターンは claude を待っているだけなので、多くても負荷にならない
+# 埋まるとボタンに 3 秒以内に返せなくなる。ターンは CLI を待っているだけなので、多くても負荷にならない
 LISTENER_WORKERS = 32
 
-# Claude が作業場の outbox/<スレッド>/ に置いたファイルを、返信のあとにスレッドへ添付する（1 回の依頼で最大 MAX_UPLOADS 件）
+# CLI が作業場の outbox/<スレッド>/ に置いたファイルを、返信のあとにスレッドへ添付する（1 回の依頼で最大 MAX_UPLOADS 件）
 MAX_UPLOADS = 10
 OUTBOX_HINT = (
     "Slack のスレッドに添付したいファイル（図・表・文書）は {dir} に置くこと。"
