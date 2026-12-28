@@ -6,7 +6,7 @@ from dataclasses import replace
 from unittest import mock
 
 from test_turns import BotTestCase
-from src import claude, codex, config, controls, profiles, request_tools, sessions, threadstate
+from src import claude, codex, config, controls, feedback, profiles, request_tools, sessions, threadstate
 
 
 class ControlsTest(BotTestCase):
@@ -110,6 +110,26 @@ class ControlsTest(BotTestCase):
         self.assertFalse(self.tasks())
         self.client.chat_postMessage.assert_called_once()
         self.assertNotIn("schedule_cards", threadstate.get(self.KEY))
+
+    def test_only_advertise_configured_tools_in_both_providers(self):
+        for index, (model, channel) in enumerate([("sol", ""), ("opus", ""), ("sol", "C9"), ("opus", "C9")]):
+            with self.subTest(model=model, channel=channel), mock.patch.object(config, "ADMIN_CHANNEL_ID", channel):
+                self.request(None, {}, ts=f"100.{index+1}", model=model)
+                _, profile, context = self.runs[-1]
+                self.assertEqual("propose_improvement" in profile.prompt, context["improvements"])
+                self.assertEqual(context["improvements"], bool(channel))
+                self.assertIn("schedule_task", profile.prompt)
+
+    def test_feedback_only_receives_shared_persona_and_edit_instructions(self):
+        research = profiles.load("research")
+        editing = feedback.profile(research)
+        self.assertIn(profiles.persona(), editing.prompt)
+        self.assertIn(str(feedback.WORKTREE / feedback.EDITABLE), editing.prompt)
+        self.assertIn("要約", editing.prompt)
+        self.assertIn("EXPERIMENTS.md", research.prompt)
+        self.assertNotIn("EXPERIMENTS.md", editing.prompt)
+        self.assertNotIn("schedule_task", editing.prompt)
+        self.assertNotIn("propose_improvement", editing.prompt)
 
     def test_tools_use_isolated_python_and_no_slack_token(self):
         profile = replace(self.profile, request_dir=self.folder)

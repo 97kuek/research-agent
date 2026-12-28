@@ -516,6 +516,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts)
             hint = (config.PROFILES_DIR / "interactive.md").read_text()
+            if prepared[0]["improvements"]:
+                hint += "\n" + render("improvement")
             profile = replace(profile, request_dir=Path(directory), prompt=profile.prompt + "\n\n" + hint)
         if not feedback_mode:
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)

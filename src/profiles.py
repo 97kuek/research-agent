@@ -136,13 +136,16 @@ def base_settings():
     return settings
 
 
+def persona():
+    """研究用の指示を含まない、Slack の共通の返信方針。"""
+    return PERSONA_FILE.read_text().strip() if PERSONA_FILE.exists() else ""
+
+
 def load(name, channel=None):
     """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・git_sync・model・effort）。"""
     channel = channel or {}
     settings = base_settings()
-    prompt = []
-    if PERSONA_FILE.exists():
-        prompt.append(PERSONA_FILE.read_text())
+    prompt = [persona()]
     profile_dir = PROFILES_DIR / name
     if (profile_dir / "prompt.md").exists():
         prompt.append((profile_dir / "prompt.md").read_text())
@@ -170,7 +173,7 @@ def load(name, channel=None):
         effort = DEFAULT_EFFORT
     return Profile(
         name,
-        "\n\n".join(prompt),
+        "\n\n".join(prompt).strip(),
         json.dumps(settings, ensure_ascii=False),
         work_dir,
         bool(channel.get("git_sync")),

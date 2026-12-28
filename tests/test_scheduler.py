@@ -78,6 +78,8 @@ class SchedulerTest(unittest.TestCase):
         self.assertFalse(profile.git_sync)
         self.assertFalse(json.loads(profile.settings)["autoMemoryEnabled"])
         self.assertIsNone(profile.request_dir)
+        self.assertNotIn("schedule_task", profile.prompt)
+        self.assertNotIn("propose_improvement", profile.prompt)
         self.assertEqual(env, {"AGENT_THREAD": f"scheduled:{run['run_id']}", "AGENT_SCOPE": self.job["scope"]})
         outbox = workspace.outbox_dir(self.profile.work_dir, f"job-{run['run_id']}")
         self.assertEqual(profile.edit_dir, outbox)

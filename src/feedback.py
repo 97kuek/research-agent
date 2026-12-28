@@ -34,7 +34,7 @@ from .config import (
     ROOT_DIR,
     SYNC_INTERVAL_SEC,
 )
-from .profiles import Profile, base_settings
+from .profiles import Profile, base_settings, persona
 
 log = logging.getLogger(__name__)
 
@@ -90,10 +90,7 @@ def add_request(text):
 
 
 def profile(base):
-    """フィードバック反映モードのプロファイル。base の指示に、worktree の .agents/profiles/ を編集する権限を組み合わせる。
-
-    権限はチャンネルの追加分を使わず、共通の設定から始める。
-    """
+    """共通の返信方針と修正用の指示・権限だけを使う。研究の指示は引き継がない。"""
     settings = base_settings()
     permissions = settings.setdefault("permissions", {})
     # 自動メモリに書かれると .agents/profiles/ に差分が出ず、PR で確認できなくなる。
@@ -104,7 +101,7 @@ def profile(base):
     # "//" で始まるパスは絶対パス。Edit のルールは Write など、ファイルを編集するツールすべてに効く
     permissions.setdefault("allow", []).append(f"Edit(/{target}/**)")
     template = (PROFILES_DIR / "feedback.md").read_text()
-    prompt = base.prompt + "\n\n" + template.format(root=WORKTREE, profile=base.name)
+    prompt = persona() + "\n\n" + template.format(root=WORKTREE, profile=base.name)
     return Profile(f"{base.name}+feedback", prompt, json.dumps(settings, ensure_ascii=False), effort=base.effort)
 
 
