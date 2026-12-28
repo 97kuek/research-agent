@@ -90,7 +90,7 @@ LISTENER_WORKERS = 32
 # CLI が作業場の outbox/<スレッド>/ に置いたファイルを、返信のあとにスレッドへ添付する（1 回の依頼で最大 MAX_UPLOADS 件）
 MAX_UPLOADS = 10
 
-# Slack から受け取るのはこの短い名前だけ。CLI への引数はここで固定する。
+# 起動時に管理者が承認した版の完全な ID も復元する。
 MODELS = {
     "sonnet": {"label": "Sonnet", "provider": "claude", "id": "sonnet"},
     "opus": {"label": "Opus", "provider": "claude", "id": "opus"},

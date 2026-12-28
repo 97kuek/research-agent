@@ -106,6 +106,14 @@ class RequestToolsTest(unittest.TestCase):
         self.assertEqual(denied["error"]["code"], -32602)
         self.assertEqual(read_requests(self.root, CONTEXT), [])
 
+    def test_no_default_change_tool_without_both_admin_and_research(self):
+        for disabled in ("experiments", "improvements"):
+            response, = self.run_stdio(call("propose_default_model", model="sol"), context={**CONTEXT, disabled: False})
+            self.assertIn("error", response)
+        proposal = call("propose_default_model", model="gpt-6.3-sol")
+        self.run_stdio(proposal)
+        self.assertEqual(read_requests(self.root, CONTEXT), [proposal["params"]])
+
     def test_rejects_invalid_and_private_arguments(self):
         requests = [
             call("run_command", command="true"), call("list_tasks", job_id="job1"),

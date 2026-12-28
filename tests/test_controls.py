@@ -111,6 +111,30 @@ class ControlsTest(BotTestCase):
         self.client.chat_postMessage.assert_called_once()
         self.assertNotIn("schedule_cards", threadstate.get(self.KEY))
 
+    def test_research_tools_request_a_default_without_changing_the_current_model(self):
+        research = profiles.load("research", {"work_dir": str(self.folder)})
+        self.client.conversations_replies.return_value = {"messages": [{"user": self.owner, "text": "依頼"}]}
+        self.client.chat_getPermalink.return_value = {"permalink": "https://example.org/thread"}
+        with (mock.patch.object(profiles, "for_channel", return_value=research),
+              mock.patch.object(controls.model_updates, "request", return_value="提案済み") as change):
+            self.request("propose_default_model", {"model": "gpt-6.3-sol"})
+        change.assert_called_once_with(self.client, "C1", "gpt-6.3-sol")
+        self.assertEqual(threadstate.get(self.KEY)["model"], "astra")
+        self.assertIn("propose_default_model", self.runs[-1][1].prompt)
+        self.assertIn("propose_experiment", self.runs[-1][1].prompt)
+
+    def test_default_change_only_affects_new_threads_without_an_explicit_model(self):
+        research = profiles.load("research", {"work_dir": str(self.folder), "model": "sol"})
+        self.client.conversations_replies.return_value = {"messages": []}
+        with (mock.patch.object(profiles, "for_channel", return_value=research),
+              mock.patch.object(self.bot, "run_codex", return_value=("応答", None, False)) as run,
+              mock.patch.object(controls.model_updates, "default_for", side_effect=["sol", "astra", "astra"])):
+            for ts, thread in (("100.1", "100.1"), ("100.2", "100.1"), ("200.1", "200.1")):
+                self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts, "thread_ts": thread,
+                                     "text": "<@BOT> 条件を比べて"}, self.client)
+        self.assertEqual([call.args[2] for call in run.call_args_list],
+                         [config.MODELS[m]["id"] for m in ("sol", "sol", "astra")])
+
     def test_only_advertise_configured_tools_in_both_providers(self):
         for index, (model, channel) in enumerate([("sol", ""), ("opus", ""), ("sol", "C9"), ("opus", "C9")]):
             with self.subTest(model=model, channel=channel), mock.patch.object(config, "ADMIN_CHANNEL_ID", channel):

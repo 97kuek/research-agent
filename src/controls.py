@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, jobs, profiles, request_tools, threadstate
+from . import config, jobs, model_updates, profiles, request_tools, threadstate
 from .improvements import Improvements
 
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
@@ -156,6 +156,8 @@ def submit(client, key, owner, model, effort, target, directory, prepared):
                 notices.append(str(exc))
         elif item["name"] == "propose_improvement":
             notices.append(improvements().propose(client, channel=channel, thread=thread, owner=owner, **args))
+        elif item["name"] == "propose_default_model":
+            notices.append(model_updates.request(client, channel, args["model"]))
         else:
             try:
                 preview(client, key, owner, model, effort, target, args, rows)

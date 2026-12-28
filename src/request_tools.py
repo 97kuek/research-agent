@@ -1,4 +1,4 @@
-"""対話 1 回分の改善案と定期実行の提案を受け取る MCP。確認と反映は bot が行う。"""
+"""対話 1 回分の提案を受け取る MCP。宛先の決定、権限確認と実行は Bot が行う。"""
 
 import json
 import os
@@ -10,8 +10,9 @@ from pathlib import Path
 from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
 
-NAMES = ("propose_experiment", "propose_improvement", "schedule_task", "list_tasks", "manage_task")
+NAMES = ("propose_experiment", "propose_default_model", "propose_improvement", "schedule_task", "list_tasks", "manage_task")
 FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propose_improvement",),
+         "model.json": ("propose_default_model",),
          "schedule.json": ("schedule_task", "manage_task")}
 MAX_BYTES = 16 * 1024
 
@@ -47,6 +48,12 @@ def _tools(context):
     if context.get("report"):
         return tools
     if context["improvements"] is True:
+        if context.get("experiments"):
+            tools.append(_tool(
+                "propose_default_model",
+                "この研究チャンネルの既定モデルの変更を管理者に提案。版の指定があれば完全な公式 ID、なければ sol などの呼び名。",
+                {"model": _text(64)}, ["model"],
+            ))
         tools.append(_tool(
             "propose_improvement",
             "管理者への改善案。返信の指示は instruction、Bot の機能・コード・スキルの修正は code。理由と変更内容は各1行。",
@@ -146,6 +153,8 @@ def _call(directory, context, name, args):
         return _result("提案を保存できませんでした。", True)
     if name == "propose_improvement":
         return _result("改善案を用意しました。bot が確認を進め、管理者が採否を決めます。まだ反映されていません。")
+    if name == "propose_default_model":
+        return _result("既定モデルの候補を受け付けました。利用可否を確認し、管理者が採否を決めます。")
     if name == "propose_experiment":
         return _result("実験案を受け付けました。まだ開始していません。起動と終了検知は Bot が担当します。")
     return _result("定期実行の案を用意しました。bot が確認を求めます。まだ変更されていません。")

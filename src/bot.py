@@ -30,7 +30,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import approvals, attachments, config, controls, experiments, feedback
+from . import approvals, attachments, config, controls, experiments, feedback, model_updates
 from . import profiles, scheduler, sessions, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
@@ -40,7 +40,6 @@ from .config import (
     APPROVE_ACTION,
     APPROVE_PATTERN,
     CANCEL_PATTERN,
-    DEFAULT_MODEL,
     DIFF_MAX_LEN,
     EFFORT_PATTERN,
     EFFORTS,
@@ -522,7 +521,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
     selected = threadstate.get(key)
-    model = model or selected.get("model") or profile.model or DEFAULT_MODEL
+    default = model_updates.default_for(channel, profile)
+    model = model or selected.get("model") or default
+    if "model" not in selected and not feedback_mode:
+        threadstate.update(key, model=model)
     approval_scope = json.dumps([*scope, model])
     if approved_scopes is not None and approved_scopes != {approval_scope}:
         post_reply(client, channel, thread_ts, "実行先かモデルが変わったため、承認した操作を再開しませんでした。")
@@ -576,6 +578,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 hint += "\n" + render("experiment")
             if prepared[0]["improvements"]:
                 hint += "\n" + render("improvement")
+                if prepared[0]["experiments"]:
+                    hint += "\n" + render("default_model")
             profile = replace(profile, request_dir=Path(directory), prompt=profile.prompt + "\n\n" + hint)
         if not feedback_mode:
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
@@ -737,6 +741,12 @@ def on_experiment(ack, body, client):
     experiments.respond(client, body)
 
 
+@app.action(re.compile(r"^model_(apply|dismiss)$"))
+def on_default_model(ack, body, client):
+    ack()
+    model_updates.respond(client, body)
+
+
 @app.action(re.compile(r"^improvement_(source|all|code|reject|undo)$"))
 def on_improvement(ack, body, client):
     ack()
@@ -790,7 +800,7 @@ def on_mention(event, client, context=None):
             sessions.register(key)
             selected = threadstate.get(key)
             defaults = profiles.for_channel(client, channel)
-            label = MODELS[selected.get("model") or defaults.model or DEFAULT_MODEL]["label"]
+            label = MODELS[selected.get("model") or model_updates.default_for(channel, defaults)]["label"]
             text = f"このスレッドでは {label} ({selected.get('effort', defaults.effort)}) を使います。"
         else:
             text = "何をしましょう？"
@@ -824,6 +834,7 @@ def main():
     log.info("starting: work_dir=%s allowed_users=%s", WORK_DIR, sorted(ALLOWED_USER_IDS))
     # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
+    model_updates.restore()
     unfinished = threadstate.take_unfinished_turns()
     scheduler.start(app.client, run_turn, post_reply, upload_outbox)
     for key, turns in unfinished.items():

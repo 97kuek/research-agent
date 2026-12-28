@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import config, controls, experiments, profiles, workspace
+from . import config, controls, experiments, model_updates, profiles, workspace
 from .prompts import render
 from .usage import Usage
 
@@ -83,12 +83,16 @@ def start(client, run_turn, post_reply, upload_outbox):
 
     def loop(claim, process, *callbacks):
         recover = True
+        next_check = 0
         while True:
             run = None
             try:
                 if process is deliver:
                     experiments.poll(client, run_turn, post_reply, reports.submit, recover=recover)
                     recover = False
+                    if config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS and time.monotonic() >= next_check:
+                        next_check = time.monotonic() + 3600
+                        reports.submit(model_updates.scan, client)
                 run = claim(time.time())
                 if run:
                     process(client, store, run, *callbacks)
