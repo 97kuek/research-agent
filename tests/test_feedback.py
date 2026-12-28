@@ -1,4 +1,4 @@
-"""fb は一時 Git で検証する。GitHub API と外部への push はすべて差し替える。"""
+"""Bot の修正案は一時 Git で検証する。GitHub API と外部への push はすべて差し替える。"""
 
 import json
 import os
@@ -103,6 +103,8 @@ class FeedbackTest(unittest.TestCase):
                                                     guard=True, git_sync=True, request_dir=self.root))
         self.assertEqual((profile.work_dir, profile.edit_dir), (self.work, self.work))
         self.assertNotIn("private", profile.prompt)
+        self.assertIn(".agents/README.md", profile.prompt)
+        self.assertNotIn(".agents/profiles/base/", profile.prompt)
         self.assertFalse(profile.guard or profile.git_sync or profile.request_dir)
         self.assertIn("Bash", json.loads(profile.settings)["permissions"]["deny"])
 

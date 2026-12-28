@@ -67,6 +67,18 @@ class FeedbackSlackTest(BotTestCase):
         event = {"channel": "C9", "ts": "300.1", "thread_ts": "200.1", "user": "U9"}
         self.bot.route(self.client, event, text, "astra")
 
+    def test_admin_mentions_go_to_the_model_even_with_the_old_fb_prefix(self):
+        with mock.patch.object(self.bot, "seen_events", set()):
+            for i, text in enumerate(("fb 進捗表示を直して", "進捗表示を直して")):
+                event = {"channel": "C9", "ts": f"300.{i}", "user": "U9", "text": f"<@BOT> {text}"}
+                self.bot.on_mention(event, self.client)
+                self.handle.assert_called_once()
+                self.assertEqual(self.handle.call_args.args[2], text)
+                self.assertFalse(self.handle.call_args.kwargs.get("feedback_mode"))
+                self.handle.reset_mock()
+        self.start.assert_not_called()
+        self.save.assert_not_called()
+
     def test_code_proposal_starts_only_on_the_original_admin_card_once(self):
         action = self.propose_code()
         for fake in ({"user": "U1"}, {"user": "U8"}, {"channel": "C1"}, {"ts": "200.2"}):

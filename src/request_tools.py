@@ -90,9 +90,9 @@ def _tools(context):
             ))
         tools.append(_tool(
             "propose_improvement",
-            "管理者への改善案。返信の指示は instruction、Bot の機能・コード・スキルの修正は code。理由と変更内容は各1行。",
+            "管理者への改善案。返信や研究手順への指示で実現できれば instruction、Bot のコードやスキルの修正が必要なら code。選んだ理由と変更内容を各1行で示す。",
             {"reason": _text(160), "instruction": _text(240), "kind": {"type": "string", "enum": ["instruction", "code"]}},
-            ["reason", "instruction"],
+            ["kind", "reason", "instruction"],
         ))
     return tools + [
         _tool(

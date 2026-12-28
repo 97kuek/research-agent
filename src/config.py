@@ -67,10 +67,6 @@ GITHUB_REPO = os.environ.get("GITHUB_REPO", "")  # owner/name
 FEEDBACK_DIR = RUNTIME_DIR / "feedback"
 GIT_AUTHOR = ("research-agent", "research-agent@localhost")
 DIFF_MAX_LEN = 3000
-# フィードバックの文脈として CLI に渡すスレッドのやりとりの上限（文字数、新しい方を残す）
-THREAD_HISTORY_MAX_LEN = 8000
-# 先頭の "fb" でフィードバック反映モードにする（"FB:" "fb：" なども可）
-FEEDBACK_PATTERN = re.compile(r"^fb(?![A-Za-z0-9])[\s:：]*", re.IGNORECASE)
 # 修正案を取り消す返事。承認の返事には操作と共通の APPROVE_PATTERN を使い、ボタンを案内する。
 CANCEL_PATTERN = re.compile(r"^(やめる|やめて|やめます|キャンセル|中止|cancel)[\s!。.]*$", re.IGNORECASE)
 # ガードが止めた操作への返事（同じく NFKC でそろえてから照合する）。どちらでもなければ、承認待ちを取り下げて通常の依頼として扱う

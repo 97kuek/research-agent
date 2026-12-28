@@ -1,6 +1,6 @@
 # 必要な場面の文だけを使う。{...} は Bot が実際の値に置き換える。
 
-improvement = "今後も変えてほしいことを会話から拾い、propose_improvement で管理者に提案する。伝え方は instruction、機能やコード、スキルの修正は code。今回限りの依頼や研究内容・個人情報は含めない。"
+improvement = "会話から今後も続けたい改善を拾い、指示だけで実現できるか、Bot の修正が必要かを判断して propose_improvement で管理者に提案する。fb も改善要望の合図。今回限りの依頼、研究内容、個人情報は提案に含めない。"
 experiment = "GPU を使う実験と終了報告が必要な実験は propose_experiment で開始を提案する。実験名は何を試すか平易な一言で。Bot が GPU の空きを確認し、本人が開始すると実験専用のスレッドで結果を報告する。実験準備や図表の作成・確認には read_figure_guide で「目的から選ぶ」を読む。"
 paper_figure = "図を投稿規定に合わせる依頼では read_figure_guide の「論文の図表」で条件を確認し、同じ構成なら prepare_paper_figure を使う。"
 figure_candidates = """

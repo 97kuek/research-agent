@@ -23,9 +23,9 @@ class ImprovementTest(unittest.TestCase):
         self.client = Mock()
         self.client.chat_postMessage.side_effect = lambda **_: {"ts": str(self.client.chat_postMessage.call_count)}
 
-    def propose(self, channel="C3", instruction=RULE, reason="比較の前提が分かりづらい。"):
+    def propose(self, channel="C3", instruction=RULE, reason="比較の前提が分かりづらい。", kind="instruction"):
         return self.manager.propose(self.client, channel=channel, thread="77.8", owner="U42",
-                                    reason=reason, instruction=instruction)
+                                    reason=reason, instruction=instruction, kind=kind)
 
     def click(self, choice, *, index=1, user="U1", channel="C9", ts=None, value=None):
         card = self.client.chat_postMessage.call_args_list[index - 1].kwargs
@@ -62,6 +62,7 @@ class ImprovementTest(unittest.TestCase):
         self.propose(reason="U42 からの指摘")
         self.propose(reason="77.8 で発生")
         self.propose(channel="<#C9>")
+        self.propose(kind="unknown")
         self.admins.clear()
         self.propose()
         self.client.chat_postMessage.assert_not_called()

@@ -91,11 +91,11 @@ class ControlsTest(BotTestCase):
 
     def test_improvement_requires_admin_and_applies_to_both_models(self):
         rule = "実験ごとの表を先頭に置く。"
-        self.request("propose_improvement", {"reason": "数字を比較したい", "instruction": rule})
-        card = self.client.chat_postMessage.call_args_list[1].kwargs
-        self.assertEqual(card["channel"], "C9")
+        self.request("propose_improvement", {"kind": "instruction", "reason": "数字を比較したい", "instruction": rule})
+        card, = (c.kwargs for c in self.client.chat_postMessage.call_args_list if c.kwargs["channel"] == "C9")
         self.assertNotIn("いつもの集計", str(card))
         button = card["blocks"][-1]["elements"][0]
+        self.assertEqual(button["action_id"], "improvement_source")
         for user in ("U1", "U9"):
             self.assertFalse(controls.improvements().instructions("C1"))
             body = {"user": {"id": user}, "channel": {"id": "C9"}, "message": {"ts": "200.2"}, "actions": [button]}
@@ -104,6 +104,16 @@ class ControlsTest(BotTestCase):
             self.request(None, {}, ts, model)
             self.assertIn(rule, self.runs[-1][1].prompt)
         self.assertFalse(controls.improvements().instructions("C2"))
+
+    def test_same_request_can_propose_code_without_editing_or_adding_a_rule(self):
+        with mock.patch.object(feedback, "start") as start:
+            self.request("propose_improvement", {"kind": "code", "reason": "数字を比較したい",
+                                                  "instruction": "集計表を並べ替えるボタンを追加する。"}, model="opus")
+            start.assert_not_called()
+        card, = (c.kwargs for c in self.client.chat_postMessage.call_args_list if c.kwargs["channel"] == "C9")
+        self.assertEqual([button["action_id"] for button in card["blocks"][-1]["elements"]],
+                         ["improvement_code", "improvement_reject"])
+        self.assertFalse(controls.improvements().instructions("C1"))
 
     def test_no_proposal_by_keyword_or_quoted_text(self):
         self.request(None, {})

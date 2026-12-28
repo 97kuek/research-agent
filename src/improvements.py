@@ -96,7 +96,9 @@ class Improvements:
                 db.execute("BEGIN IMMEDIATE")
             yield db
 
-    def propose(self, client, *, channel, thread, owner, reason, instruction, kind="instruction") -> str:
+    def propose(self, client, *, channel, thread, owner, reason, instruction, kind) -> str:
+        if kind not in ("instruction", "code"):
+            return "改善方法を確認できませんでした。"
         if not self.admin_channel or not re.fullmatch(r"[CG][A-Z0-9]+", self.admin_channel) or not self.admins:
             return "改善案の送信先または管理者が設定されていません。"
         if not channel or not re.fullmatch(r"[CGD][A-Z0-9]+", channel):

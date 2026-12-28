@@ -12,7 +12,7 @@ from src import figures
 from src.request_tools import NAMES, read_requests
 
 SCHEDULE = {"task": "公開論文を調べる", "cron": "0 9 * * 1-5"}
-IMPROVEMENT = {"reason": "結果をすぐ比べたい", "instruction": "比較には短い表を添える。"}
+IMPROVEMENT = {"kind": "instruction", "reason": "結果をすぐ比べたい", "instruction": "比較には短い表を添える。"}
 JOB = {**SCHEDULE, "id": "job1", "timezone": "UTC", "lead_minutes": 10, "active": True}
 CONTEXT = {"improvements": True, "experiments": True, "jobs": [JOB], "timezone": "Asia/Tokyo"}
 METRICS = {
@@ -52,6 +52,7 @@ class RequestToolsTest(unittest.TestCase):
         schemas = {tool["name"]: tool["inputSchema"] for tool in listing["result"]["tools"]}
         self.assertEqual(set(schemas), set(NAMES) - {"plot_metrics", "prepare_paper_figure", "view_figure", "attach_figure"})
         self.assertEqual(schemas["schedule_task"]["properties"]["timezone"]["default"], CONTEXT["timezone"])
+        self.assertIn("kind", schemas["propose_improvement"]["required"])
         for reply in jobs, after:
             self.assertEqual(json.loads(reply["result"]["content"][0]["text"]), [JOB])
         for reply in proposal, schedule:
@@ -64,11 +65,22 @@ class RequestToolsTest(unittest.TestCase):
         for filename in "schedule.json", "improvement.json":
             self.assertEqual((self.root / filename).stat().st_mode & 0o777, 0o600)
 
+    def test_improvement_kind_is_checked_by_both_tool_and_host(self):
+        args = {"reason": "表の比較に時間がかかる", "instruction": "並べ替えボタンを追加する。"}
+        invalid = [call("propose_improvement", **args), call("propose_improvement", kind="other", **args)]
+        for reply in self.run_stdio(*invalid):
+            self.assertEqual(reply["error"]["code"], -32602)
+        self.assertEqual(read_requests(self.root, CONTEXT), [])
+        for request in invalid:
+            (self.root / "improvement.json").write_text(json.dumps(request["params"]))
+            with self.assertRaises(ValueError):
+                read_requests(self.root, CONTEXT)
+
     def test_new_servers_cannot_overwrite_existing_proposals(self):
         first = call("manage_task", job_id="job1", action="pause")
         self.run_stdio(first, call("propose_improvement", **IMPROVEMENT))
         again = self.run_stdio(call("schedule_task", **SCHEDULE), call("manage_task", job_id="job1", action="delete"),
-                               call("propose_improvement", reason="別の理由", instruction="短くする。"))
+                               call("propose_improvement", kind="code", reason="別の理由", instruction="並べ替えボタンを追加する。"))
         for reply in again:
             self.assertTrue(reply["result"]["isError"])
         self.assertEqual(read_requests(self.root, CONTEXT), [

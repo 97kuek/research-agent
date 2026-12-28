@@ -1,6 +1,6 @@
 """Slack の入口。メンションとスレッド内の返信を受け、選択した CLI の結果を同じスレッドに返す。
 
-先頭に fb を付けた依頼は、Bot のコードや設定を直すフィードバックとして feedback.py で扱う。
+改善要望の扱いは会話中のモデルが選ぶ。管理者が修正案の作成を選ぶと feedback.py で編集を始める。
 ガードが止めた操作は、依頼のメッセージのボタンで実行させる（approvals.py）。答えが出たら、依頼のメッセージは消す。
 エージェントがその操作をせずに済ませて取り下げた依頼は、スレッドに出さない（出していたら消す）。
 スレッドの前の投稿で CLI に届いていないもの（bot を呼ぶ前に書いた文や、まだ渡していない添付）も、依頼に添えて渡す（attachments.py）。
@@ -42,7 +42,6 @@ from .config import (
     DIFF_MAX_LEN,
     EFFORT_PATTERN,
     EFFORTS,
-    FEEDBACK_PATTERN,
     LISTENER_WORKERS,
     MAX_ATTACHMENT_BYTES,
     MAX_UPLOADS,
@@ -55,7 +54,6 @@ from .config import (
     SLACK_APP_TOKEN,
     SLACK_BOT_TOKEN,
     SLACK_CHUNK,
-    THREAD_HISTORY_MAX_LEN,
     THREAD_MESSAGE_SUBTYPES,
     TIMEOUT_CONTINUES,
     TIMEOUT_GIVE_UP,
@@ -159,21 +157,6 @@ def permalink(client, channel, ts):
         return ""
 
 
-def thread_history(client, channel, thread_ts, exclude_ts):
-    """スレッドのやりとりを「利用者: / bot:」の行にして返す（フィードバックの文脈として CLI に渡す）。"""
-    try:
-        messages = client.conversations_replies(channel=channel, ts=thread_ts, limit=100)["messages"]
-    except Exception:
-        log.warning("could not read thread %s:%s", channel, thread_ts)
-        return ""
-    lines = [
-        f"{'bot' if m.get('bot_id') else '利用者'}: {m.get('text', '')}"
-        for m in messages
-        if m.get("ts") != exclude_ts and m.get("text") and m.get("user") in ALLOWED_USER_IDS
-    ]
-    return "\n".join(lines)[-THREAD_HISTORY_MAX_LEN:]
-
-
 def report(client, text):
     """フィードバック反映の報告チャンネルに投稿する（channels.toml で設定していなければ何もしない）。"""
     try:
@@ -184,8 +167,7 @@ def report(client, text):
 
 
 def route(client, event, prompt, model, effort=None):
-    """依頼を振り分ける：確認待ちのフィードバックへの返事 / 承認待ちの操作への返事 /
-    fb 付きの新しいフィードバック / 通常の依頼。effort はメッセージで指定したエフォート（なければチャンネルの既定）。"""
+    """確認中の修正案や操作への回答を処理し、新しい依頼は会話中のモデルに渡す。"""
     channel = event["channel"]
     thread_ts = event.get("thread_ts") or event["ts"]
     key = sessions.thread_key(channel, thread_ts)
@@ -218,21 +200,11 @@ def route(client, event, prompt, model, effort=None):
         approvals.withdraw(key)
         clear_approval_messages(client, channel, key)
         prompt = render("withdrawn", prompt=prompt)
-    if not admin or not (m := FEEDBACK_PATTERN.match(prompt)):
-        handle_request(client, event, prompt, model, effort)
-        return
-    request = prompt[m.end() :].strip()
-    if not request and not event.get("files"):
-        post_reply(client, channel, thread_ts, "何を直しましょう？")
-        return
-    if event.get("thread_ts") and (history := thread_history(client, channel, thread_ts, event["ts"])):
-        request += f"\n\n【このスレッドのやりとり】\n{history}"
-    request_feedback(client, event, request, model, effort)
+    handle_request(client, event, prompt, model, effort)
 
 
-def request_feedback(client, event, request, model=None, effort=None):
-    channel = event["channel"]
-    thread_ts = event.get("thread_ts") or event["ts"]
+def request_feedback(client, event, request):
+    channel, thread_ts = event["channel"], event["thread_ts"]
     key = sessions.thread_key(channel, thread_ts)
     with thread_locks[key]:
         try:
@@ -243,10 +215,10 @@ def request_feedback(client, event, request, model=None, effort=None):
             return
         if busy:
             link = f"[確認待ちの修正案]({busy['permalink']})" if busy.get("permalink") else "確認待ちの修正案"
-            post_reply(client, channel, thread_ts, f"{link}があります。そちらを閉じてから fb で再度依頼してください。")
+            post_reply(client, channel, thread_ts, f"{link}があります。そちらを閉じてから改めて依頼してください。")
             return
         sessions.register(key)
-        handle_request(client, event, f"【Bot の修正依頼】{request}", model, effort, feedback_mode=True)
+        handle_request(client, event, f"【Bot の修正依頼】{request}", None, feedback_mode=True)
 
 
 def post_proposal(client, channel, thread_ts, is_error):

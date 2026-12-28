@@ -1,4 +1,4 @@
-"""管理者の fb を手元の HEAD から独立した作業コピーで準備する。
+"""管理者が選んだ修正案を手元の HEAD から独立した作業コピーで準備する。
 
 Slack に提示したツリーだけを承認後に専用ブランチへ記録する。
 GitHub への送信は非公開リポジトリを設定した場合だけ。マージ・本番への反映は行わない。
@@ -92,7 +92,7 @@ def profile(base):
     permissions.setdefault("deny", []).extend(["Bash", "Edit(~/.claude/**)", "Edit(./.git)", "Edit(./.git/**)",
                                               "Edit(./config/.env)", "Read(./config/.env)"])
     template = (PROFILES_DIR / "feedback.md").read_text()
-    prompt = persona() + "\n\n" + template.format(root=WORKTREE, profile=base.name)
+    prompt = persona() + "\n\n" + template.format(root=WORKTREE)
     return Profile(f"{base.name}+feedback", prompt, json.dumps(settings, ensure_ascii=False),
                    work_dir=WORKTREE, edit_dir=WORKTREE, effort=base.effort)
 
