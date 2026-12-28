@@ -27,7 +27,7 @@ class GuardedShellTest(unittest.TestCase):
         self.work.mkdir()
         # PATH はこのフォルダだけに限定し、実機や外部サービスは使わない。
         self.env = {"LANG": "C.UTF-8", "PATH": str(self.root), "CUDA_VISIBLE_DEVICES": "1",
-                    "AGENT_THREAD": THREAD, "AGENT_SCOPE": "scope", "AGENT_RUNTIME": str(self.root),
+                    "AGENT_THREAD": THREAD, "AGENT_SCOPE": "scope", "AGENT_OWNER": "U1", "AGENT_RUNTIME": str(self.root),
                     "VIRTUAL_ENV": str(self.work / ".venv"), "HTTPS_PROXY": "dummy",
                     "PASSWORD": "dummy", "SLACK_BOT_TOKEN": "dummy", "SLACK_APP_TOKEN": "dummy",
                     "GITHUB_TOKEN": "dummy", "GH_TOKEN": "dummy", "SERVICE_API_KEY": "dummy"}
@@ -56,9 +56,9 @@ class GuardedShellTest(unittest.TestCase):
             self.assertTrue(self.run_tool("git push")["isError"])
             execute.assert_not_called()
             request, = approvals.pending(THREAD)
-            self.assertEqual(approvals.approve(THREAD, [request["id"]]), [])
+            self.assertEqual(approvals.approve(THREAD, [request["id"]], owner="U1"), [])
             self.assertFalse(approvals.consume(THREAD, "git push"))
-            approvals.approve(THREAD, [request["id"]], button=True)
+            approvals.approve(THREAD, [request["id"]], owner="U1", button=True)
             self.assertTrue(self.run_tool("git push origin")["isError"])
             execute.assert_not_called()
             self.run_tool("git push")
@@ -68,9 +68,22 @@ class GuardedShellTest(unittest.TestCase):
         self.assertEqual(log, ["deny", "pending", "pending", "approved", "pending"])
 
     def test_old_grants_without_button_confirmation_are_invalidated(self):
-        grants = [{"hash": approvals._digest("git push"), "until": 2**40}]
+        grants = [{"hash": approvals._digest("git push"), "owner": "U1", "until": 2**40}]
         approvals.STATE_FILE.write_text(json.dumps({THREAD: {"pending": [], "granted": grants}}))
         self.assertFalse(approvals.consume(THREAD, "git push"))
+
+    def test_owner_is_required_to_request_withdraw_approve_and_use_a_grant(self):
+        with mock.patch.dict(os.environ, AGENT_OWNER=""):
+            self.assertTrue(self.run_tool("git push")["isError"])
+            self.assertFalse(approvals.pending(THREAD))
+        rid = approvals.request(THREAD, "git push", "push")
+        with mock.patch.dict(os.environ, AGENT_OWNER="U2"):
+            self.assertTrue(self.run_tool(f"agent-approval --withdraw {rid}")["isError"])
+            self.assertEqual(approvals.approve(THREAD, [rid], owner="U2", button=True), [])
+        self.assertEqual(len(approvals.approve(THREAD, [rid], owner="U1", button=True)), 1)
+        with mock.patch.dict(os.environ, AGENT_OWNER="U2"):
+            self.assertFalse(approvals.consume(THREAD, "git push"))
+        self.assertTrue(approvals.consume(THREAD, "git push"))
 
     def test_withdraw_is_limited_to_this_thread_and_exact_syntax(self):
         own = approvals.request(THREAD, "git push", "push")
@@ -117,7 +130,7 @@ class GuardedShellTest(unittest.TestCase):
         self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "")
         for name in ("LANG", "PATH", "VIRTUAL_ENV", "HTTPS_PROXY"):
             self.assertEqual(env[name], self.env[name])
-        for name in ("AGENT_THREAD", "AGENT_SCOPE", "AGENT_RUNTIME", "PASSWORD", "SLACK_BOT_TOKEN",
+        for name in ("AGENT_THREAD", "AGENT_SCOPE", "AGENT_OWNER", "AGENT_RUNTIME", "PASSWORD", "SLACK_BOT_TOKEN",
                      "SLACK_APP_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "SERVICE_API_KEY"):
             self.assertNotIn(name, env)
 

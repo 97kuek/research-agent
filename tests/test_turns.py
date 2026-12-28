@@ -59,6 +59,8 @@ class TurnsInAThreadTest(BotTestCase):
 
     def setUp(self):
         super().setUp()
+        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"test"}))
+        self.enterContext(mock.patch.dict(os.environ, AGENT_OWNER="test"))
         self.client = mock.MagicMock()
         self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": f"{200 + self.client.chat_postMessage.call_count}.1"}
         self.prompts, self.resumes = [], []
@@ -94,7 +96,7 @@ class TurnsInAThreadTest(BotTestCase):
         self.client.chat_postMessage.assert_called_once()
         ids = threadstate.get(self.KEY)["approval_messages"][0]["ids"]
         self.bot.clear_approval_messages(self.client, "C1", self.KEY)
-        approvals.approve(self.KEY, ids, button=True)
+        approvals.approve(self.KEY, ids, owner="test", button=True)
         self.client.reset_mock()
 
         self.turn(prompt="【承認】")
@@ -140,6 +142,8 @@ class ApprovalMessagesTest(BotTestCase):
 
     def setUp(self):
         super().setUp()
+        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"test", "peer"}))
+        self.enterContext(mock.patch.dict(os.environ, AGENT_OWNER="test"))
         self.client = mock.MagicMock()
         self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": f"{200 + self.client.chat_postMessage.call_count}.1"}
         patcher = mock.patch.object(self.bot, "handle_request")
@@ -150,8 +154,8 @@ class ApprovalMessagesTest(BotTestCase):
         approvals.request(self.KEY, command, "GPU を使う実行。詳しい説明")
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
 
-    def reply(self, text, ts="300.1"):
-        event = {"channel": "C1", "ts": ts, "thread_ts": "100.1", "user": "test"}
+    def reply(self, text, ts="300.1", user="test"):
+        event = {"channel": "C1", "ts": ts, "thread_ts": "100.1", "user": user}
         with mock.patch.object(self.bot.feedback, "pending", return_value=None):
             self.bot.route(self.client, event, text, "sonnet")
 
@@ -406,6 +410,39 @@ class ApprovalMessagesTest(BotTestCase):
         self.handle.assert_not_called()
         self.client.chat_delete.assert_not_called()
         self.assertTrue(approvals.pending(self.KEY))
+
+    def test_even_allowed_peers_cannot_approve_or_reject_a_request(self):
+        self.ask("git push")
+        for action in (self.bot.APPROVE_ACTION, self.bot.REJECT_ACTION):
+            self.press(action, "201.1", user="peer")
+        self.reply("却下", user="peer")
+        self.reply("承認", user="peer")
+        self.handle.assert_not_called()
+        self.client.chat_delete.assert_not_called()
+        self.assertFalse(approvals.consume(self.KEY, "git push"))
+        self.approve_and_run("201.1", "git push")
+
+    def test_same_command_by_two_requesters_gets_independent_buttons(self):
+        first = approvals.request(self.KEY, "git push", "push")
+        with mock.patch.dict(os.environ, AGENT_OWNER="peer"):
+            second = approvals.request(self.KEY, "git push", "push")
+        self.assertNotEqual(first, second)
+        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.reply("却下", user="peer")
+        self.assertEqual(self.deleted(), ["202.1"])
+        self.assertEqual([item["id"] for item in approvals.pending(self.KEY)], [first])
+        self.approve_and_run("201.1", "git push")
+
+    def test_ownerless_requests_from_old_versions_are_never_taken_over(self):
+        self.ask("git push")
+        data = json.loads(approvals.STATE_FILE.read_text())
+        del data[self.KEY]["pending"][0]["owner"]
+        approvals.STATE_FILE.write_text(json.dumps(data))
+        self.press(self.bot.APPROVE_ACTION, "201.1")
+        self.handle.assert_not_called()
+        self.assertFalse(approvals.pending(self.KEY))
+        self.assertFalse(approvals.consume(self.KEY, "git push"))
 
     def test_a_button_in_the_thread_root_uses_its_own_ts(self):
         self.ask()

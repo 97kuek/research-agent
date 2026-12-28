@@ -474,6 +474,7 @@ class WithdrawTest(unittest.TestCase):
     THREAD = "C1:100.1"
 
     def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, AGENT_OWNER="U1"))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
@@ -498,6 +499,13 @@ class WithdrawTest(unittest.TestCase):
         request_id, reason = self.block("rm -rf /tmp/work")
         self.assertIn(f"`agent-approval --withdraw {request_id}`", reason)
         self.assertIsNone(rule_name(f"agent-approval --withdraw {request_id}"))
+
+    def test_claude_cannot_withdraw_another_requesters_pending_command(self):
+        request_id, _ = self.block("git push")
+        with mock.patch.dict(os.environ, AGENT_OWNER="U2"):
+            self.assertNotEqual(self.run_cli("--withdraw", request_id).returncode, 0)
+        self.assertEqual([item["id"] for item in approvals.pending(self.THREAD)], [request_id])
+        self.assertEqual(self.run_cli("--withdraw", request_id).returncode, 0)
 
     def test_only_the_withdrawn_request_stops_waiting(self):
         # 作業用に広げたファイルを消そうとして止まり、消さずに済ませたとき

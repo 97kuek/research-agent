@@ -5,7 +5,7 @@
 - pending: 承認待ちのコマンド。ガードが積み、bot がスレッドで承認を求める。
   その操作をせずに済ませるときは、モデルが agent-approval で取り下げる（取り下げたものは、bot がスレッドに出さない）
 - granted: Slack のボタンで明示的に承認済みのコマンド。1 回実行すると消え、GRANT_TTL_SEC を過ぎても消える
-作業場・プロファイル・許可利用者・モデルの組み合わせとコマンド全文を照合する。
+依頼者・作業場・プロファイル・許可利用者・モデルの組み合わせとコマンド全文を照合する。
 フックから bot の設定（.env）を読まずに使えるよう、標準ライブラリだけで書く。
 """
 
@@ -31,7 +31,8 @@ GRANT_TTL_SEC = 3600
 
 def _digest(command):
     scope = os.environ.get("AGENT_SCOPE", "")
-    return hashlib.sha256(f"{scope}\0{command}".encode()).hexdigest()
+    owner = os.environ.get("AGENT_OWNER", "")
+    return hashlib.sha256(f"{owner}\0{scope}\0{command}".encode()).hexdigest()
 
 
 @contextmanager
@@ -49,13 +50,14 @@ def _state():
 def _entry(state, thread):
     entry = state.setdefault(thread, {"pending": [], "granted": []})
     now = time.time()
-    # 旧版の承認は、返信とボタンのどちらで許可されたか分からないため引き継がない。
-    entry["granted"] = [g for g in entry["granted"] if g.get("button") is True and g["until"] > now]
+    # 依頼者を記録していない旧版の承認は、後から返信した人に引き継がない。
+    entry["pending"] = [item for item in entry["pending"] if item.get("owner")]
+    entry["granted"] = [g for g in entry["granted"] if g.get("owner") and g.get("button") is True and g["until"] > now]
     return entry
 
 
 def request(thread, command, reason):
-    """承認待ちに積み、承認 ID を返す（同じコマンドがすでに待っていれば、その ID）。"""
+    """同じ依頼者・実行先・コマンドで承認待ちなら、既存の ID を返す。"""
     digest = _digest(command)
     with _state() as state:
         entry = _entry(state, thread)
@@ -64,6 +66,7 @@ def request(thread, command, reason):
                 return item["id"]
         item = {
             "id": secrets.token_hex(3),
+            "owner": os.environ["AGENT_OWNER"],
             "hash": digest,
             "scope": os.environ.get("AGENT_SCOPE"),
             "command": command,
@@ -86,29 +89,37 @@ def consume(thread, command):
         return False
 
 
-def pending(thread):
+def pending(thread, *, scope=None):
+    """現在の実行先を指定したときは、以前の作業場や権限での依頼を失効させる。"""
     with _state() as state:
-        return list(_entry(state, thread)["pending"])
+        entry = _entry(state, thread)
+        if scope is not None:
+            entry["pending"] = [item for item in entry["pending"] if item.get("scope") == scope]
+        return list(entry["pending"])
 
 
-def _split(pending, ids):
-    """承認待ちを (答えるもの, 残すもの) に分ける。"""
-    return [item for item in pending if item["id"] in ids], [item for item in pending if item["id"] not in ids]
+def _split(pending, ids, owner):
+    """指定した ID のうち本人の依頼だけを取り出す。"""
+    items, rest = [], []
+    for item in pending:
+        target = items if item["owner"] == owner and item["id"] in ids else rest
+        target.append(item)
+    return items, rest
 
 
-def approve(thread, ids, *, button=False):
+def approve(thread, ids, *, owner, button=False):
     """Slack に掲示し、ボタン操作を照合した ID だけを承認済みにする。"""
     if button is not True:
         return []
     with _state() as state:
         entry = _entry(state, thread)
-        items, rest = _split(entry["pending"], ids)
+        items, rest = _split(entry["pending"], ids, owner)
         # 一部を取り下げた後、元の一括承認ボタンで残りだけを許可しない。
         if len(items) != len(ids):
             return []
         entry["pending"] = rest
         until = time.time() + GRANT_TTL_SEC
-        entry["granted"] += [{"hash": item["hash"], "until": until, "button": True} for item in items]
+        entry["granted"] += [{"owner": owner, "hash": item["hash"], "until": until, "button": True} for item in items]
         return items
 
 
@@ -120,11 +131,13 @@ def revoke_unused(thread, items):
         entry["granted"] = [grant for grant in entry["granted"] if grant["hash"] not in hashes]
 
 
-def withdraw(thread, ids=None):
-    """承認待ちを取り下げて、取り下げたものを返す（却下・変更・取り消し時）。ids を渡すと、その承認 ID のものだけ。"""
+def withdraw(thread, ids, *, owner=None):
+    """却下時はボタンや返信の利用者、CLI からの取り下げ時は現在の依頼者を照合する。"""
+    if owner is None:
+        owner = os.environ.get("AGENT_OWNER")
     with _state() as state:
         entry = _entry(state, thread)
-        items, entry["pending"] = (entry["pending"], []) if ids is None else _split(entry["pending"], ids)
+        items, entry["pending"] = _split(entry["pending"], ids, owner)
         return items
 
 

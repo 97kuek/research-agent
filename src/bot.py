@@ -312,11 +312,16 @@ def finish_approval(client, event, model, effort, approve, ids=None, message_ts=
     実行できるのは、ボタンを押したメッセージに全文を掲示した分だけ。
     もう答えが出ていたら、何もしない（ボタンの 2 度押しなど）。
     """
+    owner = event.get("user")
+    if owner not in ALLOWED_USER_IDS:
+        return
     key = sessions.thread_key(event["channel"], event.get("thread_ts") or event["ts"])
     # 長い依頼は最後の投稿まで届いて初めて承認できる。ターン終了を待つ間に届いた依頼も対象外。
     with thread_locks[key]:
         shown = []
         for request in threadstate.get(key).get("approval_messages", []):
+            if request.get("owner") != owner:
+                continue
             last_ts = request["ts"][-1]
             if Decimal(last_ts) >= Decimal(event["ts"]):
                 continue
@@ -327,7 +332,8 @@ def finish_approval(client, event, model, effort, approve, ids=None, message_ts=
         if approve and (ids is None or not message_ts):
             post_reply(client, event["channel"], event.get("thread_ts") or event["ts"], "コマンドを確認し、承認ボタンを押してください。")
             return
-        items = approvals.approve(key, shown, button=True) if approve else approvals.withdraw(key, shown)
+        items = (approvals.approve(key, shown, owner=owner, button=True) if approve
+                 else approvals.withdraw(key, shown, owner=owner))
         if not items:
             return
         # ボタンの照合から実行完了まで同じスレッドの別の依頼に許可を渡さない。
@@ -366,13 +372,9 @@ def approval_buttons(ids):
     }]
 
 
-def pending_commands(key, scope):
-    """同じ作業場・権限・モデルで保留中のコマンドだけを、今回の判断材料にする。"""
-    items = approvals.pending(key)
-    stale = [item["id"] for item in items if item.get("scope") != scope]
-    if stale:
-        approvals.withdraw(key, stale)
-    return {item["id"]: item["command"] for item in items if item.get("scope") == scope}
+def pending_commands(key, scope, owner):
+    """同じ作業場・権限・モデルで保留中の本人のコマンドだけを、今回の判断材料にする。"""
+    return {item["id"]: item["command"] for item in approvals.pending(key, scope=scope) if item["owner"] == owner}
 
 
 def post_approval_requests(client, channel, thread_ts, key):
@@ -389,16 +391,20 @@ def post_approval_requests(client, channel, thread_ts, key):
     shown = {i for request in requests if not withdrawn.intersection(request["ids"]) for i in request["ids"]}
     if withdrawn:
         clear_approval_messages(client, channel, key, withdrawn)
-    items = [item for i, item in pending.items() if i not in shown]
-    if not items:
-        return
-    lines = [
-        f"🔐 承認待ち：{re.sub(r'（[^）]*）', '', item['reason'].split('。')[0])}\n```\n{item['command']}\n```"
-        for item in items
-    ]
-    ids = [item["id"] for item in items]
-    posted = post_chunks(client, channel, thread_ts, "\n".join(lines), approval_buttons(ids))
-    threadstate.update(key, approval_messages=threadstate.get(key).get("approval_messages", []) + [{"ts": posted, "ids": ids}])
+    # 送信を再試行するときも、別の人の操作を同じボタンにまとめない。
+    groups = defaultdict(list)
+    for i, item in pending.items():
+        if i not in shown and item["owner"] in ALLOWED_USER_IDS:
+            groups[item["owner"]].append(item)
+    for owner, items in groups.items():
+        lines = [
+            f"🔐 承認待ち：{re.sub(r'（[^）]*）', '', item['reason'].split('。')[0])}\n```\n{item['command']}\n```"
+            for item in items
+        ]
+        ids = [item["id"] for item in items]
+        posted = post_chunks(client, channel, thread_ts, "\n".join(lines), approval_buttons(ids))
+        card = {"ts": posted, "ids": ids, "owner": owner}
+        threadstate.update(key, approval_messages=threadstate.get(key).get("approval_messages", []) + [card])
 
 
 def clear_approval_messages(client, channel, key, ids=None):
@@ -545,7 +551,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         profile = replace(profile, prompt=profile.prompt + "\n\n" + render("outbox", dir=outbox))
         if profile.guard:
             profile = replace(profile, prompt=profile.prompt + "\n\n" + thread_brief(client, channel, thread_ts, key))
-    env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope}
+    env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope, "AGENT_OWNER": event.get("user") or ""}
     turn = nullcontext()
     if not feedback_mode:
         # 順番待ちのあいだも記録する。CLI に届く前に止まっても続けられるよう、依頼の文も残す
@@ -590,7 +596,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         else:
             files_for_cli = files
         profile = replace(profile, attachments=tuple(dict.fromkeys(files_for_cli)))
-        pending = {} if feedback_mode or approved_scopes else pending_commands(key, approval_scope)
+        pending = {} if feedback_mode or approved_scopes else pending_commands(key, approval_scope, event.get("user"))
         if pending:
             prompt += "\n\n" + render("pending_review", commands=json.dumps(pending, ensure_ascii=False))
         resume = feedback.session() if feedback_mode else sessions.get(key, provider, scope)

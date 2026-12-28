@@ -69,7 +69,7 @@ def command(model_id, profile, session_id):
         # 研究用コマンドだけ、ガードを通した後で Claude と同じ作業場から実行する。
         # 値を CLI の引数に記録しないよう、引き継ぐ環境変数の名前だけを指定する。
         argv = ["-I", "-m", "src.guarded_shell", str(profile.work_dir.resolve())]
-        names = sorted(shell_environment(environment()).keys() | {"AGENT_THREAD", "AGENT_SCOPE"})
+        names = sorted(shell_environment(environment()).keys() | {"AGENT_THREAD", "AGENT_SCOPE", "AGENT_OWNER"})
         server = (
             f'mcp_servers.research={{command={_quote(sys.executable)},args={json.dumps(argv, ensure_ascii=False)},'
             f'env_vars={json.dumps(names)},required=true,tool_timeout_sec=150,tools.run_command.approval_mode="approve"}}'

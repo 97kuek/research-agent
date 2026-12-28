@@ -134,7 +134,7 @@ class ModelSelectionTest(BotTestCase):
                         continue
                     self.assertEqual(server["args"], ["-I", "-m", "src.guarded_shell", str(self.folder.resolve())])
                     self.assertEqual(set(server["env_vars"]), {"PATH", "VIRTUAL_ENV", "HTTPS_PROXY", "AGENT_THREAD",
-                                                               "AGENT_SCOPE", "CUDA_VISIBLE_DEVICES"})
+                                                               "AGENT_SCOPE", "AGENT_OWNER", "CUDA_VISIBLE_DEVICES"})
                     self.assertNotIn("dummy-proxy", str(args))
                     self.assertNotIn("hidden", str(args))
 
@@ -205,7 +205,8 @@ class ModelSelectionTest(BotTestCase):
         self.codex.assert_not_called()
 
     def test_switch_is_blocked_while_approval_is_pending(self):
-        approvals.request(self.KEY, "git push", "承認")
+        with mock.patch.dict(os.environ, AGENT_OWNER="U1"):
+            approvals.request(self.KEY, "git push", "承認")
         self.mention("100.3", "terra")
         self.assertNotIn("model", threadstate.get(self.KEY))
         self.assertEqual(len(approvals.pending(self.KEY)), 1)
@@ -295,7 +296,7 @@ class ModelSelectionTest(BotTestCase):
         new, = approvals.pending(self.KEY)
         self.assertNotEqual(old, new["id"])
         self.assertEqual(new["command"], command)
-        self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [{"ts": ["300.2"], "ids": [new["id"]]}])
+        self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [{"ts": ["300.2"], "ids": [new["id"]], "owner": "U1"}])
         event = {"channel": "C1", "ts": "400.1", "user": "U1", "thread_ts": "100.1"}
         self.claude.reset_mock()
         self.bot.finish_approval(self.client, event, None, None, True, [old], "200.1")
@@ -310,6 +311,26 @@ class ModelSelectionTest(BotTestCase):
         self.mention("100.2", "今どうなってる？", user="U2")
         self.assertNotIn("git push origin topic", self.claude.call_args.args[0])
         self.assertFalse(approvals.pending(self.KEY))
+
+    def test_both_engines_allow_peers_to_chat_without_handling_others_pending_operations(self):
+        self.bot.ALLOWED_USER_IDS.add("U2")
+        self.client.chat_postMessage.return_value = {"ts": "200.1"}
+        for i, (name, runner) in enumerate([("opus", self.claude), ("astra", self.codex)], start=1):
+            with self.subTest(name=name):
+                ts = f"100.{i}"
+                key = f"C1:{ts}"
+                self.mention(ts, f"{name} 送って", thread=None)
+                with mock.patch.dict(os.environ, runner.call_args.args[-1]):
+                    rid = approvals.request(key, "git push origin topic", "push")
+                self.bot.post_approval_requests(self.client, "C1", ts, key)
+                self.mention(f"300.{i}", "作業について質問", thread=ts, user="U2")
+                self.assertEqual(runner.call_args.args[0], "作業について質問")
+                self.assertEqual(runner.call_args.args[-1]["AGENT_OWNER"], "U2")
+                self.assertEqual([item["id"] for item in approvals.pending(key)], [rid])
+                self.mention(f"400.{i}", "宛先は？", thread=ts)
+                self.assertIn(rid, runner.call_args.args[0])
+                self.assertIn("git push origin topic", runner.call_args.args[0])
+                self.client.chat_delete.assert_not_called()
 
     def test_revocation_starts_new_sessions_and_does_not_grant_old_files(self):
         path = self.folder / "prior.txt"
@@ -329,7 +350,7 @@ class ModelSelectionTest(BotTestCase):
         old = self.claude.call_args.args[-1]
         with mock.patch.dict(os.environ, old):
             approval = approvals.request(self.KEY, "git push", "承認")
-        approvals.approve(self.KEY, [approval], button=True)
+        approvals.approve(self.KEY, [approval], owner="U1", button=True)
         self.mention("100.3", "astra 続き")
         with mock.patch.dict(os.environ, self.codex.call_args.args[-1]):
             self.assertFalse(approvals.consume(self.KEY, "git push"))

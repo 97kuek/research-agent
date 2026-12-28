@@ -10,7 +10,7 @@
 文字列で調べるので、スクリプトの中で何をするかまでは見ない。防ぎたいのは操作の誤りで、悪意ではない。
 ただし、cat・tee でファイルに書くだけのヒアドキュメントの本文はデータなので調べない（strip_data_heredocs）。
 
-使い方: python -m src.guard <guard.toml>。標準入力にフックの JSON、環境変数 AGENT_THREAD にスレッド。
+使い方: python -m src.guard <guard.toml>。標準入力にフックの JSON、環境変数 AGENT_THREAD にスレッド、AGENT_OWNER に依頼者。
 """
 
 import json
@@ -280,7 +280,7 @@ def decide(command, rules, thread):
         return "deny", rule, render("denied", reason=rule["reason"])
     if thread and thread.startswith(("scheduled:", "experiment:")):
         return "deny", rule, render("scheduled_denied")
-    if not thread:
+    if not thread or not os.environ.get("AGENT_OWNER"):
         return "deny", rule, render("no_thread", reason=rule["reason"])
     if approvals.consume(thread, command):
         return "approved", rule, None
