@@ -1,10 +1,10 @@
 display_information:
-  name: research-agent
+  name: Research Agent
   description: Claude Code または Codex に研究タスクを依頼する
   background_color: "#2c2d30"
 features:
   bot_user:
-    display_name: research-agent
+    display_name: Research Agent
     always_online: true
 oauth_config:
   scopes:

@@ -36,16 +36,16 @@ Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り
 ## 初回セットアップ
 
 1. Linux に [uv](https://docs.astral.sh/uv/) と tmux を用意し、使う CLI に Bot の実行ユーザーでログインする。Claude Code は 2.1.295 以降、Codex CLI の動作確認版は 0.177.4。Office 添付の PDF 変換には LibreOffice が必要。
-2. [Slack アプリ作成画面](https://api.slack.com/apps) の **From a manifest** で [マニフェスト](config/slack-manifest.yaml) を使い、App-Level Token（`connections:write`）と Bot Token を発行する。
-3. 下記を実行し、`config/.env` に両トークンと Slack メンバー ID を設定する。[channels.toml](config/channels.toml) のチャンネル名と作業場を合わせる。研究用にはこのリポジトリの外に専用の作業場を作る。
+2. [Slack アプリ管理画面](https://api.slack.com/apps) で [マニフェスト](config/slack-manifest.yaml) を使う。新規なら **Create New App → From a manifest** で作成してワークスペースにインストールする。既存アプリなら **App Manifest** で差分を確認して保存し、権限を追加したら再インストールする。[Slack の更新手順](https://docs.slack.dev/app-manifests/#updating-configurations-via-manifests)
+3. 下記を実行し、`config/.env` に同じアプリの **OAuth & Permissions** にある Bot User OAuth Token（`SLACK_BOT_TOKEN`）、**Basic Information → App-Level Tokens** で発行する `connections:write` 付きトークン（`SLACK_APP_TOKEN`）、依頼者の Slack メンバー ID（`ALLOWED_USER_IDS`）を設定する。[channels.toml](config/channels.toml) のチャンネル名と作業場を合わせる。研究用にはこのリポジトリの外に専用の作業場を作る。
 
    ```bash
    git clone https://github.com/97kuek/research-agent.git
    cd research-agent
-   cp config/.env.example config/.env
+   cp -n config/.env.example config/.env
    chmod 600 config/.env
    mkdir -p ~/research-workspace
    ```
 
-4. `tmux new-session -d -s research-agent scripts/run.sh` で起動し、対象チャンネルで `/invite @research-agent` を実行する。ログは `runtime/bot.log`。
+4. `tmux new-session -d -s research-agent scripts/run.sh` で起動し、対象チャンネルに作成した **Research Agent** を招待する。ログは `runtime/bot.log`。
 5. 改善案を受け取る場合は、[非公開の管理チャンネルと管理者](docs/operations.md#改善案を管理する)を設定する。改善の承認と定期実行は GitHub の設定なしで使える。
