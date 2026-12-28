@@ -1,7 +1,7 @@
 # Slack チャンネル名 = 使うプロファイル（.agents/profiles/<名前>/）
 # 作業場を分けるチャンネルは表で書く: "チャンネル名" = { profile = "名前", work_dir = "~/…", git_sync = true }
 #   work_dir  両 CLI を動かすディレクトリ（書かなければ runtime/workspace）。ガードのあるプロファイルでは、このリポジトリの外を指定する
-#   git_sync  work_dir の git リポジトリを、依頼の前に pull し、終わったら commit・push する。commit メッセージに依頼の 1 行目が入るので、private のリポジトリに使う
+#   git_sync  work_dir の git リポジトリを、依頼前に pull し、終了後にローカルで commit する。push は別途承認する
 #   model     スレッドで未指定のときのモデル（sonnet・opus・haiku・astra・sol・luna・terra。既定は sonnet）
 #   effort    スレッドで未指定のときのエフォート（low・medium・high・xhigh・max。書かなければ medium）
 # ここに書いていないチャンネルは、既定のプロファイルで動く

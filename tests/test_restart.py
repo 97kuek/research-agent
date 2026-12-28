@@ -319,9 +319,9 @@ class NotResumedTest(RestartTestCase):
         self.assert_nothing_resumed()
 
     def test_killed_after_the_reply_was_posted(self):
-        # 返信のあとの作業場の push で止まっても、返信は届いているので続けない
+        # 返信後のローカル commit で止まっても、返信は届いているので続けない
         self.profile = replace(self.profile, git_sync=True)
-        with mock.patch.object(workspace, "_pull"), mock.patch.object(workspace, "_push", side_effect=lambda *args: die()):
+        with mock.patch.object(workspace, "_pull"), mock.patch.object(workspace, "_commit", side_effect=lambda *args: die()):
             self.killed_in(self.request)
         self.assertEqual(self.posts()[0], REPLY)
         self.assert_nothing_resumed()

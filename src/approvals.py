@@ -4,7 +4,7 @@
 ファイルロックをかけて扱う。スレッドごとに次の 2 つを持つ。
 - pending: 承認待ちのコマンド。ガードが積み、bot がスレッドで承認を求める。
   その操作をせずに済ませるときは、Claude が agent-approval で取り下げる（取り下げたものは、bot がスレッドに出さない）
-- granted: 承認済みで、まだ実行していないコマンド。1 回実行すると消え、GRANT_TTL_SEC を過ぎても消える
+- granted: Slack のボタンで明示的に承認済みのコマンド。1 回実行すると消え、GRANT_TTL_SEC を過ぎても消える
 作業場・プロファイル・許可利用者・モデルの組み合わせとコマンド全文を照合する。
 フックから bot の設定（.env）を読まずに使えるよう、標準ライブラリだけで書く。
 """
@@ -49,7 +49,8 @@ def _state():
 def _entry(state, thread):
     entry = state.setdefault(thread, {"pending": [], "granted": []})
     now = time.time()
-    entry["granted"] = [g for g in entry["granted"] if g["until"] > now]
+    # 旧版の承認は、返信とボタンのどちらで許可されたか分からないため引き継がない。
+    entry["granted"] = [g for g in entry["granted"] if g.get("button") is True and g["until"] > now]
     return entry
 
 
@@ -95,13 +96,15 @@ def _split(pending, ids):
     return [item for item in pending if item["id"] in ids], [item for item in pending if item["id"] not in ids]
 
 
-def approve(thread, ids):
-    """Slack に掲示して回答を得た ID だけを承認済みにする。"""
+def approve(thread, ids, *, button=False):
+    """Slack に掲示し、ボタン操作を照合した ID だけを承認済みにする。"""
+    if button is not True:
+        return []
     with _state() as state:
         entry = _entry(state, thread)
         items, entry["pending"] = _split(entry["pending"], ids)
         until = time.time() + GRANT_TTL_SEC
-        entry["granted"] += [{"hash": item["hash"], "until": until} for item in items]
+        entry["granted"] += [{"hash": item["hash"], "until": until, "button": True} for item in items]
         return items
 
 

@@ -10,10 +10,16 @@ import threading
 import time
 from pathlib import Path
 
-from .config import CLAUDE_BIN, CLI_ENV, CODEX_BIN, STOP_WAIT_SEC, TIMEOUT_SEC
+from .config import CLAUDE_BIN, CLI_ENV, CODEX_BIN, STOP_WAIT_SEC, TIMEOUT_SEC, _PRIVATE
 
 log = logging.getLogger(__name__)
 PROC_DIR = Path("/proc")
+
+
+def environment(extra=None):
+    """両 CLI に同じ環境を渡す。依頼ごとの追加分でも Bot の秘密や GPU を戻さない。"""
+    values = {**CLI_ENV, **(extra or {})}
+    return {name: value for name, value in values.items() if name not in _PRIVATE} | {"CUDA_VISIBLE_DEVICES": ""}
 
 
 def stream(cmd, prompt, cwd, env, receive):
@@ -23,7 +29,7 @@ def stream(cmd, prompt, cwd, env, receive):
         source.write(prompt)
         source.seek(0)
         with subprocess.Popen(
-            cmd, cwd=cwd, env={**CLI_ENV, **(env or {})}, stdin=source, stdout=subprocess.PIPE,
+            cmd, cwd=cwd, env=environment(env), stdin=source, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace", start_new_session=True,
         ) as proc:
             def stop():

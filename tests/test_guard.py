@@ -141,6 +141,76 @@ class StripTest(unittest.TestCase):
             self.assertEqual(guard.strip_data_heredocs(command), command)
 
 
+class GpuRuleTest(unittest.TestCase):
+    def test_gpu_requires_experiment_even_inside_an_approvable_command(self):
+        for command in (
+            "CUDA_VISIBLE_DEVICES=0 python train.py",
+            "export CUDA_VISIBLE_DEVICES='0,1'",
+            "unset CUDA_VISIBLE_DEVICES",
+            "env -u CUDA_VISIBLE_DEVICES python train.py",
+            "torchrun --nproc-per-node 2 train.py",
+            "python -m torch.distributed.run train.py",
+            "accelerate launch train.py",
+            "deepspeed train.py",
+            "vllm serve model",
+            "python train.py --device cuda:0",
+            "python train.py --device='cuda'",
+            "python train.py --accelerator gpu",
+            "python train.py --use_cuda",
+            "python train.py --gpu-id 2",
+            "python -c 'model.to(\"cuda\")'",
+            "python -c 'x.cuda()'",
+            "python -c 'os.environ[\"CUDA_VISIBLE_DEVICES\"]=\"0\"'",
+            "tmux new-session -d 'CUDA_VISIBLE_DEVICES=0 python train.py'",
+            "nohup torchrun train.py > log 2>&1 &",
+            "rg 'torchrun' && torchrun train.py",
+            'grep "$(torchrun train.py)" log',
+        ):
+            with self.subTest(command=command), mock.patch.object(approvals, "consume") as consume, \
+                    mock.patch.object(approvals, "request") as request:
+                verdict, rule, reason = guard.decide(command, RULES, "C1:1")
+                self.assertEqual((verdict, rule["name"]), ("deny", "gpu"))
+                self.assertIn("propose_experiment", reason)
+                consume.assert_not_called()
+                request.assert_not_called()
+
+    def test_read_only_commands_do_not_ask_for_permission(self):
+        for command in (
+            "nvidia-smi",
+            "nvidia-smi --query-gpu=index,uuid,utilization.gpu --format=csv",
+            "nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv | head",
+            'echo "$CUDA_VISIBLE_DEVICES"',
+            "python -c 'print(torch.cuda.is_available())'",
+            "python train.py --device cpu",
+            "command -v torchrun",
+            "pgrep -af torchrun",
+            "rg -n 'CUDA_VISIBLE_DEVICES=|torchrun|git push|rm -rf' src",
+            'grep -n "tmux new-session" notes.md',
+            "kill -0 123",
+            "gh api -X GET repos/a/b",
+            "gh api repos/a/b --method=GET",
+            "ls 2>&1 && echo 'a & b'",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(rule_name(command))
+
+    def test_background_and_search_followed_by_a_write_still_wait(self):
+        for command in ("python train.py &", "python run.py >output 2>&1 & echo done", "nohup run", "setsid run"):
+            with self.subTest(command=command):
+                self.assertEqual(rule_name(command), "background")
+        self.assertEqual(rule_name("rg 'x' && git push"), "push")
+        self.assertEqual(rule_name("grep 'x' notes; rm -rf outputs"), DELETE)
+        self.assertEqual(rule_name("rg 'x' config/.env"), "secrets")
+
+    def test_automatic_runs_never_request_or_use_individual_grants(self):
+        for key in ("scheduled:job", "experiment:run"):
+            with self.subTest(key=key), mock.patch.object(approvals, "consume") as consume, \
+                    mock.patch.object(approvals, "request") as request:
+                self.assertEqual(guard.decide("git push", RULES, key)[0], "deny")
+                consume.assert_not_called()
+                request.assert_not_called()
+
+
 class KillRuleTest(unittest.TestCase):
     """kill は実際に呼ぶ形だけ承認を待つ。"""
 

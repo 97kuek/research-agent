@@ -1,0 +1,90 @@
+"""作業場の自動保存を一時ディレクトリ内の Git だけで確認する。"""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
+    os.environ.setdefault(name, "test")
+
+from src import profiles, workspace  # noqa: E402
+
+
+class WorkspaceSyncTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.env = {"HOME": str(root), "PATH": os.defpath}
+        self.enterContext(mock.patch.object(workspace, "CLI_ENV", self.env))
+        self.upstream = root / "source"
+        self.local = root / "work"
+        self.profile = profiles.Profile("test", "", "{}", self.local, git_sync=True)
+        self.git(root, "init", "--quiet", "-b", "main", str(self.upstream))
+        self.change_upstream("initial")
+        self.git(root, "clone", "--quiet", "--local", str(self.upstream), str(self.local))
+
+    def git(self, directory, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Example", "-c", "user.email=example@example.org", *args],
+            cwd=directory, env=self.env, text=True,
+        ).strip()
+
+    def change_upstream(self, text):
+        (self.upstream / "README").write_text(text)
+        self.git(self.upstream, "add", "README")
+        self.git(self.upstream, "commit", "-qm", text)
+
+    def test_only_fast_forwards_then_commits_once_without_pushing(self):
+        self.change_upstream("updated")
+        head = self.git(self.upstream, "rev-parse", "HEAD")
+        hook = self.local / ".git/hooks/post-commit"
+        hook.write_text("#!/bin/sh\ntouch after-hook\n")
+        hook.chmod(0o700)
+        with mock.patch.object(workspace, "_git", wraps=workspace._git) as run:
+            with workspace.synced(self.profile, "local") as errors:
+                self.assertEqual((self.local / "README").read_text(), "updated")
+                with workspace.synced(self.profile, "parallel"):
+                    (self.local / "result.txt").write_text("local file")
+                    (self.local / "EXPERIMENTS.sqlite3").write_text("local metrics")
+                self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), head)
+        self.assertFalse(errors)
+        commands = [call.args[1] for call in run.call_args_list]
+        self.assertEqual(commands.count("pull"), 1)
+        self.assertEqual(commands.count("commit"), 1)
+        self.assertNotIn("push", commands)
+        self.assertEqual(self.git(self.local, "show", "HEAD:result.txt"), "local file")
+        self.assertNotIn("EXPERIMENTS.sqlite3", self.git(self.local, "ls-files"))
+        self.assertEqual(self.git(self.upstream, "rev-parse", "HEAD"), head)
+        self.assertFalse((self.local / "after-hook").exists())
+
+    def test_diverged_history_is_never_rebased_or_merged(self):
+        with workspace.synced(self.profile, "local"):
+            (self.local / "result").write_text("local file")
+        head = self.git(self.local, "rev-parse", "HEAD")
+        self.change_upstream("diverged")
+        with self.assertLogs(workspace.log, level="WARNING"):
+            with workspace.synced(self.profile, "no changes") as errors:
+                self.assertIn("pull", errors[0])
+        self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), head)
+        self.assertEqual((self.local / "README").read_text(), "initial")
+
+    def test_workspace_without_an_upstream_can_still_save_locally(self):
+        self.git(self.local, "remote", "remove", "origin")
+        with workspace.synced(self.profile, "save") as errors:
+            (self.local / "result").write_text("local file")
+        self.assertFalse(errors)
+        self.assertEqual(self.git(self.local, "show", "HEAD:result"), "local file")
+
+    def test_never_commits_changes_from_a_parent_repository(self):
+        parent = self.local
+        self.profile.work_dir = parent / "not-a-repo"
+        self.profile.work_dir.mkdir()
+        head = self.git(parent, "rev-parse", "HEAD")
+        with self.assertLogs(workspace.log, level="WARNING"):
+            with workspace.synced(self.profile, "unrelated") as errors:
+                (self.profile.work_dir / "result").write_text("local file")
+        self.assertTrue(errors)
+        self.assertEqual(self.git(parent, "rev-parse", "HEAD"), head)
+        self.assertFalse(self.git(parent, "diff", "--cached", "--name-only"))

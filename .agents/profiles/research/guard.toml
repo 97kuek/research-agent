@@ -1,7 +1,7 @@
 # 研究チャンネルのガード（src/guard.py が読む）。
 # Bash のコマンドの全文（ssh で送る中身も含む）を上から順に正規表現で調べ、最初に当たった規則で決める。
 #   deny    実行させない
-#   approve 利用者がスレッドで「承認」と返したときだけ、同じコマンドを 1 回実行させる
+#   approve 利用者がスレッドで承認ボタンを押したときだけ、同じコマンドを 1 回実行させる
 # どれにも当たらなければ、そのまま実行される。止めたものは runtime/guard.log に残る。
 # cat・tee でファイルに書くだけのヒアドキュメントの本文は調べない（guard.py の strip_data_heredocs）。
 # ジョブスケジューラなど、自分の環境で止めたい操作の規則を足して使う。
@@ -46,6 +46,20 @@ action = "deny"
 pattern = '(?<![\w.-])tailscale\s+(--socket[=\s]\S+\s+)?funnel\b|(?<![\w.-])(cloudflared|ngrok)[\w.-]*\s+(tunnel|http|tcp|start)\b'
 reason = "デモをインターネットに公開しない。認証のないデモは URL を知った誰からでも使え、API の鍵を使うものならその料金もかかる。手元から見るなら、ssh のポート転送か、tailnet の中だけに出す tailscale serve を使う"
 
+# tmux やバックグラウンド起動に含まれていても、通常の承認で GPU を使わせない。
+[[rule]]
+name = "gpu"
+action = "deny"
+pattern = '''(?x)
+    \b(?:CUDA|NVIDIA)_VISIBLE_DEVICES(?:["']\s*\])?\s*=(?!=)
+  | \b(?:unset(?:\s+-v)?|env\s+(?:-u|--unset))\s*[=\s]\s*["']?(?:CUDA|NVIDIA)_VISIBLE_DEVICES\b
+  | \b(?:torchrun|deepspeed|torch\.distributed\.(?:run|launch)|accelerate\s+launch|vllm\s+serve)\b
+  | (?<![\w-])--(?:use[-_])?(?:cuda|gpus?|gpu[-_]ids?)(?=[=\s"']|$)
+  | \b(?:devices?|accelerator)(?:\s*=\s*|\s+)["']?(?i:cuda|gpu)\b
+  | \.(?:cuda|cuda\.set_device)\s*\(|\.(?:device|to)\s*\(\s*["'](?i:cuda)\b
+'''
+reason = "GPU 実験は研究チャンネルの propose_experiment で提案し、利用者が開始ボタンで確定するまで待つ"
+
 # ---- 承認を待つ ----
 
 [[rule]]
@@ -60,17 +74,11 @@ action = "approve"
 pattern = '\b(nohup|setsid|disown)\b|\bscreen\s+-\S*d'
 reason = "裏で動き続けるプロセスの起動"
 
-[[rule]]
-name = "gpu"
-action = "approve"
-pattern = 'CUDA_VISIBLE_DEVICES\s*=|\b(torchrun|deepspeed)\b|\baccelerate\s+launch\b|\bvllm\s+serve\b'
-reason = "GPU を使う実行。共用サーバーの GPU は、ほかの利用者も使っている"
-
 # 番号・$・- などが続く、実際に呼ぶ形だけを見る（grep の検索語や文章の kill では止めない）
 [[rule]]
 name = "kill"
 action = "approve"
-pattern = '\bkill\s+(\d|[^\s\w])|\bxargs\s+(-\S+\s+)*kill\b'
+pattern = '\bkill\s+(?!-0\s|-[lL]\b)(\d|[^\s\w])|\bxargs\s+(-\S+\s+)*kill\b'
 reason = "プロセスの停止"
 
 # 届く先をトークンで絞ってあれば、作業枝への push は規則から外してもよい
@@ -90,7 +98,7 @@ reason = "gh での GitHub への書き込み（PR の作成、マージ、リ�
 [[rule]]
 name = "gh-api-write"
 action = "approve"
-pattern = '(?<![\w.-])gh\s+api\b[^;&|\n]*\s(-X|-[fF]|--method|--field|--raw-field|--input)'
+pattern = '(?<![\w.-])gh\s+api\b[^;&|\n]*\s(-X(?!\s*(?:GET|HEAD)\b)|-[fF]|--method(?!(?:=|\s+)(?:GET|HEAD)\b)|--field|--raw-field|--input)'
 reason = "gh api での GitHub への書き込み"
 
 [[rule]]

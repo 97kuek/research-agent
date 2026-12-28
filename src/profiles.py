@@ -46,7 +46,7 @@ class Profile:
     prompt: str  # 両 CLI に渡す共通の指示
     settings: str  # claude --settings に渡す JSON
     work_dir: Path = WORK_DIR  # CLI を動かすディレクトリ
-    git_sync: bool = False  # 依頼の前後に work_dir を git で pull・push する
+    git_sync: bool = False  # 依頼前に pull、依頼後にローカルで commit する
     guard: bool = False  # ガードを付けている（承認を受け付けるスレッドを CLI に渡す）
     model: str | None = None  # このチャンネルの既定のモデル（スレッドで未指定のとき）
     effort: str = DEFAULT_EFFORT

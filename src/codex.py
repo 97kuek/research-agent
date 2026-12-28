@@ -7,8 +7,9 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
-from .cli import stream
+from .cli import environment, stream
 from .config import ATTACHMENTS_DIR, CODEX_BIN, PROFILES_DIR, ROOT_DIR
+from .guarded_shell import shell_environment
 
 log = logging.getLogger(__name__)
 
@@ -58,19 +59,22 @@ def command(model_id, profile, session_id):
         "-c", "project_root_markers=[]",
         "-c", 'approval_policy="never"', "-c", 'default_permissions="slack"', "-c", filesystem,
         "-c", 'permissions.slack.network.enabled=false', "-c", 'shell_environment_policy.inherit="core"',
+        "-c", 'shell_environment_policy.set.CUDA_VISIBLE_DEVICES=""',
         "-c", f"model_reasoning_effort={_quote(profile.effort)}",
         "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "--disable", "computer_use",
     ]
-    if profile.guard:
-        # CLI 引数だけで渡した PreToolUse は未信頼のまま実行されないことがある。
-        # 直接のシェルを止め、ガードとサンドボックスを両方通すローカルツールに限定する。
-        guard = PROFILES_DIR / profile.name / "guard.toml"
-        argv = ["-I", "-m", "src.guarded_shell", str(guard), binary, filesystem]
+    if profile.guard or profile.name == "experiment-report":
+        args += ["--disable", "shell_tool", "--disable", "unified_exec"]
+    if profile.guard and profile.name == "research":
+        # 研究用コマンドだけ、ガードを通した後で Claude と同じ作業場から実行する。
+        # 値を CLI の引数に記録しないよう、引き継ぐ環境変数の名前だけを指定する。
+        argv = ["-I", "-m", "src.guarded_shell", str(profile.work_dir.resolve())]
+        names = sorted(shell_environment(environment()).keys() | {"AGENT_THREAD", "AGENT_SCOPE"})
         server = (
             f'mcp_servers.research={{command={_quote(sys.executable)},args={json.dumps(argv, ensure_ascii=False)},'
-            'env_vars=["AGENT_THREAD","AGENT_SCOPE","CODEX_HOME"],required=true,tool_timeout_sec=150,tools.run_command.approval_mode="approve"}'
+            f'env_vars={json.dumps(names)},required=true,tool_timeout_sec=150,tools.run_command.approval_mode="approve"}}'
         )
-        args += ["--disable", "shell_tool", "--disable", "unified_exec", "-c", server]
+        args += ["-c", server]
     if profile.request_dir:
         from .request_tools import NAMES
         argv = ["-I", "-m", "src.request_tools", str(profile.request_dir)]
@@ -85,7 +89,7 @@ def run_codex(prompt, session_id, model, profile, on_event, env=None):
     """同じ Slack スレッドで保存した ID だけを再開する。途中報告やエラーの生データは送らない。"""
     cmd = command(model, profile, session_id)
     instructions = profile.prompt
-    if profile.guard:
+    if profile.guard and profile.name == "research":
         instructions += "\n" + (PROFILES_DIR / "codex.md").read_text()
     text = f"{instructions}\n\n## Slack の依頼\n\n{prompt}"
     reply = None

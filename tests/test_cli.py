@@ -15,6 +15,19 @@ from src import cli, claude, profiles
 
 
 class StreamTest(unittest.TestCase):
+    def test_cli_environment_cannot_override_the_gpu_mask_or_restore_bot_tokens(self):
+        script = """import json, os
+print(json.dumps({k: os.getenv(k) for k in
+                  ("CUDA_VISIBLE_DEVICES", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "TMPDIR")}))
+"""
+        events = []
+        extra = {"CUDA_VISIBLE_DEVICES": "2", "SLACK_BOT_TOKEN": "test", "GH_TOKEN": "test"}
+        with patch.object(cli, "CLI_ENV", {"CUDA_VISIBLE_DEVICES": "1", "GITHUB_TOKEN": "test",
+                                          "SLACK_APP_TOKEN": "test", "TMPDIR": "/tmp"}):
+            cli.stream([sys.executable, "-I", "-c", script], "", ".", extra, events.append)
+        self.assertEqual(events, [{"CUDA_VISIBLE_DEVICES": "", "SLACK_BOT_TOKEN": None, "SLACK_APP_TOKEN": None,
+                                   "GH_TOKEN": None, "GITHUB_TOKEN": None, "TMPDIR": "/tmp"}])
+
     def test_stream_filters_credentials_and_bad_lines(self):
         script = """
 import sys, os, json

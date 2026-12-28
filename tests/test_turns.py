@@ -121,7 +121,7 @@ class TurnsInAThreadTest(BotTestCase):
         # 承認のターン。承認の依頼は、答えたときに消している（finish_approval）。実験を動かして、前のターンの手順を完了にする
         ids = threadstate.get(self.KEY)["approval_messages"][0]["ids"]
         self.bot.clear_approval_messages(self.client, "C1", self.KEY)
-        approvals.approve(self.KEY, ids)
+        approvals.approve(self.KEY, ids, button=True)
         self.client.chat_delete.reset_mock()
         self.turn(*self.update("32", "completed"), prompt="【承認】")
         plan = threadstate.get(self.KEY)["plan"]
@@ -188,7 +188,7 @@ class TurnsInAThreadTest(BotTestCase):
 
 
 class ApprovalMessagesTest(BotTestCase):
-    """承認の依頼のメッセージ。ボタンか返信で答え、答えが出たら消す。"""
+    """承認には確認付きのボタンが必要。却下は返信でも受け付ける。"""
 
     def setUp(self):
         super().setUp()
@@ -213,27 +213,35 @@ class ApprovalMessagesTest(BotTestCase):
     def posted(self, index=-1):
         return self.client.chat_postMessage.call_args_list[index].kwargs
 
-    def press(self, action, message_ts, thread_ts="100.1", user="test", ids=None):
+    def press(self, action, message_ts, thread_ts="100.1", user="test", ids=None, action_ts="400.1"):
         """ボタンを押す。別スレッドで進める分は、その場で動かす。"""
-        blocks = self.client.chat_postMessage.call_args_list[int(float(message_ts)) - 201].kwargs["blocks"]
-        buttons = {button["action_id"]: button for button in blocks[-1]["elements"]}
+        if ids is None:
+            blocks = self.client.chat_postMessage.call_args_list[int(float(message_ts)) - 201].kwargs["blocks"]
+            buttons = {button["action_id"]: button for button in blocks[-1]["elements"]}
+            ids = buttons[action]["value"]
         body = {
             "user": {"id": user},
             "channel": {"id": "C1"},
             "message": {"ts": message_ts, "thread_ts": thread_ts},
-            "actions": [{"action_id": action, "action_ts": "400.1", "value": ids or buttons[action]["value"]}],
+            "actions": [{"action_id": action, "action_ts": action_ts, "value": ids}],
         }
         with mock.patch.object(self.bot.threading, "Thread") as thread:
             self.bot.answer_approval_button(self.client, body, action == self.bot.APPROVE_ACTION)
         for call in thread.call_args_list:
             call.kwargs["target"](*call.kwargs["args"])
 
-    def test_approving_deletes_the_request_and_runs_the_command(self):
-        self.ask()
+    def test_a_text_reply_cannot_approve_a_push_and_the_button_stays_available(self):
+        self.ask("git push origin topic")
         self.reply("承認")
+        self.handle.assert_not_called()
+        self.client.chat_delete.assert_not_called()
+        self.assertFalse(approvals.consume(self.KEY, "git push origin topic"))
+        self.assertEqual(len(approvals.pending(self.KEY)), 1)
+        self.press(self.bot.APPROVE_ACTION, "201.1")
         self.assertEqual(self.deleted(), ["201.1"])
         self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
-        self.assertTrue(approvals.consume(self.KEY, "bash train.sh"))
+        self.assertTrue(approvals.consume(self.KEY, "git push origin topic"))
+        self.assertFalse(approvals.consume(self.KEY, "git push origin topic"))
         self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [])
 
     def test_rejecting_deletes_the_request(self):
@@ -253,13 +261,14 @@ class ApprovalMessagesTest(BotTestCase):
             approvals.request(self.KEY, f"bash {i}.sh " + "x" * 1400, "GPU を使う実行")
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
         self.assertGreater(self.client.chat_postMessage.call_count, 1)
-        self.reply("承認")
+        self.press(self.bot.APPROVE_ACTION, threadstate.get(self.KEY)["approval_messages"][0]["ts"][-1])
         self.assertEqual(len(self.deleted()), self.client.chat_postMessage.call_count)
 
     def test_requests_from_two_turns_are_both_deleted(self):
         self.ask("bash a.sh")
         self.ask("bash b.sh")
-        self.reply("承認")
+        self.press(self.bot.APPROVE_ACTION, "201.1")
+        self.press(self.bot.APPROVE_ACTION, "202.1")
         self.assertEqual(self.deleted(), ["201.1", "202.1"])
 
     def test_one_long_command_is_shown_in_full_before_approval(self):
@@ -268,16 +277,17 @@ class ApprovalMessagesTest(BotTestCase):
         calls = self.client.chat_postMessage.call_args_list
         self.assertGreater(len(calls), 2)
         self.assertIn(command, "".join(call.kwargs["text"] for call in calls))
-        self.reply("承認", ts="202.2")
+        last_ts = threadstate.get(self.KEY)["approval_messages"][0]["ts"][-1]
+        self.press(self.bot.APPROVE_ACTION, last_ts, action_ts="202.2")
         self.handle.assert_not_called()
         self.assertFalse(approvals.consume(self.KEY, command))
-        self.reply("承認")
+        self.press(self.bot.APPROVE_ACTION, last_ts)
         self.assertTrue(approvals.consume(self.KEY, command))
 
-    def test_a_reply_only_approves_requests_already_posted(self):
+    def test_a_button_only_approves_requests_already_posted(self):
         self.ask("bash a.sh")
         approvals.request(self.KEY, "bash b.sh", "GPU を使う実行")
-        self.reply("承認")
+        self.press(self.bot.APPROVE_ACTION, "201.1")
         self.assertTrue(approvals.consume(self.KEY, "bash a.sh"))
         self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
         self.assertNotIn("bash b.sh", self.handle.call_args.args[2])
@@ -288,12 +298,13 @@ class ApprovalMessagesTest(BotTestCase):
         self.client.chat_postMessage.side_effect = [{"ts": "201.1"}, RuntimeError("Slack"), RuntimeError("Slack")]
         with self.assertRaises(RuntimeError):
             self.ask(command)
-        self.reply("承認")
+        request_id = approvals.pending(self.KEY)[0]["id"]
+        self.press(self.bot.APPROVE_ACTION, "201.1", ids=request_id)
         self.handle.assert_not_called()
         self.assertFalse(approvals.consume(self.KEY, command))
         self.client.chat_postMessage.side_effect = [{"ts": "205.1"}, {"ts": "206.1"}]
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
-        self.reply("承認")
+        self.press(self.bot.APPROVE_ACTION, "206.1", ids=request_id)
         self.assertTrue(approvals.consume(self.KEY, command))
         self.assertEqual(self.deleted(), ["205.1", "206.1"])
 
@@ -308,7 +319,7 @@ class ApprovalMessagesTest(BotTestCase):
     def test_a_failed_delete_does_not_stop_the_approval(self):
         self.ask()
         self.client.chat_delete.side_effect = RuntimeError("message_not_found")
-        self.reply("承認")
+        self.press(self.bot.APPROVE_ACTION, "201.1")
         self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
         self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [])
 
@@ -378,7 +389,7 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertGreater(len(calls), 1)
         self.assertEqual([len(call.kwargs["blocks"]) for call in calls], [1] * (len(calls) - 1) + [2])
 
-    def test_approve_button_works_like_a_reply(self):
+    def test_approve_button_passes_action_time_and_actor(self):
         self.ask()
         self.press(self.bot.APPROVE_ACTION, "201.1")
         self.assertEqual(self.deleted(), ["201.1"])
@@ -403,8 +414,10 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertNotIn("bash b.sh", self.handle.call_args.args[2])
         self.assertEqual([item["command"] for item in approvals.pending(self.KEY)], ["bash b.sh"])
         self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
-        # 残った依頼は、返信の「承認」でも答えられる
+        # 残った依頼も、対応するボタンからだけ承認できる。
         self.reply("承認")
+        self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
+        self.press(self.bot.APPROVE_ACTION, "202.1")
         self.assertEqual(self.deleted(), ["201.1", "202.1"])
         self.assertTrue(approvals.consume(self.KEY, "bash b.sh"))
 
@@ -435,6 +448,16 @@ class ApprovalMessagesTest(BotTestCase):
 
 
 class DeliveryTest(BotTestCase):
+    def test_rejected_command_format_still_delivers_buttons_after_the_full_text(self):
+        client = mock.Mock()
+        client.chat_postMessage.side_effect = [
+            self.bot.SlackApiError("Slack", {"error": "invalid_blocks"}), {"ts": "200.1"}, {"ts": "200.2"}]
+        buttons = self.bot.approval_buttons(["abc123"])
+        posted = self.bot.post_chunks(client, "C1", "100.1", "git push", buttons)
+        self.assertEqual(posted, ["200.1", "200.2"])
+        self.assertEqual(client.chat_postMessage.call_args_list[1].kwargs["text"], "git push")
+        self.assertEqual(client.chat_postMessage.call_args.kwargs["blocks"], buttons)
+
     def test_only_a_rejected_block_is_sent_again_as_text(self):
         client = mock.Mock()
         for failure in [TimeoutError(), self.bot.SlackApiError("Slack", {"error": "ratelimited"})]:

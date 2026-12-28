@@ -2,11 +2,13 @@
 
 import json
 import os
+import tomllib
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest import mock
 
 from test_turns import BotTestCase
-from src import approvals, profiles, sessions, threadstate
+from src import approvals, cli, codex, profiles, sessions, threadstate
 
 
 class ModelSelectionTest(BotTestCase):
@@ -51,6 +53,28 @@ class ModelSelectionTest(BotTestCase):
         for name in ("AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"):
             self.assertIn(str(profiles.ROOT_DIR / name), excluded)
             self.assertNotIn(str(self.folder / name), excluded)
+
+    def test_only_research_exposes_the_guarded_host_command(self):
+        research = profiles.load("research", {"work_dir": str(self.folder)})
+        env = {"PATH": "/test/bin", "VIRTUAL_ENV": "/test/venv", "HTTPS_PROXY": "dummy-proxy",
+               "GITHUB_TOKEN": "hidden", "SLACK_BOT_TOKEN": "hidden", "SERVICE_API_KEY": "hidden"}
+        with mock.patch.object(codex, "CODEX_BIN", "/bin/true"), mock.patch.object(cli, "CLI_ENV", env):
+            for profile in (self.profile, research, replace(research, name="custom"),
+                            replace(self.profile, name="experiment-report"), replace(self.profile, name="research+feedback")):
+                with self.subTest(profile=profile.name):
+                    args = codex.command("test", profile, None)
+                    options = tomllib.loads("\n".join(args[i+1] for i, arg in enumerate(args) if arg == "-c"))
+                    self.assertFalse(options["permissions"]["slack"]["network"]["enabled"])
+                    self.assertEqual(options["shell_environment_policy"]["set"]["CUDA_VISIBLE_DEVICES"], "")
+                    server = options.get("mcp_servers", {}).get("research")
+                    if profile is not research:
+                        self.assertIsNone(server)
+                        continue
+                    self.assertEqual(server["args"], ["-I", "-m", "src.guarded_shell", str(self.folder.resolve())])
+                    self.assertEqual(set(server["env_vars"]), {"PATH", "VIRTUAL_ENV", "HTTPS_PROXY", "AGENT_THREAD",
+                                                               "AGENT_SCOPE", "CUDA_VISIBLE_DEVICES"})
+                    self.assertNotIn("dummy-proxy", str(args))
+                    self.assertNotIn("hidden", str(args))
 
     def test_model_only_persists_for_this_thread_and_runs_no_model(self):
         self.mention("100.1", "astra", thread=None)
@@ -142,7 +166,7 @@ class ModelSelectionTest(BotTestCase):
         old = self.claude.call_args.args[-1]
         with mock.patch.dict(os.environ, old):
             approval = approvals.request(self.KEY, "git push", "承認")
-        approvals.approve(self.KEY, [approval])
+        approvals.approve(self.KEY, [approval], button=True)
         self.mention("100.3", "astra 続き")
         with mock.patch.dict(os.environ, self.codex.call_args.args[-1]):
             self.assertFalse(approvals.consume(self.KEY, "git push"))
@@ -153,11 +177,12 @@ class ModelSelectionTest(BotTestCase):
     def test_changed_defaults_do_not_receive_an_approved_command(self):
         self.mention("100.2", "opus 質問")
         with mock.patch.dict(os.environ, self.claude.call_args.args[-1]):
-            approvals.request(self.KEY, "git push", "承認")
+            request_id = approvals.request(self.KEY, "git push", "承認")
         self.client.chat_postMessage.return_value = {"ts": "100.3"}
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
         threadstate.update(self.KEY, model="sol")
-        self.reply("100.4", "承認")
+        event = {"channel": "C1", "ts": "100.4", "user": "U1", "thread_ts": "100.1"}
+        self.bot.finish_approval(self.client, event, None, None, True, [request_id], "100.3")
         self.codex.assert_not_called()
         self.assertIn("再開しませんでした", self.bot.post_reply.call_args.args[3])
 

@@ -11,9 +11,12 @@ import time
 from pathlib import Path
 
 from . import approvals, guard
+from .prompts import PROFILES_DIR
 
 TIMEOUT_SEC = 120
 OUTPUT_LIMIT = 32 * 1024
+RULES = PROFILES_DIR / "research" / "guard.toml"
+_SECRET = re.compile(r"(?:^|_)(?:TOKEN|SECRET|PASSWORD|CREDENTIALS?|KEY|COOKIE)(?:_|$)", re.I)
 TOOL = {
     "name": "run_command",
     "description": "研究の作業場で Bash を実行する。承認待ちなら Slack の承認を待ってターンを終える。",
@@ -30,10 +33,18 @@ def _result(text, error=False):
     return {"content": [{"type": "text", "text": text}], "isError": error}
 
 
-def _execute(argv):
-    env = {key: os.environ[key] for key in ("HOME", "USER", "PATH", "LANG", "CODEX_HOME") if key in os.environ}
+def shell_environment(values):
+    """CLI の実行環境から、認証情報とガード自身の変数を除く。"""
+    env = {key: value for key, value in values.items()
+           if not key.startswith(("AGENT_", "SLACK_", "BASH_FUNC_")) and not _SECRET.search(key)
+           and key not in ("BASH_ENV", "ENV", "ALLOWED_USER_IDS", "ADMIN_USER_IDS", "ADMIN_CHANNEL_ID")}
+    return {**env, "CUDA_VISIBLE_DEVICES": ""}
+
+
+def _execute(command, work_dir):
     with subprocess.Popen(
-        argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+        ["/bin/bash", "-c", command], cwd=work_dir, env=shell_environment(os.environ),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
     ) as proc:
         deadline = time.monotonic() + TIMEOUT_SEC
         output = bytearray()
@@ -45,7 +56,7 @@ def _execute(argv):
                     break
                 output.extend(chunk[: OUTPUT_LIMIT + 1 - len(output)])
             else:
-                raise subprocess.TimeoutExpired(argv[0], TIMEOUT_SEC)
+                raise subprocess.TimeoutExpired(proc.args[0], TIMEOUT_SEC)
             code = proc.wait(timeout=deadline - time.monotonic())
         except BaseException as exc:
             try:
@@ -61,8 +72,8 @@ def _execute(argv):
     return _result(f"終了コード {code}\n{text}", code != 0)
 
 
-def run_command(command, rules_path, codex, permissions, thread):
-    rules = guard.load_rules(rules_path)
+def run_command(command, work_dir, thread):
+    rules = guard.load_rules(RULES)
     if not rules:
         return _result("ガードの規則がありません。", True)
     verdict, rule, reason = guard.decide(command, rules, thread)
@@ -78,7 +89,7 @@ def run_command(command, rules_path, codex, permissions, thread):
             approvals.log({"thread": thread, "verdict": "withdrawn", "id": item["id"], "command": item["command"][:2000]})
         count = len(removed)
         return _result(f"このスレッドの承認依頼を {count} 件取り下げました。", count != len(ids))
-    return _execute([codex, "sandbox", "-P", "slack", "-c", permissions, "--", "/bin/bash", "-c", command])
+    return _execute(command, work_dir)
 
 
 def mcp_response(request, server, tools, call):
@@ -131,19 +142,19 @@ def handle(request, run):
         try:
             return run(args["command"])
         except Exception:
-            return _result("ガードの照合またはサンドボックスでの実行に失敗しました。", True)
+            return _result("ガードの照合または作業場での実行に失敗しました。", True)
 
     return mcp_response(request, "research", [TOOL], call)
 
 
 def main():
-    rules_path, codex, permissions = sys.argv[1:]
-    thread = os.environ["AGENT_THREAD"]
-    if not thread or not Path(rules_path).is_absolute() or not Path(codex).is_absolute() or not permissions.startswith("permissions.slack.filesystem="):
+    thread = os.environ.get("AGENT_THREAD")
+    if (len(sys.argv) != 2 or not thread or not os.environ.get("AGENT_SCOPE")
+            or not (work_dir := Path(sys.argv[1])).is_absolute() or not work_dir.is_dir()):
         sys.exit("作業場のガード設定が不正です。")
 
     def run(command):
-        return run_command(command, rules_path, codex, permissions, thread)
+        return run_command(command, work_dir, thread)
 
     serve(lambda request: handle(request, run))
 

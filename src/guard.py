@@ -240,10 +240,35 @@ def strip_data_heredocs(command):
     return command
 
 
+# 単純な検索の最初の検索語だけは、そこに書かれたコマンドを実行しない。
+# シェル展開、パイプ、複数のコマンド、外部プログラムを呼べる長いオプションは全文を調べる。
+_SEARCH = re.compile(
+    r"""[ \t]*(?:(?:rg|grep|git[ \t]+grep|pgrep)(?:[ \t]+-[a-zA-Z0-9]+)*(?:[ \t]+--)?"""
+    r"""|which|type|command[ \t]+-v)[ \t]+"""
+    r"""(?P<term>'[^'\n]*'|"[^"\n\\$`]*"|[\w.]+)(?:[ \t]+[\w./~*-]+)*[ \t]*"""
+)
+
+
+def _background(command):
+    """単独の & によるバックグラウンド起動。&&、2>&1、引用中の & と区別する。"""
+    if "&" not in command:
+        return False
+    try:
+        _, separators, _ = _scan(command)
+    except _Unreadable:
+        return bool(re.search(r"(?<![&|<>])&(?![&>])", command))
+    return any(token == "&" for _, _, token in separators)
+
+
 def match(command, rules):
     """最初に当たった規則を返す（当たらなければ None）。データとして書くだけのヒアドキュメントの本文は調べない。"""
     command = strip_data_heredocs(command)
-    return next((rule for rule in rules if re.search(rule["pattern"], command)), None)
+    if query := _SEARCH.fullmatch(command):
+        command = command[:query.start("term")] + command[query.end("term"):]
+    for rule in rules:
+        if re.search(rule["pattern"], command) or (rule.get("name") == "background" and _background(command)):
+            return rule
+    return None
 
 
 def decide(command, rules, thread):
@@ -253,7 +278,7 @@ def decide(command, rules, thread):
         return "allow", None, None
     if rule["action"] == "deny":
         return "deny", rule, render("denied", reason=rule["reason"])
-    if thread and thread.startswith("scheduled:"):
+    if thread and thread.startswith(("scheduled:", "experiment:")):
         return "deny", rule, render("scheduled_denied")
     if not thread:
         return "deny", rule, render("no_thread", reason=rule["reason"])

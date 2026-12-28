@@ -1,7 +1,7 @@
 """Slack の入口。メンションとスレッド内の返信を受け、選択した CLI の結果を同じスレッドに返す。
 
 先頭に fb を付けた依頼は、bot 自身の設定（.agents/profiles/）を直すフィードバックとして feedback.py で扱う。
-ガードが止めた操作は、依頼のメッセージのボタンか、スレッドへの「承認」の返信で実行させる（approvals.py）。答えが出たら、依頼のメッセージは消す。
+ガードが止めた操作は、依頼のメッセージのボタンで実行させる（approvals.py）。答えが出たら、依頼のメッセージは消す。
 エージェントがその操作をせずに済ませて取り下げた依頼は、スレッドに出さない（出していたら消す）。
 スレッドの前の投稿で CLI に届いていないもの（bot を呼ぶ前に書いた文や、まだ渡していない添付）も、依頼に添えて渡す（attachments.py）。
 エージェントが作業場の outbox に置いたファイルは、返信のあとにスレッドへ添付する（workspace.py）。
@@ -118,6 +118,10 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None):
             if exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
                 raise
             res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=chunk)
+            if last_blocks and index == len(chunks) - 1:
+                posted.append(res["ts"])
+                res = client.chat_postMessage(channel=channel, thread_ts=thread_ts,
+                                               text="直前のコマンドを確認してください。", blocks=list(last_blocks))
         posted.append(res["ts"])
     return posted
 
@@ -278,7 +282,7 @@ def finish_feedback(client, event, approve):
 def finish_approval(client, event, model, effort, approve, ids=None, message_ts=None):
     """承認待ちの操作を閉じ、結果を伝えて CLI に続きをさせる。承認なら、同じコマンドが 1 回だけ通るようになる。
 
-    ボタンは押したメッセージの分だけ、返信は投稿時点で全文を掲示済みの分だけに答える。
+    実行できるのは、ボタンを押したメッセージに全文を掲示した分だけ。
     もう答えが出ていたら、何もしない（ボタンの 2 度押しなど）。
     """
     key = sessions.thread_key(event["channel"], event.get("thread_ts") or event["ts"])
@@ -293,8 +297,11 @@ def finish_approval(client, event, model, effort, approve, ids=None, message_ts=
                 shown.extend(request["ids"])
         if not shown:
             return
+        if approve and (ids is None or not message_ts):
+            post_reply(client, event["channel"], event.get("thread_ts") or event["ts"], "コマンドを確認し、承認ボタンを押してください。")
+            return
         clear_approval_messages(client, event["channel"], key, shown)
-        items = approvals.approve(key, shown) if approve else approvals.withdraw(key, shown)
+        items = approvals.approve(key, shown, button=True) if approve else approvals.withdraw(key, shown)
     if not items:
         return
     if not approve:
@@ -446,7 +453,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
-    作業場を git で同期するチャンネルでは、実行の前に pull し、終わったら commit・push する。
+    作業場を git で同期するチャンネルでは、実行の前に pull し、終わったらローカルで commit する。
     feedback_mode では .agents/profiles/ の修正案を作らせ、返答のあとに差分と確認の案内を貼る。
     それ以外は、受けてから返信するまでを記録し、bot が途中で止まったら次の起動で続きをさせる（resume_thread）。
     resumed はその続きの実行で、また止まっても、もう続けない。
@@ -502,7 +509,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if provider == "claude":
         profile = replace(profile, prompt=profile.prompt + "\n\n" + (config.PROFILES_DIR / "claude.md").read_text())
         env.update(PLAN_ENV)
-    commit_message = "agent: " + (prompt.strip().splitlines() or [""])[0][:60]
+    commit_message = "Update research workspace"
     turn = nullcontext()
     if not feedback_mode:
         # 順番待ちのあいだも記録する。CLI に届く前に止まっても続けられるよう、依頼の文も残す
@@ -637,7 +644,7 @@ def refresh_plan(key):
 
 
 def answer_approval_button(client, body, approve):
-    """承認・却下のボタンが押されたら、返信で答えたときと同じように進める。
+    """承認・却下のボタンを押した人と対象の投稿を確認する。
 
     許可していない人のボタンは無視する。CLI を動かすあいだ Slack を待たせないよう、別スレッドで進める。
     """
