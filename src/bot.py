@@ -1,6 +1,6 @@
 """Slack の入口。メンションとスレッド内の返信を受け、選択した CLI の結果を同じスレッドに返す。
 
-先頭に fb を付けた依頼は、bot 自身の設定（.agents/profiles/）を直すフィードバックとして feedback.py で扱う。
+先頭に fb を付けた依頼は、Bot のコードや設定を直すフィードバックとして feedback.py で扱う。
 ガードが止めた操作は、依頼のメッセージのボタンで実行させる（approvals.py）。答えが出たら、依頼のメッセージは消す。
 エージェントがその操作をせずに済ませて取り下げた依頼は、スレッドに出さない（出していたら消す）。
 スレッドの前の投稿で CLI に届いていないもの（bot を呼ぶ前に書いた文や、まだ渡していない添付）も、依頼に添えて渡す（attachments.py）。
@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import subprocess
 import tempfile
 import threading
@@ -75,7 +76,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger(__name__)
 
 app = App(token=SLACK_BOT_TOKEN, listener_executor=ThreadPoolExecutor(max_workers=LISTENER_WORKERS))
-thread_locks = defaultdict(threading.Lock)
+thread_locks = defaultdict(threading.RLock)
 seen_events = set()
 
 
@@ -182,17 +183,25 @@ def route(client, event, prompt, model, effort=None):
     channel = event["channel"]
     thread_ts = event.get("thread_ts") or event["ts"]
     key = sessions.thread_key(channel, thread_ts)
-    # 従来の GitHub 連携は管理チャンネルの管理者が明示的に使う場合だけ。
-    admin = channel == config.ADMIN_CHANNEL_ID and event.get("user") in config.ADMIN_USER_IDS
-    if admin and (pending := feedback.pending()) and pending["thread"] == key:
-        answer = unicodedata.normalize("NFKC", prompt).strip()
-        approve, cancel = OK_PATTERN.match(answer), CANCEL_PATTERN.match(answer)
-        if approve or cancel:
-            finish_feedback(client, event, approve=bool(approve))
-            return
-        feedback.add_request(prompt)
-        handle_request(client, event, f"【修正の依頼】{prompt}", model, effort, feedback_mode=True)
-        return
+    admin = (channel == config.ADMIN_CHANNEL_ID and event.get("user") in config.ADMIN_USER_IDS
+             and event.get("user") in ALLOWED_USER_IDS)
+    if admin:
+        with thread_locks[key]:
+            if (feedback.pending() or {}).get("thread") == key:
+                answer = unicodedata.normalize("NFKC", prompt).strip()
+                if CANCEL_PATTERN.match(answer):
+                    finish_feedback(client, key, approve=False)
+                elif OK_PATTERN.match(answer) or APPROVE_PATTERN.match(answer):
+                    post_reply(client, channel, thread_ts, "差分を確認し、ボタンで承認してください。")
+                else:
+                    try:
+                        feedback.add_request(prompt)
+                    except RuntimeError:
+                        post_reply(client, channel, thread_ts, "保存済みです。送信結果を確認してください。")
+                        return
+                    threadstate.update(key, feedback_card=None)
+                    handle_request(client, event, f"【修正の依頼】{prompt}", model, effort, feedback_mode=True)
+                return
     if approvals.pending(key):
         answer = unicodedata.normalize("NFKC", prompt).strip()
         approve, reject = APPROVE_PATTERN.match(answer), REJECT_PATTERN.match(answer)
@@ -207,76 +216,117 @@ def route(client, event, prompt, model, effort=None):
         handle_request(client, event, prompt, model, effort)
         return
     request = prompt[m.end() :].strip()
-    if not feedback.enabled():
-        post_reply(client, channel, thread_ts, "フィードバックの反映は、まだ設定されていません（GITHUB_TOKEN と GITHUB_REPO が必要です）。")
-        return
     if not request and not event.get("files"):
         post_reply(client, channel, thread_ts, "何を直しましょう？")
         return
-    try:
-        busy = feedback.start(key, request, permalink(client, channel, event["ts"]))
-    except Exception as e:
-        log.exception("failed to start feedback")
-        post_reply(client, channel, thread_ts, f"フィードバックの準備に失敗しました: {e}")
-        return
-    if busy:
-        post_reply(
-            client, channel, thread_ts,
-            f"別のフィードバックが確認待ちです（[スレッド]({busy['permalink']})）。"
-            "そちらを「ok」か「やめる」で閉じてから、もう一度送ってください。",
-        )
-        return
-    prompt = f"【フィードバック】{request}"
     if event.get("thread_ts") and (history := thread_history(client, channel, thread_ts, event["ts"])):
-        prompt += f"\n\n【このスレッドのやりとり】\n{history}"
-    handle_request(client, event, prompt, model, effort, feedback_mode=True)
+        request += f"\n\n【このスレッドのやりとり】\n{history}"
+    request_feedback(client, event, request, model, effort)
+
+
+def request_feedback(client, event, request, model=None, effort=None):
+    channel = event["channel"]
+    thread_ts = event.get("thread_ts") or event["ts"]
+    key = sessions.thread_key(channel, thread_ts)
+    with thread_locks[key]:
+        try:
+            busy = feedback.start(key, request, permalink(client, channel, thread_ts))
+        except Exception:
+            log.exception("failed to start feedback")
+            post_reply(client, channel, thread_ts, "修正用の作業場を準備できませんでした。")
+            return
+        if busy:
+            link = f"[確認待ちの修正案]({busy['permalink']})" if busy.get("permalink") else "確認待ちの修正案"
+            post_reply(client, channel, thread_ts, f"{link}があります。そちらを閉じてから fb で再度依頼してください。")
+            return
+        sessions.register(key)
+        handle_request(client, event, f"【Bot の修正依頼】{request}", model, effort, feedback_mode=True)
 
 
 def post_proposal(client, channel, thread_ts, reply, is_error):
-    """フィードバックの修正案（worktree の差分）を貼り、ok / やめる を案内する。差分がなければ閉じる。"""
+    """全文を提示した版だけを承認対象にする。編集や配信に失敗した案は再編集できる。"""
+    key = sessions.thread_key(channel, thread_ts)
+    pending = feedback.pending()
+    if not pending or pending["thread"] != key:
+        return
     try:
         diff, broken = feedback.proposal(reply)
         if not diff:
             feedback.discard()
-    except Exception as e:
-        log.exception("failed to build feedback proposal")
-        post_reply(client, channel, thread_ts, f"修正案の差分を取れませんでした: {e}")
-        return
-    if not diff:
-        if is_error:
-            text = "エラーで修正案を作れなかったので、このフィードバックは閉じました。直ったら、もう一度 fb で送ってください。"
+            post_reply(client, channel, thread_ts, "差分がないため、修正案を閉じました。")
+            return
+        if len(diff) > DIFF_MAX_LEN:
+            uploaded = client.files_upload_v2(channel=channel, thread_ts=thread_ts, content=diff,
+                                               filename="changes.patch", title="変更内容の全文")
+            if not uploaded.get("ok") or not uploaded.get("files"):
+                raise RuntimeError("差分を添付できませんでした。")
         else:
-            text = "設定ファイルは変わらなかったので、このフィードバックは閉じました。"
-        post_reply(client, channel, thread_ts, text)
-        return
-    if len(diff) > DIFF_MAX_LEN:
-        diff = diff[:DIFF_MAX_LEN] + "\n…（長いので省略）"
-    text = f"```diff\n{diff}\n```\n"
-    if broken:
-        text += f"JSON・TOML として読めないファイルがあります: {', '.join(broken)}\n"
-    text += "「ok」で PR に追加、「やめる」で破棄します。それ以外の返信は、修正の依頼として案を作り直します。"
-    post_reply(client, channel, thread_ts, text)
+            shown = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text="変更内容の全文",
+                       blocks=[{"type": "section", "text": {"type": "plain_text", "text": diff, "emoji": False}}])
+            if not shown.get("ts") or not shown.get("ok", True) or shown.get("channel", channel) != channel:
+                raise RuntimeError("差分の表示を確認できませんでした。")
+        if broken or is_error:
+            problem = "構文エラー　" + "、".join(broken) if broken else "編集が途中で止まりました。"
+            post_reply(client, channel, thread_ts, problem + " 修正内容を返信するか「やめる」で閉じてください。")
+            return
+        feedback.mark_shown(diff)
+        token = secrets.token_hex(16)
+        remote = pending["remote"]
+        label = "PR を作成" if remote else "ブランチに保存"
+        destination = pending["destination"] if remote else "ローカルの修正用リポジトリ"
+        text = f"保存先　{destination}　{pending['branch']}\n追加の修正は、このスレッドに返信してください。"
+        buttons = [{"type": "button", "action_id": "feedback_" + choice, "value": token,
+                    "text": {"type": "plain_text", "text": title}}
+                   for choice, title in (("approve", label), ("reject", "却下"))]
+        posted = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text,
+                    blocks=[{"type": "section", "text": {"type": "plain_text", "text": text}},
+                            {"type": "actions", "elements": buttons}])
+        if not posted.get("ts") or not posted.get("ok", True) or posted.get("channel", channel) != channel:
+            raise RuntimeError("承認ボタンの表示を確認できませんでした。")
+        threadstate.update(key, feedback_card=dict(ts=posted["ts"], token=token, branch=pending["branch"],
+                                                   digest=feedback.pending()["review"]["digest"]))
+    except Exception:
+        log.exception("failed to post proposal")
+        post_reply(client, channel, thread_ts, "差分の検査か表示に失敗しました。修正を依頼するか「やめる」で閉じてください。")
 
 
-def finish_feedback(client, event, approve):
-    """確認待ちのフィードバックを閉じる：ok なら PR に積んで報告し、やめるなら破棄する。"""
-    channel = event["channel"]
-    thread_ts = event.get("thread_ts") or event["ts"]
-    with thread_locks[sessions.thread_key(channel, thread_ts)]:
-        try:
-            if approve:
-                pr = feedback.approve()
-                text = f"PR に追加しました: {pr['url']}\nマージされると、次の依頼から反映されます。"
+def finish_feedback(client, key, approve):
+    channel, thread_ts = key.split(":", 1)
+    try:
+        if approve:
+            saved = feedback.approve()
+            if saved.get("url"):
+                text = f"PR を作成しました。{saved['url']}\n本番への反映は管理者が行ってください。"
+                report(client, f"PR #{saved['number']}　{saved['url']}")
             else:
-                feedback.discard()
-                text = "この修正案は破棄しました。"
-            is_error = False
-        except Exception as e:
-            log.exception("failed to finish feedback")
-            text, is_error = f"失敗しました: {e}", True
+                text = f"修正用ブランチに保存しました。\n`{saved['repo']}`　`{saved['branch']}`\n本番は変更していません。"
+        else:
+            feedback.discard()
+            text = "修正案を破棄しました。"
+        threadstate.update(key, feedback_card=None)
+    except Exception:
+        log.exception("failed to finish feedback")
+        text = "処理の完了を確認できません。保存先と差分を確認してください。"
     post_reply(client, channel, thread_ts, text)
-    if approve and not is_error:
-        report(client, f"PR #{pr['number']} に追加: {pr['summary']}\n[元のスレッド]({pr['permalink']}) ・ {pr['url']}")
+
+
+@app.action(re.compile(r"^feedback_(approve|reject)$"))
+def on_feedback(ack, body, client):
+    ack()
+    user, channel = body["user"]["id"], body["channel"]["id"]
+    if user not in ALLOWED_USER_IDS or user not in config.ADMIN_USER_IDS or channel != config.ADMIN_CHANNEL_ID:
+        return
+    message, action = body["message"], body["actions"][0]
+    key = sessions.thread_key(channel, message.get("thread_ts", ""))
+    with thread_locks[key]:
+        card = threadstate.get(key).get("feedback_card")
+        pending = feedback.pending() or {}
+        review = pending.get("review") or {}
+        if (not card or pending.get("thread") != key or card["ts"] != message.get("ts")
+                or card["token"] != action.get("value") or card["branch"] != pending.get("branch")
+                or not review.get("shown") or card["digest"] != review.get("digest")):
+            return
+        finish_feedback(client, key, approve=action["action_id"] == "feedback_approve")
 
 
 def finish_approval(client, event, model, effort, approve, ids=None, message_ts=None):
@@ -454,7 +504,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
     作業場を git で同期するチャンネルでは、実行の前に pull し、終わったらローカルで commit する。
-    feedback_mode では .agents/profiles/ の修正案を作らせ、返答のあとに差分と確認の案内を貼る。
+    feedback_mode では Bot の修正案を作らせ、返答のあとに差分と確認の案内を貼る。
     それ以外は、受けてから返信するまでを記録し、bot が途中で止まったら次の起動で続きをさせる（resume_thread）。
     resumed はその続きの実行で、また止まっても、もう続けない。
     """
@@ -495,9 +545,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     target = controls.scope(profile)
     if feedback_mode:
         profile = feedback.profile(profile)
-        if provider == "codex":
-            target = feedback.WORKTREE / feedback.EDITABLE
-            profile = replace(profile, work_dir=target, edit_dir=target)
     else:
         profile = controls.improved(profile, channel)
         outbox = workspace.outbox_dir(profile.work_dir, thread_ts)
@@ -675,10 +722,16 @@ def on_reject_button(ack, body, client):
     answer_approval_button(client, body, False)
 
 
-@app.action(re.compile(r"^improvement_(source|all|reject|undo)$"))
+@app.action(re.compile(r"^improvement_(source|all|code|reject|undo)$"))
 def on_improvement(ack, body, client):
     ack()
-    controls.improvements().respond(client, body)
+    user = body["user"]["id"]
+    if body["actions"][0]["action_id"] == "improvement_code" and user not in ALLOWED_USER_IDS:
+        return
+    if request := controls.improvements().respond(client, body):
+        ts = body["message"]["ts"]
+        event = {"channel": body["channel"]["id"], "thread_ts": ts, "ts": ts, "user": user}
+        request_feedback(client, event, request)
 
 
 @app.action(re.compile(r"^schedule_(confirm|dismiss)$"))
@@ -758,8 +811,6 @@ def main():
     stop_leftovers()
     unfinished = threadstate.take_unfinished_turns()
     scheduler.start(app.client, run_turn, post_reply, upload_outbox)
-    if feedback.enabled():
-        feedback.start_sync(lambda text: report(app.client, text))
     for key, turns in unfinished.items():
         threading.Thread(target=resume_thread, args=(key, turns), daemon=True, name=f"resume-{key}").start()
     SocketModeHandler(app, SLACK_APP_TOKEN).start()

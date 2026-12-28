@@ -59,15 +59,13 @@ RESTART_GIVE_UP = "続きをやっている途中でまた再起動が入った�
 # 前の bot が残した CLI に SIGTERM を送ってから、止まるのを待つ時間（cli.stop_leftovers）
 STOP_WAIT_SEC = 10
 
-# fb で受けたフィードバックを、.agents/profiles/ を直す PR にする（どちらかが空なら使わない）
+# 管理者の承認後に非公開 GitHub に PR を作る。両方空ならローカルに保存する。
 # GITHUB_TOKEN は fine-grained PAT（対象リポジトリの Contents と Pull requests を Read and write）
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 GITHUB_REPO = os.environ.get("GITHUB_REPO", "")  # owner/name
 # 修正案を作る作業用の worktree と、積んでいる PR・確認待ちの状態を置く
 FEEDBACK_DIR = RUNTIME_DIR / "feedback"
 GIT_AUTHOR = ("research-agent", "research-agent@localhost")
-# マージされた PR を取り込むため、origin/main を確認する間隔
-SYNC_INTERVAL_SEC = 300
 DIFF_MAX_LEN = 3000
 # フィードバックの文脈として CLI に渡すスレッドのやりとりの上限（文字数、新しい方を残す）
 THREAD_HISTORY_MAX_LEN = 8000

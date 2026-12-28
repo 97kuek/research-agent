@@ -1,77 +1,65 @@
-"""fb で受けたフィードバックを、.agents/profiles/ の修正として 1 本の PR に積む。
+"""管理者の fb を手元の HEAD から独立した作業コピーで準備する。
 
-流れ: fb 付きの依頼 → 作業用 worktree（runtime/feedback/worktree）で Claude が .agents/profiles/ を編集
-→ 差分をスレッドに出す → ok で commit・push して PR に追加 / やめる で破棄 / それ以外の返信は修正の依頼。
-PR は 1 本にまとめ（1 commit = 1 フィードバック）、マージされるまで次のフィードバックも同じブランチに積む。
-確認待ちにできるフィードバックは同時に 1 件だけ。
-修正案は、スレッドのセッションとは別の新しいセッションで作る（スレッドのやりとりはテキストで渡す）。
-スレッドのセッションを引き継ぐと、以前「記憶に保存した」流れに引っぱられて .agents/profiles/ を直さないため。
-fb はルールや手順を変えるためのもので、好みは通常の会話で Claude Code の自動メモリが覚える。
-Claude に許すのは worktree の .agents/profiles/ の編集だけ（自動メモリやチャンネルごとのツールは使わせない）で、
-commit・push・PR の作成は bot が行う。
-稼働中の作業ツリーには、マージされた PR を origin/main の fast-forward で取り込む（sync）。
+Slack に提示したツリーだけを承認後に専用ブランチへ記録する。
+GitHub への送信は非公開リポジトリを設定した場合だけ。マージ・本番への反映は行わない。
 """
 
+import ast
 import base64
+import hashlib
+import http.client
 import json
-import logging
 import re
+import secrets
 import subprocess
 import threading
-import time
 import tomllib
-import urllib.error
-import urllib.request
-from datetime import datetime
+from pathlib import Path
 
-from .config import (
-    CLI_ENV,
-    FEEDBACK_DIR,
-    GIT_AUTHOR,
-    GITHUB_REPO,
-    GITHUB_TOKEN,
-    PROFILES_DIR,
-    ROOT_DIR,
-    SYNC_INTERVAL_SEC,
-)
+from .config import CLI_ENV, FEEDBACK_DIR, GIT_AUTHOR, GITHUB_REPO, GITHUB_TOKEN, PROFILES_DIR, ROOT_DIR
 from .profiles import Profile, base_settings, persona
 
-log = logging.getLogger(__name__)
-
 WORKTREE = FEEDBACK_DIR / "worktree"
+REPOSITORY = FEEDBACK_DIR / "repository.git"
 STATE_FILE = FEEDBACK_DIR / "state.json"
-REPO_URL = f"https://github.com/{GITHUB_REPO}.git"
-# Claude に編集させるディレクトリ（worktree からの相対パス）
-EDITABLE = ".agents/profiles"
-# 取り込んだ変更にこれらが含まれていたら、bot の再起動が必要
-RESTART_PATHS = ("src/", "scripts/", "pyproject.toml", "uv.lock")
-# worktree・状態ファイル・稼働中の作業ツリーの git 操作を直列化する
 _lock = threading.Lock()
+_SECRET = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|xox[baprs]-[\w-]{12,}|github_pat_\w{20,}|gh[pousr]_\w{20,}|"
+    r"sk-[\w-]{20,}|AKIA[A-Z0-9]{16}|https?://[^/\s]+:[^/\s]+@|hooks\.slack\.com/services/|"
+    r"(?i:\b(?:[\w-]*[_-])?(?:token|password|secret|api[_-]?key)\b['\"]?[ \t]*[:=][ \t]*"
+    r"(?:['\"][^'\"\s]{4,}|[\w./+-]{8,}(?=\s|$))|authorization[\s:]+bearer\s+[\w./+-]{8,})"
+)
+
 
 def enabled():
     return bool(GITHUB_TOKEN and GITHUB_REPO)
 
 
 def pending():
-    """確認待ちのフィードバック（{thread, permalink, requests, summary}）。なければ None。"""
     return _load().get("pending")
 
 
 def start(thread, request, permalink):
-    """新しいフィードバックを受け付けて worktree を用意する。確認待ちのものがあれば受け付けず、それを返す。"""
+    """収集するのはコミット済みのファイルだけ。Slack の本文を Git に渡さない。"""
     with _lock:
-        state = _load()
-        if state.get("pending"):
-            return state["pending"]
-        _prepare(state)
-        state["pending"] = {"thread": thread, "permalink": permalink, "requests": [request], "summary": "", "session": None}
-        _save(state)
+        if current := pending():
+            return current
+        base = _git(ROOT_DIR, "rev-parse", "HEAD")
+        if not REPOSITORY.exists():
+            _git(ROOT_DIR, "init", "--bare", "-q", str(REPOSITORY))
+        if WORKTREE.exists() or WORKTREE.is_symlink():
+            _remove()
+        _git(REPOSITORY, "fetch", "-q", "--no-tags", str(ROOT_DIR), base)
+        _git(REPOSITORY, "worktree", "add", "-q", "--detach", str(WORKTREE), base)
+        _save({"pending": {
+            "thread": thread, "permalink": permalink, "base": base, "branch": f"feedback/{secrets.token_hex(8)}",
+            "destination": GITHUB_REPO, "remote": enabled(), "session": None,
+        }})
     return None
 
 
 def session():
-    """修正案を作っている Claude のセッション ID（修正の依頼のときに再開する）。"""
-    return _load()["pending"].get("session")
+    return pending().get("session")
 
 
 def set_session(session_id):
@@ -82,153 +70,198 @@ def set_session(session_id):
 
 
 def add_request(text):
-    """確認待ちのフィードバックに、修正の依頼を書き足す（コミットメッセージに残す）。"""
+    """再編集を頼まれた時点で前回の承認対象を無効にする。"""
     with _lock:
         state = _load()
-        state["pending"]["requests"].append(text)
-        _save(state)
+        _invalidate(state)
+
+
+def _invalidate(state):
+    p = state["pending"]
+    if p.get("commit"):
+        raise RuntimeError("承認済みの変更です。送信結果を確認してから再度承認ボタンまたは「やめる」を選んでください。")
+    p.pop("review", None)
+    _save(state)
 
 
 def profile(base):
-    """共通の返信方針と修正用の指示・権限だけを使う。研究の指示は引き継がない。"""
     settings = base_settings()
-    permissions = settings.setdefault("permissions", {})
-    # 自動メモリに書かれると .agents/profiles/ に差分が出ず、PR で確認できなくなる。
-    # 自動メモリを切っても、メモリのパスを知っていれば Write で直接書けてしまうので、~/.claude/ への編集も禁止する
     settings["autoMemoryEnabled"] = False
-    permissions.setdefault("deny", []).append("Edit(~/.claude/**)")
-    target = WORKTREE / EDITABLE
-    # "//" で始まるパスは絶対パス。Edit のルールは Write など、ファイルを編集するツールすべてに効く
-    permissions.setdefault("allow", []).append(f"Edit(/{target}/**)")
+    permissions = settings.setdefault("permissions", {})
+    permissions["allow"] = ["Read", "Grep", "Glob", f"Edit(/{WORKTREE}/**)"]
+    permissions.setdefault("deny", []).extend(["Bash", "Edit(~/.claude/**)", "Edit(./.git)", "Edit(./.git/**)",
+                                              "Edit(./config/.env)", "Read(./config/.env)"])
     template = (PROFILES_DIR / "feedback.md").read_text()
     prompt = persona() + "\n\n" + template.format(root=WORKTREE, profile=base.name)
-    return Profile(f"{base.name}+feedback", prompt, json.dumps(settings, ensure_ascii=False), effort=base.effort)
+    return Profile(f"{base.name}+feedback", prompt, json.dumps(settings, ensure_ascii=False),
+                   work_dir=WORKTREE, edit_dir=WORKTREE, effort=base.effort)
+
+
+def _allowed(name):
+    path = Path(name)
+    if not name.isprintable() or re.search(r"[<>`\\]|(^|/)(?:\.git|\.env|\.ssh|\.aws|\.codex)(?:/|$)", name):
+        return False
+    if path.stem.lower() in ("credentials", "secrets", "auth", "token", "id_rsa", "id_ed25519"):
+        return False
+    if name in ("config/.env.example", "config/slack-manifest.yaml", "pyproject.toml", "uv.lock"):
+        return True
+    if path.parent == Path("config"):
+        return ".example." in name and path.suffix in (".toml", ".json", ".yaml", ".yml")
+    if len(path.parts) == 1:
+        return path.suffix == ".md"
+    if any(part.startswith(".") for part in path.parts[1:]):
+        return False
+    if path.parts[0] not in ("src", "scripts", "tests", "docs", "skills", ".agents"):
+        return False
+    return path.suffix in (".py", ".sh", ".md", ".txt", ".json", ".toml", ".yaml", ".yml") or (
+        path.parent == Path(".agents/bin") and not path.suffix
+    )
+
+
+def _check_worktree():
+    metadata = WORKTREE / ".git"
+    if (WORKTREE.is_symlink() or metadata.is_symlink() or not metadata.is_file()
+            or metadata.read_text().strip() != f"gitdir: {REPOSITORY}/worktrees/{WORKTREE.name}"):
+        raise RuntimeError("フィードバックの作業コピーを確認できません。")
+
+
+def _remove():
+    _check_worktree()
+    _git(REPOSITORY, "worktree", "remove", "--force", str(WORKTREE))
+
+
+def _snapshot(p):
+    """作業コピーの全変更を点検して、固定したツリーから表示する差分を作る。"""
+    _check_worktree()
+    if _git(WORKTREE, "rev-parse", "HEAD") != p["base"]:
+        raise RuntimeError("変更の基点が変わりました。破棄してやり直してください。")
+    _git(WORKTREE, "read-tree", "--reset", p["base"])
+    status = _git(WORKTREE, "status", "--porcelain", "-z", "--no-renames", "--ignored", "--untracked-files=all")
+    broken, paths = [], []
+    for entry in status.split("\0"):
+        if not entry:
+            continue
+        name = entry[3:]
+        path = WORKTREE / name
+        if (entry.startswith("!!") or not _allowed(name) or _SECRET.search(name) or path.is_symlink()
+                or not path.resolve().is_relative_to(WORKTREE.resolve())):
+            raise RuntimeError("許可範囲外のファイルまたはリンクが含まれています。")
+        paths.append(name)
+        if not path.exists():
+            continue
+        if not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 1_000_000:
+            raise RuntimeError("通常のテキストファイルだけを変更できます。")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise RuntimeError("バイナリファイルは送れません。") from None
+        if re.search(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]", text) or _SECRET.search(text):
+            raise RuntimeError("バイナリまたは認証情報の疑いがある変更を除いてください。")
+        try:
+            if name.endswith(".json"):
+                json.loads(text)
+            if name.endswith(".toml"):
+                tomllib.loads(text)
+            if name.endswith(".py"):
+                ast.parse(text)
+        except (json.JSONDecodeError, tomllib.TOMLDecodeError, SyntaxError):
+            broken.append(name)
+    if paths:
+        _git(WORKTREE, "--literal-pathspecs", "add", "-A", "--", *paths)
+    tree = _git(WORKTREE, "write-tree")
+    diff = _git(WORKTREE, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", p["base"], tree)
+    if _SECRET.search(diff) or re.search(r"^Binary files ", diff, re.M):
+        raise RuntimeError("認証情報の疑いがある差分やバイナリを掲示できません。")
+    return tree, diff, broken
+
+
+def _digest(diff):
+    return hashlib.sha256(diff.encode()).hexdigest()
 
 
 def proposal(reply):
-    """Claude の返答から要約を取り、worktree の変更をステージして (差分, 読めない JSON・TOML ファイル) を返す。"""
     with _lock:
         state = _load()
+        _invalidate(state)
         p = state["pending"]
-        if m := re.search(r"^\s*要約[:：]\s*(.+)$", reply, re.MULTILINE):
-            p["summary"] = m.group(1).strip()
+        tree, diff, broken = _snapshot(p)
+        if diff and not broken:
+            p["review"] = {"tree": tree, "digest": _digest(diff), "shown": False}
+            _save(state)
+        return diff, broken
+
+
+def mark_shown(diff):
+    """Slack に差分の全文を届けた後にのみ呼ぶ。"""
+    with _lock:
+        state = _load()
+        review = state["pending"].get("review")
+        if not review or review["digest"] != _digest(diff):
+            raise RuntimeError("提示した差分が一致しません。")
+        review["shown"] = True
         _save(state)
-        _git(WORKTREE, "add", "-A", "--", EDITABLE)
-        # .agents/profiles/ の外は Claude に編集させていないが、念のため元に戻す
-        _git(WORKTREE, "checkout", "--", ".")
-        _git(WORKTREE, "clean", "-fdq")
-        broken = []
-        for name in _git(WORKTREE, "diff", "--cached", "--name-only").splitlines():
-            path = WORKTREE / name
-            if not path.exists():
-                continue
-            try:
-                if name.endswith(".json"):
-                    json.loads(path.read_text())
-                elif name.endswith(".toml"):
-                    # guard.toml が読めないと、ガードがそのチャンネルの Bash をすべて止める
-                    tomllib.loads(path.read_text())
-            except (json.JSONDecodeError, tomllib.TOMLDecodeError):
-                broken.append(name)
-        return _git(WORKTREE, "diff", "--cached"), broken
 
 
 def approve():
-    """確認待ちの修正を commit・push して PR に積む（PR がなければ作る）。{number, url, summary, permalink} を返す。"""
     with _lock:
         state = _load()
         p = state["pending"]
-        summary = p["summary"] or p["requests"][0].splitlines()[0][:60]
-        _git(WORKTREE, "add", "-A", "--", EDITABLE)
-        # 前回の push が失敗して commit だけ残っている場合は、commit し直さない
-        if not _git_ok(WORKTREE, "diff", "--cached", "--quiet"):
-            quoted = "\n".join(f"> {line}" for r in p["requests"] for line in r.splitlines())
-            _git(WORKTREE, "commit", "-q", "-m", f"{summary}\n\nフィードバック:\n{quoted}\n\nSlack: {p['permalink']}")
-        _git(WORKTREE, "push", "-q", REPO_URL, f"HEAD:refs/heads/{state['branch']}")
-        state["items"].append({"summary": summary, "permalink": p["permalink"]})
-        state["pending"] = None
-        _save(state)
-        lines = "\n".join(f"- {i['summary']}（[スレッド]({i['permalink']})）" for i in state["items"])
-        body = f"Slack の fb で受けたフィードバックの反映。1 commit = 1 フィードバック。\n\n{lines}\n"
-        if state.get("pr"):
-            _api("PATCH", f"/pulls/{state['pr']}", {"body": body})
-        else:
-            pr = _api("POST", "/pulls", {"title": state["title"], "head": state["branch"], "base": "main", "body": body})
-            state.update(pr=pr["number"], pr_url=pr["html_url"])
+        review = p.get("review")
+        if not review or not review["shown"]:
+            raise RuntimeError("全文を提示した有効な差分がありません。")
+        tree, diff, broken = _snapshot(p)
+        if broken or tree != review["tree"] or _digest(diff) != review["digest"]:
+            raise RuntimeError("提示後に変更がありました。差分を再確認してください。")
+        if GITHUB_REPO != p["destination"] or enabled() != p["remote"] or bool(GITHUB_REPO) != bool(GITHUB_TOKEN):
+            raise RuntimeError("GitHub の設定が不完全か変更されました。破棄してやり直してください。")
+        if enabled():
+            _check_remote(p)
+        if not p.get("commit"):
+            p["commit"] = _git(REPOSITORY, "commit-tree", tree, "-p", p["base"], "-m", "Update Research Agent")
             _save(state)
-        return {"number": state["pr"], "url": state["pr_url"], "summary": summary, "permalink": p["permalink"]}
+        _git(REPOSITORY, "update-ref", f"refs/heads/{p['branch']}", p["commit"])
+        result = {"branch": p["branch"], "commit": p["commit"], "repo": str(REPOSITORY)}
+        if enabled():
+            result.update(_publish(p))
+        _save({})
+        _remove()
+        return result
+
+
+def _check_remote(p):
+    if not re.fullmatch(r"[\w-]+/[\w.-]+", GITHUB_REPO, re.ASCII):
+        raise RuntimeError("GITHUB_REPO は owner/name を指定してください。")
+    repo = _api("GET", "")
+    if (repo.get("private") is not True or repo.get("visibility", "private") != "private"
+            or repo.get("full_name", "").lower() != GITHUB_REPO.lower()):
+        raise RuntimeError("指定された非公開 GitHub リポジトリを確認できません。")
+    if _api("GET", "/commits/main").get("sha") != p["base"]:
+        raise RuntimeError("GitHub の main と変更の基点が異なります。管理者が版を確認してください。")
+
+
+def _publish(p):
+    branch = p["branch"]
+    owner = GITHUB_REPO.split("/")[0]
+    prs = _api("GET", f"/pulls?state=all&head={owner}:{branch}")
+    if prs:
+        pr = prs[0]
+        if pr["head"]["sha"] != p["commit"] or pr["base"]["ref"] != "main":
+            raise RuntimeError("同じ名前の別の PR が見つかりました。")
+    else:
+        _git(REPOSITORY, "push", "-q", f"https://github.com/{GITHUB_REPO}.git", f"{p['commit']}:refs/heads/{branch}")
+        pr = _api("POST", "/pulls", {
+            "title": "Research Agent の改善案", "head": branch, "base": "main",
+            "body": "管理者が差分を確認した変更です。本番への反映は別途行ってください。",
+        })
+    return {"number": pr["number"], "url": pr["html_url"], "summary": "Research Agent の改善案",
+            "permalink": p["permalink"]}
 
 
 def discard():
-    """確認待ちの修正を捨てる。"""
     with _lock:
-        state = _load()
-        _git(WORKTREE, "reset", "-q", "--hard")
-        _git(WORKTREE, "clean", "-fdq")
-        state["pending"] = None
-        _save(state)
-
-
-def start_sync(on_update):
-    """マージされた PR を稼働中の作業ツリーに取り込むスレッドを起動する。取り込んだら on_update(報告文) を呼ぶ。"""
-
-    def loop():
-        while True:
-            time.sleep(SYNC_INTERVAL_SEC)
-            try:
-                if text := sync():
-                    on_update(text)
-            except Exception:
-                log.exception("sync failed")
-
-    threading.Thread(target=loop, daemon=True).start()
-
-
-def sync():
-    """origin/main が先に進んでいれば fast-forward で取り込み、報告文を返す（何もしなければ None）。"""
-    with _lock:
-        _fetch("main")
-        if _git(ROOT_DIR, "symbolic-ref", "--short", "HEAD") != "main":
-            return None
-        head, remote = _git(ROOT_DIR, "rev-parse", "HEAD"), _git(ROOT_DIR, "rev-parse", "origin/main")
-        # 手元からサーバーに先に push した直後などは HEAD の方が新しいので、何もしない
-        if head == remote or not _git_ok(ROOT_DIR, "merge-base", "--is-ancestor", head, remote):
-            return None
-        changed = _git(ROOT_DIR, "diff", "--name-only", head, remote).splitlines()
-        _git(ROOT_DIR, "merge", "-q", "--ff-only", remote)
-    log.info("synced %s..%s: %s", head[:7], remote[:7], changed)
-    text = f"main の更新を取り込みました（{head[:7]} → {remote[:7]}）。次の依頼から反映されます。"
-    if any(name.startswith(RESTART_PATHS) for name in changed):
-        text += "\nコードの変更を含むので、bot の再起動が必要です。"
-    return text
-
-
-def _prepare(state):
-    """worktree を、積んでいる途中のブランチ（なければ origin/main から切った新しいブランチ）の先頭にそろえる。"""
-    _fetch("main")
-    if not WORKTREE.exists():
-        _git(ROOT_DIR, "worktree", "prune")
-        _git(ROOT_DIR, "worktree", "add", "-q", "--detach", str(WORKTREE), "origin/main")
-    if state.get("items") and (not state.get("pr") or _api("GET", f"/pulls/{state['pr']}")["state"] == "open"):
-        # GitHub 上でブランチが直されていても追いつけるよう、毎回取り直す
-        _fetch(state["branch"])
-        base = f"origin/{state['branch']}"
-    else:
-        now = datetime.now()
-        state.update(branch=f"feedback/{now:%Y%m%d-%H%M%S}", title=f"フィードバック反映（{now:%m/%d}〜）", pr=None, pr_url=None, items=[])
-        base = "origin/main"
-    _git(WORKTREE, "checkout", "-q", "-f", "-B", state["branch"], base)
-    _git(WORKTREE, "clean", "-fdq")
-    # 積んでいる PR のブランチが main から遅れていると、そのあと main に入ったファイル（新しいプロファイルなど）が
-    # 作業コピーに無く、Claude が同じファイルを新しく作って PR が main と衝突する。先に main を取り込んでおく
-    # （取り込んだ commit は、次の ok で PR のブランチに push される）
-    if base != "origin/main" and not _git_ok(WORKTREE, "merge", "-q", "--no-edit", "origin/main"):
-        _git_ok(WORKTREE, "merge", "--abort")
-        raise RuntimeError(f"PR のブランチ {state['branch']} に main を取り込めませんでした（衝突）。PR を先にマージするか閉じてください")
-
-
-def _fetch(branch):
-    _git(ROOT_DIR, "fetch", "-q", REPO_URL, f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
+        if WORKTREE.exists():
+            _remove()
+        _save({})
 
 
 def _load():
@@ -236,55 +269,40 @@ def _load():
 
 
 def _save(state):
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2))
-
-
-def _git_env():
-    basic = base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode()).decode()
-    name, email = GIT_AUTHOR
-    return {
-        **CLI_ENV,
-        "GIT_TERMINAL_PROMPT": "0",
-        # トークンはコマンドライン引数に載せない（同じサーバーの他のユーザーから ps で見えるため）
-        "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
-        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
-        "GIT_AUTHOR_NAME": name,
-        "GIT_AUTHOR_EMAIL": email,
-        "GIT_COMMITTER_NAME": name,
-        "GIT_COMMITTER_EMAIL": email,
-    }
-
-
-def _run_git(cwd, args):
-    return subprocess.run(["git", *args], cwd=cwd, env=_git_env(), capture_output=True, text=True, timeout=120)
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False))
+    tmp.replace(STATE_FILE)
 
 
 def _git(cwd, *args):
-    result = _run_git(cwd, args)
-    if result.returncode != 0:
-        raise RuntimeError(f"git {args[0]} failed: {result.stderr.strip()[-500:]}")
-    return result.stdout.strip()
-
-
-def _git_ok(cwd, *args):
-    return _run_git(cwd, args).returncode == 0
+    name, email = GIT_AUTHOR
+    env = {k: v for k, v in CLI_ENV.items() if not k.startswith("GIT_")}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", LC_ALL="C",
+               GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=email, GIT_COMMITTER_NAME=name, GIT_COMMITTER_EMAIL=email)
+    if args[0] == "push":
+        basic = base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode()).decode()
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
+                   GIT_CONFIG_VALUE_0=f"Authorization: Basic {basic}")
+    result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "http.followRedirects=false", *args],
+                            cwd=cwd, env=env, capture_output=True, timeout=120)
+    if result.returncode:
+        raise RuntimeError(f"git {args[0]} に失敗しました。")
+    output = result.stdout.decode("utf-8")
+    return output if args[0] == "diff" else output.rstrip("\n")
 
 
 def _api(method, path, body=None):
-    request = urllib.request.Request(
-        f"https://api.github.com/repos/{GITHUB_REPO}{path}",
-        data=None if body is None else json.dumps(body).encode(),
-        method=method,
-        headers={
-            "Authorization": f"Bearer {GITHUB_TOKEN}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
+    # 移転先へ認証ヘッダーを転送せず、設定したリポジトリ以外への送信を止める。
+    connection = http.client.HTTPSConnection("api.github.com", timeout=30)
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"GitHub API {method} {path} failed: {e.code} {e.read().decode()[:300]}") from None
+        connection.request(
+            method, f"/repos/{GITHUB_REPO}{path}", body=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json",
+                     "User-Agent": "research-agent", "Content-Type": "application/json"},
+        )
+        response = connection.getresponse()
+        if not 200 <= response.status < 300:
+            raise RuntimeError(f"GitHub API エラー（{response.status}）")
+        return json.load(response)
+    finally:
+        connection.close()

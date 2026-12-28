@@ -20,6 +20,8 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         "--output-format", "stream-json", "--verbose",
         "--settings", profile.settings,
     ]
+    if profile.name.endswith("+feedback") or profile.name == "experiment-report":
+        cmd += ["--setting-sources", "user", "--strict-mcp-config"]
     if profile.request_dir:
         from .request_tools import NAMES
         server = {"command": sys.executable, "args": ["-I", "-m", "src.request_tools", str(profile.request_dir)]}

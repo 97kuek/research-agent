@@ -37,8 +37,9 @@ def _tools(context):
     if context["improvements"] is True:
         tools.append(_tool(
             "propose_improvement",
-            "今後も続けたい変更を頼まれたら、管理者向けの改善案を作る。理由と指示は各1行。個人名、研究内容、URL は含めない。",
-            {"reason": _text(160), "instruction": _text(240)}, ["reason", "instruction"],
+            "管理者への改善案。返信の指示は instruction、Bot の機能・コード・スキルの修正は code。理由と変更内容は各1行。",
+            {"reason": _text(160), "instruction": _text(240), "kind": {"type": "string", "enum": ["instruction", "code"]}},
+            ["reason", "instruction"],
         ))
     return tools + [
         _tool(
