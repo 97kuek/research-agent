@@ -2,8 +2,7 @@
 
 - outbox: <work_dir>/outbox/<スレッド>/ のファイルを返信に添付する。成功分は sent/、未確認分は held/ に分ける。
   Write を許していないプロファイルでも、そのスレッドの outbox にだけは書ける（bot.handle_request）
-- git_sync: 最初の依頼の前に上流から fast-forward だけを取り込み、最後の依頼の後で
-  作業場の変更をローカルに commit する。外部への push は自動で行わない。
+- git_sync: 最初の依頼の前に上流から fast-forward だけを取り込む。変更の保存は依頼に応じて対象を指定する。
 """
 
 import logging
@@ -62,11 +61,8 @@ def archive(path, *, sent):
 
 
 @contextmanager
-def synced(profile, message):
-    """依頼のあいだ、作業場を git でそろえる。同期に失敗したときの説明を、yield したリストに入れる。
-
-    リストには with を抜けたあと（commit のあと）に書き足されることがあるので、抜けてから読む。
-    """
+def synced(profile):
+    """並行する依頼の最初にだけ pull し、手元の変更には触れない。"""
     errors = []
     if not profile.git_sync:
         yield errors
@@ -86,12 +82,8 @@ def synced(profile, message):
     finally:
         with _lock:
             _running[work_dir] -= 1
-            if _running[work_dir] == 0:
-                try:
-                    _commit(work_dir, message)
-                except Exception as e:
-                    log.warning("workspace commit failed: %s", e)
-                    errors.append(f"作業場のローカル commit に失敗しました: {e}")
+            if not _running[work_dir]:
+                del _running[work_dir]
 
 
 def _pull(work_dir):
@@ -99,12 +91,6 @@ def _pull(work_dir):
     branches = _git(work_dir, "branch", "--format=%(HEAD)%(upstream)")
     if any(line.startswith("*refs/") for line in branches.splitlines()):
         _git(work_dir, "pull", "--ff-only", "--no-autostash", "--quiet")
-
-
-def _commit(work_dir, message):
-    _git(work_dir, "add", "-A", "--", ".", ":(exclude)EXPERIMENTS.sqlite3*")
-    if _git(work_dir, "diff", "--cached", "--name-only").strip():
-        _git(work_dir, "commit", "--quiet", "-m", message)
 
 
 def _git(work_dir, *args):

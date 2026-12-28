@@ -24,7 +24,7 @@ from unittest import mock
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
-from src import approvals, cli, feedback, profiles, sessions, threadstate, workspace  # noqa: E402
+from src import approvals, cli, feedback, profiles, sessions, threadstate  # noqa: E402
 from src.config import RESTART_GIVE_UP, RESTART_NOTICE  # noqa: E402
 
 KEY = "C1:100.1"
@@ -305,9 +305,8 @@ class NotResumedTest(RestartTestCase):
         self.assert_nothing_resumed()
 
     def test_killed_after_the_reply_was_posted(self):
-        # 返信後のローカル commit で止まっても、返信は届いているので続けない
-        self.profile = replace(self.profile, git_sync=True)
-        with mock.patch.object(workspace, "_pull"), mock.patch.object(workspace, "_commit", side_effect=lambda *args: die()):
+        # 返信後に添付を送るところで止まっても、届けた回答は生成し直さない。
+        with mock.patch.object(self.bot, "upload_outbox", side_effect=lambda *args: die()):
             self.killed_in(self.request)
         self.assertEqual(self.posts()[0], REPLY)
         self.assert_nothing_resumed()

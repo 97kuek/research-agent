@@ -493,7 +493,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
-    作業場を git で同期するチャンネルでは、実行の前に pull し、終わったらローカルで commit する。
+    作業場を git で同期するチャンネルでは、実行前に早送りで pull する。
     feedback_mode では Bot の修正案を作らせ、返答のあとに差分と確認の案内を貼る。
     それ以外は、受けてから返信するまでを記録し、bot が途中で止まったら次の起動で続きをさせる（resume_thread）。
     resumed はその続きの実行で、また止まっても、もう続けない。
@@ -546,7 +546,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if profile.guard:
             profile = replace(profile, prompt=profile.prompt + "\n\n" + thread_brief(client, channel, thread_ts, key))
     env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope}
-    commit_message = "Update research workspace"
     turn = nullcontext()
     if not feedback_mode:
         # 順番待ちのあいだも記録する。CLI に届く前に止まっても続けられるよう、依頼の文も残す
@@ -555,7 +554,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             resumed=resumed, scope=scope, files=[str(path) for path in files],
         )
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
-    with turn, thread_locks[key], workspace.synced(profile, commit_message) as sync_errors, tempfile.TemporaryDirectory() as directory:
+    with turn, thread_locks[key], workspace.synced(profile) as sync_errors, tempfile.TemporaryDirectory() as directory:
         prepared = None
         run = threadstate.get(key).get("experiment") if not feedback_mode else None
         if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
