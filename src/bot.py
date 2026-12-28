@@ -1,6 +1,6 @@
 """Slack の入口。メンションとスレッド内の返信を受け、選択した CLI の結果を同じスレッドに返す。
 
-先頭に fb を付けた依頼は、bot 自身の設定（profiles/）を直すフィードバックとして feedback.py で扱う。
+先頭に fb を付けた依頼は、bot 自身の設定（.agents/profiles/）を直すフィードバックとして feedback.py で扱う。
 ガードが止めた操作は、依頼のメッセージのボタンか、スレッドへの「承認」の返信で実行させる（approvals.py）。答えが出たら、依頼のメッセージは消す。
 エージェントがその操作をせずに済ませて取り下げた依頼は、スレッドに出さない（出していたら消す）。
 スレッドの前の投稿で CLI に届いていないもの（bot を呼ぶ前に書いた文や、まだ渡していない添付）も、依頼に添えて渡す（attachments.py）。
@@ -456,7 +456,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
     作業場を git で同期するチャンネルでは、実行の前に pull し、終わったら commit・push する。
-    feedback_mode では profiles/ の修正案を作らせ、返答のあとに差分と確認の案内を貼る。
+    feedback_mode では .agents/profiles/ の修正案を作らせ、返答のあとに差分と確認の案内を貼る。
     それ以外は、受けてから返信するまでを記録し、bot が途中で止まったら次の起動で続きをさせる（resume_thread）。
     resumed はその続きの実行で、また止まっても、もう続けない。
     """

@@ -4,7 +4,7 @@
 
 Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り替えながら、依頼、添付、進捗、承認、結果を同じ場所で扱う。Socket Mode で待ち受けるので公開 URL は不要。実験終了の自動監視は未実装。
 
-[開発方針](AGENTS.md) · [常駐型エージェントの競合調査と改善案](docs/always-on-research.md) · [研究スキルの配置案](docs/skills.md)
+[開発方針](AGENTS.md) · [常駐型エージェントの競合調査と改善案](docs/always-on-research.md) · [研究スキルの配置案](.agents/skills/README.md)
 
 ## 呼び出し方
 
@@ -25,9 +25,9 @@ Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り
 
 ## 権限
 
-`ALLOWED_USER_IDS` に信頼できる人だけを登録する。両 CLI から Bot の Slack・GitHub トークンを除き、研究用コマンドには共通の [guard.toml](profiles/research/guard.toml) を使う。ガードは操作ミスを防ぐための照合で、スクリプト内部の処理までは検査しない。
+`ALLOWED_USER_IDS` に信頼できる人だけを登録する。両 CLI から Bot の Slack・GitHub トークンを除き、研究用コマンドには共通の [guard.toml](.agents/profiles/research/guard.toml) を使う。ガードは操作ミスを防ぐための照合で、スクリプト内部の処理までは検査しない。
 
-Claude Code は [権限設定](config/claude-settings.json) と研究用の Bash フックを使用。Codex は作業場と対象の添付にアクセスを絞り、研究用のコマンドはローカルツール経由で実行する。Codex のシェルは外部通信不可。承認してもこの制限は変わらない。会話や添付は Git 管理外の `runtime/` と各 CLI の履歴に残る。
+Claude Code は [権限設定](.agents/claude-settings.json) と研究用の Bash フックを使用。Codex は作業場と対象の添付にアクセスを絞り、研究用のコマンドはローカルツール経由で実行する。Codex のシェルは外部通信不可。承認してもこの制限は変わらない。会話や添付は Git 管理外の `runtime/` と各 CLI の履歴に残る。
 
 ## 初回セットアップ
 

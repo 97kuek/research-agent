@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 # ガードが止めたコマンドの承認の依頼を取り下げる（src.approvals）。bot が claude を動かすとき、このディレクトリを PATH に入れる
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 exec "$ROOT/.venv/bin/python" -I -m src.approvals "$@"

@@ -12,7 +12,7 @@ from unittest import mock
 from src import approvals, guarded_shell
 
 THREAD = "C1:100.1"
-RULES = Path(__file__).resolve().parents[1] / "profiles/research/guard.toml"
+RULES = Path(__file__).resolve().parents[1] / ".agents/profiles/research/guard.toml"
 PERMISSIONS = 'permissions.slack.filesystem={":workspace_roots"="write"}'
 
 

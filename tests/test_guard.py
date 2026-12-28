@@ -14,7 +14,7 @@ from unittest import mock
 from src import approvals, guard
 
 ROOT = Path(__file__).resolve().parents[1]
-RULES = guard.load_rules(ROOT / "profiles/research/guard.toml")
+RULES = guard.load_rules(ROOT / ".agents/profiles/research/guard.toml")
 DELETE = "recursive-delete"
 
 
@@ -399,7 +399,7 @@ class PushRuleTest(unittest.TestCase):
 
 
 class WithdrawTest(unittest.TestCase):
-    """ガードが止めた操作をせずに済ませるとき、Claude が承認の依頼を取り下げる（bin/agent-approval）。"""
+    """ガードが止めた操作をせずに済ませるとき、Claude が承認の依頼を取り下げる（.agents/bin/agent-approval）。"""
 
     THREAD = "C1:100.1"
 
@@ -422,7 +422,7 @@ class WithdrawTest(unittest.TestCase):
     def run_cli(self, *args, thread=THREAD):
         """bot が動かす Claude の Bash と同じく、別のプロセスで動かす。"""
         env = {**os.environ, "AGENT_THREAD": thread, "AGENT_RUNTIME": str(self.folder)}
-        return subprocess.run([ROOT / "bin/agent-approval", *args], env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run([ROOT / ".agents/bin/agent-approval", *args], env=env, capture_output=True, text=True, timeout=60)
 
     def test_the_guard_tells_how_to_withdraw(self):
         request_id, reason = self.block("rm -rf /tmp/work")

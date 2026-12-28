@@ -1,13 +1,13 @@
-"""fb で受けたフィードバックを、profiles/ の修正として 1 本の PR に積む。
+"""fb で受けたフィードバックを、.agents/profiles/ の修正として 1 本の PR に積む。
 
-流れ: fb 付きの依頼 → 作業用 worktree（runtime/feedback/worktree）で Claude が profiles/ を編集
+流れ: fb 付きの依頼 → 作業用 worktree（runtime/feedback/worktree）で Claude が .agents/profiles/ を編集
 → 差分をスレッドに出す → ok で commit・push して PR に追加 / やめる で破棄 / それ以外の返信は修正の依頼。
 PR は 1 本にまとめ（1 commit = 1 フィードバック）、マージされるまで次のフィードバックも同じブランチに積む。
 確認待ちにできるフィードバックは同時に 1 件だけ。
 修正案は、スレッドのセッションとは別の新しいセッションで作る（スレッドのやりとりはテキストで渡す）。
-スレッドのセッションを引き継ぐと、以前「記憶に保存した」流れに引っぱられて profiles/ を直さないため。
+スレッドのセッションを引き継ぐと、以前「記憶に保存した」流れに引っぱられて .agents/profiles/ を直さないため。
 fb はルールや手順を変えるためのもので、好みは通常の会話で Claude Code の自動メモリが覚える。
-Claude に許すのは worktree の profiles/ の編集だけ（自動メモリやチャンネルごとのツールは使わせない）で、
+Claude に許すのは worktree の .agents/profiles/ の編集だけ（自動メモリやチャンネルごとのツールは使わせない）で、
 commit・push・PR の作成は bot が行う。
 稼働中の作業ツリーには、マージされた PR を origin/main の fast-forward で取り込む（sync）。
 """
@@ -41,7 +41,7 @@ WORKTREE = FEEDBACK_DIR / "worktree"
 STATE_FILE = FEEDBACK_DIR / "state.json"
 REPO_URL = f"https://github.com/{GITHUB_REPO}.git"
 # Claude に編集させるディレクトリ（worktree からの相対パス）
-EDITABLE = "profiles"
+EDITABLE = ".agents/profiles"
 # 取り込んだ変更にこれらが含まれていたら、bot の再起動が必要
 RESTART_PATHS = ("src/", "scripts/", "pyproject.toml", "uv.lock")
 # worktree・状態ファイル・稼働中の作業ツリーの git 操作を直列化する
@@ -50,18 +50,18 @@ _lock = threading.Lock()
 PROMPT = """# フィードバック反映モード
 
 利用者から、あなたのルールや手順を変えてほしいというフィードバックが届いた。
-bot の設定のリポジトリ（作業コピー: {root}）の profiles/ を編集して、次から確実にそう動くようにする。
+bot の設定のリポジトリ（作業コピー: {root}）の .agents/profiles/ を編集して、次から確実にそう動くようにする。
 変更は PR として利用者が確認する。
 
-- 編集してよいのは {root}/profiles/ の下だけ。commit や push は bot が行うので、git は使わない
-- 口調や話し方の変更も、persona.md を書き換えて行う。ペルソナにある「好みを覚える」は通常の会話の話で、このモードでは profiles/ を書き換えることを指す
-- 自動メモリ（~/.claude/ の下）には書かない（書けない）。スレッドで「記憶に保存した」と返していても profiles/ には入っていないので、ここで profiles/ に書く
-- profiles/ の編集のほかの作業はしない。必要なら、修正案とは別に通常の依頼として頼んでもらうよう伝える
+- 編集してよいのは {root}/.agents/profiles/ の下だけ。commit や push は bot が行うので、git は使わない
+- 口調や話し方の変更も、persona.md を書き換えて行う。ペルソナにある「好みを覚える」は通常の会話の話で、このモードでは .agents/profiles/ を書き換えることを指す
+- 自動メモリ（~/.claude/ の下）には書かない（書けない）。スレッドで「記憶に保存した」と返していても .agents/profiles/ には入っていないので、ここで .agents/profiles/ に書く
+- .agents/profiles/ の編集のほかの作業はしない。必要なら、修正案とは別に通常の依頼として頼んでもらうよう伝える
 - このチャンネルのプロファイルは「{profile}」。置き場所は次のとおり
-  - 全チャンネル共通の口調・振る舞い: profiles/persona.md
-  - このチャンネル固有の手順: profiles/{profile}/prompt.md
-  - このチャンネルで使うツールの許可・禁止: profiles/{profile}/permissions.json（{{"allow": [...], "deny": [...]}}）
-  - このチャンネルのガード（あれば）: profiles/{profile}/guard.toml。Bash のコマンドを正規表現で調べ、deny は止め、approve は利用者の承認を待たせる
+  - 全チャンネル共通の口調・振る舞い: .agents/profiles/persona.md
+  - このチャンネル固有の手順: .agents/profiles/{profile}/prompt.md
+  - このチャンネルで使うツールの許可・禁止: .agents/profiles/{profile}/permissions.json（{{"allow": [...], "deny": [...]}}）
+  - このチャンネルのガード（あれば）: .agents/profiles/{profile}/guard.toml。Bash のコマンドを正規表現で調べ、deny は止め、approve は利用者の承認を待たせる
 - 判断・口調・手順のように、ゆるく守ればよいことはプロンプトに書く。絶対に起きてはいけないことは permissions.json か guard.toml で止める
 - 追記を重ねず、既存の記述に統合して書き換える。重複や矛盾を残さず、短く保つ
 - src/ や config/ の変更が必要なときは編集せず、そう伝える
@@ -117,13 +117,13 @@ def add_request(text):
 
 
 def profile(base):
-    """フィードバック反映モードのプロファイル。base の指示に、worktree の profiles/ を編集する権限を組み合わせる。
+    """フィードバック反映モードのプロファイル。base の指示に、worktree の .agents/profiles/ を編集する権限を組み合わせる。
 
     権限はチャンネルの追加分を使わず、共通の設定から始める。
     """
     settings = base_settings()
     permissions = settings.setdefault("permissions", {})
-    # 自動メモリに書かれると profiles/ に差分が出ず、PR で確認できなくなる。
+    # 自動メモリに書かれると .agents/profiles/ に差分が出ず、PR で確認できなくなる。
     # 自動メモリを切っても、メモリのパスを知っていれば Write で直接書けてしまうので、~/.claude/ への編集も禁止する
     settings["autoMemoryEnabled"] = False
     permissions.setdefault("deny", []).append("Edit(~/.claude/**)")
@@ -143,7 +143,7 @@ def proposal(reply):
             p["summary"] = m.group(1).strip()
         _save(state)
         _git(WORKTREE, "add", "-A", "--", EDITABLE)
-        # profiles/ の外は Claude に編集させていないが、念のため元に戻す
+        # .agents/profiles/ の外は Claude に編集させていないが、念のため元に戻す
         _git(WORKTREE, "checkout", "--", ".")
         _git(WORKTREE, "clean", "-fdq")
         broken = []

@@ -7,7 +7,7 @@
 - `src/bot.py` が Slack Bolt の入口。依頼、進捗、承認、返信、復旧は両 CLI で共有する。Slack に出す印は段取りの ⬜ ⏳ ✅ と承認待ちの 🔐 に限る。
 - `src/cli.py` が子プロセスを管理し、`src/claude.py` が `claude -p`、`src/codex.py` が `codex exec --json` の引数とイベントを扱う。モデル名と実際に渡す ID は `src/config.py` の `MODELS` を参照する。
 - `src/guard.py` が研究用のコマンドを判定する。Claude Code は Bash の PreToolUse、Codex は直接のシェルを無効にし `src/guarded_shell.py` のローカル MCP ツールを経由する。Codex の研究用コマンドは1回120秒、返す出力は32 KiB まで。
-- `profiles/` に Slack 向けの指示と権限を置く。研究内容は各チャンネルの作業場に置く。Bot の開発文書を自動で読ませないよう、Claude Code は `claudeMdExcludes`、Codex は [作業場をルートとする設定](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection) を使う。
+- `.agents/profiles/` に Slack 向けの指示と権限を置く。研究内容は各チャンネルの作業場に置く。Bot の開発文書を自動で読ませないよう、Claude Code は `claudeMdExcludes`、Codex は [作業場をルートとする設定](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection) を使う。
 - `config/.env` の値は読まない・表示しない。`runtime/` のログや会話は Git に入れない。テストは架空のデータを使う。
 
 ## セッションと計測
@@ -21,5 +21,5 @@
 ## 動作確認と更新
 
 - `uv run python -m unittest discover -s tests` で Slack とモデル API を呼ばずに試す。CLI の更新時は再開、権限、利用量の形式を確認する。
-- `src/`、`scripts/`、依存関係、環境変数の変更は再起動で反映する。`profiles/` とチャンネル設定の内容は依頼ごとに読む。
+- `src/`、`scripts/`、依存関係、環境変数の変更は再起動で反映する。`.agents/profiles/` とチャンネル設定の内容は依頼ごとに読む。
 - 再起動で停止した通常の依頼は、次回起動時に1回だけ続行を試みる。前のコマンドの完了は保証されない。作業場を移動したら新しいセッションで始める。

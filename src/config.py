@@ -1,4 +1,4 @@
-"""設定値。秘密情報は config/.env、Claude の権限は config/claude-settings.json に置く。"""
+"""設定値。秘密情報は config/.env、Claude の権限は .agents/claude-settings.json に置く。"""
 
 import os
 import re
@@ -8,7 +8,8 @@ from dotenv import dotenv_values, load_dotenv
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 CONFIG_DIR = ROOT_DIR / "config"
-PROFILES_DIR = ROOT_DIR / "profiles"
+AGENTS_DIR = ROOT_DIR / ".agents"
+PROFILES_DIR = AGENTS_DIR / "profiles"
 # 全チャンネル共通のペルソナ（口調・振る舞い）
 PERSONA_FILE = PROFILES_DIR / "persona.md"
 CHANNELS_FILE = CONFIG_DIR / "channels.toml"
@@ -31,7 +32,7 @@ CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
 # 相対パスはリポジトリからの位置として読む（Edit の規則には絶対パスが要る）
 WORK_DIR = ROOT_DIR / Path(os.environ.get("CLAUDE_WORK_DIR", "runtime/workspace")).expanduser()
 # 許可するツールと、読ませない認証情報の一覧（claude --settings で渡す）
-SETTINGS_FILE = Path(os.environ.get("CLAUDE_SETTINGS", CONFIG_DIR / "claude-settings.json")).expanduser()
+SETTINGS_FILE = Path(os.environ.get("CLAUDE_SETTINGS", AGENTS_DIR / "claude-settings.json")).expanduser()
 # リポジトリの CLAUDE.md は bot を開発する Claude Code 向け。作業場（runtime/workspace）はリポジトリの中にあり、
 # Claude Code は親ディレクトリの CLAUDE.md も読むので、bot として動かす claude には読ませない（claudeMdExcludes で渡す）
 CLAUDE_MD_EXCLUDES = [str(ROOT_DIR / "CLAUDE.md"), str(ROOT_DIR / ".claude" / "CLAUDE.md")]
@@ -41,7 +42,7 @@ _PRIVATE = set(dotenv_values(ENV_FILE)) | {
     "GITHUB_TOKEN", "GH_TOKEN",
 }
 CLI_ENV = {k: v for k, v in os.environ.items() if k not in _PRIVATE}
-CLI_ENV["PATH"] = f"{ROOT_DIR / 'bin'}:{CLI_ENV.get('PATH', '')}"
+CLI_ENV["PATH"] = f"{AGENTS_DIR / 'bin'}:{CLI_ENV.get('PATH', '')}"
 TIMEOUT_SEC = int(os.environ.get("CLAUDE_TIMEOUT_SEC", "1800"))
 SESSIONS_FILE = RUNTIME_DIR / "sessions.json"
 # スレッドごとの状態（段取り、題、終わっていない依頼）。threadstate.py
@@ -66,7 +67,7 @@ RESTART_GIVE_UP = "続きをやっている途中でまた再起動が入った�
 # 前の bot が残した CLI に SIGTERM を送ってから、止まるのを待つ時間（cli.stop_leftovers）
 STOP_WAIT_SEC = 10
 
-# fb で受けたフィードバックを、profiles/ を直す PR にする（どちらかが空なら使わない）
+# fb で受けたフィードバックを、.agents/profiles/ を直す PR にする（どちらかが空なら使わない）
 # GITHUB_TOKEN は fine-grained PAT（対象リポジトリの Contents と Pull requests を Read and write）
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 GITHUB_REPO = os.environ.get("GITHUB_REPO", "")  # owner/name

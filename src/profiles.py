@@ -1,11 +1,11 @@
 """チャンネルごとのプロファイル（追加の指示と権限）。
 
-システムプロンプトには、どのチャンネルでも profiles/persona.md（共通のペルソナ）を入れる。
+システムプロンプトには、どのチャンネルでも .agents/profiles/persona.md（共通のペルソナ）を入れる。
 そのうえで config/channels.toml でチャンネル名とプロファイル名を対応づけ、
-profiles/<名前>/prompt.md（システムプロンプトに追記）と permissions.json（許可・禁止を追加）を読む。
+.agents/profiles/<名前>/prompt.md（システムプロンプトに追記）と permissions.json（許可・禁止を追加）を読む。
 guard.toml があるプロファイルでは、それを規則にしたガード（guard.py）を Claude の PreToolUse または Codex の run_command から使う。
 channels.toml では、チャンネルごとに作業場（work_dir）と、その git での同期（git_sync）、既定のモデル（model）とエフォート（effort）も決められる。
-対応づけのないチャンネルは、ペルソナと共通の設定（config/claude-settings.json）だけで動く。
+対応づけのないチャンネルは、ペルソナと共通の設定（.agents/claude-settings.json）だけで動く。
 channels.toml の [feedback] report には、フィードバックの PR を報告するチャンネルを書く。
 ファイルは依頼のたびに読み直すので、編集は再起動なしで反映される。
 """
@@ -130,7 +130,7 @@ def find_channel(client, name):
 
 
 def base_settings():
-    """共通の設定（config/claude-settings.json）に、リポジトリの CLAUDE.md を読ませない指定を足して返す。"""
+    """共通の設定（.agents/claude-settings.json）に、リポジトリの CLAUDE.md を読ませない指定を足して返す。"""
     settings = json.loads(SETTINGS_FILE.read_text())
     settings["claudeMdExcludes"] = settings.get("claudeMdExcludes", []) + CLAUDE_MD_EXCLUDES
     return settings

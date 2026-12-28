@@ -27,7 +27,7 @@
 ## ハーネスと常駐処理
 
 1. 単一のエージェントを基本とする。依頼の解釈と手順の選択はモデルに任せる。独立した判断、並列処理、権限や文脈の分離が必要なときだけ別のエージェントを使う。振り分け専用のモデル呼び出しは加えない。
-2. [FreeHand](https://github.com/microsoft/FreeHand) を参考に、既存の CLI とツールで解けるかを先に確かめる。伝え方はプロンプト、繰り返し使う研究手順は [Skills](docs/skills.md)、情報取得と操作はツールに置く。コンテキストには必要な情報とその所在だけを渡す。
+2. [FreeHand](https://github.com/microsoft/FreeHand) を参考に、既存の CLI とツールで解けるかを先に確かめる。伝え方はプロンプト、繰り返し使う研究手順は [Skills](.agents/skills/README.md)、情報取得と操作はツールに置く。コンテキストには必要な情報とその所在だけを渡す。
 3. モデルを替えても、利用者、作業場、権限の判定、進捗、返信の流れを共有する。CLI の引数や出力の差はアダプターで扱う。会話の圧縮は各 CLI に任せ、切り替え時に不足する会話だけを引き継ぐ。承認を別の実行先へ移さない。
 4. [Building always-on agents](https://claude.com/resources/articles/building-always-on-agents) を参考に、依頼、実験終了、承認、予定を起点に必要なときだけ動く。定期実行を作る際は手動実行と処理を共有し、新しいセッションに必要な資料と権限だけを渡す。
 5. 権限、承認内容、送信先、重複実行はコードで検査する。受付前に復旧に必要な情報を保存し、再開時と送信時に対象と権限を確かめる。結果が不明なら実行記録と照合する。配信の失敗だけで実験をやり直さない。
@@ -35,7 +35,7 @@
 
 ## 開発上の注意
 
-- このファイルと [CLAUDE.md](CLAUDE.md) は開発用。Slack の共通指示は [persona.md](profiles/persona.md)、研究用の指示は [research/prompt.md](profiles/research/prompt.md) に置く。
+- このファイルと [CLAUDE.md](CLAUDE.md) は開発用。Slack の共通指示は [persona.md](.agents/profiles/persona.md)、研究用の指示は [research/prompt.md](.agents/profiles/research/prompt.md) に置く。
 - Python コードは `src/` 直下に置く。Slack イベントの処理は [bot.py](src/bot.py)、共通の CLI 実行は [cli.py](src/cli.py)。CLI アダプターから Slack の処理を呼ばない。
 - `config/.env` の値は読まない・表示しない。非公開の会話や研究記録をテスト、デモ、Git に持ち込まない。外部への投稿や共有には利用者の明示的な許可が必要。
 - `uv run python -m unittest discover -s tests` で検証する。変更は論理単位に分け、コミットメッセージは英語の命令形で書く。
