@@ -10,12 +10,14 @@
 
 ## コードの構成
 
-- `src/bot.py` が Slack Bolt の入口。依頼、進捗、承認、返信、復旧は両 CLI で共有する。Slack に出す印は段取りの ⬜ ⏳ ✅ と承認待ちの 🔐 に限る。
+- `src/bot.py` が Slack Bolt の入口。依頼、進捗、承認、返信、復旧は両 CLI で共有する。実験用の親投稿は `▶︎実験名` の1行に統一する。
 - `src/cli.py` が子プロセスを管理し、`src/claude.py` が `claude -p`、`src/codex.py` が `codex exec --json` の引数とイベントを扱う。モデル名と実際に渡す ID は `src/config.py` の `MODELS` を参照する。
-- `src/guard.py` が研究用のコマンドを判定する。Claude Code は Bash の PreToolUse、Codex は直接のシェルを無効にし `src/guarded_shell.py` のローカル MCP ツールを経由する。Codex の研究用コマンドは1回120秒、返す出力は32 KiB まで。
+- `src/guard.py` が研究用のコマンドを判定する。Claude Code は Bash の PreToolUse、Codex は直接のシェルを無効にし `src/guarded_shell.py` のローカル MCP ツールを経由する。両方とも研究用のコマンドはホスト上で動く。Codex の対話中のコマンドは1回120秒、返す出力は32 KiB まで。
 - [`.agents/`](.agents/README.md) に指示、権限、補助コマンド、スキルをまとめる。研究内容は各チャンネルの作業場に置く。Bot の開発文書を自動で読ませないよう、Claude Code は `claudeMdExcludes`、Codex は [作業場をルートとする設定](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection) を使う。
-- `src/request_tools.py` が対話中のモデルに改善案と定期実行のツールを提供する。`src/controls.py` が依頼者と送信先を照合し、改善案は `src/improvements.py` で管理者、予定は元のスレッドで依頼者が確定する。[設定と操作例](docs/operations.md)
+- `src/request_tools.py` が対話中のモデルに実験、定期実行、既定モデル、改善案のツールを提供する。`src/controls.py` が依頼者と送信先を照合し、改善案は `src/improvements.py` で管理者、予定は元のスレッドで依頼者が確定する。[設定と操作例](docs/operations.md)
 - `src/jobs.py` が予定と実行状況を保存し、`src/scheduler.py` が実行と配信を担当する。定期実行は毎回新しいセッションで共通の `run_turn` を使う。対話の添付、承認、予定変更用のツールは引き継がない。
+- `src/experiments.py` が開始、終了の確認と報告を担当する。起動前に `experiment_command.py` と `gpu.py` で確認し、`experiment_runner.py` がログと終了状態を保存する。実験台帳への書き込みは `experiment_records.py` にまとめる。
+- `src/feedback.py` が Bot の修正案を独立した Git リポジトリで管理する。既定モデルの更新は `src/model_catalog.py` と `src/model_updates.py` で確認し、管理者が対象チャンネルを確認した後に保存する。
 
 ## 研究の記録
 
@@ -23,7 +25,7 @@
 
 | 記録先 | 残す内容 |
 | --- | --- |
-| `EXPERIMENTS.md` | 実験条件と結果。図表から同じ実験の入力、測定値、訂正をたどれるようにする |
+| [`EXPERIMENTS.sqlite3`](docs/research-memory.md) | 実験ごとの親投稿、実行条件、測定値とログの出所。既存の `EXPERIMENTS.md` はそのまま残す |
 | `RESEARCH.md` | 現在の問い、方針とその理由 |
 | 作業場の `AGENTS.md` | 本人が今後も適用すると決めた原則 |
 

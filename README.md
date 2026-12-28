@@ -4,7 +4,7 @@
 
 Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り替えながら、依頼、添付、進捗、承認、結果を同じ場所で扱う。繰り返す作業は定期実行できる。Socket Mode で待ち受けるので公開 URL は不要。[機能一覧と制約](docs/features.md)
 
-[定期実行と改善の承認](docs/operations.md) · [エージェントの設定とスキル](.agents/README.md) · [設計思想](AGENTS.md) · [開発ガイド](CONTRIBUTING.md) · [競合調査と改善案](docs/always-on-research.md)
+[実験・定期実行・改善の承認](docs/operations.md) · [エージェントの設定とスキル](.agents/README.md) · [設計思想](AGENTS.md) · [開発ガイド](CONTRIBUTING.md) · [競合調査と改善案](docs/always-on-research.md)
 
 ## 呼び出し方
 
@@ -15,6 +15,8 @@ Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り
 | `結果を図にして` | メンションなしで Astra を継続 |
 | `@Research Agent --low` | エフォートだけ変更。モデル呼び出しなし |
 | `@Research Agent opus` | Opus に戻す。エフォートは low のまま |
+| `学習データを増やして GPU 1 で試して` | 空きと条件を確認し、本人が「開始」を押すと `▶︎学習データを増やした効果を調べる` のスレッドを作成 |
+| `このチャンネルの既定モデルを Sol にしたい` | 利用可否を調べ、管理チャンネルに変更を提案 |
 | `毎週金曜17時に今週の実験を集計して` | 内容と日時を確認し、本人がボタンで登録 |
 | `今後は実験条件ごとの比較を表にしてほしい` | 継続的な改善を会話から判断し、設定済みの管理チャンネルに提案 |
 
@@ -29,7 +31,7 @@ Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り
 
 `ALLOWED_USER_IDS` に信頼できる人だけを登録する。両 CLI から Bot の Slack・GitHub トークンを除き、研究用コマンドには共通の [guard.toml](.agents/profiles/research/guard.toml) を使う。ガードは操作ミスを防ぐための照合で、スクリプト内部の処理までは検査しない。
 
-Claude Code は [権限設定](.agents/claude-settings.json) と研究用の Bash フックを使用。Codex は作業場と対象の添付にアクセスを絞り、研究用のコマンドはローカルツール経由で実行する。Codex のシェルは外部通信不可。承認してもこの制限は変わらない。会話や添付は Git 管理外の `runtime/` と各 CLI の履歴に残る。
+**研究チャンネルのコマンドは、どちらの CLI でも Bot と同じ Linux ユーザー権限でホスト上で動く。** Claude Code は Bash フック、Codex はガード付きの専用ツールを通す。作業場外のファイルや API へのアクセスもこのユーザーの権限に従う。研究専用のユーザーと信頼できる作業場で運用する。GPU は[実験の開始](docs/operations.md#実験を開始する)時に割り当てる。会話や添付は Git 管理外の `runtime/` と各 CLI の履歴に残る。
 
 ## 初回セットアップ
 
