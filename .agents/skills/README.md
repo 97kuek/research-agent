@@ -1,6 +1,15 @@
 # 研究スキル
 
-[scientific-figures](scientific-figures/SKILL.md) は実験の設計から結果の報告、論文や発表までを扱う。実験終了時は両 CLI に判断の手順を渡す。実験準備、通常の作図、発表用の仕上げでは、必要な資料だけを `read_figure_guide` で取得する。作業場へのコピーや Slack でのスキル名の指定は不要。
+共通スキルは [scientific-figures](scientific-figures/SKILL.md) 一つ。図の種類や強調する値は、研究の目的と読者に合わせてモデルが選ぶ。Claude Code と Codex で同じ資料と作図用ツールを使う。作業場へのコピーや Slack でのスキル名の指定は不要。
+
+| 役割 | 使うもの |
+| --- | --- |
+| 文・表・図を選ぶ | [SKILL.md](scientific-figures/SKILL.md) を実験成功時に渡す。通常の会話では `read_figure_guide` の「目的から選ぶ」で読む。 |
+| 比較の方法や発表先に合わせる | [references/](scientific-figures/references/) の4資料から、必要なものを同じツールで読む。 |
+| 測定値から簡易図を描く | [render.py](scientific-figures/scripts/render.py) と [簡易図の設定](scientific-figures/assets/paper.mplstyle) を Bot が使う。単位や件数を確認し、同じ測定値から掲載用 PDF を作れる。 |
+| 研究固有の図を描く | [作図と検査](scientific-figures/assets/DESIGN.md) と [描画ライブラリ](scientific-figures/assets/paper/) を使う。終了報告ではシェルを使えないため、候補 PNG は実験中に用意する。 |
+
+## クローン元から引き継いだもの
 
 [bigohofone/paper-figure-skill](https://github.com/bigohofone/paper-figure-skill/tree/c814b23db96e8bdbd83b676b04f95fc227083137) をクローンし、研究の用途に合わせて次の内容を日本語に翻案した。[MIT ライセンス](scientific-figures/LICENSE)と [Inter のフォントライセンス](scientific-figures/assets/paper/Inter-LICENSE.txt) を同梱している。
 
@@ -11,6 +20,8 @@
 | 配色、文字、余白、図の検査 | [掲載用の設定と実行例](scientific-figures/assets/DESIGN.md) と [元の描画ライブラリ](scientific-figures/assets/paper/) を同梱。日本語フォントを補い、他の研究の設定を継承しない。 |
 | 投稿先と強調の決定 | 寸法は対象年の公式資料で確かめる。強調する対象は問いに合わせ、提案手法の優位を仮定しない。 |
 | Research Agent での追加 | [論文と発表](scientific-figures/references/communication.md) で手法図、比較例、口頭発表も扱う。[実験終了時](../../docs/operations.md#実験の図を論文に使う)は実験が作った図を確認して選ぶか、実測値から直接描く。 |
+
+読者と媒体に応じた情報の選び方は Rougier らの [Ten Simple Rules for Better Figures](https://doi.org/10.1371/journal.pcbi.1003833) を参考にした。例は[論文と発表](scientific-figures/references/communication.md)を参照。
 
 ## スキルを追加するとき
 

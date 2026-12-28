@@ -175,7 +175,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
     if candidates:
         ctx["candidates"] = {mid: name for mid, (name, _) in candidates.items()}
         ctx["previews"] = {mid: figures.thumbnail(data) for mid, (_, data) in candidates.items()}
-        prompt += "\n実験で作った図の候補（資料）\n" + json.dumps(ctx["candidates"], ensure_ascii=False)
+        prompt += "\n" + render("figure_candidates", candidates=json.dumps(ctx["candidates"], ensure_ascii=False))
     usage = Usage(key, run["model"], run["effort"], None, False, experiment=True)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)

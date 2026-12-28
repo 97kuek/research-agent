@@ -186,6 +186,7 @@ class ExperimentTest(unittest.TestCase):
         self.assert_parent(2, "▶︎正解率の推移")
         self.assertEqual(context["metrics"]["m1"]["count"], 3)
         self.assertIn(json.dumps(context["metrics"], ensure_ascii=False), prompt)
+        self.assertNotIn("view_figure", prompt)
         self.client.files_upload_v2.assert_called_once()
         self.assert_upload(".png", b"\x89PNG\r\n\x1a\n")
         self.post.assert_called_once()
@@ -226,6 +227,9 @@ class ExperimentTest(unittest.TestCase):
             folder = profile.request_dir
             ctx = json.loads((folder / "context.json").read_text())
             self.assertEqual(ctx["candidates"], {"f1": "a", "f2": "b"})
+            self.assertIn(json.dumps(ctx["candidates"], ensure_ascii=False), prompt)
+            self.assertIn("view_figure", prompt)
+            self.assertIn("attach_figure", prompt)
             self.assertNotIn("metrics", ctx)
             with self.assertRaises(ValueError):
                 request_tools._call(folder, ctx, "attach_figure", {"id": "../other.png"})
