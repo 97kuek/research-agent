@@ -62,7 +62,7 @@ class UploadTest(unittest.TestCase):
     def test_only_regular_files_are_uploaded_and_archived(self):
         (self.outbox / "link").symlink_to(self.outside)
         self.assertEqual(workspace.unsent(self.outbox), [self.report])
-        workspace.mark_sent(self.report)
+        workspace.archive(self.report, sent=True)
         self.assertEqual(workspace.unsent(self.outbox), [])
         self.assertEqual((self.outbox / "sent/report").read_text(), "report")
 
@@ -79,22 +79,28 @@ class UploadTest(unittest.TestCase):
                 folder.symlink_to(original)
                 self.assertEqual(workspace.unsent(self.outbox), [])
                 with self.assertRaises(ValueError):
-                    workspace.mark_sent(self.report)
+                    workspace.archive(self.report, sent=True)
                 folder.unlink()
                 original.rename(folder)
+
+    def test_held_directory_cannot_be_a_link(self):
+        (self.outbox / "held").symlink_to(self.outside.parent)
+        self.assertEqual(workspace.unsent(self.outbox), [])
+        with self.assertRaises(ValueError):
+            workspace.archive(self.report, sent=False)
 
     def test_sent_directory_and_destination_cannot_be_links(self):
         sent = self.outbox / "sent"
         sent.symlink_to(self.outside.parent)
         self.assertEqual(workspace.unsent(self.outbox), [])
         with self.assertRaises(ValueError):
-            workspace.mark_sent(self.report)
+            workspace.archive(self.report, sent=True)
         sent.unlink()
         sent.mkdir()
         (sent / self.report.name).symlink_to(self.outside)
         self.assertEqual(workspace.unsent(self.outbox), [])
         with self.assertRaises(ValueError):
-            workspace.mark_sent(self.report)
+            workspace.archive(self.report, sent=True)
         self.assertEqual(self.outside.read_text(), "outside")
         self.assertTrue(self.report.exists())
 

@@ -24,6 +24,7 @@ from pathlib import Path
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
+from slack_sdk.errors import SlackApiError
 
 from . import approvals, attachments, feedback, profiles, sessions, threadstate, workspace
 from .claude import run_claude
@@ -114,8 +115,10 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None):
                 chunk += "\n\n" + footer  # 通知、読み上げ、プレーンテキストでの再送にも残す
         try:
             res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=chunk, blocks=blocks)
-        except Exception:
-            log.exception("markdown block failed, falling back to plain text")
+        except SlackApiError as exc:
+            # タイムアウトなど成否不明のときに、同じ返信を二重に投稿しない。
+            if exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
+                raise
             res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=chunk)
         posted.append(res["ts"])
     return posted
@@ -373,20 +376,32 @@ def clear_approval_messages(client, channel, key, ids=None):
 
 
 def upload_outbox(client, channel, thread_ts, outbox):
-    """Claude が outbox に置いたファイルをスレッドに添付し、sent/ に移す。"""
+    """Slack で成功を確認できた添付だけを送信済みにする。成否不明の自動再送は避ける。"""
     files = workspace.unsent(outbox)
+    notices = []
     for path in files[:MAX_UPLOADS]:
+        sent = False
         try:
             size = path.stat().st_size
             if size > MAX_ATTACHMENT_BYTES:
-                post_reply(client, channel, thread_ts, f"{path.name} は {size / 1e6:.0f} MB あるので添付しませんでした。")
+                notices.append(f"{path.name} は容量の上限を超えたため添付しませんでした。")
             else:
-                client.files_upload_v2(channel=channel, thread_ts=thread_ts, file=str(path), filename=path.name, title=path.name)
-            workspace.mark_sent(path)
+                response = client.files_upload_v2(channel=channel, thread_ts=thread_ts, file=str(path), filename=path.name, title=path.name)
+                sent = response.get("ok") is True
+                if not sent:
+                    notices.append(f"{path.name} の添付を確認できませんでした。")
         except Exception:
             log.exception("failed to upload %s", path)
+            notices.append(f"{path.name} の添付を確認できませんでした。")
+        try:
+            workspace.archive(path, sent=sent)
+        except (OSError, ValueError):
+            log.exception("failed to archive %s", path)
+            notices.append(f"{path.name} の送信状態を記録できませんでした。")
     if len(files) > MAX_UPLOADS:
-        post_reply(client, channel, thread_ts, f"添付は 1 回 {MAX_UPLOADS} 件までなので、残り {len(files) - MAX_UPLOADS} 件は次の返信で送ります。")
+        notices.append(f"添付は 1 回 {MAX_UPLOADS} 件までなので、残り {len(files) - MAX_UPLOADS} 件は次の返信で送ります。")
+    if notices:
+        post_reply(client, channel, thread_ts, "\n".join(notices))
 
 
 def thread_brief(client, channel, thread_ts, key):

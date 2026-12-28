@@ -1,6 +1,6 @@
 """チャンネルの作業場（profile.work_dir）まわり：Slack に添付するファイルの置き場と、git での同期。
 
-- outbox: Claude が <work_dir>/outbox/<スレッド>/ に置いたファイルを、返信のあとにスレッドへ添付し、sent/ に移す。
+- outbox: <work_dir>/outbox/<スレッド>/ のファイルを返信に添付する。成功分は sent/、未確認分は held/ に分ける。
   Write を許していないプロファイルでも、そのスレッドの outbox にだけは書ける（bot.handle_request）
 - git_sync: 依頼の前に pull し、終わったら変更を commit して push する（手元の PC など、ほかの環境と中身をそろえるため）。
   同じ作業場で同時に動いている依頼があるときは、pull を最初の 1 件、push を最後の 1 件に任せる
@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 
 OUTBOX = "outbox"
 SENT = "sent"
+HELD = "held"
 
 _lock = threading.Lock()
 _running = defaultdict(int)
@@ -33,19 +34,17 @@ def outbox_dir(work_dir, thread_ts):
 
 def _safe_outbox(outbox):
     # CLI のサンドボックスの外で送信するので、作業場から先のリンクはたどらない。
-    sent = outbox / SENT
     return (
         not outbox.parent.is_symlink()
         and not outbox.is_symlink()
         and outbox.is_dir()
-        and not sent.is_symlink()
-        and (not sent.exists() or sent.is_dir())
+        and all(not d.is_symlink() and (not d.exists() or d.is_dir()) for d in (outbox / SENT, outbox / HELD))
     )
 
 
 def _uploadable(path):
-    destination = path.parent / SENT / path.name
-    return not path.is_symlink() and path.is_file() and not destination.is_symlink() and not destination.is_dir()
+    targets = (path.parent / folder / path.name for folder in (SENT, HELD))
+    return not path.is_symlink() and path.is_file() and all(not p.is_symlink() and not p.is_dir() for p in targets)
 
 
 def unsent(outbox):
@@ -55,12 +54,12 @@ def unsent(outbox):
     return sorted(p for p in outbox.iterdir() if _uploadable(p))
 
 
-def mark_sent(path):
+def archive(path, *, sent):
     if not _safe_outbox(path.parent) or not _uploadable(path):
         raise ValueError("添付ファイルまたは移動先が変わりました。")
-    sent = path.parent / SENT
-    sent.mkdir(exist_ok=True)
-    path.replace(sent / path.name)
+    folder = path.parent / (SENT if sent else HELD)
+    folder.mkdir(exist_ok=True)
+    path.replace(folder / path.name)
 
 
 @contextmanager

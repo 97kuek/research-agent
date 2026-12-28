@@ -433,6 +433,35 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertEqual(thread.call_args.kwargs["args"][1]["thread_ts"], "100.1")
 
 
+class DeliveryTest(BotTestCase):
+    def test_only_a_rejected_block_is_sent_again_as_text(self):
+        client = mock.Mock()
+        for failure in [TimeoutError(), self.bot.SlackApiError("Slack", {"error": "ratelimited"})]:
+            client.chat_postMessage.reset_mock()
+            client.chat_postMessage.side_effect = failure
+            with self.assertRaises(type(failure)):
+                self.bot.post_reply(client, "C1", "100.1", "本文")
+            self.assertEqual(client.chat_postMessage.call_count, 1)
+        client.chat_postMessage.side_effect = [self.bot.SlackApiError("Slack", {"error": "invalid_blocks"}), {"ts": "200.1"}]
+        self.bot.post_reply(client, "C1", "100.1", "本文", footer="1s / usage")
+        client.chat_postMessage.assert_called_with(channel="C1", thread_ts="100.1", text="本文\n\n1s / usage")
+
+    def test_only_confirmed_files_are_sent_and_uncertain_uploads_are_not_retried(self):
+        client = mock.Mock()
+        client.chat_postMessage.return_value = {"ts": "200.1"}
+        client.files_upload_v2.side_effect = [{"ok": True}, {"ok": False}, TimeoutError()]
+        for name in ["a", "b", "c", "d"]:
+            (self.folder / name).write_text(name * (2 if name == "d" else 1))
+        with mock.patch.object(self.bot, "MAX_ATTACHMENT_BYTES", 1):
+            self.bot.upload_outbox(client, "C1", "100.1", self.folder)
+            self.bot.upload_outbox(client, "C1", "100.1", self.folder)
+        self.assertEqual(client.files_upload_v2.call_count, 3)
+        self.assertEqual(sorted(p.name for p in (self.folder / "sent").iterdir()), ["a"])
+        self.assertEqual(sorted(p.name for p in (self.folder / "held").iterdir()), ["b", "c", "d"])
+        client.chat_postMessage.assert_called_once()
+        self.assertIn("d は容量", client.chat_postMessage.call_args.kwargs["text"])
+
+
 class ThreadBriefTest(BotTestCase):
     def client(self, user="test", text="前処理の実装"):
         client = mock.MagicMock()
