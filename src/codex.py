@@ -54,6 +54,8 @@ def command(model_id, profile, session_id):
     args = [
         binary, "exec", "--json", "--ignore-user-config", "--strict-config",
         "--skip-git-repo-check", "-C", str(profile.work_dir.resolve()), "--model", model_id,
+        # runtime/workspace の親にある Bot 開発用の AGENTS.md を取り込まない。
+        "-c", "project_root_markers=[]",
         "-c", 'approval_policy="never"', "-c", 'default_permissions="slack"', "-c", filesystem,
         "-c", 'permissions.slack.network.enabled=false', "-c", 'shell_environment_policy.inherit="core"',
         "-c", f"model_reasoning_effort={_quote(profile.effort)}",

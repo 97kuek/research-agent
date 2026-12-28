@@ -73,6 +73,8 @@ class CodexTest(unittest.TestCase):
         server = settings["mcp_servers"]["research"]
         self.assertIn("src.guarded_shell", server["args"])
         self.assertTrue(server["required"])
+        self.assertIn("AGENT_SCOPE", server["env_vars"])
+        self.assertEqual(settings["project_root_markers"], [])
         self.assertEqual(server["tools"]["run_command"]["approval_mode"], "approve")
         self.assertFalse(settings["permissions"]["slack"]["network"]["enabled"])
 
