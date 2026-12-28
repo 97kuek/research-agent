@@ -146,7 +146,7 @@ def _start(client, run):
     except Exception:
         log.exception("could not create experiment record")
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
-        raise ValueError("実験台帳に記録できません。作業場を確認してください。") from None
+        raise ValueError("実験ノートに記録できません。作業場を確認してください。") from None
     experiment_runner.launch(_folder(run), profile.work_dir, argv, run["uuid"], config.CLI_ENV)
     run["phase"] = "running"
     threadstate.update(key, experiment=run)
@@ -183,7 +183,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn):
 def _finish(client, key, run, code, run_turn, post_reply):
     channel, thread = key.split(":", 1)
     try:
-        # 配信を始める前の照合だけを再試行する。台帳は同じ実験 ID で再開できる。
+        # 配信を始める前の照合だけを再試行する。実験ノートは同じ実験 ID で再開できる。
         try:
             profile = _profile(client, run)
         except ValueError:
@@ -215,7 +215,7 @@ def _finish(client, key, run, code, run_turn, post_reply):
                 text += "\n自動分析に失敗しました。"
         _profile(client, run)
         if tail is None:
-            text += "\n台帳またはログを確認できず、自動分析を保留しました。"
+            text += "\n実験ノートまたはログを確認できず、自動分析を保留しました。"
         text += f"\n実行記録　`runtime/experiments/{run['id']}/output.log`"
         run["phase"] = "sending"
         threadstate.update(key, experiment=run)

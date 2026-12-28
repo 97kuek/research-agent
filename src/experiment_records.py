@@ -1,4 +1,4 @@
-"""作業場の実験台帳。数値は出力ログの METRIC 行だけから取り込み、考察は保存しない。"""
+"""作業場の実験ノート。数値は出力ログの METRIC 行だけから取り込み、考察は保存しない。"""
 
 import fcntl
 import hashlib
@@ -26,7 +26,7 @@ _SCHEMA = (
         PRIMARY KEY(thread_key, line_no)
     )""",
 )
-_INVALID = "作業場の EXPERIMENTS.sqlite3 を実験台帳として確認できません。"
+_INVALID = "作業場の EXPERIMENTS.sqlite3 を実験ノートとして確認できません。"
 
 
 @contextmanager
@@ -90,7 +90,7 @@ def _measurements(db, key, log):
     except FileNotFoundError:
         return None, None, None
     digest = hashlib.sha256()
-    # 解析にも台帳と同じバイト列を渡す。ファイル名をたどり直さない。
+    # 解析にも実験ノートと同じバイト列を渡す。ファイル名をたどり直さない。
     tail = deque(maxlen=12_000)
     invalid = number = 0
     with os.fdopen(fd, "rb") as source:

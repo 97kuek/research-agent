@@ -16,7 +16,7 @@
 - [`.agents/`](.agents/README.md) に指示、権限、補助コマンド、スキルをまとめる。研究内容は各チャンネルの作業場に置く。Bot の開発文書を自動で読ませないよう、Claude Code は `claudeMdExcludes`、Codex は [作業場をルートとする設定](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection) を使う。
 - `src/request_tools.py` が対話中のモデルに実験、定期実行、既定モデル、改善案のツールを提供する。`src/controls.py` が依頼者と送信先を照合し、改善案は `src/improvements.py` で管理者、予定は元のスレッドで依頼者が確定する。[設定と操作例](docs/operations.md)
 - `src/jobs.py` が予定と実行状況を保存し、`src/scheduler.py` が実行と配信を担当する。定期実行は毎回新しいセッションで共通の `run_turn` を使う。対話の添付、承認、予定変更用のツールは引き継がない。
-- `src/experiments.py` が開始、終了の確認と報告を担当する。起動前に `experiment_command.py` と `gpu.py` で確認し、`experiment_runner.py` がログと終了状態を保存する。実験台帳への書き込みは `experiment_records.py` にまとめる。
+- `src/experiments.py` が開始、終了の確認と報告を担当する。起動前に `experiment_command.py` と `gpu.py` で確認し、`experiment_runner.py` がログと終了状態を保存する。実験ノートへの書き込みは `experiment_records.py` にまとめる。
 - `src/feedback.py` が Bot の修正案を独立した Git リポジトリで管理する。既定モデルの更新は `src/model_catalog.py` と `src/model_updates.py` で確認し、管理者が対象チャンネルを確認した後に保存する。
 
 ## 研究の記録

@@ -588,7 +588,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             run = threadstate.get(key).get("experiment")
             if run and run["scope"] == target and run["owner"] in ALLOWED_USER_IDS:
                 status = f"終了コード {run['code']}" if run.get("code") is not None else "終了は未確認"
-                prompt += (f"\n\n【実験台帳 {key}】{run['title']}　{status}\n{run['command']}"
+                prompt += (f"\n\n【実験ノート {key}】{run['title']}　{status}\n{run['command']}"
                            "\n測定値は作業場の EXPERIMENTS.sqlite3 で確認できる。")
             if prior and history:
                 prompt += "\n前の添付ファイル\n" + "\n".join(prior)
