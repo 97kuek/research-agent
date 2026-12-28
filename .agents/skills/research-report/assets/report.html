@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+<title>$title ｜ Research Agent</title>
+<style>
+:root{--ink:#242137;--muted:#605d73;--violet:#5336b5;--soft:#f4f2fd;--line:#dedbe9}
+*{box-sizing:border-box}
+html{scroll-padding-top:24px}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.85 system-ui,"Hiragino Sans","Yu Gothic","Noto Sans CJK JP",sans-serif;overflow-wrap:anywhere}
+.page{max-width:1120px;width:90%;margin:0 auto}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--muted);font-size:.85rem}
+header{padding:22px 0;border-bottom:1px solid var(--line);letter-spacing:.045em}
+header b{display:flex;align-items:center;gap:12px;font-size:1rem;color:var(--violet);letter-spacing:.01em}
+header b:before{content:"";width:19px;height:21px;background:linear-gradient(90deg,currentColor 23%,transparent 23% 38%,currentColor 38% 61%,transparent 61% 76%,currentColor 76%);clip-path:polygon(0 100%,0 55%,38% 55%,38% 26%,76% 26%,76% 0,100% 0,100% 100%)}
+h1,h2,h3{line-height:1.45;letter-spacing:.005em;text-wrap:pretty}
+h1{margin:1.1em 0 .5em;font-size:clamp(1.6rem,3.5vw,2.35rem);text-wrap:balance}
+.intro{font-size:clamp(1.03rem,2vw,1.21rem);max-width:50em;margin:0;line-height:1.8}
+.next{display:flex;align-items:baseline;gap:1.25em;background:var(--soft);padding:15px 21px;margin:23px 0 0;border-left:3px solid var(--violet)}
+.next b{color:var(--violet);white-space:nowrap}
+.layout{display:grid;grid-template-columns:21% minmax(0,1fr);gap:5%;margin:42px 0 52px}
+nav{align-self:start;position:sticky;top:24px;max-height:85vh;overflow:auto;font-size:.9rem;line-height:1.6}
+nav b{display:block;font-size:.8rem;color:var(--muted);margin-bottom:8px}
+nav ol{list-style:none;margin:0;padding:0;counter-reset:chapter}
+nav a{display:flex;align-items:baseline;gap:12px;padding:11px 0;text-decoration:none;color:var(--ink);border-top:1px solid var(--line)}
+nav a:before,h2:before{counter-increment:chapter;content:counter(chapter,decimal-leading-zero);color:var(--violet);font-weight:650;font-variant-numeric:tabular-nums}
+a,summary{color:var(--violet);text-underline-offset:.22em}
+a:hover,summary:hover{text-decoration:underline}
+a:focus-visible,summary:focus-visible{outline:2px solid var(--violet);outline-offset:2px}
+article{min-width:0;counter-reset:chapter}
+.layout:has(nav:empty){display:block;max-width:820px}
+h2{font-size:1.38rem;margin:2em 0 .65em;padding-top:1.25em;border-top:1px solid var(--line)}
+h2:first-child{margin-top:0;border:0;padding-top:0}
+h2:before{margin-right:.8em;font-size:.8em}
+h3{font-size:1.1rem;margin:1.7em 0 .45em}
+p{margin:.6em 0 1.05em}
+ul,ol{padding-left:1.35em}li::marker{color:var(--violet)}
+strong{font-weight:700;color:#392381}
+blockquote{margin:1em 0;padding:0 1em;color:var(--muted);border-left:3px solid #b6a9e5}
+.table{width:100%;overflow-x:auto;margin:1.2em 0}
+table{border-collapse:collapse;width:100%;font-size:.94rem;font-variant-numeric:tabular-nums;line-height:1.6}
+th,td{padding:11px 14px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{background:var(--soft);color:#382881;white-space:nowrap}
+td{min-width:5em}tbody tr:hover{background:#faf9ff}
+pre,code{font: .9em/1.65 ui-monospace,monospace;background:#f6f5fa;padding:.15em .35em}
+pre{overflow:auto;padding:1em}pre code{padding:0;font-size:1em}
+.plate{display:block;margin:1.5em auto;text-align:center}
+img{display:block;max-width:100%;max-height:clamp(380px,46vh,560px);margin:auto;object-fit:contain}
+.caption{display:block;margin:.65em auto 0;color:var(--muted);font-size:.9rem;max-width:46em}
+details{border-block:1px solid var(--line);margin-top:2em;padding:1rem 0}
+summary{cursor:pointer;font-weight:650}
+footer{border-top:1px solid var(--line);padding:20px 0 34px}
+@media(max-width:760px){
+ body{font-size:15px}.page{width:91%}header{padding:14px 0}header b{font-size:.91rem}
+ .layout{display:block;margin:24px 0}nav{position:static;max-height:none;margin:0 0 24px}
+ nav b{display:none}nav a{padding:7px 0}nav li:last-child{border-bottom:1px solid var(--line)}
+ h2{font-size:1.2rem}.next{display:block;padding:12px 15px;margin-top:15px}.next b{display:block}
+ th,td{padding:9px 10px}table{font-size:.86rem}
+}
+@media print{
+ .page{width:auto}body{font-size:10pt}.layout{display:block}nav,footer a{display:none}
+ h2,h3{break-after:avoid}.plate,tr{break-inside:avoid}.table,pre{overflow:visible}pre{white-space:pre-wrap}
+ th{white-space:normal}td{min-width:0}
+}
+</style>
+</head>
+<body id="top"><div class="page">
+<header><b>Research Agent</b><span>研究報告</span></header>
+<main>
+<h1>$title</h1>
+<p class="intro">$summary</p>
+$next_step
+<div class="layout">
+<nav aria-label="目次">$toc</nav>
+<article>$body$appendix</article>
+</div>
+</main>
+<footer><span>Research Agent</span><a href="#top">冒頭に戻る ↑</a></footer>
+</div></body>
+</html>

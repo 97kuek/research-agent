@@ -1,5 +1,15 @@
 # 研究スキル
 
+## 研究報告書
+
+[research-report](research-report/SKILL.md) が報告書にする場面と原稿の書き方を決める。問いに合わせてモデルが根拠を選ぶ。[共通テンプレート](research-report/assets/report.html) に配色、余白、目次、図表、補足の表示をまとめる。デザインを変えるときはこの1枚を直す。変更は次に作る報告書から反映される。
+
+Slack では両 CLI が `create_report` に原稿を渡す。[生成処理](../../src/reports.py) と[添付処理](../../src/workspace.py)は共通。完成した HTML と研究データは各作業場に置く。[保存先と評価](../../docs/operations.md#研究報告書を開く)
+
+ローカルの Codex で試す場合は、原稿の各項目を1つの JSON オブジェクトにし、リポジトリ直下で `uv run python -m src.reports 原稿.json 報告書.html 図.png` を実行する。図がなければ最後の引数を省く。生成した HTML を開き、結論と根拠の対応、文字、図の見え方を人が確認する。
+
+## 論文図
+
 [scientific-figures](scientific-figures/SKILL.md) は最初から論文図を作り、Slack にも同じ図を届ける。図の種類や強調する値は、研究の目的と読者に合わせてモデルが選ぶ。Claude Code と Codex で同じ資料と作図用ツールを使う。作業場へのコピーや Slack でのスキル名の指定は不要。
 
 | 役割 | 使うもの |
