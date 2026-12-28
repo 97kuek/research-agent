@@ -117,8 +117,9 @@ class TurnsInAThreadTest(BotTestCase):
         first_ts = threadstate.get(self.KEY)["plan"]["ts"]
 
         # 承認のターン。承認の依頼は、答えたときに消している（finish_approval）。実験を動かして、前のターンの手順を完了にする
+        ids = threadstate.get(self.KEY)["approval_messages"][0]["ids"]
         self.bot.clear_approval_messages(self.client, "C1", self.KEY)
-        approvals.approve(self.KEY)
+        approvals.approve(self.KEY, ids)
         self.client.chat_delete.reset_mock()
         self.turn(*self.update("32", "completed"), prompt="【承認】")
         plan = threadstate.get(self.KEY)["plan"]
@@ -199,8 +200,8 @@ class ApprovalMessagesTest(BotTestCase):
         approvals.request(self.KEY, command, "GPU を使う実行。詳しい説明")
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
 
-    def reply(self, text):
-        event = {"channel": "C1", "ts": "300.1", "thread_ts": "100.1", "user": "test"}
+    def reply(self, text, ts="300.1"):
+        event = {"channel": "C1", "ts": ts, "thread_ts": "100.1", "user": "test"}
         with mock.patch.object(self.bot.feedback, "pending", return_value=None):
             self.bot.route(self.client, event, text, "sonnet")
 
@@ -258,6 +259,49 @@ class ApprovalMessagesTest(BotTestCase):
         self.ask("bash b.sh")
         self.reply("承認")
         self.assertEqual(self.deleted(), ["201.1", "202.1"])
+
+    def test_one_long_command_is_shown_in_full_before_approval(self):
+        command = "bash train.sh " + "x" * (2 * self.bot.SLACK_CHUNK) + " --last-argument"
+        self.ask(command)
+        calls = self.client.chat_postMessage.call_args_list
+        self.assertGreater(len(calls), 2)
+        self.assertIn(command, "".join(call.kwargs["text"] for call in calls))
+        self.reply("承認", ts="202.2")
+        self.handle.assert_not_called()
+        self.assertFalse(approvals.consume(self.KEY, command))
+        self.reply("承認")
+        self.assertTrue(approvals.consume(self.KEY, command))
+
+    def test_a_reply_only_approves_requests_already_posted(self):
+        self.ask("bash a.sh")
+        approvals.request(self.KEY, "bash b.sh", "GPU を使う実行")
+        self.reply("承認")
+        self.assertTrue(approvals.consume(self.KEY, "bash a.sh"))
+        self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
+        self.assertNotIn("bash b.sh", self.handle.call_args.args[2])
+        self.assertEqual([item["command"] for item in approvals.pending(self.KEY)], ["bash b.sh"])
+
+    def test_a_failed_post_can_be_retried_but_not_approved(self):
+        command = "bash train.sh " + "x" * self.bot.SLACK_CHUNK
+        self.client.chat_postMessage.side_effect = [{"ts": "201.1"}, RuntimeError("Slack"), RuntimeError("Slack")]
+        with self.assertRaises(RuntimeError):
+            self.ask(command)
+        self.reply("承認")
+        self.handle.assert_not_called()
+        self.assertFalse(approvals.consume(self.KEY, command))
+        self.client.chat_postMessage.side_effect = [{"ts": "205.1"}, {"ts": "206.1"}]
+        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        self.reply("承認")
+        self.assertTrue(approvals.consume(self.KEY, command))
+        self.assertEqual(self.deleted(), ["205.1", "206.1"])
+
+    def test_button_ids_must_match_the_posted_message(self):
+        self.ask("bash a.sh")
+        self.ask("bash b.sh")
+        self.press(self.bot.APPROVE_ACTION, "201.1", ids=approvals.pending(self.KEY)[1]["id"])
+        self.handle.assert_not_called()
+        self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
+        self.client.chat_delete.assert_not_called()
 
     def test_a_failed_delete_does_not_stop_the_approval(self):
         self.ask()

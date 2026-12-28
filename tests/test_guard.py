@@ -436,7 +436,7 @@ class WithdrawTest(unittest.TestCase):
         done = self.run_cli("--withdraw", request_id)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(f"取り下げた: {request_id}", done.stdout)
-        self.assertEqual([item["id"] for item in approvals.take_unposted(self.THREAD)], [kept])
+        self.assertEqual([item["id"] for item in approvals.pending(self.THREAD)], [kept])
         record = json.loads((self.folder / "guard.log").read_text().splitlines()[-1])
         self.assertEqual((record["verdict"], record["id"]), ("withdrawn", request_id))
 

@@ -19,6 +19,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
+from decimal import Decimal
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
@@ -262,20 +263,31 @@ def finish_feedback(client, event, approve):
         report(client, f"PR #{pr['number']} に追加: {pr['summary']}\n[元のスレッド]({pr['permalink']}) ・ {pr['url']}")
 
 
-def finish_approval(client, event, model, effort, approve, ids=None):
+def finish_approval(client, event, model, effort, approve, ids=None, message_ts=None):
     """承認待ちの操作を閉じ、結果を伝えて Claude に続きをさせる。承認なら、同じコマンドが 1 回だけ通るようになる。
 
-    ids は答える承認 ID（ボタンは、押したメッセージの分だけ）。なければ、このスレッドの承認待ち全部（返信での答え）。
+    ボタンは押したメッセージの分だけ、返信は投稿時点で全文を掲示済みの分だけに答える。
     もう答えが出ていたら、何もしない（ボタンの 2 度押しなど）。
     """
     key = sessions.thread_key(event["channel"], event.get("thread_ts") or event["ts"])
-    clear_approval_messages(client, event["channel"], key, ids)
-    if not approve:
-        if approvals.withdraw(key, ids):
-            prompt = "【却下】承認を求めた操作は却下された。実行しないこと。ここまでの状況と、ほかに取れる手を短く返すこと。"
-            handle_request(client, event, prompt, model, effort)
+    # 長い依頼は最後の投稿まで届いて初めて承認できる。ターン終了を待つ間に届いた依頼も対象外。
+    with thread_locks[key]:
+        shown = []
+        for request in threadstate.get(key).get("approval_messages", []):
+            last_ts = request["ts"][-1]
+            if Decimal(last_ts) >= Decimal(event["ts"]):
+                continue
+            if ids is None or (last_ts == message_ts and request["ids"] == ids):
+                shown.extend(request["ids"])
+        if not shown:
+            return
+        clear_approval_messages(client, event["channel"], key, shown)
+        items = approvals.approve(key, shown) if approve else approvals.withdraw(key, shown)
+    if not items:
         return
-    if not (items := approvals.approve(key, ids)):
+    if not approve:
+        prompt = "【却下】承認を求めた操作は却下された。実行しないこと。ここまでの状況と、ほかに取れる手を短く返すこと。"
+        handle_request(client, event, prompt, model, effort)
         return
     waited = int((time.time() - min(item["at"] for item in items)) // 60)
     commands = "\n".join(f"```\n{item['command']}\n```" for item in items)
@@ -315,18 +327,18 @@ def post_approval_requests(client, channel, thread_ts, key):
     同じメッセージで待っていた残りは、新しいものと一緒に出し直す。
     理由は Claude 向けの説明が続くので、1 文目からカッコ書きを除いて見せる。コマンドは、承認すると走るものなので削らない。
     """
-    # 利用者が答えたときは、メッセージを消してから承認待ちを外す（finish_approval）。承認待ちを先に読んでおけば、
-    # 答えが出たばかりのものを取り下げと取り違えない
+    # Slack への投稿が全部成功したときだけ、メッセージとその承認 ID を一緒に記録する。
     pending = {item["id"]: item for item in approvals.pending(key)}
     requests = threadstate.get(key).get("approval_messages", [])
     withdrawn = {i for request in requests for i in request["ids"] if i not in pending}
-    again = [pending[i] for request in requests if withdrawn & set(request["ids"]) for i in request["ids"] if i in pending]
+    shown = {i for request in requests if not withdrawn.intersection(request["ids"]) for i in request["ids"]}
     if withdrawn:
         clear_approval_messages(client, channel, key, withdrawn)
-    if not (items := again + approvals.take_unposted(key)):
+    items = [item for i, item in pending.items() if i not in shown]
+    if not items:
         return
     lines = [
-        f"🔐 承認待ち：{re.sub(r'（[^）]*）', '', item['reason'].split('。')[0])}\n```\n{item['command'][:1500]}\n```"
+        f"🔐 承認待ち：{re.sub(r'（[^）]*）', '', item['reason'].split('。')[0])}\n```\n{item['command']}\n```"
         for item in items
     ]
     ids = [item["id"] for item in items]
@@ -566,7 +578,7 @@ def answer_approval_button(client, body, approve):
         "thread_ts": message.get("thread_ts") or message["ts"],
         "user": user,
     }
-    args = (client, event, DEFAULT_MODEL, None, approve, action["value"].split(","))
+    args = (client, event, DEFAULT_MODEL, None, approve, action["value"].split(","), message["ts"])
     threading.Thread(target=finish_approval, args=args, daemon=True).start()
 
 
