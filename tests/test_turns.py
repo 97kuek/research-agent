@@ -129,11 +129,15 @@ class TurnsInAThreadTest(BotTestCase):
         # 最初のターンで打ち切られても、始まったセッションを続ける
         self.assertEqual(self.resumes, [None, "session-1"])
         self.assertEqual(self.posted, ["30分経過。処理を続けます。", "返答"])
+        record = json.loads((self.folder / "usage.jsonl").read_text())
+        self.assertEqual((record["attempts"], record["timeouts"], record["failure"]), (2, 1, None))
 
     def test_a_second_timeout_gives_up_and_keeps_the_session(self):
         self.turn(lambda: subprocess.TimeoutExpired("claude", 1800), prompt="長い依頼")
         self.assertEqual(len(self.prompts), 2)
         self.assertEqual(self.posted[-1], "30分の制限に2回達したため、処理を停止しました。")
+        record = json.loads((self.folder / "usage.jsonl").read_text())
+        self.assertEqual((record["attempts"], record["timeouts"], record["failure"]), (2, 2, "timeout"))
         self.assertEqual(json.loads((self.folder / "sessions.json").read_text())[self.KEY]["claude"]["id"], "session-1")
 
 

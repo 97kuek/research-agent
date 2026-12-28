@@ -181,7 +181,6 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
         ctx["candidates"] = {mid: name for mid, (name, _) in candidates.items()}
         ctx["previews"] = {mid: figures.thumbnail(data) for mid, (_, data) in candidates.items()}
         prompt += "\n" + render("figure_candidates", candidates=json.dumps(ctx["candidates"], ensure_ascii=False))
-    usage = Usage(key, run["model"], run["effort"], None, False, experiment=True)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         (root / "context.json").write_text(json.dumps(ctx))
@@ -198,11 +197,21 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
             return experiment_records.read_metrics(profile.work_dir, key, run, _folder(run), **args)
 
         env = {"AGENT_THREAD": "experiment:" + run["id"], request_tools.READER_KEY: secrets.token_hex(32)}
-        with request_tools.serve_reader(root, ctx, env[request_tools.READER_KEY], read):
-            result, _, failed = run_turn(client, channel, thread, prompt, None, run["model"], review,
-                                         usage.on_event, env, 0)
+        usage = Usage(key, run["model"], run["effort"], None, False, experiment=True)
+        try:
+            with request_tools.serve_reader(root, ctx, env[request_tools.READER_KEY], read):
+                result, _, failed = run_turn(client, channel, thread, prompt, None, run["model"], review, usage, env, 0)
+        except Exception as exc:
+            usage.failed(exc)
+            log.error("experiment analysis failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)
+            result, failed = "自動分析に失敗しました。", True
         footer = usage.finish(failed)
-        requests = [] if failed else request_tools.read_requests(root, ctx)
+        try:
+            requests = [] if failed else request_tools.read_requests(root, ctx)
+        except (OSError, ValueError):
+            log.warning("invalid experiment proposal reply_id=%s", usage.reply_id)
+            requests = []
+            result += "\n図や次の実験の提案を確認できませんでした。"
         return result, footer, usage.reply_id, {item["name"]: item["arguments"] for item in requests}
 
 

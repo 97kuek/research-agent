@@ -492,26 +492,32 @@ def thread_brief(client, channel, thread_ts, key):
     return render("thread", title=brief["title"] or "分からない", url=brief["url"] or "分からない", thread_ts=thread_ts)
 
 
-def run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_event, env, continues):
+def run_turn(client, channel, thread_ts, prompt, resume, model, profile, usage, env, continues, *, on_session=None):
     """選択した CLI を動かす。時間切れになったら、同じセッションで continues 回まで続きをさせる。"""
     spec = MODELS[model]
     runner = run_codex if spec["provider"] == "codex" else run_claude
-    session = {"id": resume}
+    session = resume
 
     def track(event):
-        session["id"] = event.get("session_id") or session["id"]
-        on_event(event)
+        nonlocal session
+        usage.on_event(event)
+        if (new := event.get("session_id")) and new != session:
+            session = new
+            if on_session:
+                on_session(new)
 
     minutes = TIMEOUT_SEC // 60
     for attempt in range(continues + 1):
+        usage.start_attempt()
         try:
-            return runner(prompt, session["id"], spec["id"], profile, track, env)
-        except subprocess.TimeoutExpired:
-            log.warning("%s timed out after %d s (attempt %d) in %s:%s", model, TIMEOUT_SEC, attempt + 1, channel, thread_ts)
+            return runner(prompt, session, spec["id"], profile, track, env)
+        except subprocess.TimeoutExpired as exc:
+            usage.failed(exc)
+            log.warning("CLI timeout reply_id=%s attempt=%d", usage.reply_id, attempt + 1)
             if attempt < continues:
                 post_reply(client, channel, thread_ts, TIMEOUT_NOTICE.format(minutes=minutes))
                 prompt = render("timeout", minutes=minutes)
-    return TIMEOUT_GIVE_UP.format(minutes=minutes, times=continues + 1), session["id"], True
+    return TIMEOUT_GIVE_UP.format(minutes=minutes, times=continues + 1), session, True
 
 
 def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False, saved_scope=None, saved_files=(), approved_scopes=None):
@@ -625,24 +631,26 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         resume = feedback.session() if feedback_mode else sessions.get(key, provider, scope)
         usage = Usage(key, model, profile.effort, resume, feedback_mode)
 
-        def on_event(event):
-            usage.on_event(event)
-            # bot が途中で止まっても同じセッションで続けられるよう、分かったらすぐに残す
-            if not feedback_mode and (session := event.get("session_id")) and session != sessions.get(key, provider, scope):
-                sessions.save(key, session, provider, scope)
+        def save_session(session):
+            # 中断時に同じセッションで再開できるよう、新しい ID が分かった時点で残す。
+            sessions.save(key, session, provider, scope)
+
+        def execute(session):
+            return run_turn(client, channel, thread_ts, prompt, session, model, profile, usage, env,
+                            0 if feedback_mode else TIMEOUT_CONTINUES, on_session=None if feedback_mode else save_session)
 
         status = StatusReporter(client, channel, thread_ts)
         status.start()
         try:
-            continues = 0 if feedback_mode else TIMEOUT_CONTINUES
             with reader:
-                result, session_id, is_error = run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_event, env, continues)
+                result, session_id, is_error = execute(resume)
                 if provider == "claude" and is_error and resume and "No conversation found" in result:
                     # 作業場を変えたチャンネルでは、前の作業場で始めたセッションを再開できないので、新しく始める
-                    log.warning("session %s not found in %s; starting a new one", resume, profile.work_dir)
-                    result, session_id, is_error = run_turn(client, channel, thread_ts, prompt, None, model, profile, on_event, env, continues)
+                    log.warning("session unavailable, starting a new one reply_id=%s", usage.reply_id)
+                    result, session_id, is_error = execute(None)
         except Exception as e:
-            log.error("%s execution failed (%s)", model, type(e).__name__)
+            usage.failed(e)
+            log.error("execution failed reply_id=%s (%s)", usage.reply_id, type(e).__name__)
             result, session_id, is_error = f"実行エラー（{MODELS[model]['label']}）。CLI と作業場の設定を確認してください。", None, True
         finally:
             status.stop()
@@ -850,7 +858,7 @@ def on_thread_message(event, client, context):
 def main():
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
-    log.info("starting: work_dir=%s allowed_users=%s", WORK_DIR, sorted(ALLOWED_USER_IDS))
+    log.info("starting Research Agent")
     # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
     model_updates.restore()

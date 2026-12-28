@@ -24,8 +24,9 @@ def report(on_event, session, incoming, cached, outgoing):
     }})
 
 
-def run_turn(client, channel, thread, prompt, resume, model, profile, on_event, env, continues):
-    report(on_event, "job-session", 200, 80, 30)
+def run_turn(client, channel, thread, prompt, resume, model, profile, usage, env, continues):
+    usage.start_attempt()
+    report(usage.on_event, "job-session", 200, 80, 30)
     return "集計結果", "job-session", False
 
 

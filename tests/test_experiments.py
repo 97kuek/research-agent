@@ -448,6 +448,33 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual((self.work / "started.txt").read_text(), "5\n6\n")
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["id"], folder.name)
 
+    def test_failed_analysis_keeps_its_usage_and_reply_id_without_rerunning_the_experiment(self):
+        self.turn.side_effect = FileNotFoundError("private")
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.poll()
+        self.poll()
+        self.post.assert_called_once()
+        self.assertIn("自動分析に失敗", self.post.call_args.args[3])
+        record = json.loads((self.root / "usage.jsonl").read_text())
+        self.assertEqual(record["reply_id"], self.post.call_args.kwargs["reply_id"])
+        self.assertTrue(record["experiment"])
+        self.assertEqual((record["success"], record["failure"], record["total_tokens"]), (False, "unavailable", None))
+        self.assertNotIn("private", str(record))
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+
+    def test_invalid_proposal_preserves_the_analysis_and_its_usage(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        with mock.patch.object(request_tools, "read_requests", side_effect=ValueError):
+            self.poll()
+        self.assertIn("分析結果", self.post.call_args.args[3])
+        record = json.loads((self.root / "usage.jsonl").read_text())
+        self.assertEqual(self.post.call_args.kwargs["reply_id"], record["reply_id"])
+        self.assertTrue(record["success"])
+
     def test_running_process_is_not_analyzed_or_replaced(self):
         self.script.write_text(
             "from pathlib import Path\n"

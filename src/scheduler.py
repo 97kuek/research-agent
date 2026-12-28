@@ -50,9 +50,10 @@ def execute(client, store, run, run_turn):
     usage = Usage(key, run["model"], run["effort"], None, False, scheduled=True)
     try:
         result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, run["model"],
-                                    profile, usage.on_event, {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}, 0)
+                                    profile, usage, {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}, 0)
     except Exception as exc:
-        log.error("scheduled CLI failed (%s)", type(exc).__name__)
+        usage.failed(exc)
+        log.error("scheduled CLI failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)
         result, error = "今回の定期実行でエラーが起きました。モデルと作業場の設定を確認してください。", True
     payload = {"text": result, "footer": usage.finish(error), "error": error, "reply_id": usage.reply_id}
     store.complete(rid, json.dumps(payload, ensure_ascii=False), time.time())

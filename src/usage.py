@@ -2,7 +2,9 @@
 
 import json
 import logging
+import os
 import secrets
+import subprocess
 import time
 from datetime import UTC, datetime
 
@@ -38,18 +40,48 @@ def _counts(provider, usage):
 
 
 class Usage:
-    def __init__(self, key, model, effort, resume, feedback_mode, *, scheduled=False, experiment=False):
+    """1件の回答に使った CLI の全試行を計測する。生のイベントや例外文は保存しない。"""
+
+    def __init__(self, key, model, effort, resume, feedback_mode, *, scheduled=False, experiment=False,
+                 probe_provider=None):
         self.started = time.monotonic()
         self.reply_id = secrets.token_hex(16)
         self.key = key
-        self.provider = MODELS[model]["provider"]
-        self.model = MODELS[model]["id"]
+        self.probe = probe_provider is not None
+        self.provider = probe_provider if self.probe else MODELS[model]["provider"]
+        self.model = model if self.probe else MODELS[model]["id"]
         self.effort = effort
         self.resume = self.session = resume
         self.feedback = feedback_mode
         self.scheduled = scheduled
         self.experiment = experiment
         self.counts = None
+        self.attempts = self.timeouts = 0
+        self.failure = None
+        self._incomplete = False
+        self._previous = {}
+        log.info("usage start reply_id=%s provider=%s", self.reply_id, self.provider)
+
+    def start_attempt(self):
+        if self.attempts:
+            # Claude は呼び出しごと、Codex はセッション累計。途中の試行が未計測なら合計を推定しない。
+            if not self.counts:
+                self._incomplete = True
+            elif self.provider == "claude":
+                for name, n in self.counts.items():
+                    self._previous[name] = self._previous.get(name, 0) + n
+        self.counts = None
+        self.failure = None
+        self.attempts += 1
+
+    def failed(self, exc):
+        if isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)):
+            self.timeouts += 1
+            self.failure = "timeout"
+        elif isinstance(exc, FileNotFoundError):
+            self.failure = "unavailable"
+        else:
+            self.failure = "execution"
 
     def on_event(self, event):
         kind = event.get("type")
@@ -83,29 +115,42 @@ class Usage:
     def finish(self, is_error):
         elapsed = time.monotonic() - self.started
         counts = self.counts
-        if self.provider == "codex" and not self.scheduled and not self.experiment:
+        if self.provider == "codex" and not (self.scheduled or self.experiment or self.probe):
             try:
                 counts = self._codex_delta()
             except (OSError, ValueError, KeyError, AttributeError, TypeError):
                 log.warning("could not track Codex token totals")
                 counts = None if self.resume else self.counts
+        if self._incomplete:
+            counts = None
+        elif counts and self._previous:
+            counts = {name: n + self._previous[name] for name, n in counts.items()}
         total = sum(counts.values()) if counts else None
+        missing = None
+        if counts is None:
+            missing = "partial_retry" if self._incomplete else "baseline" if self.counts else "no_usage"
         record = {
             "reply_id": self.reply_id,
             "timestamp": datetime.now(UTC).isoformat(), "duration_seconds": round(elapsed, 3),
             "provider": self.provider, "model": self.model, "effort": self.effort,
             "feedback": self.feedback, "scheduled": self.scheduled, "experiment": self.experiment,
             "resumed": bool(self.resume), "success": not is_error,
-            "total_tokens": total,
+            "probe": self.probe, "attempts": self.attempts, "timeouts": self.timeouts,
+            "failure": (self.failure or "cli") if is_error else None,
+            "total_tokens": total, "tokens_missing": missing,
             **(counts or {"input_tokens": None, "output_tokens": None, "cache_tokens": None}),
         }
         try:
             path = threadstate.THREADS_FILE.with_name("usage.jsonl")
             path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as out:
+            fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as out:
                 out.write(json.dumps(record) + "\n")
         except OSError:
-            log.warning("could not append usage metrics")
+            log.warning("could not append usage metrics reply_id=%s", self.reply_id)
+        else:
+            log.info("usage saved reply_id=%s outcome=%s tokens=%s", self.reply_id, record["failure"] or "ok",
+                     missing or total)
 
         minutes, seconds = divmod(int(elapsed), 60)
         duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"

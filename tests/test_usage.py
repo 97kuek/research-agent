@@ -80,6 +80,36 @@ class UsageTest(unittest.TestCase):
         self.codex(20, 5, 3, resume="session-a")
         self.assertEqual([r["total_tokens"] for r in self.records()], [0, None, None])
 
+    def test_retries_accumulate_measured_claude_calls_but_never_estimate_missing_usage(self):
+        event = {"type": "result", "usage": {"input_tokens": 4, "output_tokens": 2,
+                 "cache_read_input_tokens": 3, "cache_creation_input_tokens": 1}}
+        for measured in (True, False):
+            usage = Usage("thread", "sonnet", "medium", None, False)
+            usage.start_attempt()
+            if measured:
+                usage.on_event(event)
+            usage.start_attempt()
+            usage.on_event(event)
+            usage.finish(False)
+        known, partial = self.records()
+        self.assertEqual((known["total_tokens"], known["attempts"]), (20, 2))
+        self.assertEqual((partial["total_tokens"], partial["tokens_missing"]), (None, "partial_retry"))
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_incomplete_codex_retry_updates_the_baseline_without_reporting_a_partial_total(self):
+        usage = Usage("thread", "sol", "medium", None, False)
+        usage.start_attempt()
+        usage.on_event({"type": "thread.started", "thread_id": "session-a"})
+        usage.failed(TimeoutError("private"))
+        usage.start_attempt()
+        usage.on_event({"type": "turn.completed", "usage": {
+            "input_tokens": 100, "cached_input_tokens": 80, "output_tokens": 10}})
+        self.assertIn("未取得", usage.finish(False))
+        self.assertIn("6 tokens", self.codex(105, 82, 11, resume="session-a"))
+        first = self.records()[0]
+        self.assertEqual((first["attempts"], first["timeouts"], first["failure"]), (2, 1, None))
+        self.assertNotIn("private", self.path.read_text())
+
     def test_bad_storage_does_not_stop_the_reply(self):
         self.path.parent.touch()
         with self.assertLogs("src.usage", level="WARNING"):
