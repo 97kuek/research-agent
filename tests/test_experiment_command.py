@@ -31,7 +31,7 @@ class ExperimentCommandTest(unittest.TestCase):
         return commands.prepare(self.profile, model, command, gpu)
 
     def test_direct_invocation_and_content_digest(self):
-        for exe in ("python", "python3", ".venv/bin/python", "uv run python"):
+        for exe in ("python", "python3"):
             with self.subTest(exe=exe):
                 argv, digest = self.prepare(f"{exe} train.py --label 'test 1' --device cpu")
                 self.assertEqual(argv[0], sys.executable)
@@ -53,11 +53,18 @@ class ExperimentCommandTest(unittest.TestCase):
             self.assertEqual(argv[-4:], ["-m", name, "--seed", "1"])
             self.assertEqual(digest, hashlib.sha256(source.read_bytes()).hexdigest())
 
+    def test_requested_environment_is_never_silently_replaced(self):
+        with self.assertRaisesRegex(ValueError, "uv run"):
+            self.prepare("uv run python train.py")
+        with self.assertRaisesRegex(ValueError, ".venv/bin/python"):
+            self.prepare(".venv/bin/python train.py")
+
     def test_workspace_interpreter_and_untrusted_replacements(self):
         exe = self.work / ".venv/bin/python"
         exe.parent.mkdir(parents=True)
         exe.symlink_to(Path(sys.executable).resolve())
         self.assertEqual(self.prepare()[0][0], str(exe))
+        self.assertEqual(self.prepare(".venv/bin/python train.py")[0][0], str(exe))
         exe.unlink()
         exe.symlink_to("/bin/true")
         with self.assertRaises(ValueError):

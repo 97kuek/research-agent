@@ -106,7 +106,7 @@ def prepare(profile, model: str, command: str, gpu_index: int) -> tuple[list[str
     except ValueError:
         raise ValueError(_INVALID) from None
     if parts[:2] == ["uv", "run"]:
-        parts = parts[2:]
+        raise ValueError("実験の開始では uv run を使えません。環境を準備してから python で指定してください。")
     if not parts or parts[0] not in ("python", "python3", ".venv/bin/python"):
         raise ValueError(_INVALID)
     if profile.name != "research" or not profile.guard:
@@ -134,6 +134,9 @@ def prepare(profile, model: str, command: str, gpu_index: int) -> tuple[list[str
             raise ValueError("作業場にある実験用の Python ファイルを指定してください。")
         with script.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
-        return [_python(root), "-E", "-s", *parts[1:]], digest
+        python = _python(root)
+        if parts[0] == ".venv/bin/python" and python != str(root / parts[0]):
+            raise ValueError("指定された作業場の .venv/bin/python がありません。")
+        return [python, "-E", "-s", *parts[1:]], digest
     except (OSError, RuntimeError):
         raise ValueError("作業場の Python または実験ファイルを確認できませんでした。") from None

@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import secrets
+import shlex
 import tempfile
 import threading
 import time
@@ -61,7 +62,8 @@ def preview(client, key, owner, model, effort, target, args):
     profile = _profile(client, run)
     device = gpu.idle_gpu(args["gpu_index"]) if args["gpu_index"] >= 0 else None
     run["uuid"] = device.uuid if device else None
-    _, run["digest"] = experiment_command.prepare(profile, model, args["command"], args["gpu_index"])
+    argv, run["digest"] = experiment_command.prepare(profile, model, args["command"], args["gpu_index"])
+    run["execution"] = shlex.join(argv)
     with _lock:
         previous = threadstate.get(key).get("experiment")
         if previous and previous["phase"] in ("starting", "running", "recording", "retry", "reporting", "sending"):
@@ -71,7 +73,7 @@ def preview(client, key, owner, model, effort, target, args):
         heading += "（開始すると新しいスレッドを作ります）"
         question = f"\n{run['question']}" if run.get("question") else ""
         text = (f"{heading}\n{run['title']}{question}\n{device.summary if device else 'CPU'}\n"
-                f"{run['command']}\n作業場　{profile.work_dir.name}　実行ファイル　{run['digest'][:10]}")
+                f"{run['execution']}\n作業場　{profile.work_dir.name}　実行ファイル　{run['digest'][:10]}")
         buttons = [{"type": "button", "action_id": "experiment_" + action, "value": run["id"],
                     "text": {"type": "plain_text", "text": label}}
                    for action, label in (("start", "開始"), ("dismiss", "取り消す"))]
@@ -116,6 +118,8 @@ def _start(client, run):
         argv, digest = experiment_command.prepare(profile, run["model"], run["command"], run["gpu_index"])
         if digest != run["digest"]:
             raise ValueError("実行ファイルが変わりました。変更を確認してください。")
+        if shlex.join(argv) != run.get("execution"):
+            raise ValueError("Python または引数を再確認するため、実験を改めて依頼してください。")
         if run["uuid"] and gpu.idle_gpu(run["gpu_index"]).uuid != run["uuid"]:
             raise ValueError("対象の GPU が変わりました。再度確認してください。")
         return profile, argv
@@ -141,7 +145,8 @@ def _start(client, run):
     except ValueError as exc:
         client.chat_postMessage(channel=run["channel"], thread_ts=parent["ts"], text=f"開始していません。{exc}")
         raise
-    run.update(phase="starting", started=time.time())
+    # 以降の記録と会話には、本人が確認した実際の起動コマンドを残す。
+    run.update(phase="starting", started=time.time(), command=run.pop("execution"))
     threadstate.update(key, experiment=run)
     try:
         experiment_records.record(profile.work_dir, key, run, _folder(run))

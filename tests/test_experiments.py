@@ -4,7 +4,11 @@ import base64
 import json
 import os
 import re
+import shlex
+import socket
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -94,11 +98,11 @@ class ExperimentTest(unittest.TestCase):
         ])
         conditions = self.client.chat_postMessage.call_args_list[number].kwargs
         self.assertEqual(conditions["thread_ts"], f"200.{number}")
-        self.assertIn("python sum.py", str(conditions))
+        self.assertIn("-E -s sum.py", str(conditions))
 
     def test_only_the_owner_and_matching_button_can_start_once(self):
         self.preview()
-        self.assertIn("python sum.py 5", str(self.client.chat_postMessage.call_args))
+        self.assertIn(shlex.join([sys.executable, "-E", "-s", "sum.py", "5"]), str(self.client.chat_postMessage.call_args))
         for override in (dict(owner="U2"), dict(thread="101.1"), dict(channel="C2"),
                          dict(ts="999.1"), dict(nonce="wrong")):
             self.press(**override)
@@ -118,6 +122,33 @@ class ExperimentTest(unittest.TestCase):
         self.press()
         self.wait_for_exit()
         self.assert_parent(2, "▶︎合計を確認")
+
+    def test_preview_launch_and_notebook_use_the_same_argv(self):
+        python = self.work / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(Path(sys.executable).resolve())
+        expected = [str(python), "-E", "-s", "sum.py", "5", "--label", "test 1"]
+        self.preview(command="python sum.py 5 --label 'test 1'")
+        card = self.client.chat_postMessage.call_args.kwargs["blocks"][0]["text"]["text"]
+        self.assertIn(shlex.join(expected), card)
+        with mock.patch.object(experiment_runner, "launch", wraps=experiment_runner.launch) as launch:
+            self.press()
+        self.wait_for_exit()
+        self.assertEqual(launch.call_args.args[2], expected)
+        self.poll()
+        with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
+            saved, = db.execute("SELECT command FROM experiments").fetchone()
+        self.assertEqual(shlex.split(saved), expected)
+        self.assertIn(saved, self.turn.call_args.args[3])
+
+    def test_new_interpreter_after_preview_requires_another_confirmation(self):
+        self.preview()
+        python = self.work / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(Path(sys.executable).resolve())
+        self.press()
+        self.assert_not_started()
+        self.assertIn("Python", self.client.chat_update.call_args.kwargs["text"])
 
     def test_parent_thread_links_start_finish_and_measurement_to_the_output_line(self):
         self.script.write_text(

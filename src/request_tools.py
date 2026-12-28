@@ -51,7 +51,8 @@ def _tools(context):
             "propose_experiment",
             "実験の開始を本人に提案。title は短く平易な実験名。先頭の▶︎はBotが付ける。"
             "比較したい条件や判断の基準があれば question に一文で残し、終了分析に引き継ぐ。"
-            "command は作業場の python ファイル.py または python -m モジュール と引数。"
+            "command は python ファイル.py または python -m モジュール と引数。uv run は使えない。"
+            "Bot が作業場の .venv（なければ Bot）の Python に -E -s を付けて確認画面に出す。"
             "GPU は物理番号を1つ、CPU は -1。Bot が空きを再確認して開始し、終了後に結果を届ける。",
             {"title": _text(50), "question": _text(180), "command": _text(1000),
              "gpu_index": {"type": "integer", "minimum": -1, "maximum": 999}},
