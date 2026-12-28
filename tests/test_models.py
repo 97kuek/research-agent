@@ -210,6 +210,107 @@ class ModelSelectionTest(BotTestCase):
         self.assertNotIn("model", threadstate.get(self.KEY))
         self.assertEqual(len(approvals.pending(self.KEY)), 1)
 
+    def test_both_engines_keep_questions_pending_and_replace_changed_pushes(self):
+        self.client.chat_postMessage.side_effect = lambda **kw: {"ts": f"200.{self.client.chat_postMessage.call_count}"}
+        for ts, name, runner in [("100.1", "opus", self.claude), ("100.2", "astra", self.codex)]:
+            with self.subTest(name=name):
+                self.client.reset_mock()
+                key = f"C1:{ts}"
+                self.mention(ts, f"{name} high topic を送って", thread=None)
+                env = runner.call_args.args[-1]
+                with mock.patch.dict(os.environ, env):
+                    old = approvals.request(key, "git push origin topic", "push")
+                self.bot.post_approval_requests(self.client, "C1", ts, key)
+
+                self.mention(f"3{ts}", f"{name} high どのブランチ？", thread=ts)
+                prompt = runner.call_args.args[0]
+                self.assertIn("どのブランチ？", prompt)
+                self.assertIn(old, prompt)
+                self.assertIn("git push origin topic", prompt)
+                self.assertIn("agent-approval --withdraw", prompt)
+                self.client.chat_delete.assert_not_called()
+                self.client.chat_postMessage.assert_called_once()
+                self.assertEqual([item["id"] for item in approvals.pending(key)], [old])
+
+                def change(*args):
+                    with mock.patch.dict(os.environ, args[-1]):
+                        approvals.withdraw(key, [old])
+                        approvals.request(key, "git push origin review", "push")
+                    return "変更", "session", False
+
+                runner.side_effect = change
+                self.reply(f"4{ts}", "review に変えて", thread=ts)
+                runner.side_effect = None
+                self.client.chat_delete.assert_called_once_with(channel="C1", ts="200.1")
+                self.assertEqual(self.client.chat_postMessage.call_count, 2)
+                new, = approvals.pending(key)
+                self.assertNotEqual(new["id"], old)
+                self.assertEqual(new["command"], "git push origin review")
+                event = {"channel": "C1", "ts": "5000.1", "user": "U1", "thread_ts": ts}
+                runner.reset_mock()
+                self.bot.finish_approval(self.client, event, None, None, True, [old], "200.1")
+                runner.assert_not_called()
+                self.bot.finish_approval(self.client, event, None, None, True, [new["id"]], "200.2")
+                runner.assert_called_once()
+                self.assertIn("git push origin review", runner.call_args.args[0])
+                self.assertNotIn("git push origin topic", runner.call_args.args[0])
+
+    def test_adding_a_separate_operation_preserves_the_first_button(self):
+        self.mention("100.1", "opus 送って", thread=None)
+        with mock.patch.dict(os.environ, self.claude.call_args.args[-1]):
+            approvals.request(self.KEY, "git push origin topic", "push")
+        self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, {"ts": "300.2"}]
+        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+
+        def add(*args):
+            with mock.patch.dict(os.environ, args[-1]):
+                approvals.request(self.KEY, "git push origin review", "push")
+            return "追加", "session", False
+
+        self.claude.side_effect = add
+        self.reply("300.1", "review も別に送って")
+        self.client.chat_delete.assert_not_called()
+        messages = threadstate.get(self.KEY)["approval_messages"]
+        self.assertEqual([m["ts"] for m in messages], [["200.1"], ["300.2"]])
+        self.assertEqual([m["ids"] for m in messages], [[p["id"]] for p in approvals.pending(self.KEY)])
+
+    def test_changed_content_requires_a_new_button_even_for_the_same_command(self):
+        self.mention("100.1", "opus topic を送って", thread=None)
+        env = self.claude.call_args.args[-1]
+        command = "git push origin topic"
+        with mock.patch.dict(os.environ, env):
+            old = approvals.request(self.KEY, command, "push")
+        self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, {"ts": "300.2"}]
+        self.client.chat_delete.side_effect = RuntimeError("Slack")
+        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+
+        def replace_content(*args):
+            with mock.patch.dict(os.environ, args[-1]):
+                approvals.withdraw(self.KEY, [old])
+                approvals.request(self.KEY, command, "push")
+            return "再承認", "session", False
+
+        self.claude.side_effect = replace_content
+        self.reply("300.1", "コミットを差し替えたので最新の内容を送って")
+        new, = approvals.pending(self.KEY)
+        self.assertNotEqual(old, new["id"])
+        self.assertEqual(new["command"], command)
+        self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [{"ts": ["300.2"], "ids": [new["id"]]}])
+        event = {"channel": "C1", "ts": "400.1", "user": "U1", "thread_ts": "100.1"}
+        self.claude.reset_mock()
+        self.bot.finish_approval(self.client, event, None, None, True, [old], "200.1")
+        self.claude.assert_not_called()
+        self.assertEqual(approvals.pending(self.KEY), [new])
+
+    def test_pending_commands_are_not_shared_after_a_permission_change(self):
+        self.mention("100.1", "opus 送って", thread=None)
+        with mock.patch.dict(os.environ, self.claude.call_args.args[-1]):
+            approvals.request(self.KEY, "git push origin topic", "push")
+        self.bot.ALLOWED_USER_IDS.add("U2")
+        self.mention("100.2", "今どうなってる？", user="U2")
+        self.assertNotIn("git push origin topic", self.claude.call_args.args[0])
+        self.assertFalse(approvals.pending(self.KEY))
+
     def test_revocation_starts_new_sessions_and_does_not_grant_old_files(self):
         path = self.folder / "prior.txt"
         self.bot.ALLOWED_USER_IDS.add("U2")

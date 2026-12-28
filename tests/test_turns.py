@@ -178,6 +178,17 @@ class ApprovalMessagesTest(BotTestCase):
         for call in thread.call_args_list:
             call.kwargs["target"](*call.kwargs["args"])
 
+    def approve_and_run(self, message_ts, command, **kwargs):
+        used = []
+
+        def execute(*args, **options):
+            used.append(approvals.consume(self.KEY, command))
+            self.assertFalse(approvals.consume(self.KEY, command))
+
+        with mock.patch.object(self.handle, "side_effect", execute):
+            self.press(self.bot.APPROVE_ACTION, message_ts, **kwargs)
+        self.assertEqual(used, [True])
+
     def test_a_text_reply_cannot_approve_a_push_and_the_button_stays_available(self):
         self.ask("git push origin topic")
         self.reply("承認")
@@ -185,11 +196,9 @@ class ApprovalMessagesTest(BotTestCase):
         self.client.chat_delete.assert_not_called()
         self.assertFalse(approvals.consume(self.KEY, "git push origin topic"))
         self.assertEqual(len(approvals.pending(self.KEY)), 1)
-        self.press(self.bot.APPROVE_ACTION, "201.1")
+        self.approve_and_run("201.1", "git push origin topic")
         self.assertEqual(self.deleted(), ["201.1"])
         self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
-        self.assertTrue(approvals.consume(self.KEY, "git push origin topic"))
-        self.assertFalse(approvals.consume(self.KEY, "git push origin topic"))
         self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [])
 
     def test_rejecting_deletes_the_request(self):
@@ -198,11 +207,30 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertEqual(self.deleted(), ["201.1"])
         self.assertTrue(self.handle.call_args.args[2].startswith("【却下】"))
 
-    def test_another_instruction_deletes_the_request_it_withdrew(self):
+    def test_question_keeps_the_same_button_available(self):
+        self.ask("git push origin topic")
+        self.reply("どのブランチ？")
+        self.assertEqual(self.handle.call_args.args[2], "どのブランチ？")
+        self.client.chat_delete.assert_not_called()
+        self.client.chat_postMessage.assert_called_once()
+        self.assertFalse(approvals.consume(self.KEY, "git push origin topic"))
+        self.approve_and_run("201.1", "git push origin topic")
+
+    def test_unused_permission_expires_when_the_approved_turn_ends(self):
         self.ask()
-        self.reply("先にログを見て")
-        self.assertEqual(self.deleted(), ["201.1"])
-        self.assertFalse(approvals.pending(self.KEY))
+        self.press(self.bot.APPROVE_ACTION, "201.1")
+        self.handle.assert_called_once()
+        self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
+
+    def test_stale_group_button_cannot_approve_the_remaining_subset(self):
+        first = approvals.request(self.KEY, "bash a.sh", "GPU を使う実行")
+        second = approvals.request(self.KEY, "bash b.sh", "GPU を使う実行")
+        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        approvals.withdraw(self.KEY, [first])
+        self.press(self.bot.APPROVE_ACTION, "201.1")
+        self.handle.assert_not_called()
+        self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
+        self.assertEqual([item["id"] for item in approvals.pending(self.KEY)], [second])
 
     def test_a_long_request_split_into_messages_is_deleted_whole(self):
         for i in range(4):
@@ -229,14 +257,12 @@ class ApprovalMessagesTest(BotTestCase):
         self.press(self.bot.APPROVE_ACTION, last_ts, action_ts="202.2")
         self.handle.assert_not_called()
         self.assertFalse(approvals.consume(self.KEY, command))
-        self.press(self.bot.APPROVE_ACTION, last_ts)
-        self.assertTrue(approvals.consume(self.KEY, command))
+        self.approve_and_run(last_ts, command)
 
     def test_a_button_only_approves_requests_already_posted(self):
         self.ask("bash a.sh")
         approvals.request(self.KEY, "bash b.sh", "GPU を使う実行")
-        self.press(self.bot.APPROVE_ACTION, "201.1")
-        self.assertTrue(approvals.consume(self.KEY, "bash a.sh"))
+        self.approve_and_run("201.1", "bash a.sh")
         self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
         self.assertNotIn("bash b.sh", self.handle.call_args.args[2])
         self.assertEqual([item["command"] for item in approvals.pending(self.KEY)], ["bash b.sh"])
@@ -252,8 +278,7 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertFalse(approvals.consume(self.KEY, command))
         self.client.chat_postMessage.side_effect = [{"ts": "205.1"}, {"ts": "206.1"}]
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
-        self.press(self.bot.APPROVE_ACTION, "206.1", ids=request_id)
-        self.assertTrue(approvals.consume(self.KEY, command))
+        self.approve_and_run("206.1", command, ids=request_id)
         self.assertEqual(self.deleted(), ["205.1", "206.1"])
 
     def test_button_ids_must_match_the_posted_message(self):
@@ -339,11 +364,10 @@ class ApprovalMessagesTest(BotTestCase):
 
     def test_approve_button_passes_action_time_and_actor(self):
         self.ask()
-        self.press(self.bot.APPROVE_ACTION, "201.1")
+        self.approve_and_run("201.1", "bash train.sh")
         self.assertEqual(self.deleted(), ["201.1"])
         self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
         self.assertEqual(self.handle.call_args.args[1], {"channel": "C1", "ts": "400.1", "thread_ts": "100.1", "user": "test"})
-        self.assertTrue(approvals.consume(self.KEY, "bash train.sh"))
 
     def test_reject_button_runs_nothing(self):
         self.ask()
@@ -365,9 +389,8 @@ class ApprovalMessagesTest(BotTestCase):
         # 残った依頼も、対応するボタンからだけ承認できる。
         self.reply("承認")
         self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
-        self.press(self.bot.APPROVE_ACTION, "202.1")
+        self.approve_and_run("202.1", "bash b.sh")
         self.assertEqual(self.deleted(), ["201.1", "202.1"])
-        self.assertTrue(approvals.consume(self.KEY, "bash b.sh"))
 
     def test_pressing_twice_runs_once(self):
         self.ask()

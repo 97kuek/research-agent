@@ -69,7 +69,7 @@ GIT_AUTHOR = ("research-agent", "research-agent@localhost")
 DIFF_MAX_LEN = 3000
 # 修正案を取り消す返事。承認の返事には操作と共通の APPROVE_PATTERN を使い、ボタンを案内する。
 CANCEL_PATTERN = re.compile(r"^(やめる|やめて|やめます|キャンセル|中止|cancel)[\s!。.]*$", re.IGNORECASE)
-# ガードが止めた操作への返事（同じく NFKC でそろえてから照合する）。どちらでもなければ、承認待ちを取り下げて通常の依頼として扱う
+# 明示的な返事だけを扱う。質問と操作変更の区別は会話中のモデルが行う。
 APPROVE_PATTERN = re.compile(
     r"^(承認|承認します|ok|okay|おk|おけ|おっけー|オッケー|はい|yes|実行して(ください)?|お願い(します)?|おねがい(します)?)[\s!。.]*$",
     re.IGNORECASE,

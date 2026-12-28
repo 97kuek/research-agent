@@ -3,7 +3,7 @@
 ガード（guard.py。Claude Code のフックと Codex のローカルツールから呼ぶ）と bot の両方が読み書きするので、
 ファイルロックをかけて扱う。スレッドごとに次の 2 つを持つ。
 - pending: 承認待ちのコマンド。ガードが積み、bot がスレッドで承認を求める。
-  その操作をせずに済ませるときは、Claude が agent-approval で取り下げる（取り下げたものは、bot がスレッドに出さない）
+  その操作をせずに済ませるときは、モデルが agent-approval で取り下げる（取り下げたものは、bot がスレッドに出さない）
 - granted: Slack のボタンで明示的に承認済みのコマンド。1 回実行すると消え、GRANT_TTL_SEC を過ぎても消える
 作業場・プロファイル・許可利用者・モデルの組み合わせとコマンド全文を照合する。
 フックから bot の設定（.env）を読まずに使えるよう、標準ライブラリだけで書く。
@@ -102,14 +102,26 @@ def approve(thread, ids, *, button=False):
         return []
     with _state() as state:
         entry = _entry(state, thread)
-        items, entry["pending"] = _split(entry["pending"], ids)
+        items, rest = _split(entry["pending"], ids)
+        # 一部を取り下げた後、元の一括承認ボタンで残りだけを許可しない。
+        if len(items) != len(ids):
+            return []
+        entry["pending"] = rest
         until = time.time() + GRANT_TTL_SEC
         entry["granted"] += [{"hash": item["hash"], "until": until, "button": True} for item in items]
         return items
 
 
+def revoke_unused(thread, items):
+    """承認直後の実行で使わなかった許可を、次の依頼に持ち越さない。"""
+    hashes = {item["hash"] for item in items}
+    with _state() as state:
+        entry = _entry(state, thread)
+        entry["granted"] = [grant for grant in entry["granted"] if grant["hash"] not in hashes]
+
+
 def withdraw(thread, ids=None):
-    """承認待ちを取り下げて、取り下げたものを返す（却下されたときや、別の指示が来たとき）。ids を渡すと、その承認 ID のものだけ。"""
+    """承認待ちを取り下げて、取り下げたものを返す（却下・変更・取り消し時）。ids を渡すと、その承認 ID のものだけ。"""
     with _state() as state:
         entry = _entry(state, thread)
         items, entry["pending"] = (entry["pending"], []) if ids is None else _split(entry["pending"], ids)

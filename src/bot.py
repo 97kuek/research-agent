@@ -190,17 +190,16 @@ def route(client, event, prompt, model, effort=None):
                     threadstate.update(key, feedback_card=None)
                     handle_request(client, event, f"【修正の依頼】{prompt}", model, effort, feedback_mode=True)
                 return
-    if approvals.pending(key):
+    pending = approvals.pending(key)
+    if pending:
         answer = unicodedata.normalize("NFKC", prompt).strip()
         approve, reject = APPROVE_PATTERN.match(answer), REJECT_PATTERN.match(answer)
         if approve or reject:
             finish_approval(client, event, model, effort, approve=bool(approve))
             return
-        # 承認の返事でなければ、承認待ちは取り下げて、新しい指示として扱う
-        approvals.withdraw(key)
-        clear_approval_messages(client, channel, key)
-        prompt = render("withdrawn", prompt=prompt)
-    handle_request(client, event, prompt, model, effort)
+    # 変更の判断に必要な添付を取得している間も、古いボタンの処理は待たせる。
+    with thread_locks[key] if pending else nullcontext():
+        handle_request(client, event, prompt, model, effort)
 
 
 def request_feedback(client, event, request):
@@ -328,18 +327,22 @@ def finish_approval(client, event, model, effort, approve, ids=None, message_ts=
         if approve and (ids is None or not message_ts):
             post_reply(client, event["channel"], event.get("thread_ts") or event["ts"], "コマンドを確認し、承認ボタンを押してください。")
             return
-        clear_approval_messages(client, event["channel"], key, shown)
         items = approvals.approve(key, shown, button=True) if approve else approvals.withdraw(key, shown)
-    if not items:
-        return
-    if not approve:
-        prompt = render("rejected")
-        handle_request(client, event, prompt, model, effort)
-        return
-    waited = int((time.time() - min(item["at"] for item in items)) // 60)
-    commands = "\n".join(f"```\n{item['command']}\n```" for item in items)
-    prompt = render("approved", now=time.strftime("%H:%M"), waited=waited, commands=commands)
-    handle_request(client, event, prompt, model, effort, approved_scopes={item.get("scope") for item in items})
+        if not items:
+            return
+        # ボタンの照合から実行完了まで同じスレッドの別の依頼に許可を渡さない。
+        try:
+            clear_approval_messages(client, event["channel"], key, shown)
+            if not approve:
+                handle_request(client, event, render("rejected"), model, effort)
+                return
+            waited = int((time.time() - min(item["at"] for item in items)) // 60)
+            commands = "\n".join(f"```\n{item['command']}\n```" for item in items)
+            prompt = render("approved", now=time.strftime("%H:%M"), waited=waited, commands=commands)
+            handle_request(client, event, prompt, model, effort, approved_scopes={item.get("scope") for item in items})
+        finally:
+            if approve:
+                approvals.revoke_unused(key, items)
 
 
 def approval_buttons(ids):
@@ -361,6 +364,15 @@ def approval_buttons(ids):
             {"type": "button", "action_id": REJECT_ACTION, "text": {"type": "plain_text", "text": "却下"}, "value": value},
         ],
     }]
+
+
+def pending_commands(key, scope):
+    """同じ作業場・権限・モデルで保留中のコマンドだけを、今回の判断材料にする。"""
+    items = approvals.pending(key)
+    stale = [item["id"] for item in items if item.get("scope") != scope]
+    if stale:
+        approvals.withdraw(key, stale)
+    return {item["id"]: item["command"] for item in items if item.get("scope") == scope}
 
 
 def post_approval_requests(client, channel, thread_ts, key):
@@ -579,6 +591,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         else:
             files_for_cli = files
         profile = replace(profile, attachments=tuple(dict.fromkeys(files_for_cli)))
+        pending = {} if feedback_mode or approved_scopes else pending_commands(key, approval_scope)
+        if pending:
+            prompt += "\n\n" + render("pending_review", commands=json.dumps(pending, ensure_ascii=False))
         resume = feedback.session() if feedback_mode else sessions.get(key, provider, scope)
         usage = Usage(key, model, profile.effort, resume, feedback_mode)
 
@@ -759,7 +774,12 @@ def on_mention(event, client, context=None):
     if model or effort:
         # 承認待ちの間に別の CLI へ切り替えて、同じ承認を使わせない。
         with thread_locks[key]:
-            if approvals.pending(key) or (feedback.pending() or {}).get("thread") == key:
+            selected = threadstate.get(key)
+            changing = approvals.pending(key) and (
+                (model and model != selected.get("model"))
+                or (effort and effort != (selected.get("effort") or profiles.for_channel(client, channel).effort))
+            )
+            if changing or (feedback.pending() or {}).get("thread") == key:
                 post_reply(client, channel, thread_ts, "先にこのスレッドの承認待ちか修正案に回答してください。")
                 return
             choices = {"model": model, "effort": effort}
