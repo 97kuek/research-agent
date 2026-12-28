@@ -534,7 +534,84 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_called_once()
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
 
-    def test_interrupted_report_is_not_sent_again_on_recovery(self):
+    def interrupt_analysis(self):
+        self.script.write_text(self.script.read_text() + """print('METRIC {"name":"sum","value":10,"unit":"1"}')\n""")
+        self.preview()
+        self.press()
+        folder = self.wait_for_exit()
+        self.turn.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.poll()
+        self.turn.reset_mock(side_effect=True)
+        self.post.assert_not_called()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "reporting")
+        return folder
+
+    def test_interrupted_analysis_rereads_verified_measurements_and_delivers_once(self):
+        self.interrupt_analysis()
+        ledger = self.work / "EXPERIMENTS.sqlite3"
+        before = ledger.read_bytes()
+        self.poll(recover=True)
+        self.poll(recover=True)
+        self.turn.assert_called_once()
+        prompt = self.turn.call_args.args[3]
+        self.assertIn("sum = 10", prompt)
+        self.assertIn('"first_max_line": 2', prompt)
+        self.assertEqual(before, ledger.read_bytes())
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+        self.post.assert_called_once()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "sent")
+
+    def test_interruption_between_notebook_commit_and_analysis_keeps_the_measurements(self):
+        self.interrupt_analysis()
+        run = threadstate.get(self.run_key)["experiment"]
+        threadstate.update(self.run_key, experiment={**run, "phase": "recording"})
+        self.poll(recover=True)
+        self.turn.assert_called_once()
+        self.assertIn('"first_max_line": 2', self.turn.call_args.args[3])
+        self.post.assert_called_once()
+
+    def test_analysis_does_not_resume_if_log_no_longer_matches_the_notebook(self):
+        folder = self.interrupt_analysis()
+        (folder / "output.log").write_text("別の内容")
+        with self.assertLogs(experiments.log, level="ERROR"):
+            self.poll(recover=True)
+        self.turn.assert_not_called()
+        self.post.assert_not_called()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+
+    def test_analysis_does_not_resume_if_exit_status_changed(self):
+        folder = self.interrupt_analysis()
+        (folder / "returncode").write_text("7\n")
+        with self.assertLogs(experiments.log, level="ERROR"):
+            self.poll(recover=True)
+        self.turn.assert_not_called()
+        self.post.assert_not_called()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+
+    def test_a_second_analysis_interruption_never_starts_a_third_attempt(self):
+        self.interrupt_analysis()
+        self.turn.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.poll(recover=True)
+        self.poll(recover=True)
+        self.turn.assert_called_once()
+        self.post.assert_not_called()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+
+    def test_sending_interruption_never_repeats_analysis_or_delivery(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.post.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.poll()
+        self.poll(recover=True)
+        self.turn.assert_called_once()
+        self.post.assert_called_once()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+
+    def test_incomplete_exit_record_never_resumes_analysis_or_delivery(self):
         self.preview()
         self.press()
         self.wait_for_exit()

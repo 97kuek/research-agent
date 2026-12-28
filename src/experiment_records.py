@@ -27,7 +27,7 @@ _SCHEMA = (
     )""",
 )
 _INVALID = "作業場の EXPERIMENTS.sqlite3 を実験ノートとして確認できません。"
-_MISMATCH = "実験ノートと成功した実験の出力ログを照合できません。"
+_MISMATCH = "実験ノートと実験の出力ログを照合できません。"
 MAX_FIGURE_POINTS = 100_000
 
 
@@ -194,17 +194,20 @@ def read_metrics(work_dir: Path, key: str, run: dict, folder: Path, *,
     return json.dumps(result, ensure_ascii=False, allow_nan=False)
 
 
-def figure_data(work_dir: Path, key: str, run: dict, folder: Path) -> list[tuple]:
-    """実験ノートの全測定行と元ログが一致した場合だけ、ログから読み直した値を返す。"""
+def verified_output(work_dir: Path, key: str, run: dict, folder: Path, *, report=False):
+    """再分析と再作図で全測定行・ログを照合する。失敗した実験の出力は再分析に限る。"""
+    code = run["code"] if report else 0
     try:
         log = _output_log(folder, run)
         with _database(work_dir, readonly=True) as db:
             experiment = db.execute("""
-                SELECT output_sha256 FROM experiments
+                SELECT output_sha256, invalid_metrics, command, script_sha256 FROM experiments
                 WHERE thread_key=? AND run_id=? AND output_log=?
-                  AND status='succeeded' AND exit_code=0 AND invalid_metrics=0
-            """, (key, run["id"], str(log))).fetchone()
+                  AND status=? AND exit_code=?
+            """, (key, run["id"], str(log), "succeeded" if code == 0 else "failed", code)).fetchone()
             if not experiment or not experiment[0]:
+                raise ValueError(_MISMATCH)
+            if report and experiment[2:] != (run["command"], run["digest"]):
                 raise ValueError(_MISMATCH)
             rows = db.execute("""
                 SELECT line_no, name, value, unit, raw_line FROM metrics WHERE thread_key=? ORDER BY line_no
@@ -212,15 +215,23 @@ def figure_data(work_dir: Path, key: str, run: dict, folder: Path) -> list[tuple
             points = []
 
             def verify(row):
-                if len(points) >= MAX_FIGURE_POINTS:
-                    raise ValueError("可視化できる測定点の上限を超えています。")
                 if next(rows, None) != row:
                     raise ValueError(_MISMATCH)
-                points.append(row[:4])
+                if code == 0 and len(points) <= MAX_FIGURE_POINTS:
+                    points.append(row[:4])
 
-            digest, invalid, _ = _measurements(log, verify)
-            if invalid or digest != experiment[0] or next(rows, None) is not None:
+            digest, invalid, tail = _measurements(log, verify)
+            if (digest, invalid) != experiment[:2] or next(rows, None) is not None:
                 raise ValueError(_MISMATCH)
-            return points
+            if invalid or len(points) > MAX_FIGURE_POINTS:
+                if not report:
+                    raise ValueError("測定行を読み取れないか、作図できる点数の上限を超えています。")
+                points.clear()
+            return tail, points
     except (OSError, sqlite3.Error, RuntimeError) as exc:
         raise ValueError(_MISMATCH) from exc
+
+
+def figure_data(work_dir: Path, key: str, run: dict, folder: Path) -> list[tuple]:
+    """確認済みの、正常終了した実験の全測定値のみを返す。"""
+    return verified_output(work_dir, key, run, folder)[1]

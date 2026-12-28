@@ -255,13 +255,19 @@ def _finish(client, key, run, code, run_turn, post_reply):
             run.update(phase="retry", retries=retries + 1, retry_at=time.time() + 30 * 4**retries)
             threadstate.update(key, experiment=run)
             return
-        points = []
-        try:
-            tail = experiment_records.record(profile.work_dir, key, run, _folder(run), code=code,
-                                             finished=True, points=points)
-        except Exception:
-            log.exception("could not update experiment record")
-            tail = None
+        resumed = run.get("resumed_from")
+        if resumed and (channel != run["channel"] or experiment_runner.inspect_run(_folder(run)) != ("finished", code)):
+            raise ValueError("実験の終了記録を照合できません。")
+        points, tail = [], None
+        if resumed != "reporting":
+            try:
+                tail = experiment_records.record(profile.work_dir, key, run, _folder(run), code=code,
+                                                 finished=True, points=points)
+            except Exception:
+                log.exception("could not update experiment record")
+        if resumed and tail is None:
+            # DB 確定直後に中断した場合も、確定済みの記録を上書きせず元ログから復元する。
+            tail, points = experiment_records.verified_output(profile.work_dir, key, run, _folder(run), report=True)
         run["phase"] = "reporting"
         threadstate.update(key, experiment=run)
         status = "終了状態を確認できません。再実行は保留しました。" if code is None else (
@@ -323,10 +329,13 @@ def poll(client, run_turn, post_reply, submit, *, recover=False):
         return
     try:
         for key, run in threadstate.experiments().items():
-            if recover and run["phase"] in ("reporting", "sending"):
-                threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
-                continue
-            if ((recover and run["phase"] == "recording")
+            if recover and run["phase"] in ("recording", "reporting", "sending"):
+                # 添付を含む送信開始後は再送しない。送信前の分析に限り1回だけ再開する。
+                if run["phase"] == "sending" or run.get("resumed_from") or run.get("code") is None:
+                    threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
+                    continue
+                run["resumed_from"] = run["phase"]
+            if ((recover and run["phase"] in ("recording", "reporting"))
                     or (run["phase"] == "retry" and time.time() >= run["retry_at"])):
                 run["phase"] = "recording"
                 threadstate.update(key, experiment=run)
