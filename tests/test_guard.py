@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from research_agent import approvals, guard
+from src import approvals, guard
 
 ROOT = Path(__file__).resolve().parents[1]
 RULES = guard.load_rules(ROOT / "profiles/research/guard.toml")

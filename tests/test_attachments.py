@@ -15,7 +15,7 @@ from unittest import mock
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
-from research_agent import attachments, feedback  # noqa: E402
+from src import attachments, feedback  # noqa: E402
 from test_restart import RestartTestCase, init, init_and_die  # noqa: E402
 
 

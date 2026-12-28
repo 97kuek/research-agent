@@ -24,8 +24,8 @@ from unittest import mock
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
-from research_agent import approvals, claude, feedback, profiles, sessions, threadstate, workspace  # noqa: E402
-from research_agent.config import RESTART_GIVE_UP, RESTART_NOTICE, WAIT_REPLY  # noqa: E402
+from src import approvals, claude, feedback, profiles, sessions, threadstate, workspace  # noqa: E402
+from src.config import RESTART_GIVE_UP, RESTART_NOTICE, WAIT_REPLY  # noqa: E402
 
 KEY = "C1:100.1"
 SESSION = "session-1"
@@ -53,7 +53,7 @@ class RestartTestCase(unittest.TestCase):
     def setUpClass(cls):
         # bot.py は読み込むときにログの出力先を設定するので、ほかのテストの出力に混ざらないよう止める
         with mock.patch("slack_bolt.App"), mock.patch("logging.basicConfig"):
-            cls.bot = importlib.import_module("research_agent.bot")
+            cls.bot = importlib.import_module("src.bot")
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

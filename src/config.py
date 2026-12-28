@@ -6,7 +6,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values, load_dotenv
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
+ROOT_DIR = Path(__file__).resolve().parents[1]
 CONFIG_DIR = ROOT_DIR / "config"
 PROFILES_DIR = ROOT_DIR / "profiles"
 # 全チャンネル共通のペルソナ（口調・振る舞い）

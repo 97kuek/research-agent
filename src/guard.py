@@ -10,7 +10,7 @@
 文字列で調べるので、スクリプトの中で何をするかまでは見ない。防ぎたいのは操作の誤りで、悪意ではない。
 ただし、cat・tee でファイルに書くだけのヒアドキュメントの本文はデータなので調べない（strip_data_heredocs）。
 
-使い方: python -m research_agent.guard <guard.toml>。標準入力にフックの JSON、環境変数 AGENT_THREAD にスレッド。
+使い方: python -m src.guard <guard.toml>。標準入力にフックの JSON、環境変数 AGENT_THREAD にスレッド。
 """
 
 import json

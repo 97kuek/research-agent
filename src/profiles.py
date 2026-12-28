@@ -144,7 +144,7 @@ def load(name, channel=None):
     guard_file = profile_dir / "guard.toml"
     if guard := guard_file.exists():
         # bot と同じ python で動かす。フックが落ちたり時間切れになったりしたら、コマンドを止める
-        command = f"{shlex.quote(sys.executable)} -m research_agent.guard {shlex.quote(str(guard_file))}"
+        command = f"{shlex.quote(sys.executable)} -I -m src.guard {shlex.quote(str(guard_file))}"
         hook = {"type": "command", "command": command, "timeout": 30, "onFailure": "block"}
         settings.setdefault("hooks", {}).setdefault("PreToolUse", []).append({"matcher": "Bash", "hooks": [hook]})
         # ガードの規則や承認の状態を、Edit で書き換えさせない（// で始まる規則は絶対パス）

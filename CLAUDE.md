@@ -6,7 +6,7 @@ Slack のメンションを Claude Code（`claude -p`）に渡し、結果をス
 
 ```
 research-agent-for-slack/
-├── src/research_agent/  # bot 本体（入口は bot.py、claude -p の実行は claude.py）
+├── src/                 # bot 本体（入口は bot.py、claude -p の実行は claude.py）
 ├── profiles/            # 指示と権限（persona.md + <プロファイル>/）。fb の PR が書き換える
 ├── config/              # channels.toml（チャンネル ↔ プロファイル・作業場・モデル）、claude-settings.json（共通の権限）
 ├── bin/                 # Claude が Bash から使うコマンド（bot が PATH に入れる）

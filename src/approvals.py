@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 # 既定は bot の runtime/（config.RUNTIME_DIR と同じ場所）。試すときは AGENT_RUNTIME で差し替える
-RUNTIME_DIR = Path(os.environ.get("AGENT_RUNTIME") or Path(__file__).resolve().parents[2] / "runtime")
+RUNTIME_DIR = Path(os.environ.get("AGENT_RUNTIME") or Path(__file__).resolve().parents[1] / "runtime")
 STATE_FILE = RUNTIME_DIR / "approvals.json"
 LOCK_FILE = RUNTIME_DIR / "approvals.lock"
 # ガードが止めたコマンドの記録。毎回承認しているものを許可に移すときの材料にする

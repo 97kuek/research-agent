@@ -11,8 +11,8 @@ import unittest
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
-from research_agent import profiles, workspace  # noqa: E402
-from research_agent.config import ROOT_DIR  # noqa: E402
+from src import profiles, workspace  # noqa: E402
+from src.config import ROOT_DIR  # noqa: E402
 
 
 class OutboxTest(unittest.TestCase):

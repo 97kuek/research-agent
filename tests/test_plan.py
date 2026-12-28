@@ -13,8 +13,8 @@ from unittest import mock
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
-from research_agent import threadstate  # noqa: E402
-from research_agent.plan import PlanReporter  # noqa: E402
+from src import threadstate  # noqa: E402
+from src.plan import PlanReporter  # noqa: E402
 
 KEY = "C1:100.1"
 SESSION = "session-1"
@@ -212,7 +212,7 @@ class AcrossTurnsTest(PlanTestCase):
         self.turn(*created("1", "調べる"), *created("2", "まとめる"))
         self.slack.messages.clear()
         # 1 回目の書き換えは失敗し、次の変更で出し直す
-        with self.assertLogs("research_agent.plan", "ERROR"):
+        with self.assertLogs("src.plan", "ERROR"):
             self.turn()
         self.turn(*updated("1", "completed"))
         self.assertEqual(len(self.slack.messages), 1)
@@ -303,7 +303,7 @@ class WithoutStateTest(PlanTestCase):
 class ThreadStateTest(PlanTestCase):
     def test_a_broken_file_starts_over(self):
         threadstate.THREADS_FILE.write_text("{")
-        with self.assertLogs("research_agent.threadstate", "WARNING"):
+        with self.assertLogs("src.threadstate", "WARNING"):
             self.assertEqual(threadstate.get(KEY), {})
 
 
