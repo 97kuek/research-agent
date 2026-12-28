@@ -31,7 +31,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
-from . import profiles, scheduler, sessions, threadstate, workspace
+from . import profiles, ratings, scheduler, sessions, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -97,7 +97,7 @@ def pick_effort(prompt, *, after_model=False):
     return None, prompt
 
 
-def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None):
+def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *, rate=False):
     """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
 
     last_blocks は最後のメッセージに足すブロック（ボタンなど）。
@@ -106,11 +106,14 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None):
     chunks = [text[i : i + SLACK_CHUNK] for i in range(0, len(text), SLACK_CHUNK)] or [""]
     for index, chunk in enumerate(chunks):
         blocks = [{"type": "markdown", "text": chunk}]
-        if index == len(chunks) - 1:
+        last = index == len(chunks) - 1
+        if last:
             blocks.extend(last_blocks)
             if footer:
                 blocks.append({"type": "context", "elements": [{"type": "plain_text", "text": footer}]})
                 chunk += "\n\n" + footer  # 通知、読み上げ、プレーンテキストでの再送にも残す
+            if rate:
+                blocks.append(ratings.buttons())
         try:
             res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=chunk, blocks=blocks)
         except SlackApiError as exc:
@@ -118,17 +121,24 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None):
             if exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
                 raise
             res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=chunk)
-            if last_blocks and index == len(chunks) - 1:
+            if last_blocks and last:
                 posted.append(res["ts"])
                 res = client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                                text="直前のコマンドを確認してください。", blocks=list(last_blocks))
+        else:
+            if last and rate:
+                ratings.register(channel, thread_ts, res)
         posted.append(res["ts"])
     return posted
 
 
-def post_reply(client, channel, thread_ts, text, footer=None):
-    """thread_ts が None ならチャンネルに投稿する。最後に投稿したメッセージの ts を返す。"""
-    return post_chunks(client, channel, thread_ts, text, footer=footer)[-1]
+_NOTICE = object()
+
+
+def post_reply(client, channel, thread_ts, text, footer=_NOTICE):
+    """通常・実験・定期の最終回答は footer を渡す（計測不能なら None）。通知には評価を付けない。"""
+    final = footer is not _NOTICE
+    return post_chunks(client, channel, thread_ts, text, footer=footer if final else None, rate=final)[-1]
 
 
 def accept(event):
@@ -728,6 +738,12 @@ def answer_approval_button(client, body, approve):
     }
     args = (client, event, None, None, approve, action["value"].split(","), message["ts"])
     threading.Thread(target=finish_approval, args=args, daemon=True).start()
+
+
+@app.action(ratings.ACTION)
+def on_rating(ack, body, context):
+    ack()
+    ratings.record(body, context.bot_id, ALLOWED_USER_IDS)
 
 
 @app.action(APPROVE_ACTION)
