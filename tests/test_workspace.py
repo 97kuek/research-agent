@@ -3,6 +3,7 @@
 import os
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,6 +12,37 @@ for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
 from src import profiles, workspace  # noqa: E402
+
+
+class ChannelMappingTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shared = root / "channels.toml"
+        shared.write_text('example = "research"')
+        self.enterContext(mock.patch.object(profiles, "CHANNELS_FILE", shared))
+        self.local = root / "channels.local.toml"
+
+    def test_private_mapping_replaces_examples_for_mentions_and_jobs(self):
+        self.assertEqual(profiles.from_info({"name": "example"}).name, "research")
+        self.local.write_text(
+            'one = { profile = "research", work_dir = "/work/one" }\n'
+            'two = { profile = "research", work_dir = "/work/two" }\n'
+        )
+        self.assertEqual(profiles.from_info({"name": "example"}).name, profiles.DEFAULT_PROFILE)
+        client = mock.Mock()
+        with mock.patch.object(profiles, "_channel_names", {}):
+            for name in ("one", "two"):
+                info = {"name": name}
+                client.conversations_info.return_value = {"channel": info}
+                profile = profiles.for_channel(client, name)
+                self.assertEqual(profile, profiles.from_info(info))
+                self.assertTrue(profile.guard)
+                self.assertEqual(profile.work_dir, Path("/work") / name)
+
+    def test_invalid_private_mapping_does_not_use_the_example_workspace(self):
+        self.local.write_text("example = {")
+        with self.assertRaises(tomllib.TOMLDecodeError):
+            profiles.from_info({"name": "example"})
 
 
 class WorkspaceSyncTest(unittest.TestCase):

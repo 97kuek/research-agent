@@ -1,5 +1,6 @@
 # secrets
 config/.env
+config/channels.local.toml
 
 # 実行時に生成されるもの（スレッドとセッションの対応表・ログ・CLI の作業場所）
 runtime/

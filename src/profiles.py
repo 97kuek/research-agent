@@ -73,6 +73,10 @@ def channel_names(client, channel_id):
 
 
 def _mapping():
+    # 導入先のチャンネル名と作業場を Git に含めず、配布用の設定例とも混ぜない。
+    local = CHANNELS_FILE.with_suffix(".local.toml")
+    if local.exists():
+        return tomllib.loads(local.read_text())
     return tomllib.loads(CHANNELS_FILE.read_text()) if CHANNELS_FILE.exists() else {}
 
 
