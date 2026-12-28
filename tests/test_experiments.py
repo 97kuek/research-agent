@@ -433,7 +433,9 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_called_once()
         self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.2"))
         self.assertIn("合計は10です。", self.post.call_args.args[3])
-        self.assertIn("python sum.py 6", str(self.client.chat_postMessage.call_args))
+        usage = json.loads((self.root / "usage.jsonl").read_text())
+        self.assertEqual(self.post.call_args.kwargs["reply_id"], usage["reply_id"])
+        self.assertIn("-E -s sum.py 6", str(self.client.chat_postMessage.call_args))
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
         self.turn.side_effect = None
         self.press()

@@ -58,7 +58,7 @@ def execute(client, store, run, run_turn):
     except Exception as exc:
         log.error("scheduled CLI failed (%s)", type(exc).__name__)
         result, error = "今回の定期実行でエラーが起きました。モデルと作業場の設定を確認してください。", True
-    payload = {"text": result, "footer": usage.finish(error), "error": error}
+    payload = {"text": result, "footer": usage.finish(error), "error": error, "reply_id": usage.reply_id}
     store.complete(rid, json.dumps(payload, ensure_ascii=False), time.time())
 
 
@@ -69,7 +69,8 @@ def deliver(client, store, run, post_reply, upload_outbox):
         store.finish(rid, "access_changed")
         return
     payload = json.loads(run["result"])
-    post_reply(client, run["channel"], run["thread"], payload["text"], footer=payload["footer"])
+    post_reply(client, run["channel"], run["thread"], payload["text"], footer=payload["footer"],
+               reply_id=payload.get("reply_id"))
     if not payload["error"] and store.current(rid):
         upload_outbox(client, run["channel"], run["thread"], _outbox(profile, run), scheduled=True)
     store.finish(rid, "failed" if payload["error"] else "sent")

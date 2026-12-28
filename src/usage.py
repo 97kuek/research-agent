@@ -2,6 +2,7 @@
 
 import json
 import logging
+import secrets
 import time
 from datetime import UTC, datetime
 
@@ -39,6 +40,7 @@ def _counts(provider, usage):
 class Usage:
     def __init__(self, key, model, effort, resume, feedback_mode, *, scheduled=False, experiment=False):
         self.started = time.monotonic()
+        self.reply_id = secrets.token_hex(16)
         self.key = key
         self.provider = MODELS[model]["provider"]
         self.model = MODELS[model]["id"]
@@ -89,6 +91,7 @@ class Usage:
                 counts = None if self.resume else self.counts
         total = sum(counts.values()) if counts else None
         record = {
+            "reply_id": self.reply_id,
             "timestamp": datetime.now(UTC).isoformat(), "duration_seconds": round(elapsed, 3),
             "provider": self.provider, "model": self.model, "effort": self.effort,
             "feedback": self.feedback, "scheduled": self.scheduled, "experiment": self.experiment,

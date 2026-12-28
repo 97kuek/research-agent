@@ -399,6 +399,9 @@ class ModelSelectionTest(BotTestCase):
             self.mention(ts, selection + " high 調査")
             footer = self.bot.post_reply.call_args.kwargs["footer"]
             self.assertIn("(high) / 57 tokens (input 15 + output 2 + cache 40)", footer)
+        ids = [json.loads(line)["reply_id"] for line in (self.folder / "usage.jsonl").read_text().splitlines()]
+        self.assertEqual(len(set(ids)), 2)
+        self.assertEqual(ids, [call.kwargs["reply_id"] for call in self.bot.post_reply.call_args_list])
 
     def test_only_last_chunk_contains_usage_in_context_and_accessible_text(self):
         self.bot.post_chunks(self.client, "C1", "100.1", "a" * 3600, footer="12s / usage")

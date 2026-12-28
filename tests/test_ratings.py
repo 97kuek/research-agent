@@ -1,5 +1,6 @@
 """Slack の評価は最終回答に一つ。本文も操作の権限も引き継がない。"""
 
+import json
 import os
 import sqlite3
 from contextlib import closing
@@ -47,7 +48,7 @@ class RatingsTest(BotTestCase):
         self.assertEqual(buttons["type"], "feedback_buttons")
         self.assertEqual(buttons["positive_button"]["value"], "up")
         self.assertEqual(buttons["negative_button"]["value"], "down")
-        self.assertEqual(self.rows("SELECT * FROM replies"), [("C1", "100.1", ts)])
+        self.assertEqual(self.rows("SELECT channel,thread_ts,message_ts FROM replies"), [("C1", "100.1", ts)])
         self.assertEqual(self.rows(), [])
         self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
 
@@ -78,12 +79,51 @@ class RatingsTest(BotTestCase):
         self.press("down", "NaN")
         self.assertEqual(self.rows(), [])
 
-    def test_rejected_blocks_fall_back_to_plain_text_without_a_separate_button_message(self):
+    def test_rejected_markdown_keeps_rating_and_links_it_to_usage_without_text(self):
         self.client.chat_postMessage.side_effect = [
             self.bot.SlackApiError("Slack", {"error": "invalid_blocks"}), {"ts": "200.1"}]
-        self.bot.post_reply(self.client, "C1", "100.1", "本文", footer="1s")
+        usage = self.bot.Usage("C1:100.1", "opus", "high", None, False)
+        text = "本文" * 1700
+        footer = usage.finish(False)
+        self.bot.post_reply(self.client, "C1", "100.1", text, footer=footer, reply_id=usage.reply_id)
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
-        self.client.chat_postMessage.assert_called_with(channel="C1", thread_ts="100.1", text="本文\n\n1s")
+        last = self.client.chat_postMessage.call_args.kwargs
+        self.assertNotIn(usage.reply_id, str(last))
+        self.assertEqual(last["text"], text + "\n\n" + footer)
+        *sections, actions = last["blocks"]
+        self.assertEqual("".join(s["text"]["text"] for s in sections), last["text"])
+        self.assertTrue(all(s["text"]["type"] == "plain_text" and len(s["text"]["text"]) <= 3000 for s in sections))
+        up, down = actions["elements"]
+        self.assertNotEqual(up["action_id"], down["action_id"])
+        self.press(down["value"], "300.1", action=up["action_id"])
+        self.assertFalse(self.rows())
+        self.press(up["value"], "300.2", action=up["action_id"])
+        self.press(down["value"], "300.3", action=down["action_id"])
+        record = json.loads((self.folder / "usage.jsonl").read_text())
+        self.assertEqual(self.rows("SELECT reply_id,value FROM replies JOIN ratings USING(channel,message_ts)"),
+                         [(record["reply_id"], "down")])
+        self.assertNotIn("本文", str(record))
+        self.assertNotIn("本文".encode(), self.db.read_bytes())
+
+    def test_upgrade_preserves_previous_ratings_without_guessing_ids(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                CREATE TABLE replies (channel TEXT, thread_ts TEXT, message_ts TEXT, PRIMARY KEY (channel, message_ts));
+                CREATE TABLE ratings (channel TEXT, message_ts TEXT, user_id TEXT, value TEXT, action_ts INTEGER,
+                                      PRIMARY KEY (channel, message_ts, user_id));
+                INSERT INTO replies VALUES ('C1','100.1','150.1');
+                INSERT INTO ratings VALUES ('C1','150.1','U1','up',1);
+            """)
+        self.bot.post_reply(self.client, "C1", "100.1", "新規", footer="1s", reply_id="new")
+        self.assertEqual(self.rows("SELECT reply_id FROM replies ORDER BY message_ts"), [(None,), ("new",)])
+        self.assertEqual(self.rows(), [("U1", "up")])
+
+    def test_ambiguous_delivery_of_the_fallback_does_not_retry_or_register_a_reply(self):
+        self.client.chat_postMessage.side_effect = [
+            self.bot.SlackApiError("Slack", {"error": "invalid_blocks_format"}), TimeoutError()]
+        with self.assertRaises(TimeoutError):
+            self.bot.post_reply(self.client, "C1", "100.1", "本文", footer="1s")
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.assertFalse(self.db.exists())
 
     def test_storage_failure_does_not_repeat_a_delivered_reply(self):

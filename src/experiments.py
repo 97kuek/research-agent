@@ -205,7 +205,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
                                          usage.on_event, env, 0)
         footer = usage.finish(failed)
         requests = [] if failed else request_tools.read_requests(root, ctx)
-        return result, footer, {item["name"]: item["arguments"] for item in requests}
+        return result, footer, usage.reply_id, {item["name"]: item["arguments"] for item in requests}
 
 
 def _send_figure(client, key, run, content, *, paper=False):
@@ -273,7 +273,7 @@ def _finish(client, key, run, code, run_turn, post_reply):
         status = "終了状態を確認できません。再実行は保留しました。" if code is None else (
             "実験終了（終了コード 0）" if code == 0 else f"実験失敗（終了コード {code}）")
         text = f"{status}　{max(0, int(run['ended'] - run['started']))}秒"
-        footer, proposals = None, {}
+        footer, reply_id, proposals = None, None, {}
         if code is not None and tail is not None:
             candidates = {}
             if code == 0:
@@ -285,7 +285,8 @@ def _finish(client, key, run, code, run_turn, post_reply):
             try:
                 groups = figures.series(points)
                 del points
-                result, footer, proposals = _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates)
+                result, footer, reply_id, proposals = _analyze(client, key, run, profile, code, tail, run_turn,
+                                                               groups, candidates)
                 text += "\n" + result
             except Exception:
                 log.exception("experiment analysis failed")
@@ -309,7 +310,7 @@ def _finish(client, key, run, code, run_turn, post_reply):
             log.exception("experiment figure delivery unconfirmed")
             text += "\n図の添付を確認できませんでした。"
         _profile(client, run)
-        post_reply(client, channel, thread, text, footer=footer)
+        post_reply(client, channel, thread, text, footer=footer, reply_id=reply_id)
         run["phase"] = "sent"
         threadstate.update(key, experiment=run)
     except Exception:
