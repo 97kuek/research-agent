@@ -25,7 +25,7 @@ for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
 from src import approvals, cli, feedback, profiles, sessions, threadstate, workspace  # noqa: E402
-from src.config import RESTART_GIVE_UP, RESTART_NOTICE, WAIT_REPLY  # noqa: E402
+from src.config import RESTART_GIVE_UP, RESTART_NOTICE  # noqa: E402
 
 KEY = "C1:100.1"
 SESSION = "session-1"
@@ -203,19 +203,6 @@ class ResumeTest(RestartTestCase):
         self.during_claude = record_is_gone
         self.start_bot()
         self.assertEqual(self.posts(), [RESTART_NOTICE, REPLY])
-
-    def test_giving_up_takes_the_running_mark_off_the_steps(self):
-        tasks = {"1": {"subject": "調べる", "status": "in_progress"}}
-        threadstate.update(KEY, plan={"ts": "150.1", "text": "", "session": SESSION, "tasks": tasks})
-        self.during_claude = init_and_die
-        self.killed_in(self.request)
-        self.killed_in(self.start_bot)
-        self.during_claude = init
-        self.start_bot()
-        self.assertEqual(self.posts(), [RESTART_NOTICE, RESTART_GIVE_UP])
-        text = threadstate.get(KEY)["plan"]["text"]
-        self.assertIn("⬜ 調べる", text)
-        self.assertIn(WAIT_REPLY, text)
 
     def test_killed_before_the_session_is_known(self):
         self.during_claude = die

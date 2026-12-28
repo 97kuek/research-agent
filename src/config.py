@@ -46,7 +46,7 @@ CLI_ENV["AGENT_PYTHON"] = sys.executable
 CLI_ENV["PATH"] = f"{AGENTS_DIR / 'bin'}:{CLI_ENV.get('PATH', '')}"
 TIMEOUT_SEC = int(os.environ.get("CLAUDE_TIMEOUT_SEC", "1800"))
 SESSIONS_FILE = RUNTIME_DIR / "sessions.json"
-# スレッドごとの状態（段取り、題、終わっていない依頼）。threadstate.py
+# スレッドごとの状態（題、終わっていない依頼、承認待ちの投稿）。threadstate.py
 THREADS_FILE = RUNTIME_DIR / "threads.json"
 # 時間切れになったら、同じセッションでこの回数だけ続きをさせる（作業はセッションに残っている）
 TIMEOUT_CONTINUES = 1
@@ -110,21 +110,3 @@ SLACK_CHUNK = 3500
 
 # ステータスは Slack 側で 2 分間返信がないと消えるので、それより短い間隔で再送する
 STATUS_HEARTBEAT_SEC = 90
-STATUS_MAX_LEN = 80
-# Slack は status の前にアプリ名を付けるが、loading_messages はそのまま出すので、そちらには bot が付ける
-# （表示名は users:read がないと取れないので、ここに書く。Slack アプリの名前を変えたら、ここも直す）
-APP_NAME = "research-agent"
-# Claude Code の段取りを Slack に表示する（plan.py）。
-PLAN_ENV = {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"}
-# 段取りの各手順に付ける絵文字
-PLAN_MARKS = {"pending": "⬜", "in_progress": "⏳", "completed": "✅"}
-# ターンを終えて承認を待っている手順の印
-PLAN_APPROVAL_MARK = "🔐"
-# 段取りに並べる手順の上限。超えたら、終わった手順を古い方から畳む
-PLAN_SHOWN_MAX = 10
-# 段取りに添える、いま待っていること（plan.py）
-WAIT_APPROVAL = "いまは承認を待ってるよ"
-WAIT_REPLY = "いまは返事を待ってるよ"
-# 見出しの進み具合のバー（終わった手順・残りの手順）。手順 1 つで 1 マス、多いときは PLAN_BAR_MAX マスに縮める
-PLAN_BAR = ("▰", "▱")
-PLAN_BAR_MAX = 10

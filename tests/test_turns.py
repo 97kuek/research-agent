@@ -55,7 +55,7 @@ class BotTestCase(unittest.TestCase):
 
 
 class TurnsInAThreadTest(BotTestCase):
-    """Claude だけを差し替えて、段取りと依頼の中身を確かめる。"""
+    """承認後や時間切れの後も同じセッションから続きを実行する。"""
 
     def setUp(self):
         super().setUp()
@@ -83,73 +83,25 @@ class TurnsInAThreadTest(BotTestCase):
         with (
             mock.patch.object(self.bot, "run_claude", side_effect=claude),
             mock.patch.object(self.bot, "post_reply") as post,
-            mock.patch.object(self.bot, "StatusReporter"),
             mock.patch.object(self.bot.sessions, "SESSIONS_FILE", self.folder / "sessions.json"),
             mock.patch.object(profiles, "for_channel", return_value=profile),
         ):
             self.bot.handle_request(self.client, {"channel": "C1", "ts": "100.1"}, prompt, "sonnet")
         self.posted = [call.args[3] for call in post.call_args_list]
 
-    @staticmethod
-    def create(task_id, subject):
-        call = f"c{task_id}"
-        return [
-            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call, "name": "TaskCreate", "input": {"subject": subject}}]}},
-            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": f"Task #{task_id} created successfully: {subject}"}]}},
-        ]
-
-    @staticmethod
-    def update(task_id, status):
-        call = f"u{task_id}{status}"
-        return [
-            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": call, "name": "TaskUpdate", "input": {"taskId": task_id, "status": status}}]}},
-            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": call, "content": f"Updated task #{task_id} status"}]}},
-        ]
-
-    def test_the_steps_keep_moving_after_the_turn_that_made_them(self):
-        # 手順を作り、実験の起動で承認を待つ
-        self.turn(
-            *self.create("31", "設定を作る"), *self.create("32", "実験を動かす"), *self.create("33", "結果を確かめる"),
-            *self.update("31", "completed"), *self.update("32", "in_progress"),
-            lambda: approvals.request(self.KEY, "tmux new -d train", "tmux での常駐プロセスの起動・停止") and None,
-        )
-        text = threadstate.get(self.KEY)["plan"]["text"]
-        self.assertIn("🔐 実験を動かす", text)
-        self.assertTrue(text.endswith("いまは承認を待ってるよ"))
-        first_ts = threadstate.get(self.KEY)["plan"]["ts"]
-
-        # 承認のターン。承認の依頼は、答えたときに消している（finish_approval）。実験を動かして、前のターンの手順を完了にする
+    def test_approval_continues_the_session_without_extra_posts(self):
+        self.turn(lambda: approvals.request(self.KEY, "tmux new -d train", "常駐プロセスの起動") and None)
+        self.client.chat_postMessage.assert_called_once()
         ids = threadstate.get(self.KEY)["approval_messages"][0]["ids"]
         self.bot.clear_approval_messages(self.client, "C1", self.KEY)
         approvals.approve(self.KEY, ids, button=True)
-        self.client.chat_delete.reset_mock()
-        self.turn(*self.update("32", "completed"), prompt="【承認】")
-        plan = threadstate.get(self.KEY)["plan"]
-        self.assertIn("✅ 実験を動かす", plan["text"])
-        self.assertIn("⬜ 結果を確かめる", plan["text"])
-        self.assertIn("▰▰▱", plan["text"])
-        # 古い位置のメッセージは消して、末尾に出し直している
-        self.client.chat_delete.assert_called_once_with(channel="C1", ts=first_ts)
-        self.assertNotEqual(plan["ts"], first_ts)
-        self.assertEqual(self.resumes[-1], "session-1")
-        self.assertEqual(self.posted, ["返答"])
-
-        # 残りの手順を終えるターン。手順が全部終わったら、段取りは消える
-        last_ts = plan["ts"]
-        self.turn(*self.update("33", "in_progress"), *self.update("33", "completed"), prompt="結果を見て")
-        self.assertIsNone(threadstate.get(self.KEY)["plan"]["ts"])
-        self.assertIn(mock.call(channel="C1", ts=last_ts), self.client.chat_delete.call_args_list)
-
-    def test_a_question_between_steps_leaves_the_plan_where_it_is(self):
-        self.turn(*self.create("1", "調べる"), *self.create("2", "まとめる"), *self.update("1", "completed"))
-        before = threadstate.get(self.KEY)["plan"]
-        self.assertTrue(before["text"].endswith("いまは返事を待ってるよ"))
         self.client.reset_mock()
-        self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": "999.1"}
-        self.turn(prompt="ちょっと質問")
-        self.client.chat_delete.assert_not_called()
+
+        self.turn(prompt="【承認】")
+        self.assertEqual(self.resumes, [None, "session-1"])
+        self.assertEqual(self.posted, ["返答"])
         self.client.chat_postMessage.assert_not_called()
-        self.assertEqual(threadstate.get(self.KEY)["plan"], before)
+        self.client.chat_delete.assert_not_called()
 
     def test_a_request_withdrawn_in_the_turn_is_not_shown(self):
         # 作業用に広げたファイルを消そうとして止まり、消さずに済ませたターン。承認の案内を出さない
@@ -157,12 +109,8 @@ class TurnsInAThreadTest(BotTestCase):
             request_id = approvals.request(self.KEY, "rm -rf /tmp/work && mkdir /tmp/work", "ファイルの再帰的な削除")
             approvals.withdraw(self.KEY, [request_id])
 
-        self.turn(*self.create("1", "ノートを直す"), *self.update("1", "in_progress"), blocked_then_withdrawn)
-        texts = [call.kwargs.get("text", "") for call in self.client.chat_postMessage.call_args_list]
-        self.assertFalse([text for text in texts if "承認待ち" in text])
-        plan = threadstate.get(self.KEY)["plan"]["text"]
-        self.assertNotIn("🔐", plan)
-        self.assertTrue(plan.endswith("いまは返事を待ってるよ"))
+        self.turn(blocked_then_withdrawn)
+        self.client.chat_postMessage.assert_not_called()
 
     def test_a_timeout_continues_once_in_the_same_session(self):
         attempts = []

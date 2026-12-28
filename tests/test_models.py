@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 import tomllib
 from dataclasses import replace
 from types import SimpleNamespace
@@ -20,7 +21,6 @@ class ModelSelectionTest(BotTestCase):
         self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"U1"}))
         self.enterContext(mock.patch.object(self.bot, "seen_events", set()))
         self.enterContext(mock.patch.object(self.bot.feedback, "pending", return_value=None))
-        self.enterContext(mock.patch.object(self.bot, "StatusReporter"))
         self.enterContext(mock.patch.object(self.bot, "post_reply"))
         self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.folder / "sessions.json"))
         self.enterContext(mock.patch.object(profiles, "for_channel", return_value=self.profile))
@@ -46,7 +46,69 @@ class ModelSelectionTest(BotTestCase):
                 self.mention(f"200.{index}", f"{name} --high\nOpus と Sol を比較して")
                 prompt, _, actual, profile, _, _ = runner.call_args.args
                 self.assertEqual((prompt.splitlines()[0], actual, profile.effort), ("Opus と Sol を比較して", model, "high"))
-                self.assertEqual("TaskCreate" in profile.prompt, runner is self.claude)
+                self.assertNotIn("TaskCreate", profile.prompt)
+                self.assertNotIn("CLAUDE_CODE_ENABLE_TODO_TOOLS", runner.call_args.args[5])
+
+    def test_both_engines_show_only_the_temporary_working_status(self):
+        def simulate(prompt, resume, model, profile, on_event, env):
+            if model == "opus":
+                task = {"type": "tool_use", "id": "t1", "name": "TaskCreate", "input": {"subject": "比較"}}
+                on_event({"type": "assistant", "message": {"content": [task]}})
+                on_event({"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "Task #1 created successfully: 比較"}
+                ]}})
+            else:
+                task = {"type": "todo_list", "items": [{"text": "比較", "completed": False}]}
+                on_event({"type": "item.started", "item": task})
+                on_event({"type": "item.started", "item": {"type": "command_execution", "command": "ls"}})
+            return "結果", "session", False
+
+        for ts, name, runner in [("100.1", "opus", self.claude), ("200.1", "astra", self.codex)]:
+            with self.subTest(name=name):
+                self.client.reset_mock()
+                self.bot.post_reply.reset_mock()
+                runner.side_effect = simulate
+                self.mention(ts, f"{name} high 比較して", thread=None)
+                self.client.assistant_threads_setStatus.assert_called_once_with(
+                    channel_id="C1", thread_ts=ts, status="作業中…",
+                )
+                self.client.chat_postMessage.assert_not_called()
+                self.client.chat_update.assert_not_called()
+                self.assertNotIn("plan", threadstate.get(f"C1:{ts}"))
+                self.bot.post_reply.assert_called_once()
+                self.assertEqual(self.bot.post_reply.call_args.args[3], "結果")
+                self.assertIn("high", self.bot.post_reply.call_args.kwargs["footer"])
+
+    def test_long_turn_refreshes_the_same_status_until_reply(self):
+        refreshed = threading.Event()
+        statuses = []
+
+        def record(**kwargs):
+            statuses.append(kwargs["status"])
+            if len(statuses) >= 2:
+                refreshed.set()
+
+        self.client.assistant_threads_setStatus.side_effect = record
+        self.codex.side_effect = lambda *args: ("結果", "X", not refreshed.wait(2))
+        with mock.patch("src.status.STATUS_HEARTBEAT_SEC", 0.01):
+            self.mention("100.1", "astra 調べて", thread=None)
+        self.assertGreaterEqual(len(statuses), 2)
+        self.assertEqual(set(statuses), {"作業中…"})
+        self.bot.post_reply.assert_called_once()
+        self.client.chat_postMessage.assert_not_called()
+
+    def test_unavailable_status_does_not_block_the_reply(self):
+        self.client.assistant_threads_setStatus.side_effect = RuntimeError("unsupported")
+        self.mention("100.1", "opus 調べて", thread=None)
+        self.client.assistant_threads_setStatus.assert_called_once()
+        self.bot.post_reply.assert_called_once()
+        self.client.chat_postMessage.assert_not_called()
+
+    def test_clear_status_if_the_reply_cannot_be_delivered(self):
+        self.bot.post_reply.side_effect = RuntimeError("failed")
+        self.mention("100.1", "opus 調べて", thread=None)
+        self.assertEqual([c.kwargs["status"] for c in self.client.assistant_threads_setStatus.call_args_list],
+                         ["作業中…", ""])
 
     def test_only_bot_development_files_are_excluded(self):
         excluded = json.loads(self.profile.settings)["claudeMdExcludes"]

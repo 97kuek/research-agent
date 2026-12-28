@@ -5,7 +5,6 @@
 エージェントがその操作をせずに済ませて取り下げた依頼は、スレッドに出さない（出していたら消す）。
 スレッドの前の投稿で CLI に届いていないもの（bot を呼ぶ前に書いた文や、まだ渡していない添付）も、依頼に添えて渡す（attachments.py）。
 エージェントが作業場の outbox に置いたファイルは、返信のあとにスレッドへ添付する（workspace.py）。
-1 つのスレッドでターンが続いても、段取りは引き継ぐ（plan.py）。
 bot の再起動で止まったターンは、次の起動でスレッドに知らせて、同じセッションで 1 回だけ続けさせる（resume_thread）。
 """
 
@@ -48,7 +47,6 @@ from .config import (
     MAX_ATTACHMENT_BYTES,
     MAX_UPLOADS,
     MODELS,
-    PLAN_ENV,
     REJECT_ACTION,
     REJECT_PATTERN,
     RESTART_GIVE_UP,
@@ -65,7 +63,6 @@ from .config import (
     TIMEOUT_SEC,
     WORK_DIR,
 )
-from .plan import PlanReporter
 from .prompts import render
 from .status import StatusReporter
 from .usage import Usage
@@ -565,9 +562,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if profile.guard:
             profile = replace(profile, prompt=profile.prompt + "\n\n" + thread_brief(client, channel, thread_ts, key))
     env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope}
-    if provider == "claude":
-        profile = replace(profile, prompt=profile.prompt + "\n\n" + (config.PROFILES_DIR / "claude.md").read_text())
-        env.update(PLAN_ENV)
     commit_message = "Update research workspace"
     turn = nullcontext()
     if not feedback_mode:
@@ -613,22 +607,17 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         else:
             files_for_cli = files
         profile = replace(profile, attachments=tuple(dict.fromkeys(files_for_cli)))
-        status = StatusReporter(client, channel, thread_ts, MODELS[model]["label"], profile.effort)
-        status.start()
-        plan = PlanReporter(client, channel, thread_ts, None if feedback_mode else key, on_post=status.refresh)
-        plan.start()
-
         resume = feedback.session() if feedback_mode else sessions.get(key, provider, scope)
         usage = Usage(key, model, profile.effort, resume, feedback_mode)
 
         def on_event(event):
             usage.on_event(event)
-            status.on_event(event)
-            plan.on_event(event)
             # bot が途中で止まっても同じセッションで続けられるよう、分かったらすぐに残す
             if not feedback_mode and (session := event.get("session_id")) and session != sessions.get(key, provider, scope):
                 sessions.save(key, session, provider, scope)
 
+        status = StatusReporter(client, channel, thread_ts)
+        status.start()
         try:
             continues = 0 if feedback_mode else TIMEOUT_CONTINUES
             result, session_id, is_error = run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_event, env, continues)
@@ -639,6 +628,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         except Exception as e:
             log.error("%s execution failed (%s)", model, type(e).__name__)
             result, session_id, is_error = f"実行エラー（{MODELS[model]['label']}）。CLI と作業場の設定を確認してください。", None, True
+        finally:
+            status.stop()
         footer = usage.finish(is_error)
         if session_id:
             if feedback_mode:
@@ -646,12 +637,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             else:
                 sessions.save(key, session_id, provider, scope)
 
-        status.stop()
-        try:
-            # 返信より先に、待っていることを段取りに添える（実行のあいだに積まれた承認から分かる）
-            plan.finish(not feedback_mode and bool(approvals.pending(key)))
-        except Exception:
-            log.exception("failed to finish the plan")
         try:
             post_reply(client, channel, thread_ts, result, footer=footer)
             if feedback_mode:
@@ -691,9 +676,6 @@ def resume_thread(key, turns):
         post_reply(client, channel, thread_ts, "\n".join(lines))
     except Exception:
         log.exception("failed to post the restart notice to %s", key)
-    if not fresh:
-        # 続けないので、進行中のままの段取りを「返事を待ってる」に戻す
-        refresh_plan(key)
     for ts, turn in fresh.items():
         event = {"channel": channel, "ts": ts, "thread_ts": thread_ts, "user": turn.get("user")}
         prompt = render("restart", now=time.strftime("%m/%d %H:%M"), prompt=turn["prompt"])
@@ -704,20 +686,6 @@ def resume_thread(key, turns):
             )
         except Exception:
             log.exception("failed to resume the turn %s in %s", ts, key)
-
-
-def refresh_plan(key):
-    """ターンの外で、段取りに添えた「待っていること」を書き換える。ターンの途中なら、終わるときに書き直すので何もしない。"""
-    lock = thread_locks[key]
-    if not lock.acquire(blocking=False):
-        return
-    try:
-        channel, thread_ts = key.split(":", 1)
-        PlanReporter(app.client, channel, thread_ts, key).refresh(bool(approvals.pending(key)))
-    except Exception:
-        log.exception("failed to refresh the plan of %s", key)
-    finally:
-        lock.release()
 
 
 def answer_approval_button(client, body, approve):

@@ -6,7 +6,7 @@
 | 研究の報告、実験ノート、承認 | [research/prompt.md](profiles/research/prompt.md) |
 | 定期実行の提案 | [interactive.md](profiles/interactive.md) |
 | 実験の開始と終了報告、管理者への改善提案、引き継ぎ、承認、再起動など場面ごとの指示 | [turns.toml](profiles/turns.toml) |
-| CLI ごとの案内 | [Claude Code](profiles/claude.md)・[Codex](profiles/codex.md) |
+| Codex のコマンド実行 | [codex.md](profiles/codex.md) |
 | 管理者が確認するコードと設定の修正案 | [feedback.md](profiles/feedback.md) |
 | 研究チャンネルの権限とコマンドの承認 | [permissions.json](profiles/research/permissions.json)・[guard.toml](profiles/research/guard.toml)・[承認の取り下げ](bin/agent-approval) |
 | Claude Code の共通設定 | [claude-settings.json](claude-settings.json) |

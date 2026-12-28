@@ -110,7 +110,7 @@ OpenAI は Plus 向け Dots の初期構成で主に GPT-6.2 Sol を用い、同
 | --- | --- | --- |
 | 1 | [受付と返信](../src/bot.py)の重複判定はプロセス内だけで、再起動時に未完了の記録を先に取り出す。受付、CLI 終了、返信先の投稿 ID を永続化し、結果保存後は配信だけを復旧する。[Socket Mode の受信確認](https://docs.slack.dev/apis/events-api/using-socket-mode/#acknowledge-events) | 同じイベントの再送、CLI 終了直後の停止、投稿タイムアウトを再現する。実験の二重実行ゼロ。成否不明の送信を確認なしに繰り返さない。 |
 | 2 | [実験ノート](research-memory.md)に終了コードと数値を記録できる。次は実験前に合意した図や出力ファイルも記録し、終了時に実物と照合する。[常駐の設計](https://claude.com/resources/articles/building-always-on-agents) | 出力欠落、旧版の結果、途中停止、重複通知を区別する。本文と図の条件が一致し、結果と未完了分を依頼スレッドから追える。 |
-| 3 | [進捗](../src/status.py)と[手順](../src/plan.py)と分割投稿を同じチャンネルに連続送信し得る。重複更新をまとめ、429 の待ち時間を尊重する。Slack が案内する新しいセッション API は通常のチャンネルで使える範囲を先に試す。[投稿制限](https://docs.slack.dev/apis/web-api/rate-limits/)・[ステータス API](https://docs.slack.dev/reference/methods/assistant.threads.setStatus/) | 同時依頼で進捗が重複せず、承認待ちと最終結果が埋もれない。 |
+| 3 | [進捗](../src/status.py)は「作業中…」に統一した。長文の分割投稿では 429 の待ち時間を尊重する。Slack が案内する新しいセッション API は通常のチャンネルで使える範囲を先に試す。[投稿制限](https://docs.slack.dev/apis/web-api/rate-limits/)・[ステータス API](https://docs.slack.dev/reference/methods/assistant.threads.setStatus/) | 同時依頼で進捗が重複せず、承認待ちと最終結果が埋もれない。 |
 | 4 | [定期実行の記録](../src/jobs.py)から、前回の実行時刻と配信状況を本人が Slack で確かめられるようにする。 | 変化なし、未登録、実行失敗、配信の成否不明を区別できる。 |
 
 ## 改善の測り方
