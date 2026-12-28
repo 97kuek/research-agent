@@ -8,7 +8,6 @@
 """
 
 import logging
-import shutil
 import subprocess
 import threading
 from collections import defaultdict
@@ -27,20 +26,41 @@ _running = defaultdict(int)
 
 
 def outbox_dir(work_dir, thread_ts):
-    return Path(work_dir) / OUTBOX / thread_ts
+    if not thread_ts or thread_ts == ".." or Path(thread_ts).name != thread_ts:
+        raise ValueError("スレッド ID が不正です。")
+    return Path(work_dir).resolve() / OUTBOX / thread_ts
+
+
+def _safe_outbox(outbox):
+    # CLI のサンドボックスの外で送信するので、作業場から先のリンクはたどらない。
+    sent = outbox / SENT
+    return (
+        not outbox.parent.is_symlink()
+        and not outbox.is_symlink()
+        and outbox.is_dir()
+        and not sent.is_symlink()
+        and (not sent.exists() or sent.is_dir())
+    )
+
+
+def _uploadable(path):
+    destination = path.parent / SENT / path.name
+    return not path.is_symlink() and path.is_file() and not destination.is_symlink() and not destination.is_dir()
 
 
 def unsent(outbox):
     """outbox の直下にある、まだ送っていないファイル。"""
-    if not outbox.is_dir():
+    if not _safe_outbox(outbox):
         return []
-    return sorted(p for p in outbox.iterdir() if p.is_file())
+    return sorted(p for p in outbox.iterdir() if _uploadable(p))
 
 
 def mark_sent(path):
+    if not _safe_outbox(path.parent) or not _uploadable(path):
+        raise ValueError("添付ファイルまたは移動先が変わりました。")
     sent = path.parent / SENT
     sent.mkdir(exist_ok=True)
-    shutil.move(path, sent / path.name)
+    path.replace(sent / path.name)
 
 
 @contextmanager

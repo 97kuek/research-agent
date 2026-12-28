@@ -5,7 +5,9 @@
 
 import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
 
 # config.py は Slack のトークンを環境変数から読むので、試すときは仮の値を入れておく
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
@@ -44,6 +46,57 @@ class OwnRepositoryTest(unittest.TestCase):
         profile = profiles.load(profiles.DEFAULT_PROFILE)
         self.assertFalse(profile.guard)
         self.assertNotIn(self.RULE, json.loads(profile.settings)["permissions"]["deny"])
+
+
+class UploadTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.work = root / "work"
+        self.outbox = workspace.outbox_dir(self.work, "100.1")
+        self.outbox.mkdir(parents=True)
+        self.outside = root / "outside"
+        self.outside.write_text("outside")
+        self.report = self.outbox / "report"
+        self.report.write_text("report")
+
+    def test_only_regular_files_are_uploaded_and_archived(self):
+        (self.outbox / "link").symlink_to(self.outside)
+        self.assertEqual(workspace.unsent(self.outbox), [self.report])
+        workspace.mark_sent(self.report)
+        self.assertEqual(workspace.unsent(self.outbox), [])
+        self.assertEqual((self.outbox / "sent/report").read_text(), "report")
+
+    def test_thread_id_is_a_single_directory_name(self):
+        for value in ("", ".", "..", "../other", "/absolute"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                workspace.outbox_dir(self.work, value)
+
+    def test_parent_or_thread_directory_cannot_redirect_the_upload(self):
+        for folder in (self.outbox.parent, self.outbox):
+            with self.subTest(folder=folder):
+                original = folder.with_name("original")
+                folder.rename(original)
+                folder.symlink_to(original)
+                self.assertEqual(workspace.unsent(self.outbox), [])
+                with self.assertRaises(ValueError):
+                    workspace.mark_sent(self.report)
+                folder.unlink()
+                original.rename(folder)
+
+    def test_sent_directory_and_destination_cannot_be_links(self):
+        sent = self.outbox / "sent"
+        sent.symlink_to(self.outside.parent)
+        self.assertEqual(workspace.unsent(self.outbox), [])
+        with self.assertRaises(ValueError):
+            workspace.mark_sent(self.report)
+        sent.unlink()
+        sent.mkdir()
+        (sent / self.report.name).symlink_to(self.outside)
+        self.assertEqual(workspace.unsent(self.outbox), [])
+        with self.assertRaises(ValueError):
+            workspace.mark_sent(self.report)
+        self.assertEqual(self.outside.read_text(), "outside")
+        self.assertTrue(self.report.exists())
 
 
 if __name__ == "__main__":
