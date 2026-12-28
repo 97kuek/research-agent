@@ -261,6 +261,8 @@ def decide(command, rules, thread):
         return "allow", None, None
     if rule["action"] == "deny":
         return "deny", rule, DENY_MESSAGE.format(reason=rule["reason"])
+    if thread and thread.startswith("scheduled:"):
+        return "deny", rule, "【実行できない】この操作には個別の承認が必要です。定期実行では停止し、依頼元に伝えてください。"
     if not thread:
         return "deny", rule, NO_THREAD_MESSAGE.format(reason=rule["reason"])
     if approvals.consume(thread, command):

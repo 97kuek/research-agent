@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import unicodedata
@@ -28,7 +29,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import approvals, attachments, feedback, profiles, sessions, threadstate, workspace
+from . import approvals, attachments, config, controls, feedback, profiles, scheduler, sessions, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -182,7 +183,9 @@ def route(client, event, prompt, model, effort=None):
     channel = event["channel"]
     thread_ts = event.get("thread_ts") or event["ts"]
     key = sessions.thread_key(channel, thread_ts)
-    if (pending := feedback.pending()) and pending["thread"] == key:
+    # 従来の GitHub 連携は管理チャンネルの管理者が明示的に使う場合だけ。
+    admin = channel == config.ADMIN_CHANNEL_ID and event.get("user") in config.ADMIN_USER_IDS
+    if admin and (pending := feedback.pending()) and pending["thread"] == key:
         answer = unicodedata.normalize("NFKC", prompt).strip()
         approve, cancel = OK_PATTERN.match(answer), CANCEL_PATTERN.match(answer)
         if approve or cancel:
@@ -201,7 +204,7 @@ def route(client, event, prompt, model, effort=None):
         approvals.withdraw(key)
         clear_approval_messages(client, channel, key)
         prompt = f"（承認を求めた操作は、承認されないまま次の指示が来た。その操作は実行しないこと）\n{prompt}"
-    if not (m := FEEDBACK_PATTERN.match(prompt)):
+    if not admin or not (m := FEEDBACK_PATTERN.match(prompt)):
         handle_request(client, event, prompt, model, effort)
         return
     request = prompt[m.end() :].strip()
@@ -491,12 +494,14 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             files.extend(path for _, saved in found for path, _ in saved)
             prompt += "\n\n" + attachments.describe_earlier(found)
     outbox = None
+    target = controls.scope(profile)
     if feedback_mode:
         profile = feedback.profile(profile)
         if provider == "codex":
             target = feedback.WORKTREE / feedback.EDITABLE
             profile = replace(profile, work_dir=target, edit_dir=target)
     else:
+        profile = controls.improved(profile, channel)
         outbox = workspace.outbox_dir(profile.work_dir, thread_ts)
         profile = profiles.allow_edit(profile, outbox)
         profile = replace(profile, prompt=profile.prompt + "\n\n" + OUTBOX_HINT.format(dir=outbox))
@@ -515,7 +520,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             resumed=resumed, scope=scope, files=[str(path) for path in files],
         )
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
-    with turn, thread_locks[key], workspace.synced(profile, commit_message) as sync_errors:
+    with turn, thread_locks[key], workspace.synced(profile, commit_message) as sync_errors, tempfile.TemporaryDirectory() as directory:
+        prepared = None
+        if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
+            prepared = controls.prepare(directory, event["user"], channel, thread_ts)
+            profile = replace(profile, request_dir=Path(directory))
         if not feedback_mode:
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
             # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。
@@ -576,6 +585,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     threadstate.remember(key, scope, provider, event["user"], request, result, files)
                 post_approval_requests(client, channel, thread_ts, key)
                 upload_outbox(client, channel, thread_ts, outbox)
+                if not is_error and prepared and event["user"] in ALLOWED_USER_IDS:
+                    notice = controls.submit(client, key, event["user"], model, profile.effort, target, directory, prepared)
+                    if notice:
+                        post_reply(client, channel, thread_ts, notice)
         except Exception:
             log.exception("failed to post reply")
             status.clear()
@@ -661,6 +674,24 @@ def on_reject_button(ack, body, client):
     answer_approval_button(client, body, False)
 
 
+@app.action(re.compile(r"^improvement_(source|all|reject|undo)$"))
+def on_improvement(ack, body, client):
+    ack()
+    controls.improvements().respond(client, body)
+
+
+@app.action(re.compile(r"^schedule_(confirm|dismiss)$"))
+def on_schedule(ack, body, client):
+    ack()
+    owner = body["user"]["id"]
+    message = body["message"]
+    if owner not in ALLOWED_USER_IDS or not message.get("thread_ts"):
+        return
+    key = sessions.thread_key(body["channel"]["id"], message["thread_ts"])
+    with thread_locks[key]:
+        controls.respond(client, key, owner, message["ts"], body["actions"][0])
+
+
 @app.event("app_mention")
 def on_mention(event, client, context=None):
     """モデル名だけの投稿は設定変更として扱い、CLI は起動しない。"""
@@ -725,6 +756,7 @@ def main():
     # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
     unfinished = threadstate.take_unfinished_turns()
+    scheduler.start(app.client, run_turn, post_reply, upload_outbox)
     if feedback.enabled():
         feedback.start_sync(lambda text: report(app.client, text))
     for key, turns in unfinished.items():

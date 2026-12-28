@@ -1,0 +1,150 @@
+"""対話中のツールが作った案を、依頼者と管理者がそれぞれ確認する。"""
+
+import hashlib
+import json
+import secrets
+import time
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from . import config, jobs, profiles, request_tools, threadstate
+from .improvements import Improvements
+
+_ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
+
+
+def store():
+    return jobs.Store(threadstate.THREADS_FILE.with_name("jobs.sqlite3"))
+
+
+def improvements():
+    return Improvements(threadstate.THREADS_FILE.with_name("improvements.sqlite3"),
+                        config.ADMIN_CHANNEL_ID, config.ADMIN_USER_IDS)
+
+
+def improved(profile, channel):
+    instructions = improvements().instructions(channel)
+    if not instructions:
+        return profile
+    return replace(profile, prompt=f"{profile.prompt}\n\n## 管理者が承認した伝え方と研究手順\n{instructions}")
+
+
+def scope(profile):
+    """同じ作業場・プロファイル・権限で動かせるか、登録時と実行・配信時に照合する。"""
+    guard = config.PROFILES_DIR / profile.name / "guard.toml"
+    fields = [str(profile.work_dir.resolve()), profile.name, profile.settings, guard.read_text() if profile.guard else ""]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def prepare(directory, owner, channel, thread):
+    """実行先や権限を決める情報は bot 側に残す。予定は本人の同じスレッド分だけ。"""
+    rows = store().list(owner, channel, thread)
+    fields = ("id", "task", "cron", "timezone", "lead_minutes", "active", "model", "effort")
+    context = {
+        "improvements": bool(config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS),
+        "jobs": [{k: row[k] for k in fields} for row in rows],
+        "timezone": config.SCHEDULE_TIMEZONE,
+    }
+    (Path(directory) / "context.json").write_text(json.dumps(context, ensure_ascii=False))
+    return context, {row["id"]: row for row in rows}
+
+
+def _when(timestamp, timezone):
+    return datetime.fromtimestamp(timestamp, ZoneInfo(timezone)).strftime("%Y/%m/%d %H:%M")
+
+
+def _description(values):
+    timing = jobs.describe(values["cron"])
+    lead = values["lead_minutes"]
+    note = f"に配信予定、{lead}分前に開始" if lead else "に開始"
+    return (f"{values['task']}\n{timing}{note}（{values['timezone']}）\n"
+            f"{config.MODELS[values['model']]['label']}（{values['effort']}）")
+
+
+def preview(client, key, owner, model, effort, target, args, rows):
+    """確認カードには実行する内容を全文載せ、ボタンに操作や依頼本文を持たせない。"""
+    channel, thread = key.split(":", 1)
+    previous = rows.get(args.get("job_id"))
+    action = args.get("action", "update" if previous else "save")
+    values = dict(owner=owner, channel=channel, thread=thread)
+    if previous:
+        values.update(job_id=previous["id"], revision=previous["revision"])
+    if action in ("save", "update"):
+        due = jobs.next_time(args["cron"], args["timezone"], args["lead_minutes"], time.time())
+        values.update(**{k: args[k] for k in ("cron", "timezone", "lead_minutes", "task")},
+                      scope=target, model=model, effort=effort)
+        text = _description(values)
+        if previous:
+            text = f"変更前\n{_description(previous)}\n変更後\n{text}"
+        text += "\n" + ("一時停止中" if previous and not previous["active"] else f"次回予定　{_when(due, values['timezone'])}")
+    else:
+        text = _description(previous)
+        if action != "resume":
+            text += "\n今後の実行を止めます。すでに開始した処理は続きます。"
+    label = _ACTIONS[action]
+    title = f"定期実行の{label}を確認してください"
+    nonce = secrets.token_hex(16)
+    blocks = [
+        {"type": "section", "text": {"type": "plain_text", "text": title + "\n" + text, "emoji": False}},
+        {"type": "actions", "elements": [
+            {"type": "button", "action_id": f"schedule_{choice}", "value": nonce,
+             "text": {"type": "plain_text", "text": caption}}
+            for choice, caption in (("confirm", label + "する"), ("dismiss", "取り消す"))
+        ]},
+    ]
+    response = client.chat_postMessage(channel=channel, thread_ts=thread, text=title, blocks=blocks)
+    cards = threadstate.get(key).get("schedule_cards", {})
+    cards[owner] = dict(token=nonce, ts=response["ts"], values=values, action=action)
+    threadstate.update(key, schedule_cards=cards)
+
+
+def respond(client, key, owner, message_ts, action):
+    """呼び出し側で許可利用者を照合し、スレッドのロックを持って操作する。"""
+    cards = threadstate.get(key).get("schedule_cards", {})
+    card = cards.get(owner)
+    if not card or card["ts"] != message_ts or card["token"] != action.get("value"):
+        return
+    del cards[owner]
+    threadstate.update(key, schedule_cards=cards)
+    values, operation = card["values"], card["action"]
+    text = "定期実行の操作を取り消しました。"
+    if action["action_id"] == "schedule_confirm":
+        try:
+            if operation in ("save", "update"):
+                if scope(profiles.for_channel(client, values["channel"])) != values["scope"]:
+                    raise ValueError("作業場か権限が変わりました。改めて依頼してください。")
+                row = store().save(**values, now=time.time())
+            else:
+                row = store().change(**values, action=operation, now=time.time())
+            text = f"定期実行を{_ACTIONS[operation]}しました。\n{_description(row)}"
+            if row["active"]:
+                text += "\n次回予定　" + _when(row["next_at"], row["timezone"])
+            elif operation != "delete":
+                text += "\n一時停止中"
+        except ValueError as exc:
+            text = str(exc)
+    client.chat_update(channel=values["channel"], ts=message_ts, text=text,
+                       blocks=[{"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}])
+
+
+def submit(client, key, owner, model, effort, target, directory, prepared):
+    """モデルは提案のみを作る。宛先、所有者、確認済みの版は Slack の依頼から確定する。"""
+    context, rows = prepared
+    channel, thread = key.split(":", 1)
+    notices = []
+    try:
+        requests = request_tools.read_requests(Path(directory), context)
+    except ValueError:
+        return "提案の内容を読み取れなかったため、設定は変更していません。"
+    for item in requests:
+        args = item["arguments"]
+        if item["name"] == "propose_improvement":
+            notices.append(improvements().propose(client, channel=channel, thread=thread, owner=owner, **args))
+        else:
+            try:
+                preview(client, key, owner, model, effort, target, args, rows)
+            except ValueError:
+                notices.append("予定を作れませんでした。繰り返す日時とタイムゾーンを確認してください。")
+    return "\n".join(notices)

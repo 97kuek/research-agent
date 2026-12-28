@@ -37,7 +37,7 @@ def _counts(provider, usage):
 
 
 class Usage:
-    def __init__(self, key, model, effort, resume, feedback_mode):
+    def __init__(self, key, model, effort, resume, feedback_mode, *, scheduled=False):
         self.started = time.monotonic()
         self.key = key
         self.provider = MODELS[model]["provider"]
@@ -45,6 +45,7 @@ class Usage:
         self.effort = effort
         self.resume = self.session = resume
         self.feedback = feedback_mode
+        self.scheduled = scheduled
         self.counts = None
 
     def on_event(self, event):
@@ -79,7 +80,7 @@ class Usage:
     def finish(self, is_error):
         elapsed = time.monotonic() - self.started
         counts = self.counts
-        if self.provider == "codex":
+        if self.provider == "codex" and not self.scheduled:
             try:
                 counts = self._codex_delta()
             except (OSError, ValueError, KeyError, AttributeError, TypeError):
@@ -89,7 +90,7 @@ class Usage:
         record = {
             "timestamp": datetime.now(UTC).isoformat(), "duration_seconds": round(elapsed, 3),
             "provider": self.provider, "model": self.model, "effort": self.effort,
-            "feedback": self.feedback, "resumed": bool(self.resume), "success": not is_error,
+            "feedback": self.feedback, "scheduled": self.scheduled, "resumed": bool(self.resume), "success": not is_error,
             "total_tokens": total,
             **(counts or {"input_tokens": None, "output_tokens": None, "cache_tokens": None}),
         }

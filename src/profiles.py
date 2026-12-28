@@ -88,7 +88,15 @@ def entries():
 
 
 def for_channel(client, channel_id):
-    names = channel_names(client, channel_id)
+    return _by_name(channel_names(client, channel_id))
+
+
+def from_info(info):
+    """定期実行では登録後のチャンネル名変更を検出するため最新の情報を使う。"""
+    return _by_name({_normalize(info[k]) for k in ("name", "name_normalized") if info.get(k)})
+
+
+def _by_name(names):
     for channel, entry in entries():
         if _normalize(channel) in names:
             return load(entry["profile"], entry)
