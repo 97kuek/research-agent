@@ -1,6 +1,6 @@
 """処理中のスレッドに出すステータス表示（シマー）。
 
-Claude の stream-json イベントを短い日本語に変換し、assistant.threads.setStatus で表示する。
+Claude と Codex のイベントを短い日本語に変換し、assistant.threads.setStatus で表示する。
 """
 
 import logging
@@ -11,6 +11,16 @@ from pathlib import Path
 from .config import APP_NAME, STATUS_HEARTBEAT_SEC, STATUS_MAX_LEN
 
 log = logging.getLogger(__name__)
+
+# Codex のコマンド、引数、検索語、出力は表示せず、操作の種類だけを使う。
+CODEX_OPERATIONS = {
+    "command_execution": "コマンドを実行しています...",
+    "file_change": "ファイルを編集しています...",
+    "web_search": "Web を検索しています...",
+    "mcp_tool_call": "連携ツールを使っています...",
+    "tool_call": "ツールを使っています...",
+    "collab_tool_call": "サブエージェントと作業しています...",
+}
 
 
 def shorten(text, limit=40):
@@ -48,7 +58,23 @@ def describe_tool(name, tool_input):
 
 
 def status_from_event(event):
-    """claude の stream-json イベントから、ステータスに出す文言を作る（なければ None）。"""
+    """CLI のイベントから、ステータスに出す文言を作る（なければ None）。"""
+    if event.get("type") in ("item.started", "item.updated", "item.completed"):
+        item = event.get("item")
+        if not isinstance(item, dict):
+            return None
+        kind = item.get("type")
+        if kind == "reasoning":
+            return "考え中..."
+        if kind == "agent_message":
+            if item.get("phase") in ("commentary", "partial_answer"):
+                return "作業を進めています..."
+            return "返答をまとめています..."
+        if kind == "todo_list":
+            return "作業の段取りを整理しています..."
+        if kind in CODEX_OPERATIONS:
+            return "結果を確認しています..." if event["type"] == "item.completed" else CODEX_OPERATIONS[kind]
+        return None
     if event.get("type") == "system" and event.get("subtype") == "thinking_tokens":
         return "考え中..."
     if event.get("type") != "assistant":
@@ -80,7 +106,7 @@ class StatusReporter:
         # loading_messages にはアプリ名が付かないので、自分で付ける
         self.loading_messages = [
             f"{APP_NAME} {self.prefix}{text}"
-            for text in ("依頼内容を読んでいます...", "Claude を起動しています...", "進め方を考えています...")
+            for text in ("依頼内容を読んでいます...", "作業を準備しています...", "進め方を考えています...")
         ]
         self.enabled = True
         self._text = None
@@ -98,7 +124,7 @@ class StatusReporter:
             self._heartbeat.start()
 
     def on_event(self, event):
-        """claude の stream-json イベントを受け取り、必要ならステータスを更新する。"""
+        """CLI のイベントを受け取り、必要ならステータスを更新する。"""
         if text := status_from_event(event):
             self.update(text)
 

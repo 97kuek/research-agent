@@ -1,6 +1,6 @@
-"""Claude の段取り（TaskCreate・TaskUpdate）と、いま待っていることを、スレッドのメッセージとして出す。
+"""Claude の TaskCreate・TaskUpdate と Codex の todo_list をスレッドの段取りに反映する。
 
-Claude のタスクはセッションの中で続くので、段取りも 1 回の実行ではなくスレッドに持つ（threadstate.py の plan）。
+段取りはターンをまたいでスレッドに持つ（threadstate.py の plan）。
 - 手順が全部終わるまでは、ターンをまたいでも同じ段取りを更新する。新しい手順も同じ段取りに足す
 - 手順が全部終わったら、メッセージを消す（終わった段取りは、スマホで読むときに邪魔になる）。そのあとに手順が登録されたら、新しいメッセージで次の段取りを始める
 - 前のターンから表示が変わったら、メッセージをスレッドの末尾に出し直す（古い位置を書き換えても目に入らないので、前のメッセージは消す）
@@ -61,13 +61,18 @@ class PlanReporter:
         self._show(move=False)
 
     def on_event(self, event):
-        """claude の stream-json イベントを受け取り、段取りが変わったらメッセージを書き換える。"""
+        """CLI のイベントを受け取り、段取りが変わったらメッセージを書き換える。"""
         session = event.get("session_id")
         if session and session != self._session:
             # セッションが変わると、手順の ID は振り直される
             if self._session:
                 self._forget()
             self._session = session
+        if event.get("type") in ("item.started", "item.updated", "item.completed"):
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") == "todo_list":
+                self._replace_todos(item.get("items"))
+            return
         # tool の呼び出しと結果は assistant と user のイベントにある（system などでは message が文字列のこともある）
         message = event.get("message")
         if event.get("type") not in ("assistant", "user") or not isinstance(message, dict):
@@ -85,6 +90,18 @@ class PlanReporter:
                     changed |= self._apply(name, tool_input, _text(block.get("content")))
         if changed:
             self._show()
+
+    def _replace_todos(self, items):
+        # Codex は毎回一覧を返す。item.completed はターンの終了で、全手順の完了とは限らない。
+        if not isinstance(items, list):
+            return
+        tasks = {}
+        for index, step in enumerate(items):
+            if not isinstance(step, dict) or not isinstance(step.get("text"), str) or not isinstance(step.get("completed"), bool):
+                return
+            tasks[str(index)] = {"subject": step["text"], "status": "completed" if step["completed"] else "pending"}
+        self.tasks = tasks
+        self._show()
 
     def finish(self, approval=False):
         """ターンの終わり。いま待っていることを添える。前のターンから表示が変わっていたら、末尾に出し直す。"""
