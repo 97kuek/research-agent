@@ -33,7 +33,7 @@
 
 - 同じスレッドでも Claude Code と Codex のセッション ID は別々に保存する。同じ CLI 内のモデル変更ではセッションを再開する。作業場、プロファイル名、ガード有無、許可利用者の組み合わせが変わると以前のセッションを使わない。
 - CLI を切り替えたときだけ、直前の CLI が続けて担当した最大6往復を補う。1往復につき依頼の先頭1,000文字、回答の先頭3,000文字まで。入力添付は直近20件の参照を保持する。CLI 内部の推論や全履歴は転送しない。長期的な研究判断は作業場に残す。
-- `runtime/usage.jsonl` は CLI の実行時間、モデル、指定エフォート、成否、利用量を記録する。待ち行列や Slack 配信は計測に含めない。成否は CLI の結果であり、研究の正しさや添付の到達は別に確かめる。
+- `runtime/usage.jsonl` は対話、改善、定期実行、実験分析、モデル確認の処理ごとに1行記録する。実行時間は再試行を含み、待ち行列と最終回答の配信を除く。試行数、時間切れの回数、失敗区分を残す。途中の試行で計測が欠けた場合、全体のトークンは未取得にする。[実行と評価の集計](docs/operations.md#実行と評価を振り返る)
 - Claude Code は初期イベントのモデルと最終イベントの `usage` を使用。キャッシュ作成分は入力、読み取り分は cache に数える。[Claude のキャッシュ計測](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#tracking-cache-performance)
 - Codex は指定したモデル ID を表示する。0.177.4 の模擬応答試験で [turn.completed](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L116-L126) が再開時に累積値を返すことを確認した。同じセッションの前回値との差を使い、入力からキャッシュ読み取りを除く。推論分を出力に二重加算しない。基準値がない場合や内訳の欠落は未取得とする。
 
