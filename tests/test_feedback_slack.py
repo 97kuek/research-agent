@@ -32,7 +32,7 @@ class FeedbackSlackTest(BotTestCase):
         self.diff = "diff --git a/README.md b/README.md\n+表示例 <@U1> ```"
         self.snapshot = self.enterContext(mock.patch.object(feedback, "_snapshot", return_value=("tree", self.diff, [])))
 
-    def begin(self, thread=KEY, request="", permalink="", *, remote=False):
+    def begin(self, thread=KEY, permalink="", *, remote=False):
         feedback._save({"pending": {"thread": thread, "branch": "feedback/test", "remote": remote,
                                     "destination": "team/bot" if remote else "", "permalink": permalink}})
 
@@ -58,7 +58,7 @@ class FeedbackSlackTest(BotTestCase):
         return action
 
     def show(self, *, error=False):
-        self.bot.post_proposal(self.client, "C9", "200.1", "修正しました", error)
+        self.bot.post_proposal(self.client, "C9", "200.1", error)
 
     def card(self):
         return threadstate.get(self.KEY).get("feedback_card")
@@ -75,8 +75,7 @@ class FeedbackSlackTest(BotTestCase):
         self.start.assert_not_called()
         self.click(action)
         self.click(action)
-        self.start.assert_called_once()
-        self.assertEqual(self.start.call_args.args[0], self.KEY)
+        self.start.assert_called_once_with(self.KEY, "https://example.org/card")
         self.handle.assert_called_once()
         _, event, prompt, *_ = self.handle.call_args.args
         self.assertEqual((event["user"], event["channel"], event["thread_ts"]), ("U9", "C9", "200.1"))

@@ -56,7 +56,7 @@ class FeedbackTest(unittest.TestCase):
         if remote:
             feedback.GITHUB_REPO = "team/bot"
             feedback.GITHUB_TOKEN = "fake"
-        self.assertIsNone(feedback.start("C1:1", "秘密の会話", "https://example.org/secret"))
+        self.assertIsNone(feedback.start("C1:1", "https://example.org/秘密"))
 
     def write(self, name="src/tool.py", text="value = 1\n"):
         path = self.work / name
@@ -65,7 +65,7 @@ class FeedbackTest(unittest.TestCase):
         return path
 
     def show(self):
-        diff, broken = feedback.proposal("要約：秘密の要約")
+        diff, broken = feedback.proposal()
         self.assertFalse(broken)
         feedback.mark_shown(diff)
         return diff
@@ -74,7 +74,7 @@ class FeedbackTest(unittest.TestCase):
         (self.root / "README.md").write_text("稼働中の編集")
         self.start()
         self.assertEqual((self.work / "README.md").read_text(), "sample\n")
-        self.assertEqual(feedback.start("C2:2", "", "")["thread"], "C1:1")
+        self.assertEqual(feedback.start("C2:2", "")["thread"], "C1:1")
         for name in ("src/tool.py", "tests/test_tool.py", ".agents/skills/compare/SKILL.md",
                      ".agents/profiles/feedback.md", "docs/guide.md", "config/.env.example"):
             self.write(name)
@@ -107,13 +107,13 @@ class FeedbackTest(unittest.TestCase):
     def test_no_approval_without_showing_exact_diff(self):
         self.start()
         self.write()
-        diff, _ = feedback.proposal("")
+        diff, _ = feedback.proposal()
         with self.assertRaises(RuntimeError):
             feedback.mark_shown(diff[:10])
         with self.assertRaises(RuntimeError):
             feedback.approve()
         feedback.mark_shown(diff)
-        feedback.add_request("追加")
+        feedback.add_request()
         with self.assertRaises(RuntimeError):
             feedback.approve()
         self.show()
@@ -124,7 +124,7 @@ class FeedbackTest(unittest.TestCase):
         feedback.discard()
         self.assertFalse(self.work.exists())
         self.start()
-        self.assertEqual(feedback.proposal(""), ("", []))
+        self.assertEqual(feedback.proposal(), ("", []))
 
     def test_hidden_binary_links_and_credentials_are_never_shown(self):
         self.start()
@@ -135,18 +135,18 @@ class FeedbackTest(unittest.TestCase):
             with self.subTest(name=name):
                 path = self.write(name, text)
                 with self.assertRaises(RuntimeError):
-                    feedback.proposal("")
+                    feedback.proposal()
                 path.unlink()
         (self.work / "docs/link.md").symlink_to(self.root / "README.md")
         with self.assertRaises(RuntimeError):
-            feedback.proposal("")
+            feedback.proposal()
 
     def test_invalid_toml_is_not_approvable(self):
         self.start()
         self.write("pyproject.toml", "[project")
         self.write("src/tool.py", "def :")
         self.write(".agents/skills/example/schema.json", "{")
-        diff, broken = feedback.proposal("")
+        diff, broken = feedback.proposal()
         self.assertCountEqual(broken, ["pyproject.toml", "src/tool.py", ".agents/skills/example/schema.json"])
         with self.assertRaises(RuntimeError):
             feedback.mark_shown(diff)
@@ -157,7 +157,7 @@ class FeedbackTest(unittest.TestCase):
         self.show()
         bad = self.write("src/private.py", 'SLACK_BOT_TOKEN = "private_sample"')
         with self.assertRaises(RuntimeError) as error:
-            feedback.proposal("")
+            feedback.proposal()
         self.assertNotIn("private_sample", str(error.exception))
         bad.unlink()
         with self.assertRaises(RuntimeError):
@@ -168,13 +168,13 @@ class FeedbackTest(unittest.TestCase):
         self.write("src/private.tmp")
         git(self.work, "add", "--force", "src/private.tmp")
         with self.assertRaises(RuntimeError):
-            feedback.proposal("")
+            feedback.proposal()
 
     def test_changed_worktree_pointer_is_rejected(self):
         self.start()
         self.write(".git", f"gitdir: {self.root / '.git'}\n")
         with self.assertRaises(RuntimeError):
-            feedback.proposal("")
+            feedback.proposal()
         self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.base)
 
     def test_never_pushes_to_public_wrong_or_changed_destination(self):

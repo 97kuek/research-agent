@@ -48,7 +48,6 @@ from .config import (
     MAX_ATTACHMENT_BYTES,
     MAX_UPLOADS,
     MODELS,
-    OK_PATTERN,
     PLAN_ENV,
     REJECT_ACTION,
     REJECT_PATTERN,
@@ -191,11 +190,11 @@ def route(client, event, prompt, model, effort=None):
                 answer = unicodedata.normalize("NFKC", prompt).strip()
                 if CANCEL_PATTERN.match(answer):
                     finish_feedback(client, key, approve=False)
-                elif OK_PATTERN.match(answer) or APPROVE_PATTERN.match(answer):
+                elif APPROVE_PATTERN.match(answer):
                     post_reply(client, channel, thread_ts, "差分を確認し、ボタンで承認してください。")
                 else:
                     try:
-                        feedback.add_request(prompt)
+                        feedback.add_request()
                     except RuntimeError:
                         post_reply(client, channel, thread_ts, "保存済みです。送信結果を確認してください。")
                         return
@@ -230,7 +229,7 @@ def request_feedback(client, event, request, model=None, effort=None):
     key = sessions.thread_key(channel, thread_ts)
     with thread_locks[key]:
         try:
-            busy = feedback.start(key, request, permalink(client, channel, thread_ts))
+            busy = feedback.start(key, permalink(client, channel, thread_ts))
         except Exception:
             log.exception("failed to start feedback")
             post_reply(client, channel, thread_ts, "修正用の作業場を準備できませんでした。")
@@ -243,14 +242,14 @@ def request_feedback(client, event, request, model=None, effort=None):
         handle_request(client, event, f"【Bot の修正依頼】{request}", model, effort, feedback_mode=True)
 
 
-def post_proposal(client, channel, thread_ts, reply, is_error):
+def post_proposal(client, channel, thread_ts, is_error):
     """全文を提示した版だけを承認対象にする。編集や配信に失敗した案は再編集できる。"""
     key = sessions.thread_key(channel, thread_ts)
     pending = feedback.pending()
     if not pending or pending["thread"] != key:
         return
     try:
-        diff, broken = feedback.proposal(reply)
+        diff, broken = feedback.proposal()
         if not diff:
             feedback.discard()
             post_reply(client, channel, thread_ts, "差分がないため、修正案を閉じました。")
@@ -638,7 +637,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         try:
             post_reply(client, channel, thread_ts, result, footer=footer)
             if feedback_mode:
-                post_proposal(client, channel, thread_ts, result, is_error)
+                post_proposal(client, channel, thread_ts, is_error)
             else:
                 # 配信後に添付が失敗しても、完了済みの CLI を再実行しない。
                 threadstate.end_turn(key, ts)

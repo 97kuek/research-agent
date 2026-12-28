@@ -74,7 +74,6 @@ class RestartTestCase(unittest.TestCase):
             (approvals, "LOCK_FILE", self.folder / "approvals.lock"),
             (threadstate, "THREADS_FILE", self.folder / "threads.json"),
             (sessions, "SESSIONS_FILE", self.folder / "sessions.json"),
-            (feedback, "enabled", lambda: False),
             (profiles, "for_channel", lambda client, channel: self.profile),
             (self.bot, "RUNTIME_DIR", self.folder),
             (self.bot, "ALLOWED_USER_IDS", {"U1"}),

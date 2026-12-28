@@ -39,7 +39,7 @@ def pending():
     return _load().get("pending")
 
 
-def start(thread, request, permalink):
+def start(thread, permalink):
     """収集するのはコミット済みのファイルだけ。Slack の本文を Git に渡さない。"""
     with _lock:
         if current := pending():
@@ -69,7 +69,7 @@ def set_session(session_id):
         _save(state)
 
 
-def add_request(text):
+def add_request():
     """再編集を頼まれた時点で前回の承認対象を無効にする。"""
     with _lock:
         state = _load()
@@ -179,7 +179,7 @@ def _digest(diff):
     return hashlib.sha256(diff.encode()).hexdigest()
 
 
-def proposal(reply):
+def proposal():
     with _lock:
         state = _load()
         _invalidate(state)
@@ -253,8 +253,7 @@ def _publish(p):
             "title": "Research Agent の改善案", "head": branch, "base": "main",
             "body": "管理者が差分を確認した変更です。本番への反映は別途行ってください。",
         })
-    return {"number": pr["number"], "url": pr["html_url"], "summary": "Research Agent の改善案",
-            "permalink": p["permalink"]}
+    return {"number": pr["number"], "url": pr["html_url"]}
 
 
 def discard():

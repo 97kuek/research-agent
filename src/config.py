@@ -71,8 +71,7 @@ DIFF_MAX_LEN = 3000
 THREAD_HISTORY_MAX_LEN = 8000
 # 先頭の "fb" でフィードバック反映モードにする（"FB:" "fb：" なども可）
 FEEDBACK_PATTERN = re.compile(r"^fb(?![A-Za-z0-9])[\s:：]*", re.IGNORECASE)
-# 確認待ちのフィードバックへの返事（NFKC で全角をそろえてから照合する）。どちらでもなければ修正の依頼として扱う
-OK_PATTERN = re.compile(r"^(ok|okay|おk|おけ|おっけー|オッケー|お願い(します)?|おねがい(します)?)[\s!。.]*$", re.IGNORECASE)
+# 修正案を取り消す返事。承認の返事には操作と共通の APPROVE_PATTERN を使い、ボタンを案内する。
 CANCEL_PATTERN = re.compile(r"^(やめる|やめて|やめます|キャンセル|中止|cancel)[\s!。.]*$", re.IGNORECASE)
 # ガードが止めた操作への返事（同じく NFKC でそろえてから照合する）。どちらでもなければ、承認待ちを取り下げて通常の依頼として扱う
 APPROVE_PATTERN = re.compile(
