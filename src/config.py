@@ -24,6 +24,7 @@ SLACK_APP_TOKEN = os.environ["SLACK_APP_TOKEN"]
 ALLOWED_USER_IDS = {u.strip() for u in os.environ["ALLOWED_USER_IDS"].split(",") if u.strip()}
 
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
+CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
 # 相対パスはリポジトリからの位置として読む（Edit の規則には絶対パスが要る）
 WORK_DIR = ROOT_DIR / Path(os.environ.get("CLAUDE_WORK_DIR", "runtime/workspace")).expanduser()
 # 許可するツールと、読ませない認証情報の一覧（claude --settings で渡す）
@@ -31,13 +32,12 @@ SETTINGS_FILE = Path(os.environ.get("CLAUDE_SETTINGS", CONFIG_DIR / "claude-sett
 # リポジトリの CLAUDE.md は bot を開発する Claude Code 向け。作業場（runtime/workspace）はリポジトリの中にあり、
 # Claude Code は親ディレクトリの CLAUDE.md も読むので、bot として動かす claude には読ませない（claudeMdExcludes で渡す）
 CLAUDE_MD_EXCLUDES = [str(ROOT_DIR / "CLAUDE.md"), str(ROOT_DIR / ".claude" / "CLAUDE.md")]
-# Slack トークンなど .env の中身は claude に引き継がない（echo $SLACK_BOT_TOKEN で読めてしまうため）
-CLAUDE_ENV = {k: v for k, v in os.environ.items() if k not in dotenv_values(ENV_FILE)}
-# Claude が Bash から使う bot のコマンド（agent-approval）を PATH に入れる
-CLAUDE_ENV["PATH"] = f"{ROOT_DIR / 'bin'}:{CLAUDE_ENV.get('PATH', '')}"
-# claude.ai のコネクタが接続し終わるまで待ってから始める。
-# 待たないと、セッションを再開したときにコネクタのツールが「切断された」と扱われて使えなくなる
-CLAUDE_ENV["MCP_CONNECTION_NONBLOCKING"] = "0"
+# サービスから直接渡された場合も、Slack と GitHub の認証情報は子プロセスに渡さない。
+_PRIVATE = set(dotenv_values(ENV_FILE)) | {
+    "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS", "GITHUB_TOKEN", "GH_TOKEN",
+}
+CLI_ENV = {k: v for k, v in os.environ.items() if k not in _PRIVATE}
+CLI_ENV["PATH"] = f"{ROOT_DIR / 'bin'}:{CLI_ENV.get('PATH', '')}"
 TIMEOUT_SEC = int(os.environ.get("CLAUDE_TIMEOUT_SEC", "1800"))
 SESSIONS_FILE = RUNTIME_DIR / "sessions.json"
 # スレッドごとの状態（段取り、題、終わっていない依頼）。threadstate.py

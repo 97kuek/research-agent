@@ -25,7 +25,8 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from . import approvals, attachments, feedback, profiles, sessions, threadstate, workspace
-from .claude import run_claude, stop_leftovers
+from .claude import run_claude
+from .cli import stop_leftovers
 from .config import (
     ALLOWED_USER_IDS,
     APPROVE_ACTION,

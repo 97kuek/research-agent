@@ -1,4 +1,4 @@
-"""bot の再起動で止まったターンの続き（threadstate.turn、bot.resume_thread、claude.stop_leftovers）を確かめる。
+"""bot の再起動で止まったターンの続き（threadstate.turn、bot.resume_thread、cli.stop_leftovers）を確かめる。
 
 再起動で bot が死ぬと finally は走らないので、依頼を子プロセスで動かして本当に SIGKILL で殺し、そのあとに bot.main を動かす。
 
@@ -24,7 +24,7 @@ from unittest import mock
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
-from src import approvals, claude, feedback, profiles, sessions, threadstate, workspace  # noqa: E402
+from src import approvals, cli, feedback, profiles, sessions, threadstate, workspace  # noqa: E402
 from src.config import RESTART_GIVE_UP, RESTART_NOTICE, WAIT_REPLY  # noqa: E402
 
 KEY = "C1:100.1"
@@ -309,11 +309,11 @@ class StopLeftoversTest(unittest.TestCase):
         self.proc = Path(folder.name)
         logging.disable(logging.CRITICAL)
         self.addCleanup(logging.disable, logging.NOTSET)
-        for target, attr, value in ((claude, "PROC_DIR", self.proc), (claude, "CLAUDE_BIN", "/usr/local/bin/claude")):
+        for target, attr, value in ((cli, "PROC_DIR", self.proc), (cli, "CLAUDE_BIN", "/usr/local/bin/claude")):
             patcher = mock.patch.object(target, attr, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = mock.patch.object(claude.os, "kill")
+        patcher = mock.patch.object(cli.os, "kill")
         self.kill = patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -330,20 +330,21 @@ class StopLeftoversTest(unittest.TestCase):
         self.process(101, "claude", b"HOME=/home/a\0")
         self.process(102, "python3", b"AGENT_THREAD=C1:100.1\0")
         self.process(103, "claude")
+        self.process(104, "codex", b"HOME=/home/a\0")
         # SIGTERM で止まる
         self.kill.side_effect = lambda pid, sig: (self.proc / str(pid) / "comm").unlink()
-        claude.stop_leftovers()
+        cli.stop_leftovers()
         self.kill.assert_called_once_with(100, signal.SIGTERM)
 
     def test_kills_what_does_not_stop_in_time(self):
         self.process(100, "claude", b"AGENT_THREAD=C1:100.1\0")
-        with mock.patch.object(claude, "STOP_WAIT_SEC", 0):
-            claude.stop_leftovers()
+        with mock.patch.object(cli, "STOP_WAIT_SEC", 0):
+            cli.stop_leftovers()
         self.assertEqual(self.kill.call_args_list, [mock.call(100, signal.SIGTERM), mock.call(100, signal.SIGKILL)])
 
     def test_does_nothing_when_nothing_is_left(self):
         self.process(101, "claude", b"HOME=/home/a\0")
-        claude.stop_leftovers()
+        cli.stop_leftovers()
         self.kill.assert_not_called()
 
 

@@ -25,7 +25,7 @@ import urllib.request
 from datetime import datetime
 
 from .config import (
-    CLAUDE_ENV,
+    CLI_ENV,
     FEEDBACK_DIR,
     GIT_AUTHOR,
     GITHUB_REPO,
@@ -273,7 +273,7 @@ def _git_env():
     basic = base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode()).decode()
     name, email = GIT_AUTHOR
     return {
-        **CLAUDE_ENV,
+        **CLI_ENV,
         "GIT_TERMINAL_PROMPT": "0",
         # トークンはコマンドライン引数に載せない（同じサーバーの他のユーザーから ps で見えるため）
         "GIT_CONFIG_COUNT": "1",
