@@ -1,4 +1,4 @@
-"""Slack の入口。メンションとスレッド内の返信を受け、claude の結果を同じスレッドに返す。
+"""Slack の入口。メンションとスレッド内の返信を受け、選択した CLI の結果を同じスレッドに返す。
 
 先頭に fb を付けた依頼は、bot 自身の設定（profiles/）を直すフィードバックとして feedback.py で扱う。
 ガードが止めた操作は、依頼のメッセージのボタンか、スレッドへの「承認」の返信で実行させる（approvals.py）。答えが出たら、依頼のメッセージは消す。
@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
@@ -27,6 +28,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from . import approvals, attachments, feedback, profiles, sessions, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
+from .codex import run_codex
 from .config import (
     ALLOWED_USER_IDS,
     APPROVE_ACTION,
@@ -41,7 +43,6 @@ from .config import (
     MAX_UPLOADS,
     MODELS,
     OK_PATTERN,
-    OPUS_PATTERN,
     OUTBOX_HINT,
     PLAN_ENV,
     PLAN_HINT,
@@ -54,6 +55,7 @@ from .config import (
     SLACK_APP_TOKEN,
     SLACK_BOT_TOKEN,
     SLACK_CHUNK,
+    STATUS_HINT,
     THREAD_BRIEF,
     THREAD_HISTORY_MAX_LEN,
     THREAD_MESSAGE_SUBTYPES,
@@ -77,10 +79,11 @@ seen_events = set()
 
 
 def pick_model(prompt):
-    """メッセージからモデルを選び、(モデル, キーワードを除いたプロンプト) を返す。"""
-    if OPUS_PATTERN.search(prompt):
-        return "opus", OPUS_PATTERN.sub("", prompt).strip()
-    return DEFAULT_MODEL, prompt
+    """メンション直後の独立した 1 語だけを選択とみなし、本文のモデル名は保つ。"""
+    words = prompt.split(maxsplit=1)
+    if words and (name := unicodedata.normalize("NFKC", words[0]).lower()) in MODELS:
+        return name, words[1] if len(words) > 1 else ""
+    return None, prompt
 
 
 def pick_effort(prompt):
@@ -402,7 +405,9 @@ def thread_brief(client, channel, thread_ts, key):
 
 
 def run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_event, env, continues):
-    """claude を動かす。時間切れになったら、同じセッションで continues 回まで続きをさせる。"""
+    """選択した CLI を動かす。時間切れになったら、同じセッションで continues 回まで続きをさせる。"""
+    spec = MODELS[model]
+    runner = run_codex if spec["provider"] == "codex" else run_claude
     session = {"id": resume}
 
     def track(event):
@@ -412,17 +417,17 @@ def run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_even
     minutes = TIMEOUT_SEC // 60
     for attempt in range(continues + 1):
         try:
-            return run_claude(prompt, session["id"], model, profile, track, env)
+            return runner(prompt, session["id"], spec["id"], profile, track, env)
         except subprocess.TimeoutExpired:
-            log.warning("claude timed out after %d s (attempt %d) in %s:%s", TIMEOUT_SEC, attempt + 1, channel, thread_ts)
+            log.warning("%s timed out after %d s (attempt %d) in %s:%s", model, TIMEOUT_SEC, attempt + 1, channel, thread_ts)
             if attempt < continues:
                 post_reply(client, channel, thread_ts, TIMEOUT_NOTICE.format(minutes=minutes))
                 prompt = TIMEOUT_PROMPT.format(minutes=minutes)
     return TIMEOUT_GIVE_UP.format(minutes=minutes, times=continues + 1), session["id"], True
 
 
-def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False, saved_scope=None):
-    """1 件の依頼を処理する：claude 実行（ステータス更新）→ スレッドに返信。
+def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False, saved_scope=None, saved_files=()):
+    """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
     作業場を git で同期するチャンネルでは、実行の前に pull し、終わったら commit・push する。
@@ -440,39 +445,45 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if saved_scope is not None and scope != saved_scope:
         post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
-    # メッセージで opus を指定しなかったときは、チャンネルの既定のモデルを使う
-    if model == DEFAULT_MODEL and profile.model:
-        model = profile.model
-    # エフォートも、メッセージで指定したときだけチャンネルの既定を上書きする（fb のプロファイルにも引き継がれる）
+    model = model or threadstate.get(key).get("model") or profile.model or DEFAULT_MODEL
+    provider = MODELS[model]["provider"]
     if effort:
         profile = replace(profile, effort=effort)
+    files = [Path(path) for path in saved_files]
     if saved := attachments.download(event):
+        files.extend(path for path, _ in saved)
         prompt = "\n\n".join([prompt or "（本文なし。添付ファイルを確認して）", attachments.describe(saved)])
-    # スレッドの前の投稿で Claude に届いていないものを渡す。セッションがまだなければ、bot を呼ぶ前に書いた文も全部。
-    # フィードバックは別のセッションなので、次のターンに回す。再起動の続きでは、元の依頼の記録に入っている
-    if not feedback_mode and event.get("thread_ts"):
-        new_session = not resumed and not sessions.get(key, scope=scope)
+    if not feedback_mode and not resumed and event.get("thread_ts"):
+        new_session = not sessions.get(key, provider, scope)
         if found := attachments.earlier(client, channel, thread_ts, ts, new_session):
+            files.extend(path for _, saved in found for path, _ in saved)
             prompt += "\n\n" + attachments.describe_earlier(found)
     outbox = None
     if feedback_mode:
         profile = feedback.profile(profile)
+        if provider == "codex":
+            target = feedback.WORKTREE / feedback.EDITABLE
+            profile = replace(profile, work_dir=target, edit_dir=target)
     else:
         outbox = workspace.outbox_dir(profile.work_dir, thread_ts)
-        # Write を許していないプロファイルでも、このスレッドの outbox にだけは書けるようにする
         profile = profiles.allow_edit(profile, outbox)
         profile = replace(profile, prompt=profile.prompt + "\n\n" + OUTBOX_HINT.format(dir=outbox))
-        # ガードのあるチャンネルは作業場。スレッドを 1 つの作業の単位として進める
         if profile.guard:
             profile = replace(profile, prompt=profile.prompt + "\n\n" + thread_brief(client, channel, thread_ts, key))
-    profile = replace(profile, prompt=profile.prompt + "\n\n" + PLAN_HINT)
-    # ガードは承認待ちの操作を、このスレッドに積む
-    env = {"AGENT_THREAD": key, **PLAN_ENV}
+    env = {"AGENT_THREAD": key}
+    if provider == "claude":
+        profile = replace(profile, prompt="\n\n".join((STATUS_HINT, profile.prompt, PLAN_HINT)))
+        env.update(PLAN_ENV)
+    else:
+        profile = replace(profile, attachments=tuple(files))
     commit_message = "agent: " + (prompt.strip().splitlines() or [""])[0][:60]
     turn = nullcontext()
     if not feedback_mode:
         # 順番待ちのあいだも記録する。Claude に届く前に止まっても続けられるよう、依頼の文も残す
-        turn = threadstate.turn(key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort, resumed=resumed, scope=scope)
+        turn = threadstate.turn(
+            key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort,
+            resumed=resumed, scope=scope, files=[str(path) for path in files],
+        )
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
     with turn, thread_locks[key], workspace.synced(profile, commit_message) as sync_errors:
         status = StatusReporter(client, channel, thread_ts, MODELS[model]["label"], profile.effort)
@@ -484,26 +495,26 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             status.on_event(event)
             plan.on_event(event)
             # bot が途中で止まっても同じセッションで続けられるよう、分かったらすぐに残す
-            if not feedback_mode and (session := event.get("session_id")) and session != sessions.get(key, scope=scope):
-                sessions.save(key, session, scope=scope)
+            if not feedback_mode and (session := event.get("session_id")) and session != sessions.get(key, provider, scope):
+                sessions.save(key, session, provider, scope)
 
         try:
             # フィードバックは、スレッドのセッションとは別のセッションで扱う
-            resume = feedback.session() if feedback_mode else sessions.get(key, scope=scope)
+            resume = feedback.session() if feedback_mode else sessions.get(key, provider, scope)
             continues = 0 if feedback_mode else TIMEOUT_CONTINUES
             result, session_id, is_error = run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_event, env, continues)
-            if is_error and resume and "No conversation found" in result:
+            if provider == "claude" and is_error and resume and "No conversation found" in result:
                 # 作業場を変えたチャンネルでは、前の作業場で始めたセッションを再開できないので、新しく始める
                 log.warning("session %s not found in %s; starting a new one", resume, profile.work_dir)
                 result, session_id, is_error = run_turn(client, channel, thread_ts, prompt, None, model, profile, on_event, env, continues)
         except Exception as e:
-            log.exception("claude run failed")
-            result, session_id, is_error = f"実行エラー: {e}", None, True
+            log.error("%s execution failed (%s)", model, type(e).__name__)
+            result, session_id, is_error = f"実行エラー（{MODELS[model]['label']}）。CLI と作業場の設定を確認してください。", None, True
         if session_id:
             if feedback_mode:
                 feedback.set_session(session_id)
             else:
-                sessions.save(key, session_id, scope=scope)
+                sessions.save(key, session_id, provider, scope)
 
         status.stop()
         try:
@@ -551,7 +562,10 @@ def resume_thread(key, turns):
         event = {"channel": channel, "ts": ts, "thread_ts": thread_ts, "user": turn.get("user")}
         prompt = RESTART_PROMPT.format(now=time.strftime("%m/%d %H:%M"), prompt=turn["prompt"])
         try:
-            handle_request(client, event, prompt, turn["model"], turn.get("effort"), resumed=True, saved_scope=turn.get("scope"))
+            handle_request(
+                client, event, prompt, turn["model"], turn.get("effort"), resumed=True,
+                saved_scope=turn.get("scope"), saved_files=turn.get("files", ()),
+            )
         except Exception:
             log.exception("failed to resume the turn %s in %s", ts, key)
 
@@ -586,7 +600,7 @@ def answer_approval_button(client, body, approve):
         "thread_ts": message.get("thread_ts") or message["ts"],
         "user": user,
     }
-    args = (client, event, DEFAULT_MODEL, None, approve, action["value"].split(","), message["ts"])
+    args = (client, event, None, None, approve, action["value"].split(","), message["ts"])
     threading.Thread(target=finish_approval, args=args, daemon=True).start()
 
 
@@ -603,28 +617,47 @@ def on_reject_button(ack, body, client):
 
 
 @app.event("app_mention")
-def on_mention(event, client):
-    """メンションで起動する。opus やエフォート（--max など）を指定できるのはこの経路だけ。"""
+def on_mention(event, client, context=None):
+    """モデル名だけの投稿は設定変更として扱い、CLI は起動しない。"""
     if not accept(event):
         return
-    prompt = re.sub(r"<@[A-Z0-9]+>", "", event.get("text", "")).strip()
-    model, prompt = pick_model(prompt)
-    effort, prompt = pick_effort(prompt)
+    channel = event["channel"]
     thread_ts = event.get("thread_ts") or event["ts"]
+    key = sessions.thread_key(channel, thread_ts)
+    text = event.get("text", "").strip()
+    mention = f"<@{context.bot_user_id}>" if context else r"<@[A-Z0-9]+>"
+    prefix = re.match(mention, text)
+    if prefix:
+        model, prompt = pick_model(text[prefix.end():].strip())
+    else:
+        model, prompt = None, re.sub(mention, "", text).strip()
+    effort, prompt = pick_effort(prompt)
+    if model:
+        # 承認待ちの間に別の CLI へ切り替えて、同じ承認を使わせない。
+        with thread_locks[key]:
+            if approvals.pending(key) or (feedback.pending() or {}).get("thread") == key:
+                post_reply(client, channel, thread_ts, "先にこのスレッドの承認待ちか修正案に回答してください。")
+                return
+            threadstate.update(key, model=model)
     if not prompt and not event.get("files"):
-        client.chat_postMessage(channel=event["channel"], thread_ts=thread_ts, text="何をしましょう？")
+        if model:
+            sessions.register(key)
+            text = f"このスレッドでは {MODELS[model]['label']} を使います。"
+        else:
+            text = "何をしましょう？"
+        client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text)
         return
-    sessions.register(sessions.thread_key(event["channel"], thread_ts))
+    sessions.register(key)
     route(client, event, prompt, model, effort)
 
 
 @app.event("message")
 def on_thread_message(event, client, context):
-    """一度メンションされたスレッドでは、メンションなしの返信にも Sonnet で応じる。"""
+    """一度メンションされたスレッドでは、メンションなしの返信にも同じモデルで応じる。"""
     thread_ts = event.get("thread_ts")
     if not thread_ts or event.get("subtype") not in THREAD_MESSAGE_SUBTYPES or event.get("bot_id"):
         return
-    # メンション付きの返信は app_mention 側で処理する（opus やエフォートの指定もそちらで判定する）
+    # メンション付きの返信は app_mention 側で処理する（モデルやエフォートの指定もそちらで判定する）
     if f"<@{context.bot_user_id}>" in event.get("text", ""):
         return
     if not sessions.is_registered(sessions.thread_key(event["channel"], thread_ts)):
@@ -633,7 +666,7 @@ def on_thread_message(event, client, context):
         return
     prompt = event.get("text", "").strip()
     if prompt or event.get("files"):
-        route(client, event, prompt, DEFAULT_MODEL)
+        route(client, event, prompt, None)
 
 
 def main():

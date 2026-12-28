@@ -99,17 +99,19 @@ OUTBOX_HINT = (
     "返信のあとに bot が添付する（1 件 20 MB まで）。"
 )
 
-# モデルごとの claude --model の値と表示名
+# Slack から受け取るのはこの短い名前だけ。CLI への引数はここで固定する。
 MODELS = {
-    "sonnet": {"label": "Sonnet"},
-    "opus": {"label": "Opus"},
+    "sonnet": {"label": "Sonnet", "provider": "claude", "id": "sonnet"},
+    "opus": {"label": "Opus", "provider": "claude", "id": "opus"},
+    "haiku": {"label": "Haiku", "provider": "claude", "id": "haiku"},
+    "astra": {"label": "Codex · Astra", "provider": "codex", "id": "gpt-6.3-astra"},
+    "sol": {"label": "Codex · Sol", "provider": "codex", "id": "gpt-6.2-sol"},
+    "luna": {"label": "Codex · Luna", "provider": "codex", "id": "gpt-6-luna"},
+    "terra": {"label": "Codex · Terra", "provider": "codex", "id": "gpt-6.1-terra"},
 }
 DEFAULT_MODEL = "sonnet"
-# claude --effort に渡せる値。stream-json には出ないので、ステータスには渡した値を出す
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_EFFORT = "medium"
-# 英単語として "opus" を含むか（"opusで" のように日本語が続いても拾う）
-OPUS_PATTERN = re.compile(r"(?<![A-Za-z])opus(?![A-Za-z])", re.IGNORECASE)
 # 単語として置いた "--max" などでエフォートを選ぶ（"--maxで" も拾う）。iPhone は -- を — に変えるので、ダッシュも受ける
 EFFORT_PATTERN = re.compile(rf"(?<!\S)(?:--|－－|[—–])({'|'.join(EFFORTS)})(?![A-Za-z0-9_-])", re.IGNORECASE)
 # スレッド内の返信として扱う message イベントの subtype（編集・削除・bot 投稿などは無視する）

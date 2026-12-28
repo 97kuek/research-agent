@@ -31,7 +31,8 @@ class BotTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # bot.py は読み込むときにログの出力先を設定するので、ほかのテストの出力に混ざらないよう止める
-        with mock.patch("slack_bolt.App"), mock.patch("logging.basicConfig"):
+        with mock.patch("slack_bolt.App") as app, mock.patch("logging.basicConfig"):
+            app.return_value.event.return_value = lambda handler: handler
             cls.bot = importlib.import_module("src.bot")
 
     def setUp(self):

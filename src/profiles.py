@@ -29,7 +29,6 @@ from .config import (
     PROFILES_DIR,
     ROOT_DIR,
     SETTINGS_FILE,
-    STATUS_HINT,
     WORK_DIR,
 )
 
@@ -49,7 +48,7 @@ class Profile:
     work_dir: Path = WORK_DIR  # claude を動かすディレクトリ
     git_sync: bool = False  # 依頼の前後に work_dir を git で pull・push する
     guard: bool = False  # ガードを付けている（承認を受け付けるスレッドを claude に渡す）
-    model: str | None = None  # このチャンネルの既定のモデル（メッセージで opus を指定しなかったとき）
+    model: str | None = None  # このチャンネルの既定のモデル（スレッドで未指定のとき）
     effort: str = DEFAULT_EFFORT
     edit_dir: Path | None = None
     attachments: tuple[Path, ...] = ()
@@ -132,7 +131,7 @@ def load(name, channel=None):
     """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・git_sync・model・effort）。"""
     channel = channel or {}
     settings = base_settings()
-    prompt = [STATUS_HINT]
+    prompt = []
     if PERSONA_FILE.exists():
         prompt.append(PERSONA_FILE.read_text())
     profile_dir = PROFILES_DIR / name

@@ -1,0 +1,102 @@
+"""Slack の呼び分けから CLI の選択とセッション再開まで。外部 API は使わない。"""
+
+from types import SimpleNamespace
+from unittest import mock
+
+from test_turns import BotTestCase
+from src import approvals, profiles, sessions, threadstate
+
+
+class ModelSelectionTest(BotTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client = mock.MagicMock()
+        self.context = SimpleNamespace(bot_user_id="B1")
+        self.profile = profiles.load("default", {"work_dir": str(self.folder), "model": "Opus"})
+        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"U1"}))
+        self.enterContext(mock.patch.object(self.bot, "seen_events", set()))
+        self.enterContext(mock.patch.object(self.bot.feedback, "pending", return_value=None))
+        self.enterContext(mock.patch.object(self.bot, "StatusReporter"))
+        self.enterContext(mock.patch.object(self.bot, "post_reply"))
+        self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.folder / "sessions.json"))
+        self.enterContext(mock.patch.object(profiles, "for_channel", return_value=self.profile))
+        self.claude = self.enterContext(mock.patch.object(self.bot, "run_claude", return_value=("答え", "C", False)))
+        self.codex = self.enterContext(mock.patch.object(self.bot, "run_codex", return_value=("答え", "X", False)))
+
+    def mention(self, ts, text, thread="100.1", user="U1", **extra):
+        event = {"channel": "C1", "ts": ts, "user": user, "thread_ts": thread, "text": "<@B1> " + text, **extra}
+        self.bot.on_mention(event, self.client, self.context)
+
+    def reply(self, ts, text, thread="100.1"):
+        self.bot.on_thread_message(
+            {"channel": "C1", "ts": ts, "user": "U1", "thread_ts": thread, "text": text}, self.client, self.context,
+        )
+
+    def test_seven_models_and_effort(self):
+        for index, (name, runner, model) in enumerate([
+            ("Astra", self.codex, "gpt-6.3-astra"), ("SOL", self.codex, "gpt-6.2-sol"),
+            ("Luna", self.codex, "gpt-6-luna"), ("Terra", self.codex, "gpt-6.1-terra"),
+            ("Opus", self.claude, "opus"), ("Haiku", self.claude, "haiku"), ("Sonnet", self.claude, "sonnet"),
+        ]):
+            with self.subTest(name=name):
+                self.mention(f"200.{index}", f"{name} --high\nOpus と Sol を比較して")
+                prompt, _, actual, profile, _, _ = runner.call_args.args
+                self.assertEqual((prompt, actual, profile.effort), ("Opus と Sol を比較して", model, "high"))
+                self.assertEqual("TaskCreate" in profile.prompt, runner is self.claude)
+
+    def test_model_only_persists_for_this_thread_and_runs_no_model(self):
+        self.mention("100.1", "astra", thread=None)
+        self.claude.assert_not_called()
+        self.codex.assert_not_called()
+        self.assertIn("Astra", self.client.chat_postMessage.call_args.kwargs["text"])
+        self.reply("100.2", "ひとつめ")
+        self.assertEqual(self.codex.call_args.args[:3], ("ひとつめ", None, "gpt-6.3-astra"))
+        self.mention("100.3", "続き")
+        self.assertEqual(self.codex.call_args.args[1], "X")
+        self.mention("200.1", "そのまま", thread=None)
+        self.assertEqual(self.claude.call_args.args[:3], ("そのまま", None, "opus"))
+
+    def test_switch_back_and_forth_preserves_both_sessions(self):
+        self.mention("100.2", "sonnet Claude の質問")
+        self.mention("100.3", "astra $literature-review 調査")
+        self.mention("100.4", "haiku /literature-review 追加")
+        self.mention("100.5", "sol 続き")
+        self.assertEqual([c.args[1] for c in self.claude.call_args_list], [None, "C"])
+        self.assertEqual([c.args[1] for c in self.codex.call_args_list], [None, "X"])
+        self.assertEqual(self.claude.call_args.args[0], "/literature-review 追加")
+        self.assertEqual(self.codex.call_args_list[0].args[0], "$literature-review 調査")
+
+    def test_mentions_in_text_and_unregistered_models_are_not_options(self):
+        self.mention("100.2", "solution Opus の評価")
+        self.assertEqual(self.claude.call_args.args[0], "solution Opus の評価")
+        self.reply("100.3", "Astra の説明")
+        self.assertEqual(self.claude.call_args.args[0], "Astra の説明")
+        self.mention("100.4", "<@U2> sol 質問")
+        self.assertEqual(self.claude.call_args.args[0], "<@U2> sol 質問")
+        self.codex.assert_not_called()
+
+    def test_switch_is_blocked_while_approval_is_pending(self):
+        approvals.request(self.KEY, "git push", "承認")
+        self.mention("100.3", "terra")
+        self.assertNotIn("model", threadstate.get(self.KEY))
+        self.assertEqual(len(approvals.pending(self.KEY)), 1)
+
+    def test_unauthorized_event_cannot_change_model(self):
+        self.mention("100.2", "Luna", user="U2")
+        self.assertFalse(sessions.is_registered(self.KEY))
+        self.assertNotIn("model", threadstate.get(self.KEY))
+
+    def test_codex_receives_attachment_only_request(self):
+        path = self.folder / "figure.png"
+        with mock.patch.object(self.bot.attachments, "download", return_value=[(path, "image/png")]):
+            self.mention("100.2", "Terra", files=[{"id": "F"}])
+        self.assertEqual(self.codex.call_args.args[3].attachments, (path,))
+        self.assertIn("figure.png", self.codex.call_args.args[0])
+
+    def test_codex_error_does_not_switch_providers_or_leak_details(self):
+        self.codex.side_effect = OSError("PRIVATE")
+        self.mention("100.2", "Luna 調査")
+        self.claude.assert_not_called()
+        post = self.bot.post_reply.call_args.args[3]
+        self.assertIn("Luna", post)
+        self.assertNotIn("PRIVATE", post)
