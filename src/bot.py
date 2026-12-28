@@ -9,6 +9,8 @@ Claude が作業場の outbox に置いたファイルは、返信のあとに�
 bot の再起動で止まったターンは、次の起動でスレッドに知らせて、同じセッションで 1 回だけ続けさせる（resume_thread）。
 """
 
+import hashlib
+import json
 import logging
 import re
 import subprocess
@@ -308,7 +310,7 @@ def finish_approval(client, event, model, effort, approve, ids=None, message_ts=
         "時間がたって状況が変わっているかもしれないので、必要なら確かめ直してから、同じコマンドで実行して続けること。"
         "実行すべきでなくなっていたら、実行せずに理由を報告すること。"
     )
-    handle_request(client, event, prompt, model, effort)
+    handle_request(client, event, prompt, model, effort, approved_scopes={item.get("scope") for item in items})
 
 
 def approval_buttons(ids):
@@ -410,7 +412,7 @@ def thread_brief(client, channel, thread_ts, key):
     システムプロンプトが変わると Claude のキャッシュが切れるので、一度取ったら取り直さない。
     """
     brief = threadstate.get(key).get("brief")
-    if not brief:
+    if not brief or brief.get("user") not in ALLOWED_USER_IDS:
         try:
             root = client.conversations_replies(channel=channel, ts=thread_ts, limit=1)["messages"][0]
         except Exception:
@@ -419,7 +421,7 @@ def thread_brief(client, channel, thread_ts, key):
         # ほかの人が立てたスレッドの本文は、システムプロンプトに入れない
         text = root.get("text", "") if root.get("user") in ALLOWED_USER_IDS else ""
         _, text = pick_effort(re.sub(r"<@[A-Z0-9]+>", "", text).strip())
-        brief = {"title": (text.splitlines() or [""])[0][:100], "url": permalink(client, channel, thread_ts)}
+        brief = {"title": (text.splitlines() or [""])[0][:100], "url": permalink(client, channel, thread_ts), "user": root.get("user")}
         threadstate.update(key, brief=brief)
     return THREAD_BRIEF.format(title=brief["title"] or "分からない", url=brief["url"] or "分からない", thread_ts=thread_ts)
 
@@ -446,7 +448,7 @@ def run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_even
     return TIMEOUT_GIVE_UP.format(minutes=minutes, times=continues + 1), session["id"], True
 
 
-def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False, saved_scope=None, saved_files=()):
+def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False, saved_scope=None, saved_files=(), approved_scopes=None):
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
@@ -461,12 +463,18 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     key = sessions.thread_key(channel, thread_ts)
 
     profile = profiles.for_channel(client, channel)
-    scope = [str(profile.work_dir.resolve()), profile.name, profile.guard]
+    # CLI の履歴には以前許可されていた人の投稿や添付もある。利用者の範囲が変わったら再開しない。
+    members = hashlib.sha256(json.dumps(sorted(ALLOWED_USER_IDS)).encode()).hexdigest()
+    scope = [str(profile.work_dir.resolve()), profile.name, profile.guard, members]
     if saved_scope is not None and scope != saved_scope:
         post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
     selected = threadstate.get(key)
     model = model or selected.get("model") or profile.model or DEFAULT_MODEL
+    approval_scope = json.dumps([*scope, model])
+    if approved_scopes is not None and approved_scopes != {approval_scope}:
+        post_reply(client, channel, thread_ts, "実行先かモデルが変わったため、承認した操作を再開しませんでした。")
+        return
     effort = effort or selected.get("effort")
     provider = MODELS[model]["provider"]
     if effort:
@@ -494,7 +502,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         profile = replace(profile, prompt=profile.prompt + "\n\n" + OUTBOX_HINT.format(dir=outbox))
         if profile.guard:
             profile = replace(profile, prompt=profile.prompt + "\n\n" + thread_brief(client, channel, thread_ts, key))
-    env = {"AGENT_THREAD": key}
+    env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope}
     if provider == "claude":
         profile = replace(profile, prompt="\n\n".join((STATUS_HINT, profile.prompt, PLAN_HINT)))
         env.update(PLAN_ENV)
@@ -510,8 +518,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     with turn, thread_locks[key], workspace.synced(profile, commit_message) as sync_errors:
         if not feedback_mode:
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
-            if not resumed:
-                prompt += history
+            # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。
+            prompt += history
             if prior and history:
                 prompt += "\n前の添付ファイル\n" + "\n".join(prior)
             files_for_cli = [*map(Path, prior), *files]

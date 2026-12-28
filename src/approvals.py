@@ -5,7 +5,7 @@
 - pending: 承認待ちのコマンド。ガードが積み、bot がスレッドで承認を求める。
   その操作をせずに済ませるときは、Claude が agent-approval で取り下げる（取り下げたものは、bot がスレッドに出さない）
 - granted: 承認済みで、まだ実行していないコマンド。1 回実行すると消え、GRANT_TTL_SEC を過ぎても消える
-コマンドは全文の SHA-256 で照合する（承認したものと 1 文字でも違えば、承認し直しになる）。
+作業場・プロファイル・許可利用者・モデルの組み合わせとコマンド全文を照合する。
 フックから bot の設定（.env）を読まずに使えるよう、標準ライブラリだけで書く。
 """
 
@@ -30,7 +30,8 @@ GRANT_TTL_SEC = 3600
 
 
 def _digest(command):
-    return hashlib.sha256(command.encode()).hexdigest()
+    scope = os.environ.get("AGENT_SCOPE", "")
+    return hashlib.sha256(f"{scope}\0{command}".encode()).hexdigest()
 
 
 @contextmanager
@@ -63,6 +64,7 @@ def request(thread, command, reason):
         item = {
             "id": secrets.token_hex(3),
             "hash": digest,
+            "scope": os.environ.get("AGENT_SCOPE"),
             "command": command,
             "reason": reason,
             "at": time.time(),

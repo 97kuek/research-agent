@@ -1,5 +1,6 @@
 """Slack の呼び分けから CLI の選択とセッション再開まで。外部 API は使わない。"""
 
+import os
 from types import SimpleNamespace
 from unittest import mock
 
@@ -115,6 +116,43 @@ class ModelSelectionTest(BotTestCase):
         self.mention("100.3", "terra")
         self.assertNotIn("model", threadstate.get(self.KEY))
         self.assertEqual(len(approvals.pending(self.KEY)), 1)
+
+    def test_revocation_starts_new_sessions_and_does_not_grant_old_files(self):
+        path = self.folder / "prior.txt"
+        self.bot.ALLOWED_USER_IDS.add("U2")
+        with mock.patch.object(self.bot.attachments, "earlier", return_value=[("旧投稿", [(path, "text/plain")])]):
+            self.mention("100.2", "opus 調べて")
+        self.assertIn(path, self.claude.call_args.args[3].attachments)
+        self.bot.ALLOWED_USER_IDS.remove("U2")
+        self.mention("100.3", "astra 続き")
+        self.assertEqual(self.codex.call_args.args[0], "続き")
+        self.assertEqual(self.codex.call_args.args[3].attachments, ())
+        self.mention("100.4", "opus 結論は？")
+        self.assertIsNone(self.claude.call_args.args[1])
+
+    def test_an_unused_grant_cannot_move_between_engines(self):
+        self.mention("100.2", "opus 質問")
+        old = self.claude.call_args.args[-1]
+        with mock.patch.dict(os.environ, old):
+            approval = approvals.request(self.KEY, "git push", "承認")
+        approvals.approve(self.KEY, [approval])
+        self.mention("100.3", "astra 続き")
+        with mock.patch.dict(os.environ, self.codex.call_args.args[-1]):
+            self.assertFalse(approvals.consume(self.KEY, "git push"))
+        with mock.patch.dict(os.environ, old):
+            self.assertTrue(approvals.consume(self.KEY, "git push"))
+            self.assertFalse(approvals.consume(self.KEY, "git push"))
+
+    def test_changed_defaults_do_not_receive_an_approved_command(self):
+        self.mention("100.2", "opus 質問")
+        with mock.patch.dict(os.environ, self.claude.call_args.args[-1]):
+            approvals.request(self.KEY, "git push", "承認")
+        self.client.chat_postMessage.return_value = {"ts": "100.3"}
+        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        threadstate.update(self.KEY, model="sol")
+        self.reply("100.4", "承認")
+        self.codex.assert_not_called()
+        self.assertIn("再開しませんでした", self.bot.post_reply.call_args.args[3])
 
     def test_unauthorized_event_cannot_change_model(self):
         self.mention("100.2", "Luna", user="U2")

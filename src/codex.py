@@ -66,7 +66,7 @@ def command(model_id, profile, session_id):
         argv = ["-I", "-m", "src.guarded_shell", str(guard), binary, filesystem]
         server = (
             f'mcp_servers.research={{command={_quote(sys.executable)},args={json.dumps(argv, ensure_ascii=False)},'
-            'env_vars=["AGENT_THREAD","CODEX_HOME"],required=true,tool_timeout_sec=150,tools.run_command.approval_mode="approve"}'
+            'env_vars=["AGENT_THREAD","AGENT_SCOPE","CODEX_HOME"],required=true,tool_timeout_sec=150,tools.run_command.approval_mode="approve"}'
         )
         args += ["--disable", "shell_tool", "--disable", "unified_exec", "-c", server]
     if session_id:

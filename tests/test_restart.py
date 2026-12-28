@@ -146,6 +146,17 @@ class RestartTestCase(unittest.TestCase):
 
 
 class ResumeTest(RestartTestCase):
+    def test_switch_rebuilds_handoff_after_restart_before_cli_started(self):
+        self.request("仮説を考えて")
+        with mock.patch.object(self.bot, "run_codex", side_effect=lambda *args: die()):
+            self.killed_in(lambda: self.request("その続き", ts="210.1", model="astra"))
+        with mock.patch.object(self.bot, "run_codex", return_value=("検証結果", "x1", False)) as run:
+            self.start_bot()
+        prompt = run.call_args.args[0]
+        self.assertIn("その続き", prompt)
+        self.assertIn("仮説を考えて", prompt)
+        self.assertEqual(prompt.count("回答: 返答"), 1)
+
     def test_finished_turn_is_not_resumed(self):
         self.request()
         self.start_bot()
