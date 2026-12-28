@@ -1,0 +1,261 @@
+"""Slack の1スレッドに実験を1件だけ結び付け、終了記録ができたときに一度報告する。"""
+
+import json
+import logging
+import secrets
+import tempfile
+import threading
+import time
+from dataclasses import replace
+from pathlib import Path
+
+from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
+from . import profiles, request_tools, sessions, threadstate
+from .prompts import render
+from .usage import Usage
+
+log = logging.getLogger(__name__)
+_lock = threading.RLock()
+CARD_TTL = 3600
+
+
+def _folder(run):
+    return threadstate.THREADS_FILE.parent / "experiments" / run["id"]
+
+
+def _profile(client, run):
+    if run["owner"] not in config.ALLOWED_USER_IDS:
+        raise ValueError("依頼者の権限を確認できません。")
+    channel = run["channel"]
+    info = client.conversations_info(channel=channel)["channel"]
+    if info["id"] != channel or not info.get("is_member") or info.get("is_archived"):
+        raise ValueError("研究チャンネルを確認できません。")
+    profile = profiles.from_info(info)
+    if profile.name != "research" or not profile.guard or controls.scope(profile) != run["scope"]:
+        raise ValueError("作業場または権限が変わりました。実験を改めて確認してください。")
+    return profile
+
+
+def _plain(text):
+    return {"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}
+
+
+def _posted(response, channel):
+    if not response.get("ts") or not response.get("ok", True) or response.get("channel", channel) != channel:
+        raise ValueError("Slack の投稿先を確認できませんでした。")
+    return response["ts"]
+
+
+def _title(value):
+    name = " ".join(value.split()).lstrip("▶︎️ ").strip()
+    if not name or len(name) > 50 or any(c in name for c in "<>@"):
+        raise ValueError("実験名はメンションやリンクを含めず、50文字以内で簡潔に書いてください。")
+    return name
+
+
+def preview(client, key, owner, model, effort, target, args):
+    channel, thread = key.split(":", 1)
+    run = dict(**args, id=secrets.token_hex(16), owner=owner, channel=channel, model=model, effort=effort, scope=target)
+    run["title"] = _title(run["title"])
+    profile = _profile(client, run)
+    device = gpu.idle_gpu(args["gpu_index"]) if args["gpu_index"] >= 0 else None
+    run["uuid"] = device.uuid if device else None
+    _, run["digest"] = experiment_command.prepare(profile, model, args["command"], args["gpu_index"])
+    with _lock:
+        previous = threadstate.get(key).get("experiment")
+        if previous and previous["phase"] in ("starting", "running", "recording", "retry", "reporting", "sending"):
+            raise ValueError("このスレッドの実験が進行中です。別の実験は新しいスレッドから依頼してください。")
+        run["at"] = time.time()
+        heading = "次の実験" if previous else "実験の開始確認"
+        heading += "（開始すると新しいスレッドを作ります）"
+        text = (f"{heading}\n{run['title']}\n{device.summary if device else 'CPU'}\n"
+                f"{run['command']}\n作業場　{profile.work_dir.name}　実行ファイル　{run['digest'][:10]}")
+        buttons = [{"type": "button", "action_id": "experiment_" + action, "value": run["id"],
+                    "text": {"type": "plain_text", "text": label}}
+                   for action, label in (("start", "開始"), ("dismiss", "取り消す"))]
+        posted = client.chat_postMessage(channel=channel, thread_ts=thread, text=heading,
+                                         blocks=[_plain(text), {"type": "actions", "elements": buttons}])
+        run["card"] = _posted(posted, channel)
+        threadstate.update(key, experiment_card=run)
+
+
+def respond(client, body):
+    owner, channel = body["user"]["id"], body["channel"]["id"]
+    message, action = body["message"], body["actions"][0]
+    key = sessions.thread_key(channel, message.get("thread_ts", ""))
+    with _lock:
+        run = threadstate.get(key).get("experiment_card")
+        if (not run or owner not in config.ALLOWED_USER_IDS or owner != run["owner"] or run["channel"] != channel
+                or run["card"] != message.get("ts") or run["id"] != action.get("value")):
+            return
+        threadstate.update(key, experiment_card=None)
+        text = "実験の開始を取り消しました。"
+        if action["action_id"] == "experiment_start":
+            try:
+                _start(client, run)
+                text = "実験を開始しました。新しいスレッドに結果を届けます。"
+                if run.get("permalink"):
+                    text += "\n" + run["permalink"]
+            except ValueError as exc:
+                text = f"開始していません。{exc}"
+            except Exception:
+                log.exception("experiment start unconfirmed")
+                text = "開始を確認できませんでした。実行記録を確認してください。"
+    text = run["title"] + "\n" + text
+    client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[_plain(text)])
+
+
+def _start(client, run):
+    if time.time() - run["at"] > CARD_TTL:
+        raise ValueError("確認から1時間を過ぎました。再度依頼してください。")
+
+    def checked_args():
+        profile = _profile(client, run)
+        argv, digest = experiment_command.prepare(profile, run["model"], run["command"], run["gpu_index"])
+        if digest != run["digest"]:
+            raise ValueError("実行ファイルが変わりました。変更を確認してください。")
+        if run["uuid"] and gpu.idle_gpu(run["gpu_index"]).uuid != run["uuid"]:
+            raise ValueError("対象の GPU が変わりました。再度確認してください。")
+        return profile, argv
+
+    if run["uuid"] and any(other["uuid"] == run["uuid"] and other["phase"] in ("starting", "running")
+                           for other in threadstate.experiments().values()):
+        raise ValueError("この GPU は別の実験が使用中です。")
+    checked_args()
+    # Slack では依頼者の投稿を編集できない。Bot が実験ごとに親投稿を作成する。
+    title = "▶︎" + run["title"]
+    parent = client.chat_postMessage(channel=run["channel"], text=title, blocks=[_plain(title)], mrkdwn=False)
+    key = sessions.thread_key(run["channel"], _posted(parent, run["channel"]))
+    if threadstate.get(key).get("experiment"):
+        raise ValueError("このスレッドにはすでに実験があります。")
+    sessions.register(key)
+    threadstate.update(key, model=run["model"], effort=run["effort"])
+    try:
+        run["permalink"] = client.chat_getPermalink(channel=run["channel"], message_ts=parent["ts"])["permalink"]
+    except Exception:
+        log.warning("could not get permalink for %s", key)
+    try:
+        profile, argv = checked_args()
+    except ValueError as exc:
+        client.chat_postMessage(channel=run["channel"], thread_ts=parent["ts"], text=f"開始していません。{exc}")
+        raise
+    run.update(phase="starting", started=time.time())
+    threadstate.update(key, experiment=run)
+    try:
+        experiment_records.record(profile.work_dir, key, run, _folder(run))
+    except Exception:
+        log.exception("could not create experiment record")
+        threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
+        raise ValueError("実験台帳に記録できません。作業場を確認してください。") from None
+    experiment_runner.launch(_folder(run), profile.work_dir, argv, run["uuid"], config.CLI_ENV)
+    run["phase"] = "running"
+    threadstate.update(key, experiment=run)
+    device = f"GPU {run['gpu_index']}" if run["uuid"] else "CPU"
+    text = f"実験を開始しました（{device}）。\n{run['command']}"
+    try:
+        client.chat_postMessage(channel=run["channel"], thread_ts=parent["ts"], text=text, blocks=[_plain(text)])
+    except Exception:
+        log.exception("experiment started but could not post conditions")
+
+
+def _analyze(client, key, run, profile, code, tail, run_turn):
+    """終了記録を資料として渡す。対話のセッションや承認、予定の変更権限は引き継がない。"""
+    prompt = render("experiment_result", title=run["title"], command=run["command"], code=code, log=tail)
+    channel, thread = key.split(":", 1)
+    ctx = {"experiments": True, "report": True}
+    usage = Usage(key, run["model"], run["effort"], None, False, experiment=True)
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "context.json").write_text(json.dumps(ctx))
+        settings = json.loads(profile.settings)
+        settings["autoMemoryEnabled"] = False
+        settings["permissions"]["allow"] = []
+        settings["permissions"]["deny"].extend(["Bash", "Edit", "Write", "WebFetch", "WebSearch", "Agent"])
+        review = replace(controls.improved(profile, channel), name="experiment-report", guard=False,
+                         settings=json.dumps(settings), effort=run["effort"], request_dir=root, git_sync=False)
+        result, _, failed = run_turn(client, channel, thread, prompt, None, run["model"], review,
+                                     usage.on_event, {"AGENT_THREAD": "experiment:" + run["id"]}, 0)
+        footer = usage.finish(failed)
+        proposals = [] if failed else request_tools.read_requests(root, ctx)
+        return result, footer, proposals
+
+
+def _finish(client, key, run, code, run_turn, post_reply):
+    channel, thread = key.split(":", 1)
+    try:
+        # 配信を始める前の照合だけを再試行する。台帳は同じ実験 ID で再開できる。
+        try:
+            profile = _profile(client, run)
+        except ValueError:
+            raise
+        except Exception:
+            retries = run.get("retries", 0)
+            if retries >= 3:
+                raise
+            run.update(phase="retry", retries=retries + 1, retry_at=time.time() + 30 * 4**retries)
+            threadstate.update(key, experiment=run)
+            return
+        try:
+            tail = experiment_records.record(profile.work_dir, key, run, _folder(run), code=code, finished=True)
+        except Exception:
+            log.exception("could not update experiment record")
+            tail = None
+        run["phase"] = "reporting"
+        threadstate.update(key, experiment=run)
+        status = "終了状態を確認できません。再実行は保留しました。" if code is None else (
+            "実験終了（終了コード 0）" if code == 0 else f"実験失敗（終了コード {code}）")
+        text = f"{status}　{max(0, int(run['ended'] - run['started']))}秒"
+        footer, proposals = None, []
+        if code is not None and tail is not None:
+            try:
+                result, footer, proposals = _analyze(client, key, run, profile, code, tail, run_turn)
+                text += "\n" + result
+            except Exception:
+                log.exception("experiment analysis failed")
+                text += "\n自動分析に失敗しました。"
+        _profile(client, run)
+        if tail is None:
+            text += "\n台帳またはログを確認できず、自動分析を保留しました。"
+        text += f"\n実行記録　`runtime/experiments/{run['id']}/output.log`"
+        run["phase"] = "sending"
+        threadstate.update(key, experiment=run)
+        post_reply(client, channel, thread, text, footer=footer)
+        run["phase"] = "sent"
+        threadstate.update(key, experiment=run)
+    except Exception:
+        log.exception("experiment report unconfirmed")
+        threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
+        return
+    for proposal in proposals:
+        try:
+            preview(client, key, run["owner"], run["model"], run["effort"], run["scope"], proposal["arguments"])
+        except ValueError as exc:
+            post_reply(client, channel, thread, str(exc))
+
+
+def poll(client, run_turn, post_reply, submit, *, recover=False):
+    """監視中のモデル呼び出しはゼロ。再起動時は実行記録を確認し、成否不明な配信を繰り返さない。"""
+    if not _lock.acquire(blocking=recover):
+        return
+    try:
+        for key, run in threadstate.experiments().items():
+            if recover and run["phase"] in ("reporting", "sending"):
+                threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
+                continue
+            if ((recover and run["phase"] == "recording")
+                    or (run["phase"] == "retry" and time.time() >= run["retry_at"])):
+                run["phase"] = "recording"
+                threadstate.update(key, experiment=run)
+                submit(_finish, client, key, run, run["code"], run_turn, post_reply)
+                continue
+            if run["phase"] not in ("starting", "running"):
+                continue
+            state, code = experiment_runner.inspect_run(_folder(run))
+            if state != "running":
+                run.update(phase="recording", code=code, ended=time.time())
+                if code is not None:
+                    run["ended"] = (_folder(run) / "returncode").stat().st_mtime
+                threadstate.update(key, experiment=run)
+                submit(_finish, client, key, run, code, run_turn, post_reply)
+    finally:
+        _lock.release()

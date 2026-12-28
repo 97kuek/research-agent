@@ -30,7 +30,8 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import approvals, attachments, config, controls, feedback, profiles, scheduler, sessions, threadstate, workspace
+from . import approvals, attachments, config, controls, experiments, feedback
+from . import profiles, scheduler, sessions, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -568,8 +569,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     with turn, thread_locks[key], workspace.synced(profile, commit_message) as sync_errors, tempfile.TemporaryDirectory() as directory:
         prepared = None
         if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
-            prepared = controls.prepare(directory, event["user"], channel, thread_ts)
+            prepared = controls.prepare(directory, event["user"], channel, thread_ts,
+                                        experiments=profile.name == "research" and profile.guard)
             hint = (config.PROFILES_DIR / "interactive.md").read_text()
+            if prepared[0]["experiments"]:
+                hint += "\n" + render("experiment")
             if prepared[0]["improvements"]:
                 hint += "\n" + render("improvement")
             profile = replace(profile, request_dir=Path(directory), prompt=profile.prompt + "\n\n" + hint)
@@ -577,6 +581,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
             # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。
             prompt += history
+            run = threadstate.get(key).get("experiment")
+            if run and run["scope"] == target and run["owner"] in ALLOWED_USER_IDS:
+                status = f"終了コード {run['code']}" if run.get("code") is not None else "終了は未確認"
+                prompt += (f"\n\n【実験台帳 {key}】{run['title']}　{status}\n{run['command']}"
+                           "\n測定値は作業場の EXPERIMENTS.sqlite3 で確認できる。")
             if prior and history:
                 prompt += "\n前の添付ファイル\n" + "\n".join(prior)
             files_for_cli = [*map(Path, prior), *files]
@@ -720,6 +729,12 @@ def on_approve_button(ack, body, client):
 def on_reject_button(ack, body, client):
     ack()
     answer_approval_button(client, body, False)
+
+
+@app.action(re.compile(r"^experiment_(start|dismiss)$"))
+def on_experiment(ack, body, client):
+    ack()
+    experiments.respond(client, body)
 
 
 @app.action(re.compile(r"^improvement_(source|all|code|reject|undo)$"))

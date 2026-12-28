@@ -13,7 +13,7 @@ from src.request_tools import NAMES, read_requests
 SCHEDULE = {"task": "公開論文を調べる", "cron": "0 9 * * 1-5"}
 IMPROVEMENT = {"reason": "結果をすぐ比べたい", "instruction": "比較には短い表を添える。"}
 JOB = {**SCHEDULE, "id": "job1", "timezone": "UTC", "lead_minutes": 10, "active": True}
-CONTEXT = {"improvements": True, "jobs": [JOB], "timezone": "Asia/Tokyo"}
+CONTEXT = {"improvements": True, "experiments": True, "jobs": [JOB], "timezone": "Asia/Tokyo"}
 LIST = {"method": "tools/list"}
 
 
@@ -67,6 +67,19 @@ class RequestToolsTest(unittest.TestCase):
         self.assertEqual(read_requests(self.root, CONTEXT), [
             {"name": "propose_improvement", "arguments": IMPROVEMENT}, first["params"],
         ])
+
+    def test_experiment_report_can_only_propose_a_followup(self):
+        args = {"title": "条件を比較", "command": "python run.py", "gpu_index": 0}
+        context = {"report": True, "experiments": True}
+        listing, denied, invalid, proposal = self.run_stdio(
+            LIST, call("schedule_task", **SCHEDULE), call("propose_experiment", **{**args, "gpu_index": True}),
+            call("propose_experiment", **args), context=context)
+        self.assertEqual([t["name"] for t in listing["result"]["tools"]], ["propose_experiment"])
+        self.assertIn("error", denied)
+        self.assertIn("error", invalid)
+        self.assertEqual(read_requests(self.root, context), [{"name": "propose_experiment", "arguments": args}])
+        with self.assertRaises(ValueError):
+            read_requests(self.root, {**CONTEXT, "experiments": False})
 
     def test_update_existing_task_preserves_explicit_settings_and_rechecks_job_id(self):
         update = call("schedule_task", **SCHEDULE, job_id="job1", timezone="UTC", lead_minutes=10)

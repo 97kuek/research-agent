@@ -127,8 +127,8 @@ class ControlsTest(BotTestCase):
         self.assertIn(str(feedback.WORKTREE), editing.prompt)
         self.assertEqual(editing.work_dir, editing.edit_dir)
         self.assertIn("差分", editing.prompt)
-        self.assertIn("EXPERIMENTS.md", research.prompt)
-        self.assertNotIn("EXPERIMENTS.md", editing.prompt)
+        self.assertIn("EXPERIMENTS.sqlite3", research.prompt)
+        self.assertNotIn("EXPERIMENTS.sqlite3", editing.prompt)
         self.assertNotIn("schedule_task", editing.prompt)
         self.assertNotIn("propose_improvement", editing.prompt)
 

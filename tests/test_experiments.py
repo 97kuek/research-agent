@@ -1,0 +1,346 @@
+"""一時作業場に置いた短い CPU 処理を、開始確認から終了報告まで通す。"""
+
+import json
+import os
+import sqlite3
+import tempfile
+import time
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest import mock
+
+with (mock.patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
+      mock.patch("dotenv.load_dotenv"), mock.patch("dotenv.dotenv_values", return_value={})):
+    from src import config, controls, experiment_runner, experiments, gpu, profiles, request_tools, sessions, threadstate
+
+
+class ExperimentTest(unittest.TestCase):
+    key = "C1:100.1"
+    run_key = "C1:200.2"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.script = self.work / "sum.py"
+        self.script.write_text(
+            "import sys\n"
+            "with open('started.txt', 'a') as f: print(sys.argv[1], file=f)\n"
+            "print('sum =', sum(range(int(sys.argv[1]))))\n"
+        )
+        channels = self.root / "channels.toml"
+        channels.write_text(f'lab = {{profile = "research", work_dir = "{self.work}"}}\n')
+        self.enterContext(mock.patch.object(profiles, "CHANNELS_FILE", channels))
+        self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.root / "threads.json"))
+        self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.root / "sessions.json"))
+        self.enterContext(mock.patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, CLI_ENV={"LANG": "C.UTF-8"}))
+        self.info = {"id": "C1", "name": "lab", "is_member": True}
+        self.scope = controls.scope(profiles.from_info(self.info))
+        self.client = mock.Mock(spec=["chat_postMessage", "chat_update", "chat_getPermalink", "conversations_info"])
+        self.client.conversations_info.return_value = {"channel": self.info}
+        self.client.chat_postMessage.side_effect = lambda **kw: {"ts": f"200.{self.client.chat_postMessage.call_count}"}
+        self.client.chat_getPermalink.side_effect = lambda channel, message_ts: {
+            "permalink": f"https://example.invalid/archives/{channel}/p{message_ts.replace('.', '')}"
+        }
+        self.idle = self.enterContext(mock.patch.object(gpu, "idle_gpu"))
+        self.idle.return_value = gpu.GPU("GPU-00000000-0000-0000-0000-000000000001", 2, "GPU 2 空き")
+        self.turn = mock.Mock(return_value=("分析結果", "report-session", False))
+        self.post = mock.Mock()
+
+    def preview(self, index=-1, *, key=None, title="合計を確認"):
+        args = {"title": title, "command": "python sum.py 5", "gpu_index": index}
+        experiments.preview(self.client, key or self.key, "U1", "opus", "high", self.scope, args)
+
+    def press(self, *, owner="U1", channel="C1", thread=None, ts=None, nonce=None, dismiss=False):
+        cards = [(i, call.kwargs) for i, call in enumerate(self.client.chat_postMessage.call_args_list, 1)
+                 if call.kwargs.get("blocks") and call.kwargs["blocks"][-1]["type"] == "actions"]
+        number, card = cards[-1]
+        button = card["blocks"][-1]["elements"][1 if dismiss else 0]
+        body = {
+            "user": {"id": owner}, "channel": {"id": channel},
+            "message": {"thread_ts": thread or card["thread_ts"], "ts": ts or f"200.{number}"},
+            "actions": [{**button, "value": nonce or button["value"]}],
+        }
+        experiments.respond(self.client, body)
+
+    def wait_for_exit(self, key=None, code=0):
+        run = threadstate.get(key or self.run_key)["experiment"]
+        folder = self.root / "experiments" / run["id"]
+        deadline = time.monotonic() + 5
+        while experiment_runner.inspect_run(folder)[0] == "running" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(experiment_runner.inspect_run(folder), ("finished", code))
+        return folder
+
+    def poll(self, *, recover=False):
+        experiments.poll(self.client, self.turn, self.post, lambda fn, *args: fn(*args), recover=recover)
+
+    def assert_not_started(self):
+        self.assertFalse(threadstate.experiments())
+        self.assertFalse((self.root / "experiments").exists())
+        self.assertFalse((self.work / "started.txt").exists())
+
+    def assert_parent(self, number, expected):
+        parent = self.client.chat_postMessage.call_args_list[number - 1].kwargs
+        self.assertNotIn("thread_ts", parent)
+        self.assertEqual(parent["text"], expected)
+        self.assertEqual(parent["blocks"], [
+            {"type": "section", "text": {"type": "plain_text", "text": expected, "emoji": False}},
+        ])
+        conditions = self.client.chat_postMessage.call_args_list[number].kwargs
+        self.assertEqual(conditions["thread_ts"], f"200.{number}")
+        self.assertIn("python sum.py", str(conditions))
+
+    def test_only_the_owner_and_matching_button_can_start_once(self):
+        self.preview()
+        self.assertIn("python sum.py 5", str(self.client.chat_postMessage.call_args))
+        for override in (dict(owner="U2"), dict(thread="101.1"), dict(channel="C2"),
+                         dict(ts="999.1"), dict(nonce="wrong")):
+            self.press(**override)
+        self.assert_not_started()
+        self.client.chat_update.assert_not_called()
+        self.press()
+        self.press()
+        self.wait_for_exit()
+        self.assertEqual(list(threadstate.experiments()), [self.run_key])
+        self.assert_parent(2, "▶︎合計を確認")
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+        self.client.chat_update.assert_called_once()
+        self.idle.assert_not_called()
+
+    def test_existing_title_prefix_is_not_duplicated(self):
+        self.preview(title="▶︎合計を確認")
+        self.press()
+        self.wait_for_exit()
+        self.assert_parent(2, "▶︎合計を確認")
+
+    def test_parent_thread_links_start_finish_and_measurement_to_the_output_line(self):
+        self.script.write_text(
+            "import json, sys\n"
+            "print('start')\n"
+            "total = sum(range(int(sys.argv[1])))\n"
+            "print('METRIC', json.dumps(dict(name='sum', value=total, unit='1')))\n"
+        )
+        self.turn.return_value = ('METRIC {"name":"sum","value":999,"unit":"1"}', "session", False)
+        self.preview()
+        self.press()
+        self.client.chat_getPermalink.assert_called_once_with(channel="C1", message_ts="200.2")
+        link = "https://example.invalid/archives/C1/p2002"
+        self.assertIn(link, self.client.chat_update.call_args.kwargs["text"])
+        ledger = self.work / "EXPERIMENTS.sqlite3"
+        with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("SELECT thread_key, permalink, status, exit_code FROM experiments").fetchall(),
+                             [(self.run_key, link, "running", None)])
+            self.assertEqual(db.execute("SELECT count(*) FROM metrics").fetchone(), (0,))
+            folder = self.wait_for_exit()
+            self.poll()
+            rows = db.execute("""
+                SELECT status, exit_code, output_log, line_no, name, value, unit, raw_line
+                FROM experiments JOIN metrics USING (thread_key) WHERE thread_key=?
+            """, (self.run_key,)).fetchall()
+        output = folder / "output.log"
+        self.assertEqual(rows, [("succeeded", 0, str(output), 2, "sum", 10, "1", output.read_text().splitlines()[1])])
+
+    def test_cancel_and_old_confirmation_cannot_start(self):
+        self.preview()
+        self.press(dismiss=True)
+        self.press()
+        self.preview()
+        card = threadstate.get(self.key)["experiment_card"]
+        threadstate.update(self.key, experiment_card={**card, "at": 0})
+        self.press()
+        self.assert_not_started()
+
+    def test_file_changed_after_preview(self):
+        self.preview()
+        self.script.write_text("print(99)\n")
+        self.press()
+        self.assert_not_started()
+        self.assertIn("実行ファイル", self.client.chat_update.call_args.kwargs["text"])
+
+    def test_script_replaced_during_slack_request_never_starts(self):
+        def replace_script(**kwargs):
+            if "thread_ts" not in kwargs:
+                self.script.write_text("print('changed')\n")
+            return {"ts": f"200.{self.client.chat_postMessage.call_count}"}
+
+        self.preview()
+        self.client.chat_postMessage.side_effect = replace_script
+        self.press()
+        self.assertIn("changed", self.script.read_text())
+        self.assertFalse((self.root / "experiments").exists())
+        self.assertIn("実行ファイル", self.client.chat_update.call_args.kwargs["text"])
+
+    def test_gpu_becomes_busy_while_parent_message_is_posted(self):
+        self.idle.side_effect = [self.idle.return_value, self.idle.return_value, ValueError("GPU 2 は使用中です。")]
+        self.preview(2)
+        self.press()
+        self.assertEqual(self.idle.call_args_list, [mock.call(2)] * 3)
+        self.assertFalse((self.root / "experiments").exists())
+        self.assertIn("使用中", self.client.chat_update.call_args.kwargs["text"])
+
+    def test_busy_or_replaced_gpu_blocks_start(self):
+        for result in (ValueError("GPU 2 は使用中です。"), gpu.GPU("GPU-other", 2, "GPU 2 空き")):
+            with self.subTest(result=result):
+                self.idle.reset_mock()
+                self.idle.side_effect = [self.idle.return_value, result]
+                self.preview(2)
+                self.press()
+                self.assertEqual(self.idle.call_args_list, [mock.call(2), mock.call(2)])
+                self.assert_not_started()
+                self.assertIn("開始していません", self.client.chat_update.call_args.kwargs["text"])
+
+    def test_another_run_already_reserved_the_same_gpu(self):
+        self.preview(2)
+        threadstate.update("C1:100.2", experiment={"uuid": self.idle.return_value.uuid, "phase": "starting"})
+        self.press()
+        self.assertNotIn(self.key, threadstate.experiments())
+        self.assertIn("使用中", self.client.chat_update.call_args.kwargs["text"])
+        self.assertFalse((self.root / "experiments").exists())
+
+    def test_recheck_channel_membership_before_start(self):
+        self.preview()
+        self.info["is_member"] = False
+        self.press()
+        self.assert_not_started()
+
+    def test_completed_run_is_reported_once_and_next_confirmation_creates_a_thread(self):
+        def analyze(client, channel, thread, prompt, resume, model, profile, on_event, env, continues):
+            directory = profile.request_dir
+            context = json.loads((directory / "context.json").read_text())
+            proposal = {"title": "範囲を変更", "command": "python sum.py 6", "gpu_index": -1}
+            request_tools._call(directory, context, "propose_experiment", proposal)
+            return "合計は10です。", "report-session", False
+
+        sessions.save(self.key, "manual-session")
+        self.turn.side_effect = analyze
+        self.preview()
+        self.press()
+        folder = self.wait_for_exit()
+        self.poll(recover=True)
+        self.poll()
+        self.turn.assert_called_once()
+        _, _, _, prompt, resume, model, profile, _, env, continues = self.turn.call_args.args
+        self.assertIn("sum = 10", prompt)
+        self.assertEqual((resume, model, profile.effort, continues), (None, "opus", "high", 0))
+        self.assertEqual(env["AGENT_THREAD"], f"experiment:{folder.name}")
+        self.assertTrue({"Bash", "Edit", "Write"}.issubset(json.loads(profile.settings)["permissions"]["deny"]))
+        self.assertEqual(sessions.get(self.key), "manual-session")
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.2"))
+        self.assertIn("合計は10です。", self.post.call_args.args[3])
+        self.assertIn("python sum.py 6", str(self.client.chat_postMessage.call_args))
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+        self.turn.side_effect = None
+        self.press()
+        new_key = "C1:200.5"
+        self.assertTrue(sessions.is_registered(new_key))
+        self.assertNotEqual(folder, self.wait_for_exit(new_key))
+        self.assert_parent(5, "▶︎範囲を変更")
+        self.poll()
+        self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.5"))
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n6\n")
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["id"], folder.name)
+
+    def test_running_process_is_not_analyzed_or_replaced(self):
+        self.script.write_text(
+            "from pathlib import Path\n"
+            "import time\n"
+            "for _ in range(300):\n"
+            "    if Path('finish').exists(): break\n"
+            "    time.sleep(0.01)\n"
+            "raise SystemExit(7)\n"
+        )
+        self.preview()
+        self.press()
+        try:
+            self.poll(recover=True)
+            self.turn.assert_not_called()
+            self.post.assert_not_called()
+            with self.assertRaises(ValueError):
+                self.preview(key=self.run_key)
+        finally:
+            (self.work / "finish").touch()
+            self.wait_for_exit(code=7)
+        self.poll()
+        self.assertIn("終了コード 7", self.post.call_args.args[3])
+
+    def test_lost_exit_record_is_reported_without_rerunning(self):
+        self.preview()
+        self.press()
+        folder = self.wait_for_exit()
+        (folder / "returncode").rename(folder / "returncode.tmp")
+        self.poll(recover=True)
+        self.poll(recover=True)
+        self.turn.assert_not_called()
+        self.post.assert_called_once()
+        self.assertIn("確認できません", self.post.call_args.args[3])
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+
+    def test_recover_a_temporary_slack_failure_before_writing_results(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.client.conversations_info.side_effect = TimeoutError
+        self.poll()
+        run = threadstate.get(self.run_key)["experiment"]
+        self.assertEqual(run["phase"], "retry")
+        self.client.conversations_info.side_effect = None
+        with mock.patch.object(experiments.time, "time", return_value=run["retry_at"] + 1):
+            self.poll()
+        self.post.assert_called_once()
+        self.turn.assert_called_once()
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+
+    def test_replaced_log_is_never_given_to_the_model(self):
+        self.preview()
+        self.press()
+        folder = self.wait_for_exit()
+        (folder / "output.log").rename(folder / "original")
+        (folder / "output.log").symlink_to(self.script)
+        with self.assertLogs(experiments.log, level="ERROR"):
+            self.poll()
+        self.turn.assert_not_called()
+        self.assertIn("自動分析を保留", self.post.call_args.args[3])
+
+    def test_revocation_during_analysis_prevents_delivery(self):
+        def revoke(*args):
+            config.ALLOWED_USER_IDS.remove("U1")
+            return "分析結果", None, False
+
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.turn.side_effect = revoke
+        with self.assertLogs(experiments.log, level="ERROR"):
+            self.poll()
+        self.turn.assert_called_once()
+        self.post.assert_not_called()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+
+    def test_failed_post_is_not_retried_after_restart(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.post.side_effect = TimeoutError
+        with self.assertLogs(experiments.log, level="ERROR"):
+            self.poll()
+        self.poll(recover=True)
+        self.turn.assert_called_once()
+        self.post.assert_called_once()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+
+    def test_interrupted_report_is_not_sent_again_on_recovery(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        run = threadstate.get(self.run_key)["experiment"]
+        for phase in ("reporting", "sending"):
+            with self.subTest(phase=phase):
+                threadstate.update(self.run_key, experiment={**run, "phase": phase})
+                self.poll(recover=True)
+                self.poll()
+                self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+                self.turn.assert_not_called()
+                self.post.assert_not_called()

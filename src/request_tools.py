@@ -10,8 +10,9 @@ from pathlib import Path
 from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
 
-NAMES = ("propose_improvement", "schedule_task", "list_tasks", "manage_task")
-FILES = {"improvement.json": ("propose_improvement",), "schedule.json": ("schedule_task", "manage_task")}
+NAMES = ("propose_experiment", "propose_improvement", "schedule_task", "list_tasks", "manage_task")
+FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propose_improvement",),
+         "schedule.json": ("schedule_task", "manage_task")}
 MAX_BYTES = 16 * 1024
 
 
@@ -34,6 +35,17 @@ def _tools(context):
     if context is None:
         return [listing]
     tools = []
+    if context.get("experiments"):
+        tools.append(_tool(
+            "propose_experiment",
+            "実験の開始を本人に提案。title は何を試すかが伝わる短く平易な実験名。先頭の▶︎はBotが付ける。"
+            "command は作業場の python ファイル.py または python -m モジュール と引数。"
+            "GPU は物理番号を1つ、CPU は -1。Bot が空きを再確認して開始し、終了後に結果を届ける。",
+            {"title": _text(50), "command": _text(1000), "gpu_index": {"type": "integer", "minimum": -1, "maximum": 999}},
+            ["title", "command", "gpu_index"],
+        ))
+    if context.get("report"):
+        return tools
     if context["improvements"] is True:
         tools.append(_tool(
             "propose_improvement",
@@ -134,6 +146,8 @@ def _call(directory, context, name, args):
         return _result("提案を保存できませんでした。", True)
     if name == "propose_improvement":
         return _result("改善案を用意しました。bot が確認を進め、管理者が採否を決めます。まだ反映されていません。")
+    if name == "propose_experiment":
+        return _result("実験案を受け付けました。まだ開始していません。起動と終了検知は Bot が担当します。")
     return _result("定期実行の案を用意しました。bot が確認を求めます。まだ変更されていません。")
 
 

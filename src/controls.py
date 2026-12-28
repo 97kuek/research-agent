@@ -45,12 +45,13 @@ def scope(profile):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
-def prepare(directory, owner, channel, thread):
+def prepare(directory, owner, channel, thread, *, experiments=False):
     """実行先や権限を決める情報は bot 側に残す。予定は本人の同じスレッド分だけ。"""
     rows = store().list(owner, channel, thread)
     fields = ("id", "task", "cron", "timezone", "lead_minutes", "active", "model", "effort")
     context = {
         "improvements": bool(config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS),
+        "experiments": experiments,
         "jobs": [{k: row[k] for k in fields} for row in rows],
         "timezone": config.SCHEDULE_TIMEZONE,
     }
@@ -147,7 +148,13 @@ def submit(client, key, owner, model, effort, target, directory, prepared):
         return "提案の内容を読み取れなかったため、設定は変更していません。"
     for item in requests:
         args = item["arguments"]
-        if item["name"] == "propose_improvement":
+        if item["name"] == "propose_experiment":
+            from . import experiments
+            try:
+                experiments.preview(client, key, owner, model, effort, target, args)
+            except ValueError as exc:
+                notices.append(str(exc))
+        elif item["name"] == "propose_improvement":
             notices.append(improvements().propose(client, channel=channel, thread=thread, owner=owner, **args))
         else:
             try:

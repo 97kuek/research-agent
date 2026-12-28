@@ -43,6 +43,11 @@ def get(key):
         return _load().get(key, {})
 
 
+def experiments():
+    with _lock:
+        return {key: state["experiment"] for key, state in _load().items() if state.get("experiment")}
+
+
 def update(key, **fields):
     with _lock:
         state = _load()

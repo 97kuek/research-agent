@@ -4,11 +4,12 @@ import json
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import config, controls, profiles, workspace
+from . import config, controls, experiments, profiles, workspace
 from .prompts import render
 from .usage import Usage
 
@@ -78,11 +79,16 @@ def start(client, run_turn, post_reply, upload_outbox):
     """起動時に一度だけ復旧する。CLI の完了を待つ間も準備済みの結果は配信できる。"""
     store = controls.store()
     store.recover()
+    reports = ThreadPoolExecutor(max_workers=2, thread_name_prefix="experiment-report")
 
     def loop(claim, process, *callbacks):
+        recover = True
         while True:
             run = None
             try:
+                if process is deliver:
+                    experiments.poll(client, run_turn, post_reply, reports.submit, recover=recover)
+                    recover = False
                 run = claim(time.time())
                 if run:
                     process(client, store, run, *callbacks)
