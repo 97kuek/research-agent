@@ -1,11 +1,16 @@
-"""対話 1 回分の提案を受け取る MCP。宛先の決定、権限確認と実行は Bot が行う。"""
+"""対話 1 回分の提案と読み取りを扱う MCP。宛先の決定、権限確認と実行は Bot が行う。"""
 
 import json
 import logging
 import os
 import re
+import secrets
+import socket
+import socketserver
 import stat
 import sys
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import figures
@@ -13,8 +18,11 @@ from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
 
 log = logging.getLogger(__name__)
+READERS = ("search_slack", "read_thread", "read_metrics")
+READER_KEY = "AGENT_READER_KEY"
 NAMES = ("propose_experiment", "propose_default_model", "propose_improvement", "schedule_task", "list_tasks",
-         "manage_task", "plot_metrics", "prepare_paper_figure", "read_figure_guide", "view_figure", "attach_figure")
+         "manage_task", "plot_metrics", "prepare_paper_figure", "read_figure_guide", "view_figure", "attach_figure",
+         *READERS)
 FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propose_improvement",),
          "model.json": ("propose_default_model",),
          "schedule.json": ("schedule_task", "manage_task"),
@@ -59,6 +67,14 @@ def _tools(context):
             ["title", "command", "gpu_index"],
         ))
     if context.get("report"):
+        tools.append(_tool(
+            "read_metrics",
+            "この実験の測定値を実験ノートから元ログの行番号順で読む。metric は指標名、unit は単位。"
+            "続きは next_after_line を after_line に指定。invalid_metrics は読み取れなかった測定行の数。",
+            {"metric": _text(128), "unit": _text(32),
+             "after_line": {"type": "integer", "minimum": 0, "maximum": 2**53 - 1},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, [],
+        ))
         if candidates := context.get("candidates"):
             ids = {"id": {"type": "string", "enum": list(candidates)}}
             tools.append(_tool("view_figure", "実験で作った図の内容を確認する。", ids, ["id"]))
@@ -74,6 +90,17 @@ def _tools(context):
                 ["kind", "metrics"],
             ))
         return tools
+    if context.get("experiments"):
+        tools.extend([
+            _tool("search_slack",
+                  "この研究チャンネルの親投稿と返信を語句で検索。本文の抜粋と thread_key を返す。"
+                  "続きは next_before を before に指定。partial_threads は read_thread で確認する。",
+                  {"query": _text(120), "before": _text(24)}, ["query"]),
+            _tool("read_thread",
+                  "このチャンネルの議論と、記録があれば実験開始時の問い・依頼元を読む。"
+                  "thread に実験ノートの thread_key、親投稿の時刻または Slack リンク。続きは next_after を after に指定。",
+                  {"thread": _text(1024), "after": _text(24)}, ["thread"]),
+        ])
     if context.get("experiments") and context.get("paper") is True:
         tools.append(_tool(
             "prepare_paper_figure",
@@ -205,8 +232,67 @@ def read_requests(directory: Path, context: dict) -> list[dict]:
     return requests
 
 
-def _call(directory, context, name, args):
+@contextmanager
+def serve_reader(directory, context, key, read):
+    """Slack の認証情報を渡さず、依頼ごとの一時ソケットで Bot に資料の読み取りを依頼する。"""
+    stopped = threading.Event()
+
+    class Handler(socketserver.StreamRequestHandler):
+        timeout = 5
+
+        def handle(self):
+            try:
+                data = self.rfile.readline(MAX_BYTES + 1)
+                if len(data) > MAX_BYTES:
+                    return
+                item = json.loads(data)
+                if (stopped.is_set() or not isinstance(item, dict) or item.get("name") not in READERS
+                        or not isinstance(item.get("key"), str)
+                        or not secrets.compare_digest(key, item.get("key", ""))):
+                    return
+                # CLI が持つファイルは信用せず、Bot が保持している設定で検査し直す。
+                checked = _validate(item["name"], item.get("arguments"), context)
+                result = _result(read(checked["name"], checked["arguments"]))
+            except Exception as exc:
+                log.warning("read failed (%s)", type(exc).__name__)
+                result = _result("資料を取得できませんでした。指定した対象と権限を確認してください。", True)
+            if stopped.is_set():
+                return
+            try:
+                self.wfile.write(json.dumps(result, ensure_ascii=False).encode() + b"\n")
+            except OSError:
+                pass  # モデル側で中断された。
+
+    try:
+        server = socketserver.ThreadingUnixStreamServer(str(directory / "reader.sock"), Handler)
+    except OSError as exc:
+        log.warning("reader unavailable (%s)", type(exc).__name__)
+        yield
+        return
+    with server:
+        server.daemon_threads = True
+        worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        worker.start()
+        try:
+            yield
+        finally:
+            stopped.set()
+            server.shutdown()
+            worker.join()
+
+
+def _call(directory, context, name, args, reader_key=None):
     item = _validate(name, args, context)
+    if name in READERS:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.settimeout(30)
+                conn.connect(str(directory / "reader.sock"))
+                conn.sendall(json.dumps({**item, "key": reader_key}).encode() + b"\n")
+                with conn.makefile("rb") as response:
+                    return json.loads(response.readline(256 * 1024))
+        except (OSError, ValueError):
+            return _result("資料の読み取り依頼を完了できませんでした。", True)
     if name == "read_figure_guide":
         return _result(figures.instructions(args["topic"]))
     if name == "view_figure":
@@ -239,6 +325,7 @@ def _call(directory, context, name, args):
 
 
 def main():
+    reader_key = os.environ.get(READER_KEY)
     os.environ.clear()
     if len(sys.argv) != 2 or not (directory := Path(sys.argv[1])).is_absolute():
         sys.exit("提案の保存先に絶対パスを指定してください。")
@@ -249,7 +336,7 @@ def main():
     tools = _tools(context)
 
     def call(name, args):
-        return _call(directory, context, name, args)
+        return _call(directory, context, name, args, reader_key)
 
     serve(lambda request: mcp_response(request, "requests", tools, call))
 

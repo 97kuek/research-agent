@@ -58,9 +58,11 @@ def series(points):
 def summary(groups):
     result = {}
     for mid, group in groups.items():
-        values = group["values"]
+        values, lines = group["values"], group["lines"]
+        low, high = min(values), max(values)
         result[mid] = dict(name=group["name"], unit=group["unit"], count=len(values),
-                           first=values[0], last=values[-1], min=min(values), max=max(values))
+                           first=values[0], last=values[-1], min=low, max=high,
+                           first_min_line=lines[values.index(low)], first_max_line=lines[values.index(high)])
     return result
 
 

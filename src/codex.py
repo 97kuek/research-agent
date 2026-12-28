@@ -76,10 +76,12 @@ def command(model_id, profile, session_id):
         )
         args += ["-c", server]
     if profile.request_dir:
-        from .request_tools import NAMES
+        from .request_tools import NAMES, READER_KEY
         argv = ["-I", "-m", "src.request_tools", str(profile.request_dir)]
         tools = ",".join(f'tools.{name}.approval_mode="approve"' for name in NAMES)
-        args += ["-c", f'mcp_servers.requests={{command={_quote(sys.executable)},args={json.dumps(argv)},required=true,{tools}}}']
+        readable = profile.name == "experiment-report" or (profile.name == "research" and profile.guard)
+        reader = f'env_vars=["{READER_KEY}"],' if readable else ""
+        args += ["-c", f'mcp_servers.requests={{command={_quote(sys.executable)},args={json.dumps(argv)},{reader}required=true,{tools}}}']
     if session_id:
         args += ["resume", str(UUID(session_id))]
     return [*args, "-"]

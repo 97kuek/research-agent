@@ -57,7 +57,8 @@ def _title(value):
 
 def preview(client, key, owner, model, effort, target, args):
     channel, thread = key.split(":", 1)
-    run = dict(**args, id=secrets.token_hex(16), owner=owner, channel=channel, model=model, effort=effort, scope=target)
+    run = dict(**args, id=secrets.token_hex(16), owner=owner, channel=channel, source_thread=key,
+               model=model, effort=effort, scope=target)
     run["title"] = _title(run["title"])
     profile = _profile(client, run)
     device = gpu.idle_gpu(args["gpu_index"]) if args["gpu_index"] >= 0 else None
@@ -172,6 +173,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
     channel, thread = key.split(":", 1)
     ctx = {"experiments": True, "report": True}
     profile = controls.improved(profile, channel)
+    prompt += "\n\n推移やピークの確認には read_metrics で実験ノートの測定値と元ログの行番号を参照できる。"
     if code == 0:
         profile = replace(profile, prompt=profile.prompt + "\n\n" + figures.instructions())
     if groups:
@@ -191,8 +193,16 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
         settings["permissions"]["deny"].extend(["Bash", "Edit", "Write", "WebFetch", "WebSearch", "Agent"])
         review = replace(profile, name="experiment-report", guard=False,
                          settings=json.dumps(settings), effort=run["effort"], request_dir=root, git_sync=False)
-        result, _, failed = run_turn(client, channel, thread, prompt, None, run["model"], review,
-                                     usage.on_event, {"AGENT_THREAD": "experiment:" + run["id"]}, 0)
+
+        def read(name, args):
+            if name != "read_metrics" or run["owner"] not in config.ALLOWED_USER_IDS:
+                raise ValueError("この実験の測定値を参照できません。")
+            return experiment_records.read_metrics(profile.work_dir, key, run, _folder(run), **args)
+
+        env = {"AGENT_THREAD": "experiment:" + run["id"], request_tools.READER_KEY: secrets.token_hex(32)}
+        with request_tools.serve_reader(root, ctx, env[request_tools.READER_KEY], read):
+            result, _, failed = run_turn(client, channel, thread, prompt, None, run["model"], review,
+                                         usage.on_event, env, 0)
         footer = usage.finish(failed)
         requests = [] if failed else request_tools.read_requests(root, ctx)
         return result, footer, {item["name"]: item["arguments"] for item in requests}

@@ -1,6 +1,7 @@
 """架空の実験ログだけで実験ノートの再開、数値の出所、別ファイルの保護を確認する。"""
 
 import hashlib
+import json
 import os
 import sqlite3
 import tempfile
@@ -10,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from src.experiment_records import MAX_FIGURE_POINTS, _metric, figure_data, record
+from src.experiment_records import MAX_FIGURE_POINTS, _metric, figure_data, read_metrics, record
 
 KEY = "C1:200.2"
 METRIC = 'METRIC {"name": "accuracy", "value": 91.20, "unit": "%"}'
@@ -43,6 +44,19 @@ class ExperimentRecordsTest(unittest.TestCase):
         before = self.db.read_bytes()
         points = figure_data(self.work, KEY, {"id": "demo", "metrics": [999], "summary": "99%"}, self.folder)
         self.assertEqual(points, [(2, "accuracy", 91.2, "%"), (4, "件数", 0, "件"), (5, "accuracy", 91.2, "%")])
+        self.assertEqual(self.db.read_bytes(), before)
+
+    def test_report_rows_are_bound_to_the_finished_experiment_even_when_plotting_is_disabled(self):
+        self.log.write_text(METRIC + '\nMETRIC {\nMETRIC {"name":"time","value":1,"unit":"s"}\n' + METRIC)
+        self.run["code"] = 7
+        record(self.work, KEY, self.run, self.folder, code=7, finished=True)
+        before = self.db.read_bytes()
+        data = json.loads(read_metrics(self.work, KEY, self.run, self.folder, unit="%", after_line=1))
+        self.assertEqual(data["invalid_metrics"], 1)
+        self.assertEqual(data["rows"], [{"line_no": 4, "name": "accuracy", "value": 91.2, "unit": "%"}])
+        for key, run in (("C2:200.2", self.run), (KEY, {**self.run, "id": "other"}), (KEY, {**self.run, "code": 0})):
+            with self.assertRaises(ValueError):
+                read_metrics(self.work, key, run, self.folder)
         self.assertEqual(self.db.read_bytes(), before)
 
     def test_figure_requires_success_for_this_thread_run_and_log_path(self):

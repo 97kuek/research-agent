@@ -169,6 +169,31 @@ def record(work_dir: Path, key: str, run: dict, folder: Path, *,
             return tail
 
 
+def read_metrics(work_dir: Path, key: str, run: dict, folder: Path, *,
+                 metric=None, unit=None, after_line=0, limit=100) -> str:
+    """終了分析中の1実験だけを、作図用の点数上限と独立に元ログの行番号順で返す。"""
+    log = _output_log(folder, run)
+    with _database(work_dir, readonly=True) as db:
+        record = db.execute("""
+            SELECT invalid_metrics FROM experiments
+            WHERE thread_key=? AND run_id=? AND output_log=? AND exit_code=? AND output_sha256 IS NOT NULL
+        """, (key, run["id"], str(log), run["code"])).fetchone()
+        if not record:
+            raise ValueError("終了した実験の測定値を確認できません。")
+        rows = db.execute("""
+            SELECT line_no, name, value, unit FROM metrics
+            WHERE thread_key=? AND line_no>? AND (? IS NULL OR name=?) AND (? IS NULL OR unit=?)
+            ORDER BY line_no LIMIT ?
+        """, (key, after_line, metric, metric, unit, unit, limit + 1)).fetchall()
+    result = {"invalid_metrics": record[0], "rows": [
+        {"line_no": line, "name": name, "value": value, "unit": label}
+        for line, name, value, label in rows[:limit]
+    ]}
+    if len(rows) > limit:
+        result["next_after_line"] = rows[limit - 1][0]
+    return json.dumps(result, ensure_ascii=False, allow_nan=False)
+
+
 def figure_data(work_dir: Path, key: str, run: dict, folder: Path) -> list[tuple]:
     """実験ノートの全測定行と元ログが一致した場合だけ、ログから読み直した値を返す。"""
     try:

@@ -572,6 +572,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
     with turn, thread_locks[key], workspace.synced(profile) as sync_errors, tempfile.TemporaryDirectory() as directory:
         prepared = None
+        reader = nullcontext()
         run = threadstate.get(key).get("experiment") if not feedback_mode else None
         if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts,
@@ -579,6 +580,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                                         paper=experiments.can_publish(run, event["user"], channel, target))
             hint = (config.PROFILES_DIR / "interactive.md").read_text()
             if prepared[0]["experiments"]:
+                reader = controls.reader(client, channel, event["user"], ALLOWED_USER_IDS, target,
+                                         Path(directory), prepared[0], env)
                 hint += "\n" + render("experiment")
                 if prepared[0]["paper"]:
                     hint += "\n" + render("paper_figure")
@@ -622,11 +625,12 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         status.start()
         try:
             continues = 0 if feedback_mode else TIMEOUT_CONTINUES
-            result, session_id, is_error = run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_event, env, continues)
-            if provider == "claude" and is_error and resume and "No conversation found" in result:
-                # 作業場を変えたチャンネルでは、前の作業場で始めたセッションを再開できないので、新しく始める
-                log.warning("session %s not found in %s; starting a new one", resume, profile.work_dir)
-                result, session_id, is_error = run_turn(client, channel, thread_ts, prompt, None, model, profile, on_event, env, continues)
+            with reader:
+                result, session_id, is_error = run_turn(client, channel, thread_ts, prompt, resume, model, profile, on_event, env, continues)
+                if provider == "claude" and is_error and resume and "No conversation found" in result:
+                    # 作業場を変えたチャンネルでは、前の作業場で始めたセッションを再開できないので、新しく始める
+                    log.warning("session %s not found in %s; starting a new one", resume, profile.work_dir)
+                    result, session_id, is_error = run_turn(client, channel, thread_ts, prompt, None, model, profile, on_event, env, continues)
         except Exception as e:
             log.error("%s execution failed (%s)", model, type(e).__name__)
             result, session_id, is_error = f"実行エラー（{MODELS[model]['label']}）。CLI と作業場の設定を確認してください。", None, True

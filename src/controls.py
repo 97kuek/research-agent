@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, jobs, model_updates, profiles, request_tools, threadstate
+from . import config, jobs, model_updates, profiles, request_tools, slack_reader, threadstate
 from .improvements import Improvements
 
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
@@ -61,6 +61,27 @@ def prepare(directory, owner, channel, thread, *, experiments=False, paper=False
             job.update(last_status=row["last_status"], last_due_at=_when(row["last_due_at"], row["timezone"]))
     (Path(directory) / "context.json").write_text(json.dumps(context, ensure_ascii=False))
     return context, {row["id"]: row for row in rows}
+
+
+def reader(client, channel, owner, allowed, target, directory, context, env):
+    """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
+    def experiment(key):
+        run = threadstate.get(key).get("experiment")
+        if (run and run.get("channel") == channel and run.get("owner") in allowed
+                and run.get("scope") == target):
+            return {field: run[field] for field in ("question", "source_thread") if run.get(field)}
+
+    def read(name, args):
+        if owner not in allowed:
+            raise ValueError("依頼者の権限を確認できません。")
+        if name == "search_slack":
+            return slack_reader.search_slack(client, channel, allowed, **args)
+        if name == "read_thread":
+            return slack_reader.read_thread(client, channel, allowed, experiment=experiment, **args)
+        raise ValueError("研究チャンネルの読み取りツールを指定してください。")
+
+    key = env[request_tools.READER_KEY] = secrets.token_hex(32)
+    return request_tools.serve_reader(directory, context, key, read)
 
 
 def _when(timestamp, timezone):

@@ -1,6 +1,8 @@
 """通常の会話から提案を作り、Slack の確認を経て反映する。"""
 
 import json
+import subprocess
+import sys
 import tomllib
 from dataclasses import replace
 from unittest import mock
@@ -52,6 +54,51 @@ class ControlsTest(BotTestCase):
 
     def tasks(self):
         return controls.store().list("U1", "C1", "100.1")
+
+    def test_read_only_tools_receive_scoped_experiment_details_on_demand(self):
+        research = profiles.load("research", {"work_dir": str(self.folder)})
+        scope = controls.scope(research)
+        self.client.auth_test.return_value = {"user_id": "UBOT", "bot_id": "B1"}
+        self.client.conversations_info.return_value = {"channel": {"id": "C1", "is_member": True}}
+        self.client.conversations_history.return_value = {"messages": [{"user": "U1", "ts": "100.1", "text": "計測"}]}
+        self.client.conversations_replies.return_value = {"messages": [{"user": "U1", "ts": "100.1", "text": "計測"}]}
+        run = dict(owner=self.owner, channel="C1", scope=scope, question="精度の下限は93%", source_thread="C1:90.1")
+        threadstate.update(self.KEY, experiment=run)
+        context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", experiments=True)
+        env = {}
+        with controls.reader(self.client, "C1", self.owner, self.bot.ALLOWED_USER_IDS, scope, self.folder, context, env):
+            if not (self.folder / "reader.sock").is_socket():
+                self.skipTest("ローカルソケットを作成できない環境")
+            self.client.conversations_info.assert_not_called()
+            key = env[request_tools.READER_KEY]
+            self.assertNotIn(key, (self.folder / "context.json").read_text())
+            self.assertTrue(request_tools._call(self.folder, context, "read_thread", {"thread": self.KEY}, "wrong")["isError"])
+            self.client.conversations_info.assert_not_called()
+            requests = [("search_slack", {"query": "計測"}), ("read_thread", {"thread": self.KEY}),
+                        ("read_thread", {"thread": "C2:100.1"}), ("search_slack", {"query": "計測", "channel": "C2"})]
+            lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                                 "params": {"name": name, "arguments": args}}) for i, (name, args) in enumerate(requests)]
+            p = subprocess.run([sys.executable, "-I", "-m", "src.request_tools", str(self.folder)],
+                               input="\n".join(lines) + "\n", cwd=self.folder, env=env, text=True,
+                               capture_output=True, check=True, timeout=15)
+            found, response, denied, extra = [json.loads(line) for line in p.stdout.splitlines()]
+            self.assertIn(self.KEY, found["result"]["content"][0]["text"])
+            result = json.loads(response["result"]["content"][0]["text"])
+            self.assertEqual(result["experiment"], {"question": run["question"], "source_thread": "C1:90.1"})
+            self.assertTrue(denied["result"]["isError"])
+            self.assertIn("error", extra)
+            self.client.conversations_replies.assert_called_once()
+            threadstate.update(self.KEY, experiment={**run, "scope": "other"})
+            output = request_tools._call(self.folder, context, "read_thread", {"thread": self.KEY}, key)
+            self.assertNotIn("experiment", json.loads(output["content"][0]["text"]))
+            self.assertFalse(request_tools.read_requests(self.folder, context))
+        self.assertTrue(request_tools._call(self.folder, context, "read_thread", {"thread": self.KEY}, key)["isError"])
+
+    def test_slack_read_tools_only_during_research_conversations(self):
+        for context in (None, {"experiments": True, "report": True},
+                        {"experiments": False, "improvements": False, "timezone": "UTC"}):
+            names = {tool["name"] for tool in request_tools._tools(context)}
+            self.assertFalse(names.intersection({"search_slack", "read_thread"}))
 
     def test_only_owner_can_confirm_the_exact_card_once(self):
         self.request("schedule_task", self.schedule)

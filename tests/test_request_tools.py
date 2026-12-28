@@ -50,7 +50,9 @@ class RequestToolsTest(unittest.TestCase):
         )
         self.assertEqual(init["result"]["serverInfo"]["name"], "requests")
         schemas = {tool["name"]: tool["inputSchema"] for tool in listing["result"]["tools"]}
-        self.assertEqual(set(schemas), set(NAMES) - {"plot_metrics", "prepare_paper_figure", "view_figure", "attach_figure"})
+        self.assertEqual(set(schemas), set(NAMES) - {
+            "plot_metrics", "read_metrics", "prepare_paper_figure", "view_figure", "attach_figure",
+        })
         self.assertEqual(schemas["schedule_task"]["properties"]["timezone"]["default"], CONTEXT["timezone"])
         self.assertIn("kind", schemas["propose_improvement"]["required"])
         for reply in jobs, after:
@@ -87,13 +89,14 @@ class RequestToolsTest(unittest.TestCase):
             {"name": "propose_improvement", "arguments": IMPROVEMENT}, first["params"],
         ])
 
-    def test_report_can_read_guide_but_only_propose_a_followup_without_results(self):
+    def test_report_can_read_guide_and_measurements_but_only_propose_a_followup_without_results(self):
         args = {"title": "条件を比較", "command": "python run.py", "gpu_index": 0}
         context = {"report": True, "experiments": True}
         listing, denied, invalid, proposal = self.run_stdio(
             LIST, call("schedule_task", **SCHEDULE), call("propose_experiment", **{**args, "gpu_index": True}),
             call("propose_experiment", **args), context=context)
-        self.assertEqual([t["name"] for t in listing["result"]["tools"]], ["read_figure_guide", "propose_experiment"])
+        self.assertEqual([t["name"] for t in listing["result"]["tools"]],
+                         ["read_figure_guide", "propose_experiment", "read_metrics"])
         self.assertIn("error", denied)
         self.assertIn("error", invalid)
         self.assertEqual(read_requests(self.root, context), [{"name": "propose_experiment", "arguments": args}])
@@ -109,12 +112,22 @@ class RequestToolsTest(unittest.TestCase):
             self.assertEqual(denied["error"]["code"], -32602)
             self.assertEqual(read_requests(self.root, context), [])
 
+    def test_read_metrics_is_report_only_and_never_accepts_a_thread_or_path(self):
+        denied, = self.run_stdio(call("read_metrics"))
+        self.assertEqual(denied["error"]["code"], -32602)
+        invalid = [call("read_metrics", **args) for args in (
+            {"thread": "C2:100.3"}, {"file": "/tmp/other.db"}, {"after_line": -1},
+            {"limit": True}, {"limit": 0}, {"limit": 101},
+        )]
+        for reply in self.run_stdio(*invalid, context=REPORT):
+            self.assertEqual(reply["error"]["code"], -32602)
+
     def test_report_saves_only_series_ids_alongside_the_next_experiment(self):
         experiment = call("propose_experiment", title="次の比較", command="python run.py", gpu_index=-1)
         plot = call("plot_metrics", kind="line", metrics=["m2", "m1"])
         listing, first, second, duplicate = self.run_stdio(LIST, plot, experiment, plot, context=REPORT)
         schemas = {tool["name"]: tool["inputSchema"] for tool in listing["result"]["tools"]}
-        self.assertEqual(set(schemas), {"read_figure_guide", "propose_experiment", "plot_metrics"})
+        self.assertEqual(set(schemas), {"read_figure_guide", "propose_experiment", "plot_metrics", "read_metrics"})
         self.assertEqual(schemas["plot_metrics"]["properties"]["metrics"]["items"]["enum"], list(METRICS))
         self.assertFalse(first["result"]["isError"])
         self.assertFalse(second["result"]["isError"])

@@ -201,6 +201,58 @@ class ExperimentTest(unittest.TestCase):
         self.poll(recover=True)
         return context
 
+    def test_report_can_page_through_measurements_outside_the_log_tail(self):
+        try:
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.bind(str(self.root / "probe.sock"))
+        except PermissionError:
+            self.skipTest("この環境ではローカルソケットを開けません。")
+        self.script.write_text(
+            "import json\n"
+            "for value in (90, 91, 98, 92, 92):\n"
+            "    print('step')\n"
+            "    print('METRIC', json.dumps(dict(name='accuracy', value=value, unit='%')))\n"
+            "print('x' * 13000)\n"
+        )
+        pages = []
+
+        def analyze(client, channel, thread, prompt, resume, model, profile, on_event, env, continues):
+            requests = [
+                {"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                 "params": {"name": "read_metrics", "arguments": {"metric": "accuracy", "unit": "%",
+                                                                 "after_line": line, "limit": 3}}}
+                for i, line in enumerate((0, 6))
+            ]
+            proc = subprocess.run(
+                [sys.executable, "-I", "-m", "src.request_tools", profile.request_dir],
+                input="".join(json.dumps(item) + "\n" for item in requests),
+                cwd=profile.request_dir, env=env, text=True, capture_output=True, timeout=10, check=True,
+            )
+            for line in proc.stdout.splitlines():
+                pages.append(json.loads(json.loads(line)["result"]["content"][0]["text"]))
+            return "ピークは3点目です。", "report-session", False
+
+        self.turn.side_effect = analyze
+        self.preview(question="どこにピークがある？")
+        self.press()
+        self.wait_for_exit()
+        self.poll()
+        prompt = self.turn.call_args.args[3]
+        self.assertNotIn("METRIC ", prompt)
+        self.assertIn("read_metrics", prompt)
+        self.assertIn('"first_max_line": 6', prompt)
+        first, second = pages
+        self.assertEqual(first["next_after_line"], 6)
+        self.assertNotIn("next_after_line", second)
+        self.assertEqual([(r["line_no"], r["value"]) for r in first["rows"] + second["rows"]],
+                         [(2, 90), (4, 91), (6, 98), (8, 92), (10, 92)])
+
+    def test_summaries_distinguish_peak_positions_and_use_the_first_tied_peak(self):
+        for values, expected in (((90, 91, 98, 92, 92), 7), ((90, 91, 92, 98, 92), 10), ((90, 91, 98, 98, 92), 7)):
+            points = [(i * 3 + 1, "accuracy", value, "%") for i, value in enumerate(values)]
+            metric = figures.summary(figures.series(points))["m1"]
+            self.assertEqual((metric["first_min_line"], metric["first_max_line"]), (1, expected))
+
     def assert_upload(self, extension, signature):
         sent = self.client.files_upload_v2.call_args.kwargs
         self.assertEqual((sent["channel"], sent["thread_ts"]), ("C1", "200.2"))
