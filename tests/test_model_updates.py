@@ -42,14 +42,22 @@ class ModelUpdateTest(unittest.TestCase):
         self.client.chat_postMessage.side_effect = lambda **kw: {
             "ok": True, "channel": kw["channel"], "ts": f"200.{self.client.chat_postMessage.call_count}",
         }
+        self.client.chat_update.side_effect = lambda **kw: {"ok": True, "channel": kw["channel"], "ts": kw["ts"]}
 
-    def press(self, *, apply=True, number=1, user="U9", channel="C9", ts=None, token=None):
-        posted = self.client.chat_postMessage.call_args_list[number - 1].kwargs
+    def press(self, *, apply=True, number=1, user="U9", channel="C9", ts=None, token=None, select=(), posted=None, state=None):
+        posted = posted or self.client.chat_postMessage.call_args_list[number - 1].kwargs
         button = posted["blocks"][-1]["elements"][0 if apply else 1]
         self.assertEqual(button["action_id"], "model_apply" if apply else "model_dismiss")
+        values = {}
+        for block in posted["blocks"][1:-1]:
+            boxes = block["elements"][0]
+            self.assertEqual(boxes["action_id"], "model_targets")
+            selected = [opt for opt in boxes["options"] if opt["value"] in select]
+            values[block["block_id"]] = {"model_targets": {"type": "checkboxes", "selected_options": selected}}
         updates.respond(self.client, {
             "user": {"id": user}, "channel": {"id": channel}, "message": {"ts": ts or f"200.{number}"},
             "actions": [{**button, "value": token or button["value"]}],
+            "state": {"values": values} if state is None else state,
         })
 
     def default(self, channel="C1"):
@@ -61,21 +69,160 @@ class ModelUpdateTest(unittest.TestCase):
         updates.scan(self.client)
         self.discover.assert_called_once()
         self.run.assert_called_once()
-        self.assertEqual(self.client.chat_postMessage.call_count, 2)
-        for call in self.client.chat_postMessage.call_args_list:
-            self.assertEqual(call.kwargs["channel"], "C9")
-            for field in ("gpt-6.2-sol", SOL["id"], "high", SOL["url"]):
-                self.assertIn(field, call.kwargs["text"])
-            self.assertNotIn("private", str(call))
-            self.assertNotIn(str(self.root), str(call))
-        self.press(apply=False)
-        self.press()
+        self.client.chat_postMessage.assert_called_once()
+        posted = self.client.chat_postMessage.call_args.kwargs
+        self.assertEqual(posted["channel"], "C9")
+        for field in ("C1", "C2", "gpt-6.2-sol", SOL["id"], "high", SOL["url"]):
+            self.assertIn(field, str(posted))
+        self.assertNotIn("private", str(posted))
+        self.assertNotIn(str(self.root), str(posted))
         self.clock.time.return_value += updates.DAY + 1
         updates.scan(self.client)
-        self.assertEqual(self.discover.call_count, 2)
-        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.client.chat_update.assert_not_called()
+        self.press(apply=False, select=["C2"])
+        self.press(select=["C1"])
+        self.clock.time.return_value += updates.DAY + 1
+        updates.scan(self.client)
+        self.assertEqual(self.discover.call_count, 3)
+        self.client.chat_postMessage.assert_called_once()
+        self.client.chat_update.assert_called_once()
         self.run.assert_called_once()
+        self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
+
+    def test_only_selected_channels_change_across_checkbox_groups_and_restart(self):
+        channels = [f"C{i:02}" for i in range(15)]
+        for channel in channels:
+            self.default(channel)
+        updates.scan(self.client)
+        posted = self.client.chat_postMessage.call_args.kwargs
+        boxes = [block["elements"][0] for block in posted["blocks"][1:-1]]
+        self.assertEqual([len(box["options"]) for box in boxes], [10, 5])
+        self.assertTrue(all("initial_options" not in box for box in boxes))
+        chosen = {"C00", "C14"}
+        self.press(select=chosen)
+        self.press(select=["C03"])
+        self.client.chat_update.assert_called_once()
+        self.assertEqual(self.client.chat_update.call_args.kwargs["blocks"], [])
+        config.MODELS.pop(SOL["id"])
+        updates.restore()
+        for channel in channels:
+            self.assertEqual(self.default(channel), SOL["id"] if channel in chosen else "sol")
+        self.clock.time.return_value += updates.DAY + 1
+        updates.scan(self.client)
+        self.client.chat_postMessage.assert_called_once()
+        self.run.assert_called_once()
+        updates.request(self.client, "C03", "sol")
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+
+    def test_missing_wrong_or_unauthorized_selection_never_changes_defaults(self):
+        self.default()
+        self.default("C2")
+        updates.scan(self.client)
+        self.press()
+        self.press(state={})
+        self.press(select=["C1"], user="U1")
+        self.press(select=["C1"], ts="100.1")
+        self.press(select=["C1"], token="wrong")
+        self.press(select=["C1"], channel="C1")
+        block = self.client.chat_postMessage.call_args.kwargs["blocks"][1]["block_id"]
+        for name, channels in [(block, ["C1", "C3"]), ("wrong", ["C1"])]:
+            self.press(state={"values": {name: {"model_targets": {
+                "type": "checkboxes", "selected_options": [{"value": ch} for ch in channels],
+            }}}})
+        self.client.chat_update.assert_not_called()
+        self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
+        self.press(select=["C1"])
+        self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
+
+    def test_changed_selection_blocks_the_whole_batch_but_not_a_valid_subset(self):
+        self.default()
+        self.default("C2")
+        updates.scan(self.client)
+        self.profile_for.side_effect = lambda info: (replace(self.profile, work_dir=self.root / "moved")
+                                                     if info["id"] == "C2" else self.profile)
+        self.press(select=["C1", "C2"])
+        self.client.chat_update.assert_not_called()
+        self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
+        self.press(select=["C1"])
+        self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
+
+    def test_later_request_updates_original_post_and_invalidates_old_buttons(self):
+        self.default()
+        updates.scan(self.client)
+        updates.request(self.client, "C2", "sol")
+        self.client.chat_postMessage.assert_called_once()
+        self.client.chat_update.assert_called_once()
+        updated = self.client.chat_update.call_args.kwargs
+        self.assertEqual(updated["ts"], "200.1")
+        self.press()
         self.assertEqual(self.default(), "sol")
+        self.press(posted=updated, select=["C2"])
+        self.assertEqual((self.default(), self.default("C2")), ("sol", SOL["id"]))
+
+    def test_efforts_share_a_card_and_are_rechecked_once_each_after_expiry(self):
+        for ch in ("C1", "C2", "C3"):
+            self.default(ch)
+        self.profile_for.side_effect = lambda info: (replace(self.profile, effort="low")
+                                                     if info["id"] == "C3" else self.profile)
+        updates.scan(self.client)
+        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual(self.run.call_count, 2)
+        self.clock.time.return_value += updates.DAY + 1
+        self.press(select=["C1", "C2", "C3"])
+        self.assertEqual(self.run.call_count, 4)
+        self.assertEqual(self.discover.call_count, 2)
+        for ch in ("C1", "C2", "C3"):
+            self.assertEqual(self.default(ch), SOL["id"])
+
+    def test_distinct_versions_are_separate_and_failed_effort_is_excluded(self):
+        for ch in ("C1", "C2", "C3"):
+            self.default(ch)
+        self.profile_for.side_effect = lambda info: {
+            "C1": self.profile, "C2": replace(self.profile, effort="low"), "C3": replace(self.profile, model="opus")
+        }[info["id"]]
+        with patch.object(updates, "_available", side_effect=lambda candidate, effort: effort != "low"):
+            updates.scan(self.client)
+        messages = [call.kwargs["text"] for call in self.client.chat_postMessage.call_args_list]
+        self.assertEqual(len(messages), 2)
+        self.assertIn(SOL["id"], messages[0])
+        self.assertIn(OPUS["id"], messages[1])
+        self.assertNotIn("C2", str(messages))
+        self.assertNotIn("C2", threadstate.get(updates.KEY)["cards"])
+
+    def test_daily_scan_keeps_a_pending_request_for_a_different_family(self):
+        with patch.object(updates, "_available", return_value=True):
+            updates.request(self.client, "C1", "opus")
+            self.default("C2")
+            updates.scan(self.client)
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.press(number=1)
+        self.assertEqual((self.default(), self.default("C2")), (OPUS["id"], "sol"))
+
+    def test_incomplete_checkbox_state_cannot_dismiss_a_missing_group(self):
+        for i in range(11):
+            self.default(f"C{i}")
+        updates.scan(self.client)
+        block = self.client.chat_postMessage.call_args.kwargs["blocks"][1]
+        options = block["elements"][0]["options"]
+        self.press(state={"values": {block["block_id"]: {"model_targets": {
+            "type": "checkboxes", "selected_options": options,
+        }}}})
+        self.client.chat_update.assert_not_called()
+        self.assertEqual(self.default("C0"), "sol")
+
+    def test_extra_channels_wait_for_the_next_scan_if_the_post_is_full(self):
+        for ch in ("C1", "C2", "C3"):
+            self.default(ch)
+        with patch.object(updates, "MAX_TARGETS", 2):
+            updates.scan(self.client)
+            self.clock.time.return_value += updates.DAY + 1
+            updates.scan(self.client)
+            self.client.chat_update.assert_not_called()
+            self.press(apply=False)
+            self.clock.time.return_value += updates.DAY + 1
+            updates.scan(self.client)
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.assertIn("C3", self.client.chat_postMessage.call_args.kwargs["text"])
 
     def test_disabled_admin_settings_stop_even_previously_registered_channels(self):
         self.default()

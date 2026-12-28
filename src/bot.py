@@ -732,6 +732,12 @@ def on_experiment(ack, body, client):
     experiments.respond(client, body)
 
 
+@app.action("model_targets")
+def on_model_targets(ack):
+    # 選択の途中では何も保存しない。適用ボタンに添付された選択を使う。
+    ack()
+
+
 @app.action(re.compile(r"^model_(apply|dismiss)$"))
 def on_default_model(ack, body, client):
     ack()
