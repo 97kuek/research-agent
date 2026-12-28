@@ -23,6 +23,8 @@
 
 読者と媒体に応じた情報の選び方は Rougier らの [Ten Simple Rules for Better Figures](https://doi.org/10.1371/journal.pcbi.1003833) を参考にした。例は[論文と発表](scientific-figures/references/communication.md)を参照。
 
+研究の問いに合う図の選び方や誤読の点検には、Claus O. Wilke の著者公開版を参照した。[章・節別の確認範囲と反映先](figure-sources.md)は保守用。モデルには上記の各資料から必要なものだけを渡す。
+
 ## スキルを追加するとき
 
 繰り返し使う手順は利用条件を確認した既存のスキルを土台にし、出典とライセンスを残す。正本は `.agents/skills/<name>/SKILL.md`。研究データは各作業場に置く。
