@@ -377,8 +377,8 @@ def approval_buttons(ids):
     """
     value = ",".join(ids)
     confirm = {
-        "title": {"type": "plain_text", "text": "承認する？"},
-        "text": {"type": "plain_text", "text": "このコマンドを実行するよ"},
+        "title": {"type": "plain_text", "text": "実行の確認"},
+        "text": {"type": "plain_text", "text": "表示されたコマンドを実行しますか？"},
         "confirm": {"type": "plain_text", "text": "実行する"},
         "deny": {"type": "plain_text", "text": "戻る"},
     }

@@ -160,7 +160,7 @@ class ExperimentTest(unittest.TestCase):
             directory = profile.request_dir
             context.update(json.loads((directory / "context.json").read_text()))
             request_tools._call(directory, context, "plot_metrics", {"kind": "line", "metrics": ["m1"]})
-            return "正解率は81%から90%に上がったよ。", "report-session", False
+            return "正解率は81%から90%に上がりました。", "report-session", False
 
         self.turn.side_effect = analyze
         self.preview(title="正解率の推移", question="正解率が90%に届くか")

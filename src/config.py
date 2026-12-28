@@ -50,12 +50,12 @@ SESSIONS_FILE = RUNTIME_DIR / "sessions.json"
 THREADS_FILE = RUNTIME_DIR / "threads.json"
 # 時間切れになったら、同じセッションでこの回数だけ続きをさせる（作業はセッションに残っている）
 TIMEOUT_CONTINUES = 1
-TIMEOUT_NOTICE = "{minutes} 分たっても終わらなかったから、いったん区切って続けるね"
-TIMEOUT_GIVE_UP = "{minutes} 分の上限を {times} 回使っても終わらなかったから、ここで止めたよ"
+TIMEOUT_NOTICE = "{minutes}分経過。処理を続けます。"
+TIMEOUT_GIVE_UP = "{minutes}分の制限に{times}回達したため、処理を停止しました。"
 # bot の再起動で止まったターンは、次の起動で同じセッションで 1 回だけ続けさせる（bot.resume_thread）。
 # 依頼が CLI に届く前に止まったかもしれないので、元の依頼も渡す
-RESTART_NOTICE = "再起動で作業が途中で止まったから、続きをやるね"
-RESTART_GIVE_UP = "続きをやっている途中でまた再起動が入ったから、ここで止めたよ。続けるなら声をかけてね"
+RESTART_NOTICE = "再起動で中断した作業を再開します。"
+RESTART_GIVE_UP = "再起動が続いたため、自動再開を停止しました。続けるには、このスレッドで再開を依頼してください。"
 # 前の bot が残した CLI に SIGTERM を送ってから、止まるのを待つ時間（cli.stop_leftovers）
 STOP_WAIT_SEC = 10
 
