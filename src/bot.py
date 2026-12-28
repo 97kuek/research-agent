@@ -50,7 +50,6 @@ from .config import (
     OK_PATTERN,
     OUTBOX_HINT,
     PLAN_ENV,
-    PLAN_HINT,
     REJECT_ACTION,
     REJECT_PATTERN,
     RESTART_GIVE_UP,
@@ -60,7 +59,6 @@ from .config import (
     SLACK_APP_TOKEN,
     SLACK_BOT_TOKEN,
     SLACK_CHUNK,
-    STATUS_HINT,
     THREAD_BRIEF,
     THREAD_HISTORY_MAX_LEN,
     THREAD_MESSAGE_SUBTYPES,
@@ -509,7 +507,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             profile = replace(profile, prompt=profile.prompt + "\n\n" + thread_brief(client, channel, thread_ts, key))
     env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope}
     if provider == "claude":
-        profile = replace(profile, prompt="\n\n".join((STATUS_HINT, profile.prompt, PLAN_HINT)))
+        profile = replace(profile, prompt=profile.prompt + "\n\n" + (config.PROFILES_DIR / "claude.md").read_text())
         env.update(PLAN_ENV)
     commit_message = "agent: " + (prompt.strip().splitlines() or [""])[0][:60]
     turn = nullcontext()
@@ -524,7 +522,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         prepared = None
         if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts)
-            profile = replace(profile, request_dir=Path(directory))
+            hint = (config.PROFILES_DIR / "interactive.md").read_text()
+            profile = replace(profile, request_dir=Path(directory), prompt=profile.prompt + "\n\n" + hint)
         if not feedback_mode:
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
             # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。

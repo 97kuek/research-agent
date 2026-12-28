@@ -129,21 +129,8 @@ STATUS_MAX_LEN = 80
 # Slack は status の前にアプリ名を付けるが、loading_messages はそのまま出すので、そちらには bot が付ける
 # （表示名は users:read がないと取れないので、ここに書く。Slack アプリの名前を変えたら、ここも直す）
 APP_NAME = "research-agent"
-# Bash の description がそのままステータスに出るので、日本語で短く書かせる
-STATUS_HINT = (
-    "あなたの進捗は Slack のステータス表示に流れる。"
-    "Bash ツールの description は日本語で 20 字程度の簡潔な説明にすること。"
-)
-# Claude の段取り（TaskCreate・TaskUpdate）を、スレッドにメッセージとして出す（plan.py）。
-# いまのモデルでは CLI がこのツールを外しているので、依頼を処理するときだけ環境変数で戻し、使いどころを指示する
+# Claude Code の段取りを Slack に表示する（plan.py）。
 PLAN_ENV = {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"}
-PLAN_HINT = (
-    "手順が 3 つ以上ある依頼では、作業を始める前に TaskCreate で手順を登録し、"
-    "各手順の開始時と完了時に TaskUpdate で状態を更新すること。手順の一覧は段取りとして Slack のスレッドに表示される。"
-    "subject は日本語で 20 字程度の簡潔な手順名にすること。すぐに答えられる質問では使わないこと。"
-    "段取りはターンをまたいでスレッドに残る。承認を待ってターンを終えるときは、残りの手順を消さずに残し、"
-    "次のターンで TaskUpdate で続きを更新すること。やらなくなった手順は deleted にすること。"
-)
 # 段取りの各手順に付ける絵文字
 PLAN_MARKS = {"pending": "⬜", "in_progress": "⏳", "completed": "✅"}
 # ターンを終えて承認を待っている手順の印

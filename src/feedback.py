@@ -47,34 +47,6 @@ RESTART_PATHS = ("src/", "scripts/", "pyproject.toml", "uv.lock")
 # worktree・状態ファイル・稼働中の作業ツリーの git 操作を直列化する
 _lock = threading.Lock()
 
-PROMPT = """# フィードバック反映モード
-
-利用者から、あなたのルールや手順を変えてほしいというフィードバックが届いた。
-bot の設定のリポジトリ（作業コピー: {root}）の .agents/profiles/ を編集して、次から確実にそう動くようにする。
-変更は PR として利用者が確認する。
-
-- 編集してよいのは {root}/.agents/profiles/ の下だけ。commit や push は bot が行うので、git は使わない
-- 口調や話し方の変更も、persona.md を書き換えて行う。ペルソナにある「好みを覚える」は通常の会話の話で、このモードでは .agents/profiles/ を書き換えることを指す
-- 自動メモリ（~/.claude/ の下）には書かない（書けない）。スレッドで「記憶に保存した」と返していても .agents/profiles/ には入っていないので、ここで .agents/profiles/ に書く
-- .agents/profiles/ の編集のほかの作業はしない。必要なら、修正案とは別に通常の依頼として頼んでもらうよう伝える
-- このチャンネルのプロファイルは「{profile}」。置き場所は次のとおり
-  - 全チャンネル共通の口調・振る舞い: .agents/profiles/persona.md
-  - このチャンネル固有の手順: .agents/profiles/{profile}/prompt.md
-  - このチャンネルで使うツールの許可・禁止: .agents/profiles/{profile}/permissions.json（{{"allow": [...], "deny": [...]}}）
-  - このチャンネルのガード（あれば）: .agents/profiles/{profile}/guard.toml。Bash のコマンドを正規表現で調べ、deny は止め、approve は利用者の承認を待たせる
-- 判断・口調・手順のように、ゆるく守ればよいことはプロンプトに書く。絶対に起きてはいけないことは permissions.json か guard.toml で止める
-- 追記を重ねず、既存の記述に統合して書き換える。重複や矛盾を残さず、短く保つ
-- src/ や config/ の変更が必要なときは編集せず、そう伝える
-- 依頼に添えたスレッドのやりとりから、何がまずかったかを確かめてから直す
-
-返答は次の形で、短く書く。差分は bot が別に貼るので、返答には載せない。
-
-要約: <変更の 1 行要約。コミットメッセージになる>
-- なぜ起きたか
-- どう直したか
-"""
-
-
 def enabled():
     return bool(GITHUB_TOKEN and GITHUB_REPO)
 
@@ -130,7 +102,8 @@ def profile(base):
     target = WORKTREE / EDITABLE
     # "//" で始まるパスは絶対パス。Edit のルールは Write など、ファイルを編集するツールすべてに効く
     permissions.setdefault("allow", []).append(f"Edit(/{target}/**)")
-    prompt = base.prompt + "\n\n" + PROMPT.format(root=WORKTREE, profile=base.name)
+    template = (ROOT_DIR / EDITABLE / "feedback.md").read_text()
+    prompt = base.prompt + "\n\n" + template.format(root=WORKTREE, profile=base.name)
     return Profile(f"{base.name}+feedback", prompt, json.dumps(settings, ensure_ascii=False), effort=base.effort)
 
 
