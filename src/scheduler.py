@@ -131,12 +131,16 @@ def deliver(client, store, run, post_reply, upload_outbox):
     store.finish(rid, "failed" if payload["error"] else "sent")
 
 
+def sync_review(store):
+    store.sync_rating_review(owner=min(config.ADMIN_USER_IDS, default=""), channel=config.ADMIN_CHANNEL_ID,
+                             timezone=config.SCHEDULE_TIMEZONE, now=time.time())
+
+
 def start(client, run_turn, post_reply, upload_outbox):
     """起動時に一度だけ復旧する。CLI の完了を待つ間も準備済みの結果は配信できる。"""
     store = controls.store()
     store.recover()
-    store.sync_rating_review(owner=min(config.ADMIN_USER_IDS, default=""), channel=config.ADMIN_CHANNEL_ID,
-                             timezone=config.SCHEDULE_TIMEZONE, now=time.time())
+    sync_review(store)
     reports = ThreadPoolExecutor(max_workers=2, thread_name_prefix="experiment-report")
 
     def loop(claim, process, *callbacks):

@@ -22,6 +22,8 @@ settings:
   event_subscriptions:
     bot_events:
       - app_mention
+      # 参加した Bot に管理チャンネルや研究フォルダを設定する
+      - member_joined_channel
       # 一度メンションされたスレッドの、メンションなしの返信を受け取る
       - message.channels
       - message.groups

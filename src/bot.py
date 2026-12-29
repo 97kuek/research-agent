@@ -27,10 +27,11 @@ from pathlib import Path
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
+from slack_bolt.middleware.ignoring_self_events import IgnoringSelfEvents
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
-from . import notion, profiles, ratings, scheduler, sessions, threadstate, workspace
+from . import notion, onboarding, profiles, ratings, scheduler, sessions, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -70,7 +71,20 @@ from .usage import Usage
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger(__name__)
 
-app = App(token=SLACK_BOT_TOKEN, listener_executor=ThreadPoolExecutor(max_workers=LISTENER_WORKERS))
+
+class IgnoreSelfExceptJoin(IgnoringSelfEvents):
+    """既存アプリの参加メッセージだけを Bolt 標準の自己投稿除外から外す。"""
+
+    def process(self, *, req, resp, next):
+        event = req.body.get("event") or {}
+        if event.get("type") == "message" and event.get("subtype") in onboarding.JOINS:
+            return next()
+        return super().process(req=req, resp=resp, next=next)
+
+
+app = App(token=SLACK_BOT_TOKEN, listener_executor=ThreadPoolExecutor(max_workers=LISTENER_WORKERS),
+          ignoring_self_events_enabled=False)
+app.use(IgnoreSelfExceptJoin())
 thread_locks = defaultdict(threading.RLock)
 seen_events = set()
 
@@ -651,6 +665,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if not feedback_mode:
             if profile.guard:
                 prompt += "\n\n" + thread_brief(client, channel, thread_ts, key)
+                if current.get("research_intro") and profile.name == "research":
+                    prompt += "\n\n" + render("research_intro")
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
             # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。
             prompt += history
@@ -874,6 +890,17 @@ def on_schedule(ack, body, client):
             controls.respond(client, key, owner, message["ts"], action)
 
 
+@app.event("member_joined_channel")
+def on_join(event, client, context):
+    onboarding.joined(client, event, context.bot_user_id)
+
+
+@app.action(re.compile(r"^setup_(guide|files|notion|admin|research)$"))
+def on_setup(ack, body, client):
+    ack()
+    onboarding.respond(client, body)
+
+
 @app.event("app_mention")
 def on_mention(event, client, context=None):
     """モデル名だけの投稿は設定変更として扱い、CLI は起動しない。"""
@@ -915,6 +942,8 @@ def on_mention(event, client, context=None):
             selected = threadstate.get(key)
             label = MODELS[selected["model"]]["label"]
             text = f"このスレッドでは {label} ({selected['effort']}) を使います。"
+        elif onboarding.help_menu(client, channel, event["user"]):
+            return
         else:
             text = "何をしましょう？"
         client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text)
@@ -926,6 +955,8 @@ def on_mention(event, client, context=None):
 @app.event("message")
 def on_thread_message(event, client, context):
     """登録済みのスレッドで、自動返信が有効な間だけ通常の投稿にも応じる。"""
+    if event.get("subtype") in onboarding.JOINS:
+        return on_join(event, client, context)
     thread_ts = event.get("thread_ts")
     if not thread_ts or event.get("subtype") not in THREAD_MESSAGE_SUBTYPES or event.get("bot_id"):
         return
@@ -989,6 +1020,7 @@ def main():
     log.info("starting Research Agent")
     # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
+    onboarding.restore()
     if config.notion_tokens() or (RUNTIME_DIR / "notion" / "bindings.sqlite3").exists():
         notion.account()  # 削除・変更された鍵に紐づく連携を無効にする。
     model_updates.restore()

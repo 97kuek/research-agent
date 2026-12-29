@@ -5,7 +5,7 @@
 .agents/profiles/<名前>/prompt.md（システムプロンプトに追記）と permissions.json（許可・禁止を追加）を読む。
 guard.toml があるプロファイルでは、それを規則にしたガード（guard.py）を Claude の PreToolUse または Codex の run_command から使う。
 channels.toml では、チャンネルごとに作業場（work_dir）と、その git での同期（git_sync）、既定のモデル（model）とエフォート（effort）も決められる。
-対応づけのないチャンネルは、ペルソナと共通の設定（.agents/claude-settings.json）だけで動く。
+招待時に作成した作業場はチャンネル ID で探し、手動設定の研究はチャンネル名で探す。
 channels.toml の [feedback] report には、フィードバックの PR を報告するチャンネルを書く。
 ファイルは依頼のたびに読み直すので、編集は再起動なしで反映される。
 """
@@ -19,7 +19,7 @@ import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import slack_reader
+from . import registry, slack_reader, threadstate
 from .prompts import render
 from .config import (
     CHANNELS_FILE,
@@ -95,14 +95,27 @@ def current(client, channel):
     return from_info(info) if info is not None else None
 
 
-def from_info(info):
-    """名前が確認できたチャンネルだけ、設定に対応がなければ既定の作業場を使う。"""
+def configured(info):
+    """管理者が明示した設定を探す。"""
     names = {_normalize(info[k]) for k in ("name", "name_normalized") if info.get(k)}
-    if not names:
-        return None
     for channel, entry in entries():
         if _normalize(channel) in names:
-            return load(entry["profile"], entry)
+            return entry
+    return None
+
+
+def from_info(info):
+    """招待時に作った研究は改名後もチャンネル ID で探す。"""
+    if not (info.get("name") or info.get("name_normalized")):
+        return None
+    if folder := registry.lookup(info.get("id")):
+        if info.get("is_ext_shared") is not False:
+            return None
+        return load("research", {"work_dir": folder})
+    if entry := configured(info):
+        return load(entry["profile"], entry)
+    if info.get("id") and threadstate.get(info["id"] + ":setup").get("blocked"):
+        return None
     return load(DEFAULT_PROFILE)
 
 

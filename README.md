@@ -10,6 +10,7 @@ Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り
 
 | 同じスレッドでの投稿例 | 動き |
 | --- | --- |
+| `@Research Agent` | 初期設定や記録の場所を本人だけに表示。研究チャンネルでは [Notion を接続](docs/notion.md)できる |
 | `@Research Agent opus high 仮説を整理して` | Opus で開始 |
 | `@Research Agent astra medium この仮説を検証して` | 直近のやりとりを引き継いで Astra に切り替え |
 | `結果を図にして` | メンションなしで Astra を継続 |
@@ -47,10 +48,9 @@ Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り
    cd research-agent
    cp -n config/.env.example config/.env
    chmod 600 config/.env
-   mkdir -p ~/research-workspace
    ```
 
-   [channels.toml](config/channels.toml) を参考に、チャンネル名とリポジトリ外の専用の作業場を `config/channels.local.toml` に書く。このファイルは Git 管理外で、存在する場合はチャンネル設定をすべてこのファイルから読む。既存の設定を引き継ぐ場合はその内容も含める。
+   管理者を `ADMIN_USER_IDS` に指定する。既存の研究フォルダを使う場合だけ、招待前に [設定例](config/channels.toml) に沿って `config/channels.local.toml` に対応を書く。
 
-4. `tmux new-session -d -s research-agent scripts/run.sh` で起動し、対象チャンネルに作成した **Research Agent** を招待する。ログは `runtime/bot.log`。
-5. 改善案を受け取る場合は、[非公開の管理チャンネルと管理者](docs/operations.md#改善案を管理する)を設定する。改善の承認と定期実行は GitHub の設定なしで使える。
+4. `tmux new-session -d -s research-agent scripts/run.sh` で起動し、管理者が最初に管理チャンネルへ **Research Agent** を招待する。既に [管理先](docs/operations.md#改善案を管理する) を指定していればそちらが優先される。
+5. 研究チャンネルへ招待する。新しい研究では `~/research/チャンネル名` が作られる。[最初の案内](docs/research-memory.md#招待して研究を始める)のスレッドに、確かめたいことを一文で返信する。案内が届かなければ `@Research Agent` だけ送る。
