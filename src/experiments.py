@@ -1,6 +1,5 @@
 """Slack の1スレッドに実験を1件だけ結び付け、終了記録ができたときに一度報告する。"""
 
-import hashlib
 import json
 import logging
 import secrets
@@ -288,7 +287,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
         ctx["metrics"] = figures.summary(groups)
     if candidates:
         ctx["candidates"] = {mid: name for mid, (name, _) in candidates.items()}
-        ctx["previews"] = {mid: figures.thumbnail(data) for mid, (_, data) in candidates.items()}
+    plots = figures.Review(groups, candidates)
     prompt = experiment_result(run, code, tail, ctx)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -303,6 +302,8 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
         def read(name, args):
             if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, controls.scope(profile)):
                 raise ValueError("この実験を参照できません。")
+            if name in request_tools.FIGURE_TOOLS:
+                return plots.call(name, args)
             if name == "read_thread":
                 return slack_reader.read_thread(client, channel, config.ALLOWED_USER_IDS, thread,
                                                 after=args.get("after"), requester=run["owner"])
@@ -326,7 +327,14 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
             log.warning("invalid experiment proposal reply_id=%s", usage.reply_id)
             requests = []
             result += "\n図や次の実験の提案を確認できませんでした。"
-        return result, footer, usage.reply_id, {item["name"]: item["arguments"] for item in requests}
+        proposals = {item["name"]: item["arguments"] for item in requests}
+        if not failed and plots.selected:
+            try:
+                proposals["image"] = plots.save(_folder(run))
+            except (OSError, ValueError):
+                log.exception("could not save reviewed figure")
+                result += "\n図を保存できませんでした。"
+        return result, footer, usage.reply_id, proposals
 
 
 def _send_figure(client, key, run, content, *, paper=False):
@@ -340,7 +348,8 @@ def _send_figure(client, key, run, content, *, paper=False):
 
 
 def can_publish(run, owner, channel, target):
-    return bool(run and run.get("figure") and run["phase"] == "sent" and run.get("code") == 0
+    plot = run and run.get("figure")
+    return bool(plot and plot.get("code") and plot.get("source") and run["phase"] == "sent" and run.get("code") == 0
                 and run["owner"] == owner and run["channel"] == channel and run["scope"] == target)
 
 
@@ -353,7 +362,10 @@ def context(key, run, owner, allowed, target, *, paper=False):
             "\n実行時刻、ログの場所、測定値は作業場の EXPERIMENTS.sqlite3 で確認できる。")
     if paper:
         plot = run["figure"]
-        text += f"\n終了時の図（資料）　{plot['kind']}　指標名と単位 {json.dumps(plot['labels'], ensure_ascii=False)}"
+        text += (f"\n終了時の図は測定値から作図済み（掲載幅 {plot.get('width_mm', 85)} mm、"
+                 f"基本の文字サイズ {plot.get('font_pt', 8)} pt）。")
+    elif run.get("figure") and run["owner"] == owner and not run["figure"].get("code"):
+        text += "\n以前の図は作図コードがないため、元の測定値から改めて作図する。"
     elif run.get("artifact") and run["owner"] == owner:
         text += f"\n実験が生成した図（資料）　{run['artifact']['name']}.png　出所は同じ実験の出力ログを参照。"
     return text
@@ -382,29 +394,24 @@ def _retry(key, run, exc=None):
     threadstate.update(key, experiment=run)
 
 
-def _deliver_figure(client, key, run, profile, groups):
+def _deliver_figure(client, key, run, profile):
     report = run["report"]
     image = report["image"]
     failure = "\n図の添付を確認できませんでした。"
     try:
-        if "name" in image:
-            png = figure_candidates.collect(_folder(run))[image["name"]]
-            if hashlib.sha256(png).hexdigest() != image["digest"]:
-                raise ValueError("選択した図が変わりました。")
-            field, info = "artifact", image
-        else:
-            if groups is None:
-                groups = figures.series(experiment_records.figure_data(profile.work_dir, key, run, _folder(run)))
-            png, digest = figures.draw(groups, image)
-            labels = [[groups[mid]["name"], groups[mid]["unit"]] for mid in image["metrics"]]
-            field, info = "figure", {**image, "digest": digest, "labels": labels}
+        png = figures.reviewed_png(_folder(run), image)
+        if "name" not in image:
+            points = experiment_records.figure_data(profile.work_dir, key, run, _folder(run))
+            groups = figures.series(points)
+            if figures.source_digest(groups, image["code"]) != image["source"]:
+                raise ValueError("作図時の測定値と一致しません。")
     except Exception as exc:
         log.error("experiment figure preparation failed (%s)", type(exc).__name__)
         del report["image"]
         report["text"] += failure
         threadstate.update(key, experiment=run)
         return
-    # 作図中の権限変更も検知する。照会の一時障害なら画像を残したまま再試行する。
+    # 図の確認中の権限変更も検知する。照会の一時障害なら画像を残したまま再試行する。
     _profile(client, run)
     del report["image"]
     text = report["text"]
@@ -420,7 +427,7 @@ def _deliver_figure(client, key, run, profile, groups):
         log.error("experiment figure delivery unconfirmed (%s)", type(exc).__name__)
     else:
         report["text"] = text
-        run[field] = info
+        run["artifact" if "name" in image else "figure"] = image
     threadstate.update(key, experiment=run)
 
 
@@ -459,7 +466,7 @@ def _update_result_card(client, key, run):
     threadstate.update(key, experiment=run)
 
 
-def _deliver(client, key, run, post_reply, groups=None):
+def _deliver(client, key, run, post_reply):
     """保存した報告だけを配信する。結果が不明な投稿は Slack で受領を確認する。"""
     channel, thread = key.split(":", 1)
     report = run["report"]
@@ -472,7 +479,7 @@ def _deliver(client, key, run, post_reply, groups=None):
         if channel != run["channel"]:
             raise ValueError("実験の投稿先が変わりました。")
         if "image" in report:
-            _deliver_figure(client, key, run, _profile(client, run), groups)
+            _deliver_figure(client, key, run, _profile(client, run))
         while True:
             _profile(client, run)
             if slack_delivery.send_chunk(client, channel, thread, report, post_reply, save):
@@ -547,7 +554,7 @@ def _finish(client, key, run, code, run_turn, post_reply):
             parts.append("終了状態を確認できません。再実行は保留しました。")
         elif code != 0:
             parts.append("実験に失敗しました。")
-        footer, reply_id, proposals, groups = None, None, {}, None
+        footer, reply_id, proposals = None, None, {}
         if code is not None and tail is not None:
             candidates = {}
             if code == 0:
@@ -568,18 +575,15 @@ def _finish(client, key, run, code, run_turn, post_reply):
         if tail is None:
             parts.append("実験ノートまたはログを確認できず、自動分析を保留しました。")
         report = dict(text="\n".join(parts), footer=footer, reply_id=reply_id, followup=proposals.get("propose_experiment"))
-        if chosen := proposals.get("attach_figure"):
-            name, png = candidates[chosen["id"]]
-            report["image"] = {"name": name, "digest": hashlib.sha256(png).hexdigest()}
-        elif plot := proposals.get("plot_metrics"):
-            report["image"] = plot
+        if "image" in proposals:
+            report["image"] = proposals["image"]
         run.update(phase="sending", report=report)
         threadstate.update(key, experiment=run)
     except Exception:
         log.exception("experiment report unconfirmed")
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
         return
-    _deliver(client, key, run, post_reply, groups)
+    _deliver(client, key, run, post_reply)
 
 
 def _poll_one(client, key, run, run_turn, post_reply, submit, recover):

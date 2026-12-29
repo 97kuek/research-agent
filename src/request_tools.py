@@ -23,7 +23,8 @@ from .notion_api import NotionError
 
 log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
-READERS = ("search_slack", "read_thread", "read_metrics", *NOTION_TOOLS)
+FIGURE_TOOLS = ("render_figure", "view_figure", "attach_figure")
+READERS = ("search_slack", "read_thread", "read_metrics", *FIGURE_TOOLS, *NOTION_TOOLS)
 READER_KEY = "AGENT_READER_KEY"
 CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
               "schedule_task": "schedule", "manage_task": "schedule"}
@@ -32,8 +33,8 @@ FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propo
          "model.json": ("propose_default_model",),
          "watch.json": ("set_thread_watch",),
          "schedule.json": ("schedule_task", "manage_task"),
-         "figure.json": ("plot_metrics", "attach_figure", "prepare_paper_figure")}
-NAMES = (*READERS, "list_tasks", "read_figure_guide", "view_figure",
+         "figure.json": ("prepare_paper_figure",)}
+NAMES = (*READERS, "list_tasks", "read_figure_guide",
          *(name for names in FILES.values() for name in names))
 MAX_BYTES = 16 * 1024
 SOCKET_BYTES = 96 * 1024  # 8,000文字の日本語本文と列の値を一緒に渡せる大きさ。
@@ -102,6 +103,10 @@ def _notion_tools(context):
     return tools
 
 
+FIGURE_SIZE = {"width_mm": {"type": "number", "minimum": 45, "maximum": 250},
+               "font_pt": {"type": "number", "minimum": 6, "maximum": 16}}
+
+
 def _tools(context):
     listing = _tool("list_tasks", "このスレッドで本人が登録した予定と ID、次回予定、実行・配信状態、確認待ちの案（pending）を見る。", {}, [])
     if context is None:
@@ -146,17 +151,20 @@ def _tools(context):
         ))
         if candidates := context.get("candidates"):
             ids = {"id": {"type": "string", "enum": list(candidates)}}
-            tools.append(_tool("view_figure", "実験で作った図の内容を確認する。", ids, ["id"]))
-            tools.append(_tool("attach_figure", "確認した図を1枚だけ終了報告に添える。", ids, ["id"]))
-        if metrics := context.get("metrics"):
+            tools.append(_tool("view_figure", "実験が出力した候補を画像で確認する。", ids, ["id"]))
+        if context.get("metrics"):
             tools.append(_tool(
-                "plot_metrics",
-                "実測値から論文図を描く。記録順の推移は line、比較や推移は dot、"
-                "各系列が1点なら bar、1系列の分布は histogram。同じ単位・件数の指標 ID だけを選ぶ。",
-                {"kind": {"type": "string", "enum": ["line", "dot", "bar", "histogram"]},
-                 "metrics": {"type": "array", "items": {"type": "string", "enum": list(metrics)},
-                             "minItems": 1, "maxItems": 5, "uniqueItems": True}},
-                ["kind", "metrics"],
+                "render_figure",
+                "実測値から図を作り、画像と確認用 ID を返す。修正はコード全体を再送。"
+                "Python で既存の Matplotlib Figure の fig に描く。plt、np、paper、width_mm（既定85）、"
+                "font_pt（既定8）が使える。metrics['m1'] などは name、unit、values、lines の辞書。"
+                "values は測定値のリスト、lines は対応するログ行番号。保存は自動。作業場や外部には接続できない。",
+                {"code": _text(16000), **FIGURE_SIZE}, ["code"],
+            ))
+        if context.get("metrics") or context.get("candidates"):
+            tools.append(_tool(
+                "attach_figure", "画像と実測値を確認後、最後のプレビューで返った ID の図を1枚だけ選ぶ。",
+                {"id": _text(64)}, ["id"],
             ))
         return tools
     if context.get("experiments"):
@@ -174,8 +182,7 @@ def _tools(context):
         tools.append(_tool(
             "prepare_paper_figure",
             "実測値から描いた図を投稿先の掲載幅（mm）と文字サイズ（pt）で PDF に出力する。",
-            {"venue": _text(80), "width_mm": {"type": "number", "minimum": 45, "maximum": 250},
-             "font_pt": {"type": "number", "minimum": 6, "maximum": 16}},
+            {"venue": _text(80), **FIGURE_SIZE},
             ["venue", "width_mm", "font_pt"],
         ))
     if context["improvements"] is True:
@@ -276,16 +283,12 @@ def _validate(name, args, context):
             types = (int,) if rule["type"] == "integer" else (int, float)
             if type(value) not in types or not rule["minimum"] <= value <= rule["maximum"]:
                 raise ValueError(f"{key} の範囲または型が不正です。")
-        elif rule["type"] == "array":
-            if (not isinstance(value, list) or not rule["minItems"] <= len(value) <= rule["maxItems"]
-                    or any(item not in rule["items"]["enum"] for item in value) or len(set(value)) != len(value)):
-                raise ValueError("一覧の指標 ID を重複なく1〜5個指定してください。")
         elif "enum" in rule:
             if value not in rule["enum"]:
                 raise ValueError(f"{key} の値が不正です。")
         elif not isinstance(value, str) or not value.strip() or len(value) > rule["maxLength"]:
             raise ValueError(f"{key} には上限内の空でない文字列を指定してください。")
-        elif any(not ch.isprintable() and ch != "　" and not (key in ("task", "body") and ch == "\n") for ch in value):
+        elif any(not ch.isprintable() and ch != "　" and not (key in ("task", "body", "code") and ch == "\n") for ch in value):
             # 確認画面の文字の順序や表示を変える制御文字は受け付けない。
             raise ValueError(f"{key} に表示できない文字が含まれています。")
     if "job_id" in args and not any(job["id"] == args["job_id"] for job in context["jobs"]):
@@ -304,18 +307,6 @@ def _validate(name, args, context):
     if name == "add_notion_page" and (("title" in args) == ("properties" in args)
                                       or "title" in args and "unique_by" in args):
         raise ValueError("親ページには title、DB には properties と必要に応じて unique_by を指定してください。")
-    if name == "plot_metrics":
-        series = [context["metrics"][mid] for mid in args["metrics"]]
-        if len({(s["unit"], s["count"]) for s in series}) != 1:
-            raise ValueError("単位と件数が同じ指標を選んでください。")
-        count = series[0]["count"]
-        kind = args["kind"]
-        if kind == "bar" and count != 1:
-            raise ValueError("棒グラフには各系列が1点の指標を選んでください。")
-        if kind == "line" and count < 2:
-            raise ValueError("折れ線には2点以上が必要です。")
-        if kind == "histogram" and (len(series) != 1 or count < 2):
-            raise ValueError("ヒストグラムには2点以上の指標を1つ選んでください。")
     if name == "prepare_paper_figure" and re.search(r"[<>`\\]|://|^\s*[.~]*/", args["venue"]):
         raise ValueError("投稿先の名前を平文で指定してください。")
     if name == "schedule_task":
@@ -377,7 +368,8 @@ def serve_reader(directory, context, key, read):
                 # CLI が持つファイルは信用せず、Bot が保持している設定で検査し直す。
                 checked = _validate(item["name"], item.get("arguments"), context)
                 name = checked["name"]
-                result = _result(read(checked["name"], checked["arguments"]))
+                value = read(name, checked["arguments"])
+                result = value if name in FIGURE_TOOLS else _result(value)
             except NotionError as exc:
                 result = _result(str(exc), True)
             except Exception as exc:
@@ -420,16 +412,15 @@ def _call(directory, context, name, args, reader_key=None):
                 conn.connect(str(directory / "reader.sock"))
                 conn.sendall(json.dumps({**item, "key": reader_key}, ensure_ascii=False).encode() + b"\n")
                 with conn.makefile("rb") as response:
-                    return json.loads(response.readline(256 * 1024))
+                    # サムネイルは最大1200×1000、RGBA の PNG を Base64 で受け取る。
+                    limit = 8 * 1024**2 if name in FIGURE_TOOLS else 256 * 1024
+                    return json.loads(response.readline(limit))
         except (OSError, ValueError):
             if name == "add_notion_page":
                 return _result("作成結果が不明です。再作成せず Notion の登録状況を確認してください。", True)
             return _result("資料の読み取り依頼を完了できませんでした。", True)
     if name == "read_figure_guide":
         return _result(figures.instructions(args["topic"]))
-    if name == "view_figure":
-        data = context["previews"][args["id"]]
-        return {"content": [{"type": "image", "mimeType": "image/png", "data": data}], "isError": False}
     if name == "list_tasks":
         if context is None:
             return _result("定期実行の設定を確認できませんでした。", True)
@@ -454,8 +445,6 @@ def _call(directory, context, name, args, reader_key=None):
         return _result("次の実験案を受け付けました。今回の実験結果を報告してください。")
     if name in CARD_KINDS or name == "propose_default_model":
         return _result("候補を保存しました。確認と送信は Bot が行います。別の質問や結果があれば、その回答だけを書いてください。")
-    if name in ("plot_metrics", "attach_figure"):
-        return _result("終了報告に添える図の指定を受け付けました。")
     if name == "prepare_paper_figure":
         return _result("論文用の図の指定を受け付けました。")
     raise ValueError("提案の種類を確認してください。")

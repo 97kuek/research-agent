@@ -4,11 +4,18 @@ import base64
 import hashlib
 import io
 import json
+import os
+import secrets
 import subprocess
 import sys
+import sysconfig
 import tempfile
+import threading
+from itertools import islice
 from pathlib import Path
 
+from . import figure_candidates
+from .guarded_shell import _result
 from .prompts import AGENTS_DIR
 
 SKILL = AGENTS_DIR / "skills" / "scientific-figures"
@@ -32,7 +39,7 @@ def instructions(topic="目的から選ぶ"):
 
 
 def thumbnail(content):
-    """実験が作った図はモデルが選んだときだけ、縮小して見せる。"""
+    """原寸の PNG からモデル確認用の画像を作る。"""
     from PIL import Image
 
     with Image.open(io.BytesIO(content)) as image:
@@ -47,8 +54,6 @@ def series(points):
     for line, name, value, unit in points:
         key = name, unit
         if key not in grouped:
-            if len(grouped) == 40:  # 一部の系列だけを候補として渡すと比較対象を落とす
-                return {}
             grouped[key] = dict(name=name, unit=unit, lines=[], values=[])
         grouped[key]["lines"].append(line)
         grouped[key]["values"].append(value)
@@ -57,29 +62,120 @@ def series(points):
 
 def summary(groups):
     result = {}
-    for mid, group in groups.items():
+    for mid, group in islice(groups.items(), 40):
         values, lines = group["values"], group["lines"]
         low, high = min(values), max(values)
         result[mid] = dict(name=group["name"], unit=group["unit"], count=len(values),
                            first=values[0], last=values[-1], min=low, max=high,
                            first_min_line=lines[values.index(low)], first_max_line=lines[values.index(high)])
+    if len(groups) > len(result):
+        result["補足"] = f"全{len(groups)}指標の先頭40件。作図の metrics には全指標が入る。残りは read_metrics で確認。"
     return result
 
 
+def source_digest(groups, code):
+    source = json.dumps([groups, code], ensure_ascii=False, allow_nan=False).encode()
+    return hashlib.sha256(source).hexdigest()
+
+
 def draw(groups, spec, paper=None):
-    """描画するコード、入力値、ファイルの場所は Bot が決める。生成後に一時ファイルを破棄する。"""
-    data = {"kind": spec["kind"], "series": [groups[mid] for mid in spec["metrics"]]}
-    source = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
-    digest = hashlib.sha256(source).hexdigest()
-    if paper and digest != spec["digest"]:
-        raise ValueError("終了時の図と測定値が一致しません。")
-    with tempfile.TemporaryDirectory() as temp:
-        root = Path(temp)
-        (root / "figure.json").write_bytes(source)
-        output = root / ("figure.pdf" if paper else "figure.png")
-        cmd = [sys.executable, "-I", "-B", SKILL / "scripts/render.py", "figure.json", output.name]
-        if paper:
-            cmd.extend(["--width-mm", str(paper["width_mm"]), "--font-pt", str(paper["font_pt"])])
-        subprocess.run(cmd, cwd=root, env={"MPLCONFIGDIR": temp, "LANG": "C.UTF-8"},
-                       timeout=30, check=True, stderr=subprocess.PIPE)
-        return output.read_bytes(), digest
+    """測定値だけを標準入力から渡す。隔離できない場合はホスト上で代替実行しない。"""
+    digest = source_digest(groups, spec["code"])
+    if paper and digest != spec["source"]:
+        raise ValueError("終了時と作図コードまたは測定値が異なります。")
+    size = paper or spec
+    data = dict(metrics=groups, code=spec["code"], format="pdf" if paper else "png",
+                width_mm=size.get("width_mm", 85), font_pt=size.get("font_pt", 8))
+    lib = f"lib/python{sys.version_info.major}.{sys.version_info.minor}"
+    cmd = [
+        "/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
+        "--cap-drop", "ALL", "--ro-bind", "/usr/lib", "/usr/lib", "--symlink", "usr/lib", "/lib",
+        "--ro-bind-try", "/usr/lib64", "/usr/lib64", "--symlink", "usr/lib64", "/lib64",
+        "--ro-bind", Path(sys.executable).resolve(), "/python/bin/python",
+        "--ro-bind", sysconfig.get_path("stdlib"), f"/python/{lib}",
+        "--ro-bind", sysconfig.get_path("purelib"), "/packages",
+        "--ro-bind", SKILL / "assets", "/assets", "--ro-bind", SKILL / "scripts/render.py", "/render.py",
+        "--dev", "/dev", "--size", str(32 * 1024**2), "--tmpfs", "/tmp", "--chdir", "/tmp",
+        "--remount-ro", "/", "/python/bin/python", "-I", "-B", "-S", "/render.py",
+    ]
+    env = {"LANG": "C.UTF-8", "HOME": "/tmp", "MPLBACKEND": "Agg", "OPENBLAS_NUM_THREADS": "1"}
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        result = subprocess.run(cmd, input=json.dumps(data, ensure_ascii=False, allow_nan=False).encode(),
+                                env=env, stdout=output, stderr=errors, timeout=20)
+        if result.returncode:
+            errors.seek(0)
+            details = errors.read(4096).decode(errors="replace").strip()[-600:]
+            raise ValueError(details or "描画に失敗しました。処理量や出力サイズを確認してください。")
+        output.seek(0)
+        image = output.read()
+    if paper:
+        if not image.startswith(b"%PDF-") or not image.rstrip().endswith(b"%%EOF"):
+            raise ValueError("PDF を確認できません。")
+    else:
+        image = figure_candidates.clean_png(image)
+        if not image:
+            raise ValueError("静止 PNG が大きすぎるか、形式が不正です。")
+    return image, digest
+
+
+class Review:
+    """終了報告ごとに、モデルへ画像と一緒に返した最新の ID だけを受け付ける。"""
+
+    def __init__(self, groups, candidates):
+        self.groups = groups
+        self.candidates = candidates
+        self.lock = threading.Lock()
+        self.preview = None
+        self.selected = None
+
+    def call(self, name, args):
+        with self.lock:
+            if self.selected:
+                return _result("添付する図はもう決まっています。", True)
+            if name == "attach_figure":
+                if not self.preview or args["id"] != self.preview[0]:
+                    return _result("画像を確認し、最後のプレビューで返った ID を指定してください。", True)
+                self.selected = self.preview[1:]
+                return _result("この図を終了報告に添えます。")
+            self.preview = None
+            try:
+                if name == "view_figure":
+                    filename, png = self.candidates[args["id"]]
+                    spec = {"name": filename}
+                else:
+                    png, source = draw(self.groups, args)
+                    spec = {**args, "source": source}
+                image = thumbnail(png)
+            except ValueError as exc:
+                return _result(f"図を作れませんでした。修正する場合はコード全体を再送してください。\n{exc}", True)
+            except (OSError, subprocess.TimeoutExpired):
+                return _result("作図を完了できません。確認できた結果を文章か表で報告してください。", True)
+            token = secrets.token_hex(8)
+            self.preview = token, spec, png
+            result = _result(json.dumps({"id": token}))
+            result["content"].append({"type": "image", "mimeType": "image/png", "data": image})
+            return result
+
+    def save(self, folder):
+        """送信や再送で描き直さないように、選択した原寸の画像を残す。"""
+        spec, png = self.selected
+        if "name" not in spec:
+            if folder.resolve() != folder.absolute():
+                raise ValueError("実験の保存先を確認できません。")
+            with tempfile.TemporaryDirectory(dir=folder) as work:
+                output = Path(work) / "report.png"
+                output.write_bytes(png)
+                output.replace(folder / "report.png")
+        return {**spec, "digest": hashlib.sha256(png).hexdigest()}
+
+
+def reviewed_png(folder, image):
+    if "name" in image:
+        png = figure_candidates.collect(folder)[image["name"]]
+    else:
+        fd = os.open(folder / "report.png", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            png = f.read(figure_candidates.MAX_BYTES + 1)
+    if hashlib.sha256(png).hexdigest() != image["digest"]:
+        raise ValueError("確認した図が変わりました。")
+    return png

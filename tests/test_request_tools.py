@@ -14,11 +14,6 @@ SCHEDULE = {"task": "公開論文を調べる", "cron": "0 9 * * 1-5"}
 IMPROVEMENT = {"kind": "instruction", "reason": "結果をすぐ比べたい", "instruction": "比較には短い表を添える。"}
 JOB = {**SCHEDULE, "id": "job1", "timezone": "UTC", "lead_minutes": 10, "active": True}
 CONTEXT = {"improvements": True, "experiments": True, "jobs": [JOB], "timezone": "Asia/Tokyo"}
-METRICS = {
-    f"m{i}": {"name": f"series{i}", "unit": "%" if i != 7 else "s", "count": 2 if i <= 7 else 1}
-    for i in range(1, 10)
-}
-REPORT = {"report": True, "experiments": True, "metrics": METRICS}
 LIST = {"method": "tools/list"}
 
 
@@ -55,49 +50,25 @@ class RequestToolsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_requests(self.root, {**CONTEXT, "experiments": False})
 
-    def test_report_saves_only_series_ids_alongside_the_next_experiment(self):
+    def test_only_the_live_report_can_prepare_and_select_a_preview(self):
+        context = {"report": True, "experiments": True, "metrics": {"m1": {"name": "time", "unit": "s", "count": 2}}}
+        render = call("render_figure", code="ax = fig.subplots()\nax.plot(metrics['m1']['values'])")
+        attach = call("attach_figure", id="unknown")
         experiment = call("propose_experiment", title="次の比較", command="python run.py", gpu_index=-1)
-        plot = call("plot_metrics", kind="line", metrics=["m2", "m1"])
-        listing, first, second, duplicate = self.run_stdio(LIST, plot, experiment, plot, context=REPORT)
-        schemas = {tool["name"]: tool["inputSchema"] for tool in listing["result"]["tools"]}
-        self.assertEqual(set(schemas), {"read_figure_guide", "propose_experiment", "plot_metrics", "read_metrics",
-                                        "read_thread"})
-        self.assertEqual(schemas["plot_metrics"]["properties"]["metrics"]["items"]["enum"], list(METRICS))
-        self.assertFalse(first["result"]["isError"])
-        self.assertFalse(second["result"]["isError"])
-        self.assertTrue(duplicate["result"]["isError"])
-        self.assertEqual(json.loads((self.root / "figure.json").read_text()), plot["params"])
-        self.assertEqual(read_requests(self.root, REPORT), [experiment["params"], plot["params"]])
+        # 未接続の MCP や CLI が直接書いたファイルだけでは、図の送信を確定できない。
+        listing, preview, choice, proposal = self.run_stdio(LIST, render, attach, experiment, context=context)
+        names = {tool["name"] for tool in listing["result"]["tools"]}
+        self.assertTrue({"render_figure", "attach_figure"} <= names)
+        self.assertNotIn("plot_metrics", names)
+        self.assertTrue(preview["result"]["isError"])
+        self.assertTrue(choice["result"]["isError"])
+        self.assertFalse(proposal["result"]["isError"])
+        self.assertFalse((self.root / "figure.json").exists())
+        (self.root / "figure.json").write_text(json.dumps(attach["params"]))
         with self.assertLogs("src.request_tools", level="WARNING"):
-            self.assertEqual(read_requests(self.root, {**REPORT, "metrics": {}}), [experiment["params"]])
-            for text in ("{", " " * 20000, json.dumps(experiment["params"])):
-                (self.root / "figure.json").write_text(text)
-                self.assertEqual(read_requests(self.root, REPORT), [experiment["params"]])
-
-    def test_chart_type_must_match_series(self):
-        for kind, ids in (("dot", list(METRICS)[:5]), ("dot", ["m8"]), ("bar", ["m8", "m9"]),
-                          ("histogram", ["m1"])):
-            with self.subTest(kind=kind, ids=ids):
-                plot = call("plot_metrics", kind=kind, metrics=ids)
-                self.run_stdio(plot, context=REPORT)
-                self.assertEqual(read_requests(self.root, REPORT), [plot["params"]])
-                (self.root / "figure.json").unlink()
-        invalid = [
-            call("plot_metrics", kind="dot", metrics=ids)
-            for ids in ([], list(METRICS)[:6], ["m1", "m1"], ["m0"], ["m1", "m7"], ["m1", "m8"], "m1", [1], [{}])
-        ]
-        invalid.extend([
-            call("plot_metrics", kind="bar", metrics=["m1"]),
-            call("plot_metrics", kind="line", metrics=["m8"]),
-            call("plot_metrics", kind="histogram", metrics=["m8"]),
-            call("plot_metrics", kind="histogram", metrics=["m1", "m2"]),
-            call("plot_metrics", kind="pie", metrics=["m1"]),
-            call("plot_metrics", kind="line", metrics=["m1"], label="自由記述"),
-            call("plot_metrics", kind="line", metrics=["m1"], values=[1, 2]),
-        ])
-        for reply in self.run_stdio(*invalid, context=REPORT):
+            self.assertEqual(read_requests(self.root, context), [experiment["params"]])
+        for reply in self.run_stdio(render, attach):
             self.assertEqual(reply["error"]["code"], -32602)
-        self.assertEqual(read_requests(self.root, REPORT), [])
 
     def test_schedule_new_or_different_job_skips_pending_settings(self):
         listing, denied = self.run_stdio(LIST, call("manage_task", action="pause", job_id="job1"),

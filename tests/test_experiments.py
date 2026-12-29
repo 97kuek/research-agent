@@ -4,8 +4,10 @@ import io
 import json
 import re
 import shlex
+import shutil
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -56,7 +58,7 @@ class ExperimentTest(unittest.TestCase):
         }
         self.idle = self.enterContext(mock.patch.object(gpu, "idle_gpu"))
         self.idle.return_value = gpu.GPU("GPU-00000000-0000-0000-0000-000000000001", 2, "GPU 2 空き")
-        # 読み取りを行う2件だけが実際のソケットとサーバースレッドを必要とする。
+        # モデルが実際に資料や図を取得するときだけローカルソケットを開く。
         self.serve_reader = request_tools.serve_reader
         self.reader = self.enterContext(mock.patch.object(request_tools, "serve_reader", return_value=nullcontext()))
         self.turn = mock.Mock(return_value=("分析結果", "report-session", False))
@@ -208,27 +210,59 @@ class ExperimentTest(unittest.TestCase):
         self.press()
         self.assert_not_started()
 
-    def finish_with_plot(self, *, render=False):
-        # 配信の異常系では描画を省き、正常系で PNG と PDF を実際に確認する。
-        if not render:
-            self.draw = self.enterContext(mock.patch.object(figures, "draw", return_value=(b"image", "digest")))
-
+    def finish_with_plot(self, *, revise=False, revoke=False):
+        self.require_reader()
         self.script.write_text(
             "import json\n"
-            "for value in (81, 84, 90):\n"
-            "    print('METRIC', json.dumps(dict(name='accuracy', value=value, unit='%')))\n"
+            "for ms, score in [(10, 81), (15, 84), (40, 90)]:\n"
+            "    print('METRIC', json.dumps(dict(name='latency', value=ms, unit='ms')))\n"
+            "    print('METRIC', json.dumps(dict(name='accuracy', value=score, unit='%')))\n"
         )
+        # 実際に修正するときだけ描画し、ほかは画像の受け渡しと配信を確かめる。
+        original = figures.draw
+        self.drawn = []
 
-        def analyze(client, channel, thread, prompt, resume, model, profile, *args):
-            directory = profile.request_dir
-            context = json.loads((directory / "context.json").read_text())
-            request_tools._call(directory, context, "plot_metrics", {"kind": "line", "metrics": ["m1"]})
+        def draw(*args, **kwargs):
+            if revise:
+                png, digest = original(*args, **kwargs)
+            else:
+                buf = io.BytesIO()
+                Image.new("RGB", (60, 30), "blue").save(buf, "PNG")
+                png, digest = buf.getvalue(), figures.source_digest(args[0], args[1]["code"])
+            if revoke:
+                config.ALLOWED_USER_IDS.remove("U1")
+            self.drawn.append(png)
+            return png, digest
+
+        def analyze(client, channel, thread, prompt, resume, model, profile, usage, env, continues):
+            root = profile.request_dir
+            ctx = json.loads((root / "context.json").read_text())
+
+            def call(name, **args):
+                return request_tools._call(root, ctx, name, args, env[request_tools.READER_KEY])
+
+            code = ("ax = fig.subplots()\nax.scatter(metrics['m1']['values'], metrics['m2']['values'])"
+                    "\nax.set(xlabel='Latency (ms)', ylabel='Accuracy (%)')")
+            if revise:
+                # 作図からは実験の作業場と Slack の認証情報が見えない。
+                code = (f"import os\nassert not os.path.exists({str(self.script)!r})\n"
+                        "assert 'SLACK_BOT_TOKEN' not in os.environ\n" + code)
+            preview = call("render_figure", code=code)
+            if not preview["isError"]:
+                selected = json.loads(preview["content"][0]["text"])["id"]
+                if revise:
+                    self.first = preview
+                    self.last = call("render_figure", code=code + "\nax.axhline(90, linestyle='--')")
+                    self.stale = call("attach_figure", id=selected)
+                    selected = json.loads(self.last["content"][0]["text"])["id"]
+                call("attach_figure", id=selected)
             return "正解率は81%から90%に上がりました。", "report-session", False
 
         self.turn.side_effect = analyze
-        self.run_to_exit(title="正解率の推移", question="正解率が90%に届くか")
-        self.poll()
-        self.poll(recover=True)
+        self.run_to_exit(title="速度と精度を比較", question="正解率が90%に届くか")
+        with mock.patch.object(figures, "draw", side_effect=draw):
+            self.poll()
+            self.poll(recover=True)
 
     def require_reader(self):
         try:
@@ -310,10 +344,23 @@ class ExperimentTest(unittest.TestCase):
         self.assertTrue(sent["filename"].endswith(extension))
         self.assertTrue(sent["file"].startswith(signature))
 
-    def test_plot_is_uploaded_once_and_only_the_owner_can_request_the_paper_pdf(self):
-        self.finish_with_plot(render=True)
+    def test_only_the_revised_preview_is_uploaded_and_only_the_owner_can_request_its_pdf(self):
+        if not shutil.which("bwrap") or subprocess.run(
+            ["bwrap", "--unshare-all", "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
+             "--symlink", "usr/lib64", "/lib64", "/usr/bin/true"], capture_output=True
+        ).returncode:
+            self.skipTest("この環境では作図用の隔離プロセスを起動できません。")
+        self.finish_with_plot(revise=True)
         self.client.files_upload_v2.assert_called_once()
         self.assert_upload(".png", b"\x89PNG\r\n\x1a\n")
+        self.assertTrue(self.stale["isError"])
+        # プレビューを2回作り、送信時は再描画せず最後に確認した原寸 PNG を使う。
+        first, last = self.drawn
+        self.assertNotEqual(first, last)
+        for preview, png in ((self.first, first), (self.last, last)):
+            self.assertEqual(preview["content"][1], {
+                "type": "image", "mimeType": "image/png", "data": figures.thumbnail(png)})
+        self.assertEqual(self.client.files_upload_v2.call_args.kwargs["file"], last)
         self.post.assert_called_once()
         paper = {"venue": "Test", "width_mm": 120, "font_pt": 9}
         for owner, scope in (("U2", self.scope), ("U1", "other")):
@@ -333,24 +380,30 @@ class ExperimentTest(unittest.TestCase):
         self.client.files_upload_v2.assert_called_once()
         with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db, db:
             changed = db.execute("UPDATE metrics SET value=999 WHERE thread_key=?", (self.run_key,))
-            self.assertEqual(changed.rowcount, 3)
-        with self.assertRaises(ValueError):
+            self.assertEqual(changed.rowcount, 6)
+        with mock.patch.object(figures, "draw") as draw, self.assertRaises(ValueError):
             experiments.publish_figure(self.client, self.run_key, "U1", self.scope,
                                        {"venue": "Test", "width_mm": 85, "font_pt": 8})
+        draw.assert_not_called()
         self.client.files_upload_v2.assert_called_once()
-        self.draw.assert_called_once()
 
-    def test_select_custom_figure_by_id_instead_of_replotting_by_record_order(self):
+    def test_custom_figure_must_be_previewed_before_attachment(self):
+        self.require_reader()
         self.script.write_text(
             "from PIL import Image\nfrom pathlib import Path\nimport os\n"
             "for name in ('a', 'b'):\n"
             "    Image.new('RGB', (60, 30), 'red' if name=='a' else 'blue').save("
             "Path(os.environ['RESEARCH_FIGURE_DIR']) / (name+'.png'))\n"
         )
-        def select(client, channel, thread, prompt, resume, model, profile, *args):
+
+        def select(client, channel, thread, prompt, resume, model, profile, usage, env, continues):
             folder = profile.request_dir
             ctx = json.loads((folder / "context.json").read_text())
-            request_tools._call(folder, ctx, "attach_figure", {"id": "f2"})
+            token = env[request_tools.READER_KEY]
+            self.unseen = request_tools._call(folder, ctx, "attach_figure", {"id": "f2"}, token)
+            preview = request_tools._call(folder, ctx, "view_figure", {"id": "f2"}, token)
+            selected = json.loads(preview["content"][0]["text"])["id"]
+            request_tools._call(folder, ctx, "attach_figure", {"id": selected}, token)
             return "比較例を示します。", "session", False
 
         self.turn.side_effect = select
@@ -358,6 +411,7 @@ class ExperimentTest(unittest.TestCase):
         self.poll()
         self.poll(recover=True)
         self.client.files_upload_v2.assert_called_once()
+        self.assertTrue(self.unseen["isError"])
         self.assert_upload(".png", b"\x89PNG")
         with Image.open(io.BytesIO(self.client.files_upload_v2.call_args.kwargs["file"])) as image:
             self.assertEqual(image.getpixel((0, 0)), (0, 0, 255))
@@ -374,12 +428,9 @@ class ExperimentTest(unittest.TestCase):
         self.assertNotIn("figure", threadstate.get(self.run_key)["experiment"])
 
     def test_access_revoked_while_drawing_stops_the_figure_too(self):
-        def revoke(*args):
-            config.ALLOWED_USER_IDS.remove("U1")
-            return b"image", "digest"
-
-        with mock.patch.object(figures, "draw", side_effect=revoke), self.assertLogs(experiments.log, "ERROR"):
-            self.finish_with_plot(render=True)
+        with self.assertLogs(experiments.log, "ERROR"):
+            self.finish_with_plot(revoke=True)
+        self.assertEqual(len(self.drawn), 1)
         self.client.files_upload_v2.assert_not_called()
         self.post.assert_not_called()
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")

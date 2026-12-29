@@ -46,6 +46,12 @@ def _png(directory, name, limit):
         if len(data) != info.st_size or os.fstat(fd).st_nlink != 1:
             return
 
+    return clean_png(data, limit)
+
+
+def clean_png(data, limit=MAX_BYTES):
+    if not 0 < len(data) <= limit:
+        return
     # Pillow がメタデータを展開する前に、IHDR の寸法と末尾の IEND を確認する。
     if data[12:16] != b"IHDR" or not data.endswith(b"\0\0\0\0IEND\xaeB\x60\x82"):
         return

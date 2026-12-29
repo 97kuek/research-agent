@@ -403,7 +403,7 @@ class ControlsTest(BotTestCase):
         research = profiles.load("research", {"work_dir": str(self.folder)})
         target = controls.scope(research)
         experiment = dict(channel="C1", owner=self.owner, title="比較", scope=target, phase="sent", code=0,
-                          command="python train.py", figure={"kind": "line", "labels": [["accuracy", "%"]]})
+                          command="python train.py", figure={"code": "fig.subplots()", "source": "hash", "width_mm": 100})
         threadstate.update(self.KEY, experiment=experiment)
         paper = {"venue": "Test", "width_mm": 85, "font_pt": 8}
         self.client.conversations_replies.return_value = {"messages": []}
@@ -414,7 +414,7 @@ class ControlsTest(BotTestCase):
                 prompt, profile, context = self.runs[-1]
                 self.assertTrue(context["paper"])
                 self.assertIn("prepare_paper_figure", profile.prompt)
-                self.assertIn("accuracy", prompt)
+                self.assertIn("100 mm", prompt)
                 publish.assert_called_with(self.client, self.KEY, self.owner, target, paper)
             self.assertEqual(publish.call_count, 2)
             self.owner = "U2"
