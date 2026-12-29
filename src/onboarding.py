@@ -69,7 +69,7 @@ def _opening(client, info, key, admin, run_turn):
         purpose = info.get("purpose") or {}
         if purpose.get("creator") in config.ALLOWED_USER_IDS and not slack_reader.contains_private_text(purpose.get("value", "")):
             details["チャンネルの目的"] = purpose.get("value", "")[:240]
-        usage = Usage(key, model, effort, None, False)
+        usage = Usage(key, model, effort, None, False, onboarding=True)
         with tempfile.TemporaryDirectory() as folder:
             isolated = profiles.Profile("onboarding", render("welcome"), '{"autoMemoryEnabled":false}',
                                         work_dir=Path(folder), effort=effort)

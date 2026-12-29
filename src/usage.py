@@ -53,7 +53,7 @@ class Usage:
     """1件の回答に使った CLI の全試行を計測する。生のイベントや例外文は保存しない。"""
 
     def __init__(self, key, model, effort, resume, feedback_mode, *, scheduled=False, experiment=False,
-                 probe_provider=None, review=False):
+                 probe_provider=None, review=False, onboarding=False):
         self.started = time.monotonic()
         self.reply_id = secrets.token_hex(16)
         self.key = key
@@ -66,6 +66,7 @@ class Usage:
         self.scheduled = scheduled
         self.experiment = experiment
         self.review = review
+        self.onboarding = onboarding
         self.counts = None
         self.attempts = self.timeouts = 0
         self.failure = None
@@ -126,7 +127,7 @@ class Usage:
     def finish(self, is_error):
         elapsed = time.monotonic() - self.started
         counts = self.counts
-        if self.provider == "codex" and not (self.scheduled or self.experiment or self.probe or self.review):
+        if self.provider == "codex" and not (self.scheduled or self.experiment or self.probe or self.review or self.onboarding):
             try:
                 counts = self._codex_delta()
             except (OSError, ValueError, KeyError, AttributeError, TypeError):
@@ -144,7 +145,7 @@ class Usage:
             "reply_id": self.reply_id,
             "timestamp": datetime.now(UTC).isoformat(), "duration_seconds": round(elapsed, 3),
             "provider": self.provider, "model": self.model, "effort": self.effort,
-            "feedback": self.feedback, "scheduled": self.scheduled, "experiment": self.experiment,
+            "feedback": self.feedback, "scheduled": self.scheduled, "experiment": self.experiment, "onboarding": self.onboarding,
             "resumed": bool(self.resume), "success": not is_error,
             "probe": self.probe, "review": self.review, "attempts": self.attempts, "timeouts": self.timeouts,
             "failure": (self.failure or "cli") if is_error else None,

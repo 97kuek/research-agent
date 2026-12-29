@@ -26,8 +26,6 @@ class InvitationTest(BotTestCase):
         self.context = SimpleNamespace(bot_user_id="UBOT")
         self.opening = "この研究はもう進めていますか？"
         self.generation = self.enterContext(patch.object(self.bot, "run_claude", return_value=(self.opening, None, False)))
-        self.enterContext(patch.object(config, "NOTION_TOKENS", {}))
-        self.enterContext(patch.object(config, "ENV_FILE", self.folder / "unused"))
 
     def test_bolt_passes_own_joins_but_filters_own_replies(self):
         manifest = yaml.safe_load((config.CONFIG_DIR / "slack-manifest.yaml").read_text())
@@ -100,6 +98,8 @@ class InvitationTest(BotTestCase):
     def test_research_opening_is_isolated_and_uses_the_selected_engine(self):
         info = self.client.conversations_info.return_value["channel"]
         info["purpose"] = {"creator": "U1", "value": "既存の比較を追試する"}
+        # 親投稿にすぐ回答されても、挨拶用の一時セッションで会話の累積値を消さない。
+        threadstate.update(self.KEY, codex_usage={"session": "conversation"})
         with (patch.object(onboarding.model_updates, "defaults_for", return_value=("astra", "medium")),
               patch.object(self.bot, "run_codex", return_value=("どの比較を追試しますか？", None, False)) as run):
             self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
@@ -110,6 +110,8 @@ class InvitationTest(BotTestCase):
         self.assertIsNone(profile.request_dir)
         self.assertEqual(profile.name, "onboarding")
         self.assertFalse(profile.work_dir.exists())
+        self.assertEqual(threadstate.get(self.KEY)["codex_usage"], {"session": "conversation"})
+        self.assertTrue(json.loads((self.folder / "usage.jsonl").read_text())["onboarding"])
         self.assertEqual(set(env), {"AGENT_THREAD"})
         self.assertIn("どの比較を", self.client.chat_postMessage.call_args.kwargs["text"])
 
