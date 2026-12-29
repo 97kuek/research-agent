@@ -16,6 +16,7 @@ import threading
 import tomllib
 from pathlib import Path
 
+from . import state_file
 from .config import CLI_ENV, FEEDBACK_DIR, GIT_AUTHOR, GITHUB_REPO, GITHUB_TOKEN, PROFILES_DIR, ROOT_DIR
 from .profiles import Profile, base_settings, persona
 
@@ -266,13 +267,11 @@ def discard():
 
 
 def _load():
-    return json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    return state_file.read(STATE_FILE)
 
 
 def _save(state):
-    tmp = STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False))
-    tmp.replace(STATE_FILE)
+    state_file.write(STATE_FILE, state)
 
 
 def _git(cwd, *args):

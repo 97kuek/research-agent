@@ -1,8 +1,8 @@
 """Slack のスレッドごとに CLI と作業場を照合してセッションを再開する。"""
 
-import json
 import threading
 
+from . import state_file
 from .config import SESSIONS_FILE
 
 _lock = threading.Lock()
@@ -13,9 +13,7 @@ def thread_key(channel, thread_ts):
 
 
 def load():
-    if not SESSIONS_FILE.exists():
-        return {}
-    return json.loads(SESSIONS_FILE.read_text())
+    return state_file.read(SESSIONS_FILE)
 
 
 def is_registered(key):
@@ -44,7 +42,7 @@ def save(key, session_id, provider="claude", scope=None):
         if scope is not None:
             current[provider]["scope"] = scope
         sessions[key] = current
-        _write(sessions)
+        state_file.write(SESSIONS_FILE, sessions)
 
 
 def register(key):
@@ -52,12 +50,4 @@ def register(key):
         sessions = load()
         if key not in sessions:
             sessions[key] = None
-            _write(sessions)
-
-
-def _write(sessions):
-    SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    # ターンの途中でも書くので、書きかけを読んだり、途中で止まって壊したりしないよう、書き終えてから入れ替える
-    temp = SESSIONS_FILE.with_suffix(".tmp")
-    temp.write_text(json.dumps(sessions, indent=2))
-    temp.replace(SESSIONS_FILE)
+            state_file.write(SESSIONS_FILE, sessions)

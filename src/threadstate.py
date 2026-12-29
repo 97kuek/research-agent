@@ -11,30 +11,30 @@ import logging
 import threading
 from contextlib import contextmanager
 
+from . import state_file
 from .config import THREADS_FILE
 from .prompts import render
 
 log = logging.getLogger(__name__)
 
-_lock = threading.RLock()
+_lock = threading.Lock()
 
 
 def _load():
-    if not THREADS_FILE.exists():
-        return {}
     try:
-        return json.loads(THREADS_FILE.read_text())
+        return state_file.read(THREADS_FILE)
     except json.JSONDecodeError:
         log.warning("%s is not valid JSON; starting over", THREADS_FILE)
         return {}
 
 
-def _write(state):
-    THREADS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    # 途中で落ちても壊れないよう、書き終えてから入れ替える
-    temp = THREADS_FILE.with_suffix(".tmp")
-    temp.write_text(json.dumps(state, ensure_ascii=False, indent=2))
-    temp.replace(THREADS_FILE)
+@contextmanager
+def _edit(key):
+    """同じスレッドへの更新が重なっても、先の変更を上書きしない。"""
+    with _lock:
+        state = _load()
+        yield state.setdefault(key, {})
+        state_file.write(THREADS_FILE, state)
 
 
 def get(key):
@@ -48,10 +48,8 @@ def experiments():
 
 
 def update(key, **fields):
-    with _lock:
-        state = _load()
-        state.setdefault(key, {}).update(fields)
-        _write(state)
+    with _edit(key) as thread:
+        thread.update(fields)
 
 
 @contextmanager
@@ -60,8 +58,8 @@ def turn(key, ts, **record):
 
     例外で抜けても消す。bot のプロセスが死んだときだけ、記録が残る（シグナルで死ぬと finally は走らない）。
     """
-    with _lock:
-        update(key, turns={**get(key).get("turns", {}), ts: record})
+    with _edit(key) as thread:
+        thread.setdefault("turns", {})[ts] = record
     try:
         yield
     finally:
@@ -71,10 +69,11 @@ def turn(key, ts, **record):
 def end_turn(key, ts):
     """依頼の記録を消す（もう消えていれば何もしない）。"""
     with _lock:
-        turns = get(key).get("turns", {})
+        state = _load()
+        turns = state.get(key, {}).get("turns", {})
         if ts in turns:
             del turns[ts]
-            update(key, turns=turns)
+            state_file.write(THREADS_FILE, state)
 
 
 def take_unfinished_turns():
@@ -86,7 +85,7 @@ def take_unfinished_turns():
         state = _load()
         unfinished = {key: thread.pop("turns") for key, thread in state.items() if thread.get("turns")}
         if unfinished:
-            _write(state)
+            state_file.write(THREADS_FILE, state)
         return unfinished
 
 
@@ -106,16 +105,17 @@ def handoff(key, scope, provider, allowed):
 
 def remember(key, scope, provider, user, request, reply, files, *, attachments_through=None):
     """Slack に返した会話だけを短く保持する。引き継ぎ文自体や CLI の内部イベントは残さない。"""
-    context = get(key).get("context", {})
-    if context.get("scope") != scope:
-        context = {"scope": scope}
-    if context.get("provider") != provider:
-        context.update(provider=provider, exchanges=[])
-    exchanges = context["exchanges"]
-    exchanges.append({"user": user, "text": f"依頼: {request[:1000]}\n回答: {reply[:3000]}"})
-    context["exchanges"] = exchanges[-6:]
-    known = dict(context.get("files", []))
-    known.update((str(path), user) for path in files)
-    context["files"] = list(known.items())[-20:]
-    context["attachments_through"] = attachments_through
-    update(key, context=context)
+    with _edit(key) as thread:
+        context = thread.get("context", {})
+        if context.get("scope") != scope:
+            context = {"scope": scope}
+        if context.get("provider") != provider:
+            context.update(provider=provider, exchanges=[])
+        exchanges = context["exchanges"]
+        exchanges.append({"user": user, "text": f"依頼: {request[:1000]}\n回答: {reply[:3000]}"})
+        context["exchanges"] = exchanges[-6:]
+        known = dict(context.get("files", []))
+        known.update((str(path), user) for path in files)
+        context["files"] = list(known.items())[-20:]
+        context["attachments_through"] = attachments_through
+        thread["context"] = context
