@@ -164,6 +164,43 @@ class RatingsTest(BotTestCase):
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.assertFalse(self.db.exists())
 
+    def test_experiment_receipt_survives_block_fallbacks_without_appearing_in_text(self):
+        rejected = self.bot.SlackApiError("Slack", {"error": "invalid_blocks"})
+        self.client.chat_postMessage.side_effect = [rejected, rejected, {"ts": "200.1"}]
+        metadata = {"event_type": "research_agent_report", "event_payload": {"receipt": "marker"}}
+        self.bot.post_reply(self.client, "C1", "100.1", "結果", footer="1s", metadata=metadata)
+        for call in self.client.chat_postMessage.call_args_list:
+            self.assertEqual(call.kwargs["metadata"], metadata)
+            self.assertEqual(call.kwargs["text"], "結果\n\n1s")
+            self.assertNotIn("marker", str(call.kwargs.get("blocks")))
+
+    def test_receipt_recovers_lost_slack_response_without_sdk_or_bot_reposting(self):
+        from slack_sdk import WebClient
+        from src import experiments, threadstate
+
+        client = WebClient(token="test")
+        messages = []
+
+        def api(web, method, **options):
+            self.assertIsNot(web, client)
+            self.assertEqual(web.retry_handlers, [])
+            if method == "chat.postMessage":
+                messages.append({**options["json"], "bot_id": "B1", "ts": "200.1"})
+                raise TimeoutError()
+            if method == "auth.test":
+                return {"bot_id": "B1"}
+            self.assertEqual(method, "conversations.replies")
+            self.assertTrue(options["params"]["include_all_metadata"])
+            return {"messages": messages}
+
+        run = dict(channel="C1", phase="sending", report=dict(text="結果", footer="1s", reply_id="internal"))
+        with mock.patch.object(WebClient, "api_call", api), mock.patch.object(experiments, "_profile"):
+            experiments._deliver(client, self.KEY, run, self.bot.post_reply)
+        self.assertEqual(len(messages), 1)
+        self.assertNotIn("internal", str(messages))
+        self.assertEqual(threadstate.get(self.KEY)["experiment"]["phase"], "sent")
+        self.assertEqual(self.rows("SELECT message_ts,reply_id FROM replies"), [("200.1", "internal")])
+
     def test_delivery_log_distinguishes_plain_and_unconfirmed_without_recording_content(self):
         rejected = self.bot.SlackApiError("Slack", {"error": "invalid_blocks"})
         self.client.chat_postMessage.side_effect = [

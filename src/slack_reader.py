@@ -66,6 +66,29 @@ def _more(page):
     return page.get("has_more") or page.get("response_metadata", {}).get("next_cursor")
 
 
+def report_message(client, channel, thread, metadata):
+    """送信結果が不明なときだけ、同じスレッドで Bot 自身が送った対象の1件を探す。"""
+    bot_id = client.auth_test().get("bot_id")
+    if not isinstance(bot_id, str) or not bot_id:
+        raise ValueError("Bot を確認できません。")
+    cursors, options = set(), {}
+    while True:
+        page = client.conversations_replies(channel=channel, ts=thread, limit=100, include_all_metadata=True, **options)
+        for message in page["messages"]:
+            if (message.get("bot_id") == bot_id and message.get("channel", channel) == channel
+                    and message.get("thread_ts") == thread and message.get("ts") != thread
+                    and not message.get("hidden") and message.get("metadata") == metadata):
+                _timestamp(message["ts"])
+                return message
+        if not _more(page):
+            return None
+        cursor = page.get("response_metadata", {}).get("next_cursor")
+        if not cursor or cursor in cursors:
+            raise ValueError("実験終了報告の投稿を確認できません。")
+        cursors.add(cursor)
+        options["cursor"] = cursor
+
+
 _PRIVATE = re.compile(
     r"<(?:[@#!]|[a-z]+:)[^<>]*>|(?i:https?://|www\.)\S+|(?<![\w.+-])[\w.+-]*@[\w.-]+|[UWCGABDT][A-Z0-9]{8,}|"
     r"(?:xox[a-z]-|xapp-|github_pat_|gh[pousr]_|sk-)[\w-]+|AKIA[A-Z0-9]{16}|"

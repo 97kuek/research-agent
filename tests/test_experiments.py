@@ -774,6 +774,154 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_not_called()
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
 
+    def retry_delivery(self):
+        run = threadstate.get(self.run_key)["experiment"]
+        self.assertEqual(run["phase"], "retry")
+        with mock.patch.object(experiments.time, "time", return_value=run["retry_at"] + 1):
+            self.poll(recover=True)
+            self.poll()
+
+    def test_preflight_outage_recovers_the_saved_answer_and_next_card_without_running_again(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        next_run = {"title": "もう一度比較", "command": "python sum.py 6", "gpu_index": -1}
+        self.client.conversations_info.side_effect = [{"channel": self.info}, TimeoutError()]
+        with mock.patch.object(request_tools, "read_requests", return_value=[
+            {"name": "propose_experiment", "arguments": next_run}
+        ]):
+            self.poll()
+        saved = threadstate.get(self.run_key)["experiment"]["report"]
+        self.assertEqual(saved["text"], "分析結果")
+        self.assertNotIn("receipt", saved)
+        self.post.assert_not_called()
+        self.client.conversations_info.side_effect = TimeoutError()
+        for _ in range(4):
+            self.retry_delivery()
+        self.client.conversations_info.side_effect = None
+        self.retry_delivery()
+        self.poll(recover=True)
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[1:], ("C1", "200.2", saved["text"]))
+        for field in ("footer", "reply_id"):
+            self.assertEqual(self.post.call_args.kwargs[field], saved[field])
+        self.assertEqual(self.client.chat_postMessage.call_count, 3)
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], next_run["title"])
+        self.turn.assert_called_once()
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+        self.assertNotIn("report", threadstate.get(self.run_key)["experiment"])
+
+    def test_resume_unsent_report_after_restart_rechecks_access(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.client.conversations_info.side_effect = [{"channel": self.info}, KeyboardInterrupt()]
+        with self.assertRaises(KeyboardInterrupt):
+            self.poll()
+        self.client.conversations_info.side_effect = None
+        self.info["is_member"] = False
+        with self.assertLogs(experiments.log, "ERROR"):
+            self.poll(recover=True)
+        self.turn.assert_called_once()
+        self.post.assert_not_called()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+
+    def test_report_retry_only_sends_the_remaining_chunks(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        head = "あ" * config.SLACK_CHUNK
+        self.turn.return_value = (head + "残り", None, False)
+        self.post.side_effect = ["201.1", SlackApiError("limit", {"error": "ratelimited"}), "201.2"]
+        self.poll()
+        self.retry_delivery()
+        first, rejected, last = self.post.call_args_list
+        self.assertEqual([c.args[3] for c in (first, rejected, last)], [head, "残り", "残り"])
+        self.assertNotIn("footer", first.kwargs)
+        self.assertEqual(rejected.kwargs["reply_id"], last.kwargs["reply_id"])
+        self.assertNotEqual(first.kwargs["metadata"], last.kwargs["metadata"])
+        self.turn.assert_called_once()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "sent")
+
+    def test_restart_recognizes_own_report_in_same_thread_and_restores_ratings(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.post.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.poll()
+        metadata = self.post.call_args.kwargs["metadata"]
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        message = {"ts": "300.1", "thread_ts": "200.2", "bot_id": "B1", "channel": "C1",
+                   "metadata": metadata, "blocks": [{"type": "context_actions"}]}
+        wrong = [message | {"ts": "299.1"} | change for change in (
+            {"thread_ts": "100.1"}, {"channel": "C2"}, {"bot_id": "B2"}, {"metadata": {}},
+            {"bot_id": None, "user": "U1"}, {"hidden": True})]
+        self.client.conversations_replies.side_effect = [
+            {"messages": wrong, "response_metadata": {"next_cursor": "page2"}},
+            {"messages": [message]},
+        ]
+        with mock.patch.object(experiments.ratings, "register") as register:
+            self.poll(recover=True)
+            self.poll(recover=True)
+            register.assert_called_once_with("C1", "200.2", "300.1", self.post.call_args.kwargs["reply_id"])
+        self.assertEqual(self.client.conversations_replies.call_args.kwargs["cursor"], "page2")
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "sent")
+        self.turn.assert_called_once()
+        self.post.assert_called_once()
+
+    def test_timeout_rechecks_receipt_but_missing_history_never_triggers_another_post(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.post.side_effect = TimeoutError()
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        self.client.conversations_replies.side_effect = TimeoutError()
+        self.poll()
+        self.client.conversations_replies.side_effect = None
+        self.client.conversations_replies.return_value = {"messages": [
+            {"bot_id": "B1", "thread_ts": "200.2", "ts": "300.1", "text": "分析結果"}
+        ]}
+        with self.assertLogs(experiments.log, "ERROR"):
+            for _ in range(4):
+                self.retry_delivery()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+        self.post.assert_called_once()
+        self.turn.assert_called_once()
+
+    def test_post_retry_after_a_successful_figure_does_not_upload_it_again(self):
+        self.post.side_effect = [SlackApiError("limit", {"error": "rate_limited"}), "201.1"]
+        self.finish_with_plot()
+        self.retry_delivery()
+        self.client.files_upload_v2.assert_called_once()
+        self.turn.assert_called_once()
+        self.assertEqual(self.post.call_count, 2)
+        self.assertIn("figure", threadstate.get(self.run_key)["experiment"])
+
+    def test_recover_unsent_figure_and_text_after_rejected_connection(self):
+        self.client.files_upload_v2.side_effect = [ConnectionRefusedError(), {"ok": True, "files": [{"id": "F1"}]}]
+        self.finish_with_plot()
+        self.post.assert_not_called()
+        self.retry_delivery()
+        first, second = self.client.files_upload_v2.call_args_list
+        self.assertEqual(first.kwargs["file"], second.kwargs["file"])
+        self.turn.assert_called_once()
+        self.post.assert_called_once()
+        self.assertNotIn("図の添付を確認できませんでした", self.post.call_args.args[3])
+        self.assertIn("figure", threadstate.get(self.run_key)["experiment"])
+
+    def test_refused_connection_can_retry_without_a_receipt_check(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.post.side_effect = [ConnectionRefusedError(), "201.1"]
+        self.poll()
+        self.retry_delivery()
+        self.client.conversations_replies.assert_not_called()
+        self.turn.assert_called_once()
+        self.assertEqual(self.post.call_count, 2)
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "sent")
+
     def test_failed_post_is_not_retried_after_restart(self):
         self.preview()
         self.press()

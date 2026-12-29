@@ -93,13 +93,19 @@ def pick_effort(prompt, *, after_model=False):
     return None, prompt
 
 
-def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *, rate=False, reply_id=None):
+def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *, rate=False, reply_id=None,
+                metadata=None):
     """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
 
     last_blocks は最後のメッセージに足すブロック（ボタンなど）。
     """
     posted = []
     chunks = [text[i : i + SLACK_CHUNK] for i in range(0, len(text), SLACK_CHUNK)] or [""]
+    if metadata and len(chunks) != 1:
+        raise ValueError("送信を照合する投稿は1件ずつ渡してください。")
+    destination = {"channel": channel, "thread_ts": thread_ts}
+    if metadata:
+        destination["metadata"] = metadata
     for index, chunk in enumerate(chunks):
         blocks = [{"type": "markdown", "text": chunk}]
         last = index == len(chunks) - 1
@@ -115,7 +121,7 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
             variants.append(ratings.plain_blocks(chunk))
         for variant in variants:
             try:
-                res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=chunk, blocks=variant)
+                res = client.chat_postMessage(**destination, text=chunk, blocks=variant)
             except SlackApiError as exc:
                 # タイムアウトなど成否不明のときに、同じ返信を二重に投稿しない。
                 if exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
@@ -124,13 +130,14 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
             break
         else:
             # どのブロックも使えなければ本文だけ届け、押せないボタンの評価は登録しない。
-            res = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=chunk)
+            res = client.chat_postMessage(**destination, text=chunk)
             if last_blocks and last:
                 posted.append(res["ts"])
                 res = client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                                text="直前のコマンドを確認してください。", blocks=list(last_blocks))
             variant = None
-        if rate and (not res.get("ts") or res.get("ok", True) is not True or res.get("channel", channel) != channel):
+        if (rate or metadata) and (not res.get("ts") or res.get("ok", True) is not True
+                                   or res.get("channel", channel) != channel):
             raise ValueError("Slack の返信先を確認できませんでした。")
         if last and rate:
             status = "no_buttons"
@@ -144,12 +151,12 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
 _NOTICE = object()
 
 
-def post_reply(client, channel, thread_ts, text, footer=_NOTICE, *, reply_id=None):
+def post_reply(client, channel, thread_ts, text, footer=_NOTICE, *, reply_id=None, metadata=None):
     """通常・実験・定期の最終回答は footer を渡す（計測不能なら None）。通知には評価を付けない。"""
     final = footer is not _NOTICE
     try:
         return post_chunks(client, channel, thread_ts, text, footer=footer if final else None,
-                           rate=final, reply_id=reply_id)[-1]
+                           rate=final, reply_id=reply_id, metadata=metadata)[-1]
     except Exception:
         if reply_id:
             log.warning("reply unconfirmed reply_id=%s", reply_id)

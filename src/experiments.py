@@ -5,17 +5,22 @@ import json
 import logging
 import secrets
 import shlex
+import socket
 import tempfile
 import threading
 import time
+from copy import copy
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from statistics import median
 from zoneinfo import ZoneInfo
 
+from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
+
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
-from . import figure_candidates, figures, profiles, request_tools, sessions, slack_reader, threadstate
+from . import figure_candidates, figures, profiles, ratings, request_tools, sessions, slack_reader, threadstate
 from .prompts import experiment_result
 from .slack_blocks import plain, posted_ts
 from .usage import Usage
@@ -288,7 +293,6 @@ def _send_figure(client, key, run, content, *, paper=False):
     channel, thread = key.split(":", 1)
     if len(content) > config.MAX_ATTACHMENT_BYTES:
         raise ValueError("図が添付サイズの上限を超えました。")
-    _profile(client, run)
     response = client.files_upload_v2(channel=channel, thread_ts=thread, file=content,
                                       filename="figure.pdf" if paper else "figure.png", title=run["title"])
     if not response.get("ok") or not response.get("files"):
@@ -324,6 +328,7 @@ def publish_figure(client, key, owner, target, args):
     points = experiment_records.figure_data(profile.work_dir, key, run, _folder(run))
     try:
         pdf, _ = figures.draw(figures.series(points), run["figure"], args)
+        _profile(client, run)
         _send_figure(client, key, run, pdf, paper=True)
     except Exception as exc:
         log.exception("paper figure delivery unconfirmed")
@@ -331,20 +336,147 @@ def publish_figure(client, key, owner, target, args):
     return f"{args['venue']} 用の PDF を添付しました（幅 {args['width_mm']} mm、文字 {args['font_pt']} pt）。"
 
 
-def _finish(client, key, run, code, run_turn, post_reply):
-    channel, thread = key.split(":", 1)
+def _retry(key, run, exc=None):
+    """同じ実験の監視で再開する。長い障害中は15分に1回まで間隔を広げる。"""
+    attempts = run.get("retries", 0)
+    delay = (30, 120, 480, 900)[min(attempts, 3)]
+    if isinstance(exc, SlackApiError):
+        headers = getattr(exc.response, "headers", {}) or {}
+        retry_after = headers.get("Retry-After") or headers.get("retry-after")
+        if str(retry_after).isdigit():
+            delay = max(delay, int(retry_after))
+    run.update(phase="retry", retries=attempts + 1, retry_at=time.time() + delay)
+    threadstate.update(key, experiment=run)
+
+
+def _not_sent(exc):
+    """接続前の失敗や Slack の送信制限だけ、履歴を照合せず再送できる。"""
+    if isinstance(getattr(exc, "reason", exc), (socket.gaierror, ConnectionRefusedError)):
+        return True
+    return isinstance(exc, SlackApiError) and (
+        getattr(exc.response, "status_code", None) == 429 or exc.response.get("error") in ("ratelimited", "rate_limited")
+    )
+
+
+def _temporary(exc):
+    """照会の一時障害を、退室や権限の変更と区別する。"""
+    return isinstance(exc, OSError) or _not_sent(exc) or (
+        isinstance(exc, SlackApiError) and (getattr(exc.response, "status_code", 0) or 0) >= 500
+    )
+
+
+def _deliver_figure(client, key, run, profile, groups):
+    report = run["report"]
+    image = report.pop("image")
+    text = report["text"]
+    report["text"] += "\n図の添付を確認できませんでした。"
     try:
-        # 配信を始める前の照合だけを再試行する。実験ノートは同じ実験 ID で再開できる。
+        if "name" in image:
+            png = figure_candidates.collect(_folder(run))[image["name"]]
+            if hashlib.sha256(png).hexdigest() != image["digest"]:
+                raise ValueError("選択した図が変わりました。")
+            field, info = "artifact", image
+        else:
+            if groups is None:
+                groups = figures.series(experiment_records.figure_data(profile.work_dir, key, run, _folder(run)))
+            png, digest = figures.draw(groups, image)
+            labels = [[groups[mid]["name"], groups[mid]["unit"]] for mid in image["metrics"]]
+            field, info = "figure", {**image, "digest": digest, "labels": labels}
+        # 添付開始後に中断したら、図を二重に送らず本文から再開する。
+        threadstate.update(key, experiment=run)
+        _send_figure(client, key, run, png)
+    except Exception as exc:
+        if _not_sent(exc):
+            report.update(image=image, text=text)
+            raise
+        log.error("experiment figure delivery unconfirmed (%s)", type(exc).__name__)
+    else:
+        report["text"] = text
+        run[field] = info
+    threadstate.update(key, experiment=run)
+
+
+def _report_chunk(client, key, run, post_reply, chunk, last):
+    """投稿直前に照合用の乱数を保存する。成否不明の投稿は履歴の確認だけを行う。"""
+    channel, thread = key.split(":", 1)
+    report = run["report"]
+    check = "receipt" in report
+    if not check:
+        report["receipt"] = secrets.token_hex(16)
+        threadstate.update(key, experiment=run)
+    metadata = {"event_type": "research_agent_report", "event_payload": {"receipt": report["receipt"]}}
+    if not check:
+        final = {"footer": report["footer"], "reply_id": report["reply_id"]} if last else {}
+        try:
+            post_reply(client, channel, thread, chunk, metadata=metadata, **final)
+            return True
+        except Exception as exc:
+            if _not_sent(exc):
+                del report["receipt"]
+                raise
+    message = slack_reader.report_message(client, channel, thread, metadata)
+    if message is None:
+        return False
+    if last and any(b.get("type") in ("actions", "context_actions") for b in message.get("blocks", [])):
+        ratings.register(channel, thread, message["ts"], report["reply_id"])
+    log.info("experiment reply confirmed reply_id=%s", report["reply_id"])
+    return True
+
+
+def _deliver(client, key, run, post_reply, groups=None):
+    """保存した報告だけを配信する。結果が不明な投稿は Slack で受領を確認する。"""
+    channel, thread = key.split(":", 1)
+    report = run["report"]
+    if isinstance(client, WebClient):
+        # 接続が切れたとき、受領を照合する前に SDK が再投稿するのを防ぐ。
+        client = copy(client)
+        client.retry_handlers = []
+    try:
+        if channel != run["channel"]:
+            raise ValueError("実験の投稿先が変わりました。")
+        if "image" in report:
+            _deliver_figure(client, key, run, _profile(client, run), groups)
+        while True:
+            _profile(client, run)
+            chunk, rest = report["text"][:config.SLACK_CHUNK], report["text"][config.SLACK_CHUNK:]
+            if not _report_chunk(client, key, run, post_reply, chunk, not rest):
+                # 履歴への反映待ち。見つからなくても未送信とは断定しない。
+                if report.get("checks", 0) >= 3:
+                    raise ValueError("終了報告の受領を確認できません。")
+                report["checks"] = report.get("checks", 0) + 1
+                _retry(key, run)
+                return
+            if not rest:
+                break
+            report["text"] = rest
+            del report["receipt"]
+            report.pop("checks", None)
+            threadstate.update(key, experiment=run)
+    except Exception as exc:
+        if _temporary(exc):
+            _retry(key, run, exc)
+            return
+        log.error("experiment report unconfirmed (%s)", type(exc).__name__)
+        threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
+        return
+    del run["report"]
+    run["phase"] = "sent"
+    threadstate.update(key, experiment=run)
+    if followup := report.get("followup"):
+        choice = run.get("report_settings", run)
+        if notice := offer(client, key, run["owner"], choice["model"], choice["effort"], run["scope"], followup):
+            post_reply(client, channel, thread, notice)
+
+
+def _finish(client, key, run, code, run_turn, post_reply):
+    channel = key.split(":", 1)[0]
+    try:
         try:
             profile = _profile(client, run)
-        except ValueError:
-            raise
-        except Exception:
-            retries = run.get("retries", 0)
-            if retries >= 3:
+        except Exception as exc:
+            if not _temporary(exc):
                 raise
-            run.update(phase="retry", retries=retries + 1, retry_at=time.time() + 30 * 4**retries)
-            threadstate.update(key, experiment=run)
+            _retry(key, run, exc)
             return
         resumed = run.get("resumed_from")
         if resumed and (channel != run["channel"] or experiment_runner.inspect_run(_folder(run)) != ("finished", code)):
@@ -366,7 +498,7 @@ def _finish(client, key, run, code, run_turn, post_reply):
             parts.append("終了状態を確認できません。再実行は保留しました。")
         elif code != 0:
             parts.append("実験に失敗しました。")
-        footer, reply_id, proposals = None, None, {}
+        footer, reply_id, proposals, groups = None, None, {}, None
         if code is not None and tail is not None:
             candidates = {}
             if code == 0:
@@ -386,33 +518,19 @@ def _finish(client, key, run, code, run_turn, post_reply):
                 parts.append("自動分析に失敗しました。")
         if tail is None:
             parts.append("実験ノートまたはログを確認できず、自動分析を保留しました。")
-        run["phase"] = "sending"
-        threadstate.update(key, experiment=run)
-        try:
-            if chosen := proposals.get("attach_figure"):
-                name, png = candidates[chosen["id"]]
-                _send_figure(client, key, run, png)
-                run["artifact"] = {"name": name, "digest": hashlib.sha256(png).hexdigest()}
-            elif plot := proposals.get("plot_metrics"):
-                png, digest = figures.draw(groups, plot)
-                _send_figure(client, key, run, png)
-                labels = [[groups[mid]["name"], groups[mid]["unit"]] for mid in plot["metrics"]]
-                run["figure"] = {**plot, "digest": digest, "labels": labels}
-        except Exception:
-            log.exception("experiment figure delivery unconfirmed")
-            parts.append("図の添付を確認できませんでした。")
-        _profile(client, run)
-        post_reply(client, channel, thread, "\n".join(parts), footer=footer, reply_id=reply_id)
-        run["phase"] = "sent"
+        report = dict(text="\n".join(parts), footer=footer, reply_id=reply_id, followup=proposals.get("propose_experiment"))
+        if chosen := proposals.get("attach_figure"):
+            name, png = candidates[chosen["id"]]
+            report["image"] = {"name": name, "digest": hashlib.sha256(png).hexdigest()}
+        elif plot := proposals.get("plot_metrics"):
+            report["image"] = plot
+        run.update(phase="sending", report=report)
         threadstate.update(key, experiment=run)
     except Exception:
         log.exception("experiment report unconfirmed")
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
         return
-    if followup := proposals.get("propose_experiment"):
-        choice = run.get("report_settings", run)
-        if notice := offer(client, key, run["owner"], choice["model"], choice["effort"], run["scope"], followup):
-            post_reply(client, channel, thread, notice)
+    _deliver(client, key, run, post_reply, groups)
 
 
 def poll(client, run_turn, post_reply, submit, *, recover=False):
@@ -421,14 +539,19 @@ def poll(client, run_turn, post_reply, submit, *, recover=False):
         return
     try:
         for key, run in threadstate.experiments().items():
+            retry = run["phase"] == "retry" and time.time() >= run["retry_at"]
+            if run.get("report") and (retry or (recover and run["phase"] == "sending")):
+                run["phase"] = "sending"
+                threadstate.update(key, experiment=run)
+                submit(_deliver, client, key, run, post_reply)
+                continue
             if recover and run["phase"] in ("recording", "reporting", "sending"):
                 # 添付を含む送信開始後は再送しない。送信前の分析に限り1回だけ再開する。
                 if run["phase"] == "sending" or run.get("resumed_from") or run.get("code") is None:
                     threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
                     continue
                 run["resumed_from"] = run["phase"]
-            if ((recover and run["phase"] in ("recording", "reporting"))
-                    or (run["phase"] == "retry" and time.time() >= run["retry_at"])):
+            if (recover and run["phase"] in ("recording", "reporting")) or retry:
                 run["phase"] = "recording"
                 threadstate.update(key, experiment=run)
                 submit(_finish, client, key, run, run["code"], run_turn, post_reply)
