@@ -4,7 +4,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from src.gpu import idle_gpu
+from src.gpu import Busy, idle_gpu
 
 UUID = "GPU-11111111-2222-3333-4444-555555555555"
 IDLE = f"2, {UUID}, 0, 0, 32, 8192, Disabled, Disabled\n"
@@ -39,18 +39,27 @@ class IdleGPUTest(unittest.TestCase):
                 self.run_smi.side_effect = [result(IDLE.replace("Disabled, Disabled", modes))]
                 idle_gpu(2)
 
-    def test_busy_or_invalid_metrics(self):
-        for metrics in ("1, 0, 32, 8192", "0, 1, 32, 8192", "0, 0, 33, 8192", "0, 0, 1, 1",
-                        "0, 0, 0, 0", "0, 0, 3, 1", "0, 0, -1, 8192", "0, 0, 32, [N/A]",
-                        "[N/A], 0, 1, 8192", "0, ?, 0, 8192", "0, 0, 0.0, 8192", "101, 0, 0, 8192"):
-            with self.subTest(metrics=metrics), self.assertRaises(ValueError):
+    def test_busy_metrics_identify_the_device_without_exposing_its_id(self):
+        for metrics in ("1, 0, 32, 8192", "0, 1, 32, 8192", "0, 0, 33, 8192", "0, 0, 1, 1"):
+            with self.subTest(metrics=metrics), self.assertRaises(Busy) as err:
                 self.run_smi.side_effect = [result(IDLE.replace("0, 0, 32, 8192", metrics))]
                 idle_gpu(2)
+            self.assertEqual(err.exception.uuid, UUID)
+            self.assertNotIn(UUID, str(err.exception))
+
+    def test_invalid_metrics_do_not_allow_retry(self):
+        for metrics in ("0, 0, 0, 0", "0, 0, 3, 1", "0, 0, -1, 8192", "0, 0, 32, [N/A]",
+                        "[N/A], 0, 1, 8192", "0, ?, 0, 8192", "0, 0, 0.0, 8192", "101, 0, 0, 8192"):
+            with self.subTest(metrics=metrics), self.assertRaises(ValueError) as err:
+                self.run_smi.side_effect = [result(IDLE.replace("0, 0, 32, 8192", metrics))]
+                idle_gpu(2)
+            self.assertNotIsInstance(err.exception, Busy)
 
     def test_an_idle_sample_does_not_override_a_compute_process(self):
         self.run_smi.side_effect = [result(IDLE), result(f"gpu_uuid\n{UUID}\n")]
-        with self.assertRaisesRegex(ValueError, "実行中の計算プロセス") as err:
+        with self.assertRaisesRegex(Busy, "実行中の計算プロセス") as err:
             idle_gpu(2)
+        self.assertEqual(err.exception.uuid, UUID)
         self.assertNotIn(UUID, str(err.exception))
 
     def test_unknown_devices_missing_output_and_warnings_stop_the_check(self):

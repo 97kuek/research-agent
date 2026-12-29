@@ -17,6 +17,14 @@ class GPU:
     summary: str
 
 
+class Busy(ValueError):
+    """物理 GPU の使用を確認できた場合だけ、同じ開始操作を再試行できる。"""
+
+    def __init__(self, uuid, message):
+        super().__init__(message)
+        self.uuid = uuid
+
+
 def _query(target, query, fmt):
     try:
         result = subprocess.run(
@@ -50,7 +58,8 @@ def idle_gpu(index: int) -> GPU:
     if max(util, memory_util) > 100 or not total or used > total:
         raise ValueError(invalid)
     if util or memory_util or used > IDLE_MEMORY_MIB or used == total:
-        raise ValueError(
+        raise Busy(
+            uuid,
             f"GPU {index} は使用中です。GPU 使用率 {util}%、メモリ使用率 {memory_util}%、使用量 {used}/{total} MiB。"
         )
 
@@ -59,5 +68,5 @@ def idle_gpu(index: int) -> GPU:
     if not apps or apps[0].strip() != "gpu_uuid" or any(row.strip() != uuid for row in apps[1:]):
         raise ValueError(f"GPU {index} の計算プロセスを確認できませんでした。")
     if len(apps) > 1:
-        raise ValueError(f"GPU {index} には実行中の計算プロセスがあります。")
+        raise Busy(uuid, f"GPU {index} には実行中の計算プロセスがあります。")
     return GPU(uuid, index, f"GPU {index}　使用率 {util}%　メモリ {used}/{total} MiB　計算プロセスなし")

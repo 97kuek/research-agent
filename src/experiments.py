@@ -10,6 +10,7 @@ import threading
 import time
 from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from statistics import median
 from zoneinfo import ZoneInfo
@@ -17,12 +18,13 @@ from zoneinfo import ZoneInfo
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
 from . import figure_candidates, figures, profiles, request_tools, sessions, slack_delivery, slack_reader, threadstate
 from .prompts import experiment_result
-from .slack_blocks import plain, posted_ts
+from .slack_blocks import actions, plain, posted_ts
 from .usage import Usage
 
 log = logging.getLogger(__name__)
 _lock = threading.RLock()
 CARD_TTL = 3600
+_CHOICES = (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))
 
 
 def _folder(run):
@@ -76,8 +78,7 @@ def preview(client, key, owner, model, effort, target, args, *, before_card=None
         if before_card:
             before_card()
         text = run["title"]
-        choices = (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))
-        controls.show_card(client, key, owner, "experiment", title=text, body=text, choices=choices, values=run)
+        controls.show_card(client, key, owner, "experiment", title=text, body=text, choices=_CHOICES, values=run)
 
 
 def offer(client, key, owner, model, effort, target, args, *, before_card=None):
@@ -159,22 +160,39 @@ def respond(client, body):
         return
     details = action["action_id"] == "experiment_details"
     with _lock:
-        card = controls.matching_card(key, owner, "experiment", message.get("ts"), action.get("value"),
-                                      consume=not details)
+        card = controls.matching_card(key, owner, "experiment", message.get("ts"), action.get("value"), consume=False)
         if not card:
             return
         run = card["values"]
-        if run["owner"] != owner or run["channel"] != channel:
+        if run["owner"] != owner or run["channel"] != channel or run.get("source_thread", key) != key:
             return
         if details:
             _show_details(client, run, message["thread_ts"])
             return
-        run.update(id=card["token"], card=card["ts"])
+        # 同じクリックの遅延や再配信で、空いた GPU を自動的に使い始めない。
+        if card.get("busy_at") and Decimal(action.get("action_ts") or 0) <= Decimal(card["busy_at"]):
+            return
+        if not controls.matching_card(key, owner, "experiment", card["ts"], card["token"]):
+            return
         notice = "実験の開始を取り消しました。"
         if action["action_id"] == "experiment_start":
             try:
-                _start(client, run)
+                _start(client, card)
                 notice = None
+            except gpu.Busy as exc:
+                if "phase" in run:
+                    notice = "開始を確認できませんでした。実行記録を確認してください。"
+                elif exc.uuid != run["uuid"]:
+                    notice = "開始していません。対象の GPU が変わりました。再度確認してください。"
+                else:
+                    # 未開始が確実なときだけ同じカードを戻す。提案時刻と承認内容は変えない。
+                    card["busy_at"] = action.get("action_ts")
+                    with threadstate.edit(key) as state:
+                        state["experiment_cards"][owner] = card
+                    text = run["title"] + "\nGPU は使用中です。空いたらもう一度「開始」を押してください。"
+                    client.chat_update(channel=channel, ts=card["ts"], text=text,
+                                       blocks=[plain(text), actions("experiment", card["token"], _CHOICES)])
+                    return
             except ValueError as exc:
                 notice = f"開始していません。{exc}"
             except Exception:
@@ -186,14 +204,15 @@ def respond(client, body):
         else:
             text = run["title"] + "\n" + notice
             block = plain(text)
-        client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[block])
+        client.chat_update(channel=channel, ts=card["ts"], text=text, blocks=[block])
 
 
-def _start(client, run):
-    if time.time() - run["at"] > CARD_TTL:
-        raise ValueError("確認から1時間を過ぎました。再度依頼してください。")
+def _start(client, card):
+    run = card["values"]
 
     def checked_args():
+        if time.time() - run["at"] > CARD_TTL:
+            raise ValueError("確認から1時間を過ぎました。再度依頼してください。")
         profile = _profile(client, run)
         argv, digest = experiment_command.prepare(profile, run["model"], run["command"], run["gpu_index"])
         if digest != run["digest"]:
@@ -202,31 +221,40 @@ def _start(client, run):
             raise ValueError("Python または引数を再確認するため、実験を改めて依頼してください。")
         if run["uuid"] and gpu.idle_gpu(run["gpu_index"]).uuid != run["uuid"]:
             raise ValueError("対象の GPU が変わりました。再度確認してください。")
+        if run["uuid"] and any(other["uuid"] == run["uuid"] and other["phase"] in ("starting", "running")
+                               for other in threadstate.experiments().values()):
+            raise gpu.Busy(run["uuid"], "この GPU は別の実験が使用中です。")
         return profile, argv
 
-    if run["uuid"] and any(other["uuid"] == run["uuid"] and other["phase"] in ("starting", "running")
-                           for other in threadstate.experiments().values()):
-        raise ValueError("この GPU は別の実験が使用中です。")
     checked_args()
-    # Slack では依頼者の投稿を編集できない。Bot が実験ごとに親投稿を作成する。
-    title = "▶︎" + run["title"]
-    parent = client.chat_postMessage(channel=run["channel"], text=title, blocks=[plain(title)], mrkdwn=False)
-    key = sessions.thread_key(run["channel"], posted_ts(parent, run["channel"]))
+    # 親投稿の直後に GPU が埋まった場合、次のクリックでも同じ実験スレッドを使う。
+    reuse = "parent_ts" in run
+    if not reuse:
+        title = "▶︎" + run["title"]
+        parent = client.chat_postMessage(channel=run["channel"], text=title, blocks=[plain(title)], mrkdwn=False)
+        run["parent_ts"] = posted_ts(parent, run["channel"])
+    key = sessions.thread_key(run["channel"], run["parent_ts"])
     if threadstate.get(key).get("experiment"):
         raise ValueError("このスレッドにはすでに実験があります。")
-    sessions.register(key)
-    threadstate.update(key, model=run["model"], effort=run["effort"])
+    if not reuse:
+        sessions.register(key)
+        threadstate.update(key, model=run["model"], effort=run["effort"])
     try:
-        run["permalink"] = client.chat_getPermalink(channel=run["channel"], message_ts=parent["ts"])["permalink"]
+        run["permalink"] = client.chat_getPermalink(channel=run["channel"], message_ts=run["parent_ts"])["permalink"]
     except Exception:
+        if reuse:
+            raise ValueError("実験スレッドを確認できません。改めて依頼してください。") from None
         log.warning("could not get permalink for %s", key)
     try:
         profile, argv = checked_args()
+    except gpu.Busy:
+        raise
     except ValueError as exc:
-        client.chat_postMessage(channel=run["channel"], thread_ts=parent["ts"], text=f"開始していません。{exc}")
+        client.chat_postMessage(channel=run["channel"], thread_ts=run["parent_ts"], text=f"開始していません。{exc}")
         raise
     # 以降の記録と会話には、本人が確認した実際の起動コマンドを残す。
-    run.update(phase="starting", started=time.time(), command=run.pop("execution"))
+    run.pop("parent_ts")
+    run.update(id=card["token"], card=card["ts"], phase="starting", started=time.time(), command=run.pop("execution"))
     threadstate.update(key, experiment=run)
     try:
         experiment_records.record(profile.work_dir, key, run, _folder(run))

@@ -65,7 +65,8 @@ class ExperimentTest(unittest.TestCase):
         args = {"title": title, "command": "python sum.py 5", "gpu_index": index, **extra}
         experiments.preview(self.client, key or self.key, owner, "opus", "high", self.scope, args)
 
-    def press(self, *, owner="U1", channel="C1", thread=None, ts=None, nonce=None, dismiss=False, details=False):
+    def press(self, *, owner="U1", channel="C1", thread=None, ts=None, nonce=None, dismiss=False, details=False,
+              action_ts=None):
         cards = [(i, call.kwargs) for i, call in enumerate(self.client.chat_postMessage.call_args_list, 1)
                  if call.kwargs.get("blocks") and call.kwargs["blocks"][-1]["type"] == "actions"]
         number, card = cards[-1]
@@ -74,7 +75,7 @@ class ExperimentTest(unittest.TestCase):
         body = {
             "user": {"id": owner}, "channel": {"id": channel},
             "message": {"thread_ts": thread or card["thread_ts"], "ts": ts or f"200.{number}"},
-            "actions": [{**button, "value": nonce or button["value"]}],
+            "actions": [{**button, "value": nonce or button["value"], "action_ts": action_ts}],
         }
         experiments.respond(self.client, body)
 
@@ -674,17 +675,98 @@ class ExperimentTest(unittest.TestCase):
         self.assertFalse((self.root / "experiments").exists())
         self.assertIn("実行ファイル", self.client.chat_update.call_args.kwargs["text"])
 
+    def test_busy_card_keeps_the_same_buttons_and_needs_a_fresh_click(self):
+        self.preview(2, estimated_seconds=600)
+        original = self.client.chat_postMessage.call_args.kwargs
+        self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+        self.press(action_ts="201.1")
+        self.assert_not_started()
+        update = self.client.chat_update.call_args.kwargs
+        self.assertEqual((update["channel"], update["ts"]), ("C1", "200.1"))
+        self.assertEqual(update["blocks"][-1], original["blocks"][-1])
+        self.assertIn("もう一度「開始」", update["text"])
+        self.assertNotIn("終了見込み", update["text"])
+        self.assertNotIn("sum.py", update["text"])
+        self.idle.side_effect = None
+        self.poll(recover=True)
+        self.press(action_ts="201.1")
+        self.press(action_ts="201.0")
+        self.press(action_ts="202.0", owner="U2")
+        self.press(details=True)
+        self.client.chat_postEphemeral.assert_called_once()
+        self.assert_not_started()
+        self.client.chat_postMessage.assert_called_once()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda t: self.press(action_ts=t), ["202.1", "202.2"]))
+        self.wait_for_exit()
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+        self.assert_parent(2, "▶︎合計を確認")
+        self.assertIn("終了見込み", self.client.chat_update.call_args.kwargs["text"])
+        self.assertFalse(threadstate.get(self.key)["experiment_cards"])
+
     def test_gpu_becomes_busy_while_parent_message_is_posted(self):
-        self.idle.side_effect = [self.idle.return_value, self.idle.return_value, ValueError("GPU 2 は使用中です。")]
+        device = self.idle.return_value
+        self.idle.side_effect = [device, device, gpu.Busy(device.uuid, "使用中")]
         self.preview(2, estimated_seconds=600)
         self.press()
         self.assertEqual(self.idle.call_args_list, [mock.call(2)] * 3)
-        self.assertFalse((self.root / "experiments").exists())
+        self.assert_not_started()
         self.assertIn("使用中", self.client.chat_update.call_args.kwargs["text"])
         self.assertNotIn("終了見込み", self.client.chat_update.call_args.kwargs["text"])
+        self.assert_parent(2, "▶︎合計を確認")
+        self.idle.side_effect = None
+        self.press()
+        self.wait_for_exit()
+        self.assert_parent(2, "▶︎合計を確認")
+        self.assertEqual(self.idle.call_args_list, [mock.call(2)] * 5)
+        self.assertIn("/p2002|", self.client.chat_update.call_args.kwargs["text"])
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+
+    def test_missing_parent_on_retry_does_not_create_another_thread_or_start(self):
+        device = self.idle.return_value
+        self.idle.side_effect = [device, device, gpu.Busy(device.uuid, "使用中")]
+        self.preview(2)
+        self.press()
+        self.idle.side_effect = None
+        self.client.chat_getPermalink.side_effect = SlackApiError("deleted", {"error": "message_not_found"})
+        self.press()
+        self.assert_parent(2, "▶︎合計を確認")
+        self.assert_not_started()
+        self.assertFalse(threadstate.get(self.key)["experiment_cards"])
+
+    def test_busy_does_not_extend_ttl_and_dismiss_still_works(self):
+        self.preview(2)
+        created = threadstate.get(self.key)["experiment_cards"]["U1"]["values"]["at"]
+        self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+        with mock.patch.object(experiments.time, "time", return_value=created + 3500):
+            self.press()
+        with mock.patch.object(experiments.time, "time", return_value=created + 3601):
+            self.press()
+        self.assertIn("1時間", self.client.chat_update.call_args.kwargs["text"])
+        self.assertFalse(threadstate.get(self.key)["experiment_cards"])
+        self.idle.side_effect = None
+        self.preview(2)
+        self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+        self.press()
+        self.press(dismiss=True)
+        self.idle.side_effect = None
+        self.press()
+        self.assert_not_started()
+        self.assertFalse(threadstate.get(self.key)["experiment_cards"])
+
+    def test_retry_checks_file_and_rejects_the_old_approval_after_changes(self):
+        self.preview(2)
+        self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+        self.press()
+        self.idle.side_effect = None
+        self.script.write_text("print(99)\n")
+        self.press()
+        self.assertIn("実行ファイル", self.client.chat_update.call_args.kwargs["text"])
+        self.assertFalse(threadstate.get(self.key)["experiment_cards"])
+        self.assert_not_started()
 
     def test_busy_or_replaced_gpu_blocks_start(self):
-        for result in (ValueError("GPU 2 は使用中です。"), gpu.GPU("GPU-other", 2, "GPU 2 空き")):
+        for result in (ValueError("状態不明"), gpu.GPU("GPU-other", 2, "GPU 2 空き"), gpu.Busy("GPU-other", "使用中")):
             with self.subTest(result=result):
                 self.idle.reset_mock()
                 self.idle.side_effect = [self.idle.return_value, result]
@@ -693,6 +775,7 @@ class ExperimentTest(unittest.TestCase):
                 self.assertEqual(self.idle.call_args_list, [mock.call(2), mock.call(2)])
                 self.assert_not_started()
                 self.assertIn("開始していません", self.client.chat_update.call_args.kwargs["text"])
+                self.assertFalse(threadstate.get(self.key)["experiment_cards"])
 
     def test_another_run_already_reserved_the_same_gpu(self):
         self.preview(2)
@@ -700,6 +783,11 @@ class ExperimentTest(unittest.TestCase):
         self.press()
         self.assertNotIn(self.key, threadstate.experiments())
         self.assertIn("使用中", self.client.chat_update.call_args.kwargs["text"])
+        self.assertFalse((self.root / "experiments").exists())
+        self.assertIn("U1", threadstate.get(self.key)["experiment_cards"])
+        self.info["is_member"] = False
+        self.press()
+        self.assertFalse(threadstate.get(self.key)["experiment_cards"])
         self.assertFalse((self.root / "experiments").exists())
 
     def test_recheck_channel_membership_before_start(self):
