@@ -10,7 +10,7 @@ import time
 from itertools import batched
 
 from . import config, model_catalog, profiles, slack_reader, threadstate
-from .slack_blocks import actions
+from .slack_blocks import actions, posted_ts
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -210,11 +210,12 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
             posted = client.chat_update(channel=admin, ts=ts, **message)
         else:
             posted = client.chat_postMessage(channel=admin, unfurl_links=False, **message)
-        if (not posted.get("ok", True) or not posted.get("ts") or posted.get("channel", admin) != admin
-                or ts and posted["ts"] != ts):
+        try:
+            message_ts = posted_ts(posted, admin, expected=ts)
+        except ValueError:
             return "管理チャンネルへの通知を確認できませんでした。"
         for card in group.values():
-            card.update(ts=posted["ts"], token=token)
+            card.update(ts=message_ts, token=token)
         cards.update(group)
         threadstate.update(KEY, **{card_key: cards})
     if not automatic:

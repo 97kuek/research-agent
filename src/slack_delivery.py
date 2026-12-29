@@ -49,6 +49,8 @@ def not_sent(exc):
 
 def temporary(exc):
     """照会の一時障害を、退室や権限の変更と区別する。"""
+    if isinstance(exc, (PermissionError, FileNotFoundError, NotADirectoryError)):
+        return False
     return isinstance(exc, (OSError, ReceiptPending)) or not_sent(exc) or (
         isinstance(exc, SlackApiError) and (getattr(exc.response, "status_code", 0) or 0) >= 500
     )

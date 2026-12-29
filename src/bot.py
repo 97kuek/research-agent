@@ -147,19 +147,17 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
             # どのブロックも使えなければ本文だけ届け、押せないボタンの評価は登録しない。
             res = client.chat_postMessage(**destination, text=chunk)
             if last_blocks and last:
-                posted.append(res["ts"])
+                posted.append(posted_ts(res, channel))
                 res = client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                                text="直前のコマンドを確認してください。", blocks=list(last_blocks))
             variant = None
-        if (rate or metadata) and (not res.get("ts") or res.get("ok", True) is not True
-                                   or res.get("channel", channel) != channel):
-            raise ValueError("Slack の返信先を確認できませんでした。")
+        ts = posted_ts(res, channel)
         if last and rate:
             status = "no_buttons"
             if variant is not None:
-                status = "registered" if ratings.register(channel, thread_ts, res["ts"], reply_id) else "unconfirmed"
+                status = "registered" if ratings.register(channel, thread_ts, ts, reply_id) else "unconfirmed"
             log.info("reply sent reply_id=%s ratings=%s", reply_id, status)
-        posted.append(res["ts"])
+        posted.append(ts)
     return posted
 
 

@@ -5,7 +5,7 @@ from slack_sdk.errors import SlackApiError
 
 def posted_ts(response, channel, *, expected=None):
     ts = response.get("ts")
-    if (not ts or not response.get("ok", True) or response.get("channel", channel) != channel
+    if (not ts or response.get("ok", True) is not True or response.get("channel", channel) != channel
             or expected is not None and ts != expected):
         raise ValueError("Slack の投稿先を確認できませんでした。")
     return ts

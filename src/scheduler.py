@@ -121,7 +121,7 @@ def deliver(client, store, run, post_reply, upload_outbox):
             if slack_delivery.send_chunk(client, run["channel"], run["thread"], payload, post_reply, save):
                 break
     except Exception as exc:
-        if isinstance(exc, (PermissionError, FileNotFoundError, NotADirectoryError)) or not slack_delivery.temporary(exc):
+        if not slack_delivery.temporary(exc):
             raise
         slack_delivery.defer(payload, exc, now=time.time())
         save(retry=True)
