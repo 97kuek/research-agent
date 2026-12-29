@@ -137,7 +137,7 @@ components:
 
 ## 同梱の描画ライブラリを使う
 
-`assets` を Python の探索先に加え、`import paper` で配色と掲載用のスタイルを読む。Slack では `read_figure_guide` が実行環境と場所を返す。次は、同じ評価対象について手法別の処理時間と正解率を記録した CSV を読む例。原稿に合わせて列名、掲載幅、フォントを選ぶ。
+`assets` を Python の探索先に加え、`import paper` で配色と掲載用のスタイルを読む。Slack では `read_figure_guide` が実行環境と場所を返す。次は、同じ評価対象での処理時間と正解率を手法ごとに一行ずつ記録した CSV を読む例。原稿に合わせて列名、掲載幅、文字サイズ、手法を区別する記号を選ぶ。
 
 ```python
 import csv
@@ -152,9 +152,15 @@ import matplotlib.pyplot as plt
 with Path(source).open(encoding="utf-8") as f:
     rows = list(csv.DictReader(f))
 width = paper.width_inches(float(width_mm), dpi=300 if Path(output).suffix == ".png" else None)
+size = 8
+plt.rcParams.update({"font.size": size, "legend.fontsize": size, "axes.labelsize": size,
+                     "xtick.labelsize": size, "ytick.labelsize": size})
 fig, ax = plt.subplots(figsize=(width, 2), layout="constrained")
-for row in rows:
-    ax.plot(float(row["latency_ms"]), float(row["accuracy_pct"]), "o", label=row["method"])
+markers = ("o", "s", "^", "D", "v", "P", "X")
+if len(rows) > len(markers):
+    raise ValueError("手法を区別できる記号を追加するか、図を分けてください。")
+for row, marker in zip(rows, markers):
+    ax.plot(float(row["latency_ms"]), float(row["accuracy_pct"]), marker, label=row["method"])
 ax.set(xlabel="処理時間 (ms)", ylabel="正解率 (%)")
 ax.legend()
 paper.finalize_figure(fig, ax, height="M")

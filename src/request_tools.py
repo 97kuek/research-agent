@@ -52,7 +52,7 @@ def _tools(context):
     if context.get("experiments"):
         tools.append(_tool(
             "read_figure_guide",
-            "scientific-figures スキルを読む。実験の準備や図表の依頼では「目的から選ぶ」から必要な資料を選ぶ。",
+            "scientific-figures スキルを読む。比較の設計や図表の作成・確認に必要な資料を選ぶ。",
             {"topic": {"type": "string", "enum": list(figures.GUIDES)}}, ["topic"],
         ))
         tools.append(_tool(
