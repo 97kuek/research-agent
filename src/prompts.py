@@ -20,9 +20,11 @@ def render(name, **values):
     return _templates()[name].format(**values)
 
 
-def experiment_result(run, code, tail, context):
+def experiment_result(run, code, tail, context, *, research=None):
     """ログやファイル名に改行があっても、資料は指示の後の一つの JSON に収める。"""
     record = {"実験名": run["title"], "コマンド": run["command"], "終了コード": code}
+    if research:
+        record["研究全体の資料"] = research
     if run.get("question"):
         record["確かめたいこと"] = run["question"]
     if code == 0 and "started" in run and "ended" in run and run["ended"] > run["started"]:

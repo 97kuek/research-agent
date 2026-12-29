@@ -126,7 +126,7 @@ def _tools(context):
         tools.append(_tool(
             "propose_experiment",
             "実験の開始を本人に提案。開始ボタンには title だけが出る。何を比べるか短く平易に書く。先頭の▶︎はBotが付ける。"
-            "比較したい条件や判断の基準があれば question に一文で残し、終了分析に引き継ぐ。"
+            "どの問いを確かめ、結果によって次の判断がどう変わるかを question に一文で残し、終了分析に引き継ぐ。"
             "過去の実測や処理件数と実測速度から所要時間を見積もれるときだけ estimated_seconds を秒で指定。"
             "同じ条件の実績は Bot が優先して使う。"
             "command は python ファイル.py または python -m モジュール と引数。uv run は使えない。"

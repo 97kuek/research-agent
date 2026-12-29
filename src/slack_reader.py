@@ -95,12 +95,21 @@ def report_message(client, channel, thread, metadata):
         options["cursor"] = cursor
 
 
-_PRIVATE = re.compile(
-    r"<(?:[@#!]|[a-z]+:)[^<>]*>|(?i:https?://|www\.)\S+|(?<![\w.+-])[\w.+-]*@[\w.-]+|[UWCGABDT][A-Z0-9]{8,}|"
+_CREDENTIAL = re.compile(
     r"(?:xox[a-z]-|xapp-|github_pat_|gh[pousr]_|sk-)[\w-]+|ntn_[\w-]{20,}|AKIA[A-Z0-9]{16}|"
     r"(?i:(?:token|password|secret|api[_-]?key)['\"]?\s*[:=]\s*|bearer\s+)[^\n]+|"
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*"
 )
+
+
+_PRIVATE = re.compile(
+    r"<(?:[@#!]|[a-z]+:)[^<>]*>|(?i:https?://|www\.)\S+|(?<![\w.+-])[\w.+-]*@[\w.-]+|[UWCGABDT][A-Z0-9]{8,}|"
+    + _CREDENTIAL.pattern
+)
+
+
+def contains_credential(text):
+    return bool(_CREDENTIAL.search(text))
 
 
 def contains_private_text(text):

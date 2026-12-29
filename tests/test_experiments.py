@@ -560,20 +560,31 @@ class ExperimentTest(unittest.TestCase):
         self.assertFalse((self.root / "experiments").exists())
 
     def test_completed_run_is_reported_once_and_next_confirmation_creates_a_thread(self):
+        question = "合計が12を超える最小の範囲を確かめる"
+
         def analyze(client, channel, thread, prompt, resume, model, profile, on_event, env, continues):
             directory = profile.request_dir
             context = json.loads((directory / "context.json").read_text())
-            proposal = {"title": "範囲を変更", "command": "python sum.py 6", "gpu_index": -1}
+            proposal = {"title": "範囲を変更", "command": "python sum.py 6", "gpu_index": -1, "question": question}
             request_tools._call(directory, context, "propose_experiment", proposal)
             return "合計は10です。", "report-session", False
 
         sessions.save(self.key, "manual-session")
         self.turn.side_effect = analyze
+        research = self.work / "RESEARCH.md"
+        research.write_text("暫定の基準")
+        self.assertIn("暫定の基準", experiments.research_context(self.work))
         folder = self.run_to_exit(estimated_seconds=120)
+        research.write_text("# 研究の問い\n合計の下限を決める\n" + "詳細\n" * 9000 + "\n# 現在地\n合意した下限は12")
         self.assertIn("終了見込み", self.client.chat_update.call_args.kwargs["text"])
         self.poll(recover=True)
         self.poll()
         self.turn.assert_called_once()
+        # 開始後の変更を、長いファイルの先頭の問いと末尾の現在地から確認できる。
+        material = json.loads(self.turn.call_args.args[3].rsplit("\n", 1)[1])["研究全体の資料"]["RESEARCH.md"]
+        self.assertIn("合計の下限を決める", material)
+        self.assertIn("合意した下限は12", material)
+        self.assertLess(len(material), len(research.read_text()))
         self.assertIn("結果を見る", self.client.chat_update.call_args.kwargs["text"])
         self.assertNotIn("終了見込み", self.client.chat_update.call_args.kwargs["text"])
         profile = self.turn.call_args.args[6]
@@ -590,12 +601,17 @@ class ExperimentTest(unittest.TestCase):
         self.assertNotEqual(folder, self.wait_for_exit(new_key))
         self.assert_parent(4, "▶︎範囲を変更")
         self.poll()
+        self.assertEqual(json.loads(self.turn.call_args.args[3].rsplit("\n", 1)[1])["確かめたいこと"], question)
         self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.4"))
         self.assertEqual((self.work / "started.txt").read_text(), "5\n6\n")
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["id"], folder.name)
 
     def test_running_process_is_not_analyzed_or_replaced(self):
         with self.running_experiment(code=7):
+            # 不正なリンク先を読まず、実験の失敗自体は報告できる。
+            private = self.root / "private"
+            private.write_text("他の研究の記録")
+            (self.work / "RESEARCH.md").symlink_to(private)
             threadstate.update(self.run_key, model="astra", effort="medium")
             self.poll(recover=True)
             self.turn.assert_not_called()
@@ -603,6 +619,7 @@ class ExperimentTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.preview(key=self.run_key)
         self.poll()
+        self.assertNotIn("他の研究の記録", self.turn.call_args.args[3])
         self.assertEqual(self.post.call_args.args[3], "実験に失敗しました。\n分析結果")
         with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT exit_code FROM experiments").fetchone(), (7,))

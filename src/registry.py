@@ -8,17 +8,15 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import config, state_file
+from .prompts import AGENTS_DIR
 
-_FILES = {
-    "AGENTS.md": "# 合意した研究の原則\n",
-    "CLAUDE.md": "@AGENTS.md\n",
-    "RESEARCH.md": "# 研究の問い\n\n## 現在の方針と理由\n",
-}
+TEMPLATES = AGENTS_DIR / "templates" / "research"
+_FILES = ("AGENTS.md", "CLAUDE.md", "RESEARCH.md")
 _INVALID = "研究フォルダの登録先を確認できません。"
 
 
 @contextmanager
-def _directory(path, parent=None):
+def directory(path, parent=None):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         yield fd
@@ -75,11 +73,12 @@ def lookup(channel: str) -> Path | None:
 
 def _initialize(path):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with _directory(path.parent) as root:
+    with directory(path.parent) as root:
         os.mkdir(path.name, mode=0o700, dir_fd=root)
-        with _directory(path.name, root) as folder:
+        with directory(path.name, root) as folder:
             info = os.fstat(folder)
-            for filename, text in _FILES.items():
+            for filename in _FILES:
+                text = (TEMPLATES / filename).read_text(encoding="utf-8")
                 fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
                 with os.fdopen(fd, "w", encoding="utf-8") as file:
                     file.write(text)
@@ -92,7 +91,7 @@ def create(channel: str, name: str, *, reserved=()) -> Path:
         raise ValueError("チャンネル ID を確認できません。")
     try:
         config.RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-        with _directory(config.RUNTIME_DIR) as lock:
+        with directory(config.RUNTIME_DIR) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             records = _read()
             if channel in records:

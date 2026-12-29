@@ -15,8 +15,9 @@ from statistics import median
 from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
-from . import figure_candidates, figures, profiles, request_tools, sessions, slack_delivery, slack_reader, threadstate
-from .prompts import experiment_result
+from . import figure_candidates, figures, profiles, request_tools, research_memory
+from . import sessions, slack_delivery, slack_reader, threadstate
+from .prompts import experiment_result, render
 from .slack_blocks import actions, plain, posted_ts
 from .usage import Usage
 
@@ -275,6 +276,30 @@ def _start(client, card):
     return run
 
 
+def _research_material(work_dir):
+    """実験を提案できるターンで、冒頭の問いと末尾の現在地を最新の記録から渡す。"""
+    try:
+        documents = research_memory.documents(work_dir)
+    except (OSError, ValueError):
+        return {"注意": "研究ファイルを確認できません。今回の依頼と確認できた記録を使ってください。"}
+    def excerpt(text):
+        if len(text) <= 3200:
+            return text
+        # 長い研究メモでも個々の節の冒頭を残す。見出しの名前で問いの重要度を決めない。
+        middle = text[2200:-900].split("\n## ")[1:]
+        sections = "".join("\n## " + section[:240] + "…" for section in middle[:12])
+        return text[:2200] + "\n…中略（各節は抜粋）…" + sections + "\n…\n" + text[-900:]
+
+    return {name: excerpt(text) for name, text in documents.items()}
+
+
+def research_context(work_dir):
+    material = _research_material(work_dir)
+    if not material:
+        return ""
+    return "\n\n" + render("research_material", record=json.dumps(material, ensure_ascii=False))
+
+
 def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates):
     """終了記録を資料として渡す。対話のセッションや承認、予定の変更権限は引き継がない。"""
     channel, thread = key.split(":", 1)
@@ -288,7 +313,8 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
     if candidates:
         ctx["candidates"] = {mid: name for mid, (name, _) in candidates.items()}
     plots = figures.Review(groups, candidates)
-    prompt = experiment_result(run, code, tail, ctx)
+    research = None if profile.external else _research_material(profile.work_dir)
+    prompt = experiment_result(run, code, tail, ctx, research=research)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         (root / "context.json").write_text(json.dumps(ctx))
