@@ -28,10 +28,16 @@ class Auth:
         self._path = private / "bindings.sqlite3"
         if private.is_symlink() or private.stat().st_mode & 0o077 or self._path.is_symlink():
             raise PermissionError("Notion の保存先を本人だけが読めるよう設定してください。")
-        self._path.touch(mode=0o600, exist_ok=True)
+        if not self._path.exists():
+            self._path.touch(mode=0o600)
         if self._path.stat().st_mode & 0o077:
             raise PermissionError("Notion の接続先の記録を本人だけが読めるよう設定してください。")
         with self._db() as db:
+            # 通常の会話でも接続を確認する。初期化と鍵の変更時だけ書き込む。
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+            if ({"accounts", "bindings", "read_only"} <= tables
+                    and dict(db.execute("SELECT owner, fingerprint FROM accounts")) == self._fingerprints):
+                return
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS accounts(
                     owner TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, version TEXT NOT NULL);
