@@ -7,8 +7,6 @@
 - approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、エージェントが取り下げたときに消す（bot.clear_approval_messages）
 """
 
-import json
-import logging
 import threading
 from contextlib import contextmanager
 from decimal import Decimal
@@ -17,17 +15,12 @@ from . import state_file
 from .config import THREADS_FILE
 from .prompts import render
 
-log = logging.getLogger(__name__)
-
 _lock = threading.Lock()
 
 
 def _load():
-    try:
-        return state_file.read(THREADS_FILE)
-    except json.JSONDecodeError:
-        log.warning("%s is not valid JSON; starting over", THREADS_FILE)
-        return {}
+    # 読み取れない記録を新規扱いすると、次の投稿で全チャンネルの状態が上書きされる。
+    return state_file.read(THREADS_FILE)
 
 
 @contextmanager

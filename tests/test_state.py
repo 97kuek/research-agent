@@ -30,12 +30,14 @@ class StateTests(unittest.TestCase):
         path = threadstate.THREADS_FILE
         self.assertEqual(list(path.parent.iterdir()), [path])
 
-    def test_corrupt_session_is_not_replaced_by_registration(self):
-        sessions.register(self.key)
-        sessions.SESSIONS_FILE.write_text("{")
-        with self.assertRaises(json.JSONDecodeError):
-            sessions.register("C1:100.2")
-        self.assertEqual(sessions.SESSIONS_FILE.read_text(), "{")
+    def test_damaged_records_are_never_overwritten(self):
+        for path, save in [(sessions.SESSIONS_FILE, sessions.register), (threadstate.THREADS_FILE, threadstate.update)]:
+            with self.subTest(path=path.name):
+                save(self.key)
+                path.write_text("{")
+                with self.assertRaises(json.JSONDecodeError):
+                    save("C1:100.2")
+                self.assertEqual(path.read_text(), "{")
 
     def test_delayed_or_replayed_watch_changes_do_not_overwrite_newer_instructions(self):
         self.assertTrue(threadstate.set_watch(self.key, "123.000001", enabled=False))
