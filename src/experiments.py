@@ -68,18 +68,31 @@ def preview(client, key, owner, model, effort, target, args):
         if previous and previous["phase"] in ("starting", "running", "recording", "retry", "reporting", "sending"):
             raise ValueError("このスレッドの実験が進行中です。別の実験は新しいスレッドから依頼してください。")
         run["at"] = time.time()
-        heading = "次の実験" if previous else "実験の開始確認"
-        heading += "（開始すると新しいスレッドを作ります）"
-        question = f"\n{run['question']}" if run.get("question") else ""
-        text = (f"{heading}\n{run['title']}{question}\n{device.summary if device else 'CPU'}\n"
-                f"{run['execution']}\n作業場　{profile.work_dir.name}　実行ファイル　{run['digest'][:10]}")
+        if device:
+            run["gpu_preview"] = device.summary
+        text = run["title"]
         buttons = [{"type": "button", "action_id": "experiment_" + action, "value": run["id"],
                     "text": {"type": "plain_text", "text": label}}
-                   for action, label in (("start", "開始"), ("dismiss", "取り消す"))]
-        posted = client.chat_postMessage(channel=channel, thread_ts=thread, text=heading,
+                   for action, label in (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))]
+        posted = client.chat_postMessage(channel=channel, thread_ts=thread, text=text,
                                          blocks=[_plain(text), {"type": "actions", "elements": buttons}])
         run["card"] = _posted(posted, channel)
         threadstate.update(key, experiment_card=run)
+
+
+def _show_details(client, run, thread):
+    """確認時の条件は依頼者だけに表示し、開始と取り消しのボタンを残す。"""
+    try:
+        profile = _profile(client, run)
+        device = run.get("gpu_preview", "CPU")
+        text = "\n".join(filter(None, (
+            run["title"], run.get("question"), f"提案時の状況　{device}",
+            run["execution"], f"作業場　{profile.work_dir.name}　実行ファイル　{run['digest'][:10]}",
+        )))
+    except ValueError as exc:
+        text = str(exc)
+    client.chat_postEphemeral(channel=run["channel"], thread_ts=thread, user=run["owner"],
+                              text=text, blocks=[_plain(text)])
 
 
 def respond(client, body):
@@ -91,21 +104,30 @@ def respond(client, body):
         if (not run or owner not in config.ALLOWED_USER_IDS or owner != run["owner"] or run["channel"] != channel
                 or run["card"] != message.get("ts") or run["id"] != action.get("value")):
             return
+        if action["action_id"] == "experiment_details":
+            _show_details(client, run, message["thread_ts"])
+            return
         threadstate.update(key, experiment_card=None)
+        link = None
         text = "実験の開始を取り消しました。"
         if action["action_id"] == "experiment_start":
             try:
                 _start(client, run)
-                text = "実験を開始しました。新しいスレッドに結果を届けます。"
-                if run.get("permalink"):
-                    text += "\n" + run["permalink"]
+                link = run.get("permalink")
+                text = "開始しました。"
             except ValueError as exc:
                 text = f"開始していません。{exc}"
             except Exception:
                 log.exception("experiment start unconfirmed")
                 text = "開始を確認できませんでした。実行記録を確認してください。"
-    text = run["title"] + "\n" + text
-    client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[_plain(text)])
+    if link:
+        title = run["title"].replace("&", "&amp;")
+        text = f"<{link}|▶︎{title}>"
+        block = {"type": "section", "text": {"type": "mrkdwn", "text": text, "verbatim": True}}
+    else:
+        text = run["title"] + "\n" + text
+        block = _plain(text)
+    client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[block])
 
 
 def _start(client, run):
@@ -156,12 +178,6 @@ def _start(client, run):
     experiment_runner.launch(_folder(run), profile.work_dir, argv, run["uuid"], config.CLI_ENV)
     run["phase"] = "running"
     threadstate.update(key, experiment=run)
-    device = f"GPU {run['gpu_index']}" if run["uuid"] else "CPU"
-    text = f"実験を開始しました（{device}）。\n{run['command']}"
-    try:
-        client.chat_postMessage(channel=run["channel"], thread_ts=parent["ts"], text=text, blocks=[_plain(text)])
-    except Exception:
-        log.exception("experiment started but could not post conditions")
 
 
 def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates):
@@ -273,9 +289,11 @@ def _finish(client, key, run, code, run_turn, post_reply):
             tail, points = experiment_records.verified_output(profile.work_dir, key, run, _folder(run), report=True)
         run["phase"] = "reporting"
         threadstate.update(key, experiment=run)
-        status = "終了状態を確認できません。再実行は保留しました。" if code is None else (
-            "実験終了（終了コード 0）" if code == 0 else f"実験失敗（終了コード {code}）")
-        text = f"{status}　{max(0, int(run['ended'] - run['started']))}秒"
+        parts = []
+        if code is None:
+            parts.append("終了状態を確認できません。再実行は保留しました。")
+        elif code != 0:
+            parts.append("実験が途中で止まりました。")
         footer, reply_id, proposals = None, None, {}
         if code is not None and tail is not None:
             candidates = {}
@@ -290,13 +308,12 @@ def _finish(client, key, run, code, run_turn, post_reply):
                 del points
                 result, footer, reply_id, proposals = _analyze(client, key, run, profile, code, tail, run_turn,
                                                                groups, candidates)
-                text += "\n" + result
+                parts.append(result or "分析結果を取得できませんでした。")
             except Exception:
                 log.exception("experiment analysis failed")
-                text += "\n自動分析に失敗しました。"
+                parts.append("自動分析に失敗しました。")
         if tail is None:
-            text += "\n実験ノートまたはログを確認できず、自動分析を保留しました。"
-        text += f"\n実行記録　`runtime/experiments/{run['id']}/output.log`"
+            parts.append("実験ノートまたはログを確認できず、自動分析を保留しました。")
         run["phase"] = "sending"
         threadstate.update(key, experiment=run)
         try:
@@ -311,9 +328,9 @@ def _finish(client, key, run, code, run_turn, post_reply):
                 run["figure"] = {**plot, "digest": digest, "labels": labels}
         except Exception:
             log.exception("experiment figure delivery unconfirmed")
-            text += "\n図の添付を確認できませんでした。"
+            parts.append("図の添付を確認できませんでした。")
         _profile(client, run)
-        post_reply(client, channel, thread, text, footer=footer, reply_id=reply_id)
+        post_reply(client, channel, thread, "\n".join(parts), footer=footer, reply_id=reply_id)
         run["phase"] = "sent"
         threadstate.update(key, experiment=run)
     except Exception:

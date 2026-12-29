@@ -43,7 +43,7 @@ class ExperimentTest(unittest.TestCase):
         self.enterContext(mock.patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, CLI_ENV={"LANG": "C.UTF-8"}))
         self.info = {"id": "C1", "name": "lab", "is_member": True}
         self.scope = controls.scope(profiles.from_info(self.info))
-        self.client = mock.Mock(spec=["chat_postMessage", "chat_update", "chat_getPermalink",
+        self.client = mock.Mock(spec=["chat_postMessage", "chat_postEphemeral", "chat_update", "chat_getPermalink",
                                       "conversations_info", "files_upload_v2"])
         self.client.files_upload_v2.return_value = {"ok": True, "files": [{"id": "F1"}]}
         self.client.conversations_info.return_value = {"channel": self.info}
@@ -60,11 +60,12 @@ class ExperimentTest(unittest.TestCase):
         args = {"title": title, "command": "python sum.py 5", "gpu_index": index, **extra}
         experiments.preview(self.client, key or self.key, "U1", "opus", "high", self.scope, args)
 
-    def press(self, *, owner="U1", channel="C1", thread=None, ts=None, nonce=None, dismiss=False):
+    def press(self, *, owner="U1", channel="C1", thread=None, ts=None, nonce=None, dismiss=False, details=False):
         cards = [(i, call.kwargs) for i, call in enumerate(self.client.chat_postMessage.call_args_list, 1)
                  if call.kwargs.get("blocks") and call.kwargs["blocks"][-1]["type"] == "actions"]
         number, card = cards[-1]
-        button = card["blocks"][-1]["elements"][1 if dismiss else 0]
+        action = "experiment_details" if details else "experiment_dismiss" if dismiss else "experiment_start"
+        button = next(b for b in card["blocks"][-1]["elements"] if b["action_id"] == action)
         body = {
             "user": {"id": owner}, "channel": {"id": channel},
             "message": {"thread_ts": thread or card["thread_ts"], "ts": ts or f"200.{number}"},
@@ -96,13 +97,11 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(parent["blocks"], [
             {"type": "section", "text": {"type": "plain_text", "text": expected, "emoji": False}},
         ])
-        conditions = self.client.chat_postMessage.call_args_list[number].kwargs
-        self.assertEqual(conditions["thread_ts"], f"200.{number}")
-        self.assertIn("-E -s sum.py", str(conditions))
+        self.assertEqual(self.client.chat_postMessage.call_count, number)
 
     def test_only_the_owner_and_matching_button_can_start_once(self):
         self.preview()
-        self.assertIn(shlex.join([sys.executable, "-E", "-s", "sum.py", "5"]), str(self.client.chat_postMessage.call_args))
+        self.assertNotIn("sum.py", str(self.client.chat_postMessage.call_args))
         for override in (dict(owner="U2"), dict(thread="101.1"), dict(channel="C2"),
                          dict(ts="999.1"), dict(nonce="wrong")):
             self.press(**override)
@@ -115,7 +114,18 @@ class ExperimentTest(unittest.TestCase):
         self.assert_parent(2, "▶︎合計を確認")
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
         self.client.chat_update.assert_called_once()
+        update = self.client.chat_update.call_args.kwargs
+        self.assertEqual(update["text"], "<https://example.invalid/archives/C1/p2002|▶︎合計を確認>")
+        self.assertEqual(update["blocks"][0]["text"]["text"], update["text"])
         self.idle.assert_not_called()
+
+    def test_missing_permalink_keeps_start_confirmation_on_the_card(self):
+        self.client.chat_getPermalink.side_effect = TimeoutError
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.assert_parent(2, "▶︎合計を確認")
+        self.assertEqual(self.client.chat_update.call_args.kwargs["text"], "合計を確認\n開始しました。")
 
     def test_existing_title_prefix_is_not_duplicated(self):
         self.preview(title="▶︎合計を確認")
@@ -123,13 +133,38 @@ class ExperimentTest(unittest.TestCase):
         self.wait_for_exit()
         self.assert_parent(2, "▶︎合計を確認")
 
+    def test_only_the_requester_can_open_details_without_starting_or_dismissing(self):
+        self.preview(2, question="合計が10になるか")
+        card = self.client.chat_postMessage.call_args.kwargs
+        self.assertEqual(card["text"], "合計を確認")
+        self.assertEqual(card["blocks"][0]["text"]["text"], card["text"])
+        self.assertEqual([b["text"]["text"] for b in card["blocks"][1]["elements"]], ["開始", "取り消す", "詳細"])
+        for token in ("合計が10になるか", "GPU", "sum.py", "実行ファイル"):
+            self.assertNotIn(token, str(card))
+        for override in (dict(owner="U2"), dict(thread="101.1"), dict(channel="C2"),
+                         dict(ts="999.1"), dict(nonce="wrong")):
+            self.press(details=True, **override)
+        self.client.chat_postEphemeral.assert_not_called()
+        self.press(details=True)
+        detail = self.client.chat_postEphemeral.call_args.kwargs
+        self.assertEqual((detail["channel"], detail["thread_ts"], detail["user"]), ("C1", "100.1", "U1"))
+        for token in ("合計が10になるか", "GPU 2 空き", "sum.py", "実行ファイル"):
+            self.assertIn(token, detail["text"])
+        self.client.chat_update.assert_not_called()
+        self.assert_not_started()
+        self.press(dismiss=True)
+        self.press(details=True)
+        self.client.chat_postEphemeral.assert_called_once()
+        self.assert_not_started()
+
     def test_preview_launch_and_notebook_use_the_same_argv(self):
         python = self.work / ".venv/bin/python"
         python.parent.mkdir(parents=True)
         python.symlink_to(Path(sys.executable).resolve())
         expected = [str(python), "-E", "-s", "sum.py", "5", "--label", "test 1"]
         self.preview(command="python sum.py 5 --label 'test 1'")
-        card = self.client.chat_postMessage.call_args.kwargs["blocks"][0]["text"]["text"]
+        self.press(details=True)
+        card = self.client.chat_postEphemeral.call_args.kwargs["blocks"][0]["text"]["text"]
         self.assertIn(shlex.join(expected), card)
         with mock.patch.object(experiment_runner, "launch", wraps=experiment_runner.launch) as launch:
             self.press()
@@ -436,19 +471,21 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(sessions.get(self.key), "manual-session")
         self.post.assert_called_once()
         self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.2"))
-        self.assertIn("合計は10です。", self.post.call_args.args[3])
+        self.assertEqual("合計は10です。", self.post.call_args.args[3])
         usage = json.loads((self.root / "usage.jsonl").read_text())
         self.assertEqual(self.post.call_args.kwargs["reply_id"], usage["reply_id"])
-        self.assertIn("-E -s sum.py 6", str(self.client.chat_postMessage.call_args))
+        self.assertNotIn("sum.py", str(self.client.chat_postMessage.call_args))
+        self.press(details=True)
+        self.assertIn("-E -s sum.py 6", self.client.chat_postEphemeral.call_args.kwargs["text"])
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
         self.turn.side_effect = None
         self.press()
-        new_key = "C1:200.5"
+        new_key = "C1:200.4"
         self.assertTrue(sessions.is_registered(new_key))
         self.assertNotEqual(folder, self.wait_for_exit(new_key))
-        self.assert_parent(5, "▶︎範囲を変更")
+        self.assert_parent(4, "▶︎範囲を変更")
         self.poll()
-        self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.5"))
+        self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.4"))
         self.assertEqual((self.work / "started.txt").read_text(), "5\n6\n")
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["id"], folder.name)
 
@@ -500,7 +537,9 @@ class ExperimentTest(unittest.TestCase):
             (self.work / "finish").touch()
             self.wait_for_exit(code=7)
         self.poll()
-        self.assertIn("終了コード 7", self.post.call_args.args[3])
+        self.assertEqual(self.post.call_args.args[3], "実験が途中で止まりました。\n分析結果")
+        with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT exit_code FROM experiments").fetchone(), (7,))
 
     def test_lost_exit_record_is_reported_without_rerunning(self):
         self.preview()
@@ -593,6 +632,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(before, ledger.read_bytes())
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
         self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[3], "分析結果")
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "sent")
 
     def test_interruption_between_notebook_commit_and_analysis_keeps_the_measurements(self):

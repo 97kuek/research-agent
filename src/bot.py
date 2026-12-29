@@ -613,7 +613,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if run and run["scope"] == target and run["owner"] in ALLOWED_USER_IDS:
                 status = f"終了コード {run['code']}" if run.get("code") is not None else "終了は未確認"
                 prompt += (f"\n\n【実験ノート {key}】{run['title']}　{status}\n{run['command']}"
-                           "\n測定値は作業場の EXPERIMENTS.sqlite3 で確認できる。")
+                           "\n実行時刻、ログの場所、測定値は作業場の EXPERIMENTS.sqlite3 で確認できる。")
                 if prepared and prepared[0]["paper"]:
                     plot = run["figure"]
                     prompt += f"\n終了時の図（資料）　{plot['kind']}　指標名と単位 {json.dumps(plot['labels'], ensure_ascii=False)}"
@@ -754,7 +754,7 @@ def on_reject_button(ack, body, client):
     answer_approval_button(client, body, False)
 
 
-@app.action(re.compile(r"^experiment_(start|dismiss)$"))
+@app.action(re.compile(r"^experiment_(start|dismiss|details)$"))
 def on_experiment(ack, body, client):
     ack()
     log.info("experiment button received")
