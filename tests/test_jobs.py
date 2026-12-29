@@ -1,5 +1,6 @@
 """定期処理の登録・実行・配信を、固定時刻と一時 DB で確かめる。"""
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -212,10 +213,36 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(store.claim(self.due))
         self.assertEqual(store.take_ready(self.due)["run_id"], prepared["run_id"])
         store.recover()
+        self.assertEqual(store.take_ready(self.due)["run_id"], prepared["run_id"])
+        # 照合の仕組みがなかった旧版が送信中に停止した記録に戻す。
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE runs SET result='{}' WHERE run_id=?", (prepared["run_id"],))
+        store.recover()
         self.assertIsNone(store.take_ready(self.due))
         self.assertFalse(store.current(prepared["run_id"]))
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT status FROM runs").fetchall(), [("interrupted",)] * 2)
+
+    def test_schedule_edit_during_delivery_cannot_requeue_or_block_next_revision(self):
+        run = self.store.claim(self.start)
+        self.store.complete(run["run_id"], "{}", self.start)
+        self.store.take_ready(self.due)
+        self.store.save(**self.params, job_id=self.job["id"], revision=1)
+        self.assertFalse(self.store.save_delivery(run["run_id"], "{}", retry=True))
+        self.assertIsNone(self.store.take_ready(self.due))
+        self.assertEqual(self.store.claim(self.due)["revision"], 2)
+
+    def test_retry_delay_does_not_block_another_schedule_and_pause_cancels_delivery(self):
+        first = self.store.claim(self.start)
+        self.store.complete(first["run_id"], "{}", self.start)
+        self.store.take_ready(self.due)
+        self.store.save_delivery(first["run_id"], json.dumps({"retry_at": self.due + 30}), retry=True)
+        self.store.save(**self.params)
+        second = self.store.claim(self.start)
+        self.store.complete(second["run_id"], "{}", self.start)
+        self.assertEqual(self.store.take_ready(self.due)["run_id"], second["run_id"])
+        self.change("pause")
+        self.assertIsNone(self.store.take_ready(self.due + 30))
 
     def test_competing_workers_claim_and_send_only_once(self):
         with ThreadPoolExecutor(max_workers=4) as pool:

@@ -3,12 +3,16 @@
 import hashlib
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
+
+from slack_sdk.errors import SlackApiError
 
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
@@ -40,11 +44,13 @@ class SchedulerTest(unittest.TestCase):
         work.mkdir()
         self.profile = profiles.load("research", dict(work_dir=str(work), model="opus", effort="low", git_sync=True))
         self.lookup = self.enterContext(mock.patch.object(profiles, "from_info", return_value=self.profile))
-        self.client = mock.Mock(spec=["conversations_info"])
+        self.client = mock.Mock(spec=["conversations_info", "auth_test", "conversations_replies"])
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        self.client.conversations_replies.return_value = {"messages": []}
         self.info = {"id": "C1", "is_member": True, "is_archived": False}
         self.client.conversations_info.return_value = {"channel": self.info}
         self.turn = mock.Mock(side_effect=run_turn)
-        self.post, self.upload = mock.Mock(), mock.Mock()
+        self.post, self.upload = mock.Mock(return_value="200.1"), mock.Mock()
         self.store = controls.store()
         self.job = self.store.save(
             owner="U1", channel="C1", thread="100.1", task="昨日の売上を商品別に集計して",
@@ -89,7 +95,8 @@ class SchedulerTest(unittest.TestCase):
         self.assertIsNone(self.store.take_ready(self.due - 1))
         self.deliver(self.store.take_ready(self.due))
         usage = json.loads((self.root / "usage.jsonl").read_text())
-        self.post.assert_called_once_with(self.client, "C1", "100.1", "集計結果", footer=mock.ANY, reply_id=usage["reply_id"])
+        self.post.assert_called_once_with(self.client, "C1", "100.1", "集計結果", metadata=mock.ANY,
+                                          footer=mock.ANY, reply_id=usage["reply_id"])
         self.assertTrue(self.post.call_args.kwargs["footer"].endswith(" / Sol 6.2 (high) / 230 tokens"))
         self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, scheduled=True)
         self.assertEqual(sessions.get(key, "codex"), "manual-session")
@@ -182,12 +189,101 @@ class SchedulerTest(unittest.TestCase):
         self.post.assert_not_called()
         self.upload.assert_not_called()
 
-    def test_failed_delivery_is_not_retried_after_restart(self):
+    def defer_delivery(self, at):
+        with mock.patch.object(scheduler.time, "time", return_value=at), self.assertLogs(scheduler.log, "WARNING"):
+            self.deliver(self.store.take_ready(at))
+
+    def saved(self):
+        with closing(sqlite3.connect(self.store.path)) as db:
+            return db.execute("SELECT status, result FROM runs WHERE job_id=?", (self.job["id"],)).fetchone()
+
+    def test_preflight_outage_retries_only_delivery_across_restart(self):
+        run = self.prepare()
+        self.client.conversations_info.side_effect = TimeoutError()
+        self.defer_delivery(self.due)
+        self.assertIsNone(self.store.take_ready(self.due + 29))
+        self.store = controls.store()
+        self.store.recover()
+        self.defer_delivery(self.due + 30)
+        self.assertIsNone(self.store.take_ready(self.due + 149))
+        self.assertEqual(json.loads(self.saved()[1])["text"], "集計結果")
+        self.post.assert_not_called()
+        self.upload.assert_not_called()
+        self.client.conversations_info.side_effect = None
+        self.deliver(self.store.take_ready(self.due + 150))
+        self.turn.assert_called_once()
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[1:], ("C1", "100.1", "集計結果"))
+        self.upload.assert_called_once()
+        self.assertEqual(self.saved(), ("sent", None))
+        self.assertFalse(self.store.current(run["run_id"]))
+
+    def test_crash_before_post_then_revocation(self):
+        self.prepare()
+        self.client.conversations_info.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.deliver(self.store.take_ready(self.due))
+        self.store.recover()
+        self.client.conversations_info.side_effect = None
+        self.info["is_member"] = False
+        self.deliver(self.store.take_ready(self.due))
+        self.assertEqual(self.saved(), ("access_changed", None))
+        self.post.assert_not_called()
+        self.upload.assert_not_called()
+
+    def test_rate_limit_only_retries_the_missing_part(self):
+        head = "a" * config.SLACK_CHUNK
+        self.turn.side_effect = None
+        self.turn.return_value = (head + "続き", None, False)
+        self.prepare()
+        self.post.side_effect = ["200.1", SlackApiError("rate limit", {"error": "ratelimited"}), "200.2"]
+        self.defer_delivery(self.due)
+        self.assertEqual(json.loads(self.saved()[1])["text"], "続き")
+        self.upload.assert_not_called()
+        self.store.recover()
+        self.deliver(self.store.take_ready(self.due + 30))
+        self.assertEqual([c.args[3] for c in self.post.call_args_list], [head, "続き", "続き"])
+        self.assertNotIn("footer", self.post.call_args_list[0].kwargs)
+        self.client.conversations_replies.assert_not_called()
+        self.upload.assert_called_once()
+        self.turn.assert_called_once()
+
+    def test_restart_after_post_only_confirms_own_receipt_then_uploads(self):
+        self.prepare()
+        self.post.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.deliver(self.store.take_ready(self.due))
+        self.store.recover()
+        self.defer_delivery(self.due)
+        message = {"metadata": self.post.call_args.kwargs["metadata"], "bot_id": "B1", "thread_ts": "100.1",
+                   "ts": "201.1", "blocks": [{"type": "context_actions"}]}
+        self.client.conversations_replies.return_value = {"messages": [message]}
+        with mock.patch("src.ratings.register") as register:
+            self.deliver(self.store.take_ready(self.due + 30))
+        register.assert_called_once_with("C1", "100.1", "201.1", self.post.call_args.kwargs["reply_id"])
+        self.turn.assert_called_once()
+        self.post.assert_called_once()
+        self.upload.assert_called_once()
+        self.assertEqual(self.saved(), ("sent", None))
+
+    def test_interrupted_attachment_never_replays_text_or_file(self):
+        self.prepare()
+        self.upload.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.deliver(self.store.take_ready(self.due))
+        self.store.recover()
+        self.assertIsNone(self.store.take_ready(self.due + 900))
+        self.assertEqual(self.saved(), ("interrupted", None))
+
+    def test_unconfirmed_delivery_checks_history_without_reposting(self):
         run = self.prepare()
         self.post.side_effect = TimeoutError("投稿の成否が不明")
+        for offset in (0, 30, 150):
+            self.defer_delivery(self.due + offset)
+        self.assertEqual(self.client.conversations_replies.call_count, 3)
         # 実際の配信ループを最初の待機まで同期的に動かす。
         with mock.patch.object(scheduler.threading, "Thread") as workers, mock.patch.object(scheduler, "time") as clock:
-            clock.time.return_value = self.due
+            clock.time.return_value = self.due + 630
             clock.sleep.side_effect = StopIteration
             scheduler.start(self.client, self.turn, self.post, self.upload)
             delivery = next(c.kwargs for c in workers.call_args_list if c.kwargs["name"] == "schedule-delivery")
@@ -195,8 +291,12 @@ class SchedulerTest(unittest.TestCase):
                 delivery["target"](*delivery["args"])
         self.post.assert_called_once()
         self.upload.assert_not_called()
+        self.assertEqual(self.client.conversations_replies.call_count, 4)
+        status, retained = self.saved()
+        self.assertEqual(status, "unconfirmed")
+        self.assertEqual(json.loads(retained)["text"], "集計結果")
         self.assertFalse(self.store.current(run["run_id"]))
         restarted = controls.store()
         restarted.recover()
-        self.assertIsNone(restarted.take_ready(self.due))
+        self.assertIsNone(restarted.take_ready(self.due + 3600))
         self.assertIsNone(restarted.claim(self.due))

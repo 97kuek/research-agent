@@ -1,4 +1,4 @@
-"""定期実行の予定と履歴。準備中・配信中に止まった処理は自動でやり直さない。"""
+"""定期実行の予定と履歴。準備済みの返信は、配信の続きだけを引き継ぐ。"""
 
 import re
 import sqlite3
@@ -218,21 +218,40 @@ class Store:
 
     def take_ready(self, now):
         with self._db(write=True) as db:
-            row = db.execute("SELECT j.*, r.run_id, r.due_at, r.result " + _CURRENT +
-                             " AND status='ready' AND due_at<=? ORDER BY due_at, run_id LIMIT 1", (now,)).fetchone()
+            row = db.execute("SELECT j.*, r.run_id, r.due_at, r.result " + _CURRENT + """
+                AND status='ready' AND due_at<=:now
+                AND coalesce(CASE WHEN json_valid(result) THEN json_extract(result,'$.retry_at') END, 0)<=:now
+                ORDER BY due_at, run_id LIMIT 1""", {"now": now}).fetchone()
             if row is None:
                 return None
-            db.execute("UPDATE runs SET status='sending' WHERE run_id=?", (row["run_id"],))
+            # 旧版の配信待ちにも未送信の印を付ける。すでに照合中の receipt は上書きしない。
+            db.execute("""UPDATE runs SET status='sending', result=CASE WHEN json_valid(result)
+                          THEN json_insert(result,'$.receipt',NULL) ELSE result END WHERE run_id=?""",
+                       (row["run_id"],))
             return dict(row)
+
+    def save_delivery(self, run_id, result, *, retry=False):
+        """送信前に照合用の情報を確定する。配信中に変更された予定は待ち行列に戻さない。"""
+        with self._db(write=True) as db:
+            if not db.execute("SELECT 1 " + _CURRENT + " AND run_id=?", (run_id,)).fetchone():
+                db.execute("UPDATE runs SET status='cancelled', result=NULL WHERE run_id=? AND status='sending'",
+                           (run_id,))
+                return False
+            return bool(db.execute("UPDATE runs SET result=?, status=? WHERE run_id=? AND status='sending'",
+                                   (result, "ready" if retry else "sending", run_id)).rowcount)
 
     def finish(self, run_id, status):
         if not status or status in ("running", "ready", "sending"):
             raise ValueError("終了状態を指定してください。")
         with self._db(write=True) as db:
-            db.execute("""UPDATE runs SET status=?, result=NULL
-                          WHERE run_id=? AND status IN ('running','sending')""", (status, run_id))
+            db.execute("""UPDATE runs SET status=:status,
+                          result=CASE WHEN :status='unconfirmed' THEN result END
+                          WHERE run_id=:id AND status IN ('running','sending')""", {"status": status, "id": run_id})
 
     def recover(self):
-        """起動時に1回だけ呼ぶ。配信待ちは残し、結果不明の処理は再実行しない。"""
+        """receipt が null なら未送信、文字列なら履歴を照合。旧版の送信中の記録は再送しない。"""
         with self._db(write=True) as db:
+            db.execute("""UPDATE runs SET status='ready' WHERE status='sending'
+                          AND CASE WHEN json_valid(result) THEN json_type(result,'$.receipt') END IN ('null','text')
+                          AND run_id IN (SELECT r.run_id """ + _CURRENT + ")")
             db.execute("UPDATE runs SET status='interrupted', result=NULL WHERE status IN ('running','sending')")

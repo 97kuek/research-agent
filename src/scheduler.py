@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import config, controls, experiments, jobs, model_updates, profiles, rating_review, workspace
+from . import config, controls, experiments, jobs, model_updates, profiles, rating_review, slack_delivery, workspace
 from .prompts import render
 from .usage import Usage
 
@@ -62,15 +62,34 @@ def execute(client, store, run, run_turn):
 
 
 def deliver(client, store, run, post_reply, upload_outbox):
-    profile = _target(client, store, run)
+    """本文の配信だけを再開する。モデルを再実行せず、送信済みの部分を繰り返さない。"""
     rid = run["run_id"]
-    if profile is None:
-        store.finish(rid, "access_changed")
-        return
     payload = json.loads(run["result"])
-    post_reply(client, run["channel"], run["thread"], payload["text"], footer=payload["footer"],
-               reply_id=payload.get("reply_id"))
-    if not payload["error"] and store.current(rid):
+    client = slack_delivery.without_retries(client)
+
+    def save(*, retry=False):
+        payload.setdefault("receipt", None)
+        if not store.save_delivery(rid, json.dumps(payload, ensure_ascii=False), retry=retry):
+            raise ValueError("定期実行の設定が変わりました。")
+
+    try:
+        while True:
+            profile = _target(client, store, run)
+            if profile is None:
+                store.finish(rid, "access_changed")
+                return
+            if slack_delivery.send_chunk(client, run["channel"], run["thread"], payload, post_reply, save):
+                break
+    except Exception as exc:
+        if isinstance(exc, (PermissionError, FileNotFoundError, NotADirectoryError)) or not slack_delivery.temporary(exc):
+            raise
+        slack_delivery.defer(payload, exc, now=time.time())
+        save(retry=True)
+        log.warning("scheduled delivery deferred run_id=%s (%s)", rid, type(exc).__name__)
+        return
+
+    # 本文を確定してから添付する。添付中の中断で本文やファイルを二重に送らない。
+    if not payload["error"] and store.save_delivery(rid, None):
         upload_outbox(client, run["channel"], run["thread"], _outbox(profile, run), scheduled=True)
     store.finish(rid, "failed" if payload["error"] else "sent")
 
