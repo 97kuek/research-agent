@@ -43,7 +43,7 @@ class Usage:
     """1件の回答に使った CLI の全試行を計測する。生のイベントや例外文は保存しない。"""
 
     def __init__(self, key, model, effort, resume, feedback_mode, *, scheduled=False, experiment=False,
-                 probe_provider=None):
+                 probe_provider=None, review=False):
         self.started = time.monotonic()
         self.reply_id = secrets.token_hex(16)
         self.key = key
@@ -55,6 +55,7 @@ class Usage:
         self.feedback = feedback_mode
         self.scheduled = scheduled
         self.experiment = experiment
+        self.review = review
         self.counts = None
         self.attempts = self.timeouts = 0
         self.failure = None
@@ -115,7 +116,7 @@ class Usage:
     def finish(self, is_error):
         elapsed = time.monotonic() - self.started
         counts = self.counts
-        if self.provider == "codex" and not (self.scheduled or self.experiment or self.probe):
+        if self.provider == "codex" and not (self.scheduled or self.experiment or self.probe or self.review):
             try:
                 counts = self._codex_delta()
             except (OSError, ValueError, KeyError, AttributeError, TypeError):
@@ -135,7 +136,7 @@ class Usage:
             "provider": self.provider, "model": self.model, "effort": self.effort,
             "feedback": self.feedback, "scheduled": self.scheduled, "experiment": self.experiment,
             "resumed": bool(self.resume), "success": not is_error,
-            "probe": self.probe, "attempts": self.attempts, "timeouts": self.timeouts,
+            "probe": self.probe, "review": self.review, "attempts": self.attempts, "timeouts": self.timeouts,
             "failure": (self.failure or "cli") if is_error else None,
             "total_tokens": total, "tokens_missing": missing,
             **(counts or {"input_tokens": None, "output_tokens": None, "cache_tokens": None}),

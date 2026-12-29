@@ -30,6 +30,7 @@ class UsageReportTest(unittest.TestCase):
                 INSERT INTO replies VALUES ('C123','1','first'), ('C456','1','second'), ('C123','2','missing');
                 INSERT INTO ratings VALUES ('C123','1','U123','up'), ('C123','1','U456','up');
                 INSERT OR REPLACE INTO ratings VALUES ('C123','1','U456','down');
+                INSERT INTO ratings VALUES ('C456','1','U123',NULL);
             """)
         self.log(reply_id="first", text="非公開の依頼", attempts=2, timeouts=1)
         self.log(reply_id="second", success=False, failure="timeout", attempts=2, timeouts=2)
@@ -49,10 +50,11 @@ class UsageReportTest(unittest.TestCase):
         self.log(scheduled=True, provider="claude", model="claude-opus-4-8", effort="high")
         self.log(experiment=True, input_tokens=0, output_tokens=0, cache_tokens=0, total_tokens=0)
         self.log(probe=True, input_tokens=None, output_tokens=None, cache_tokens=None, total_tokens=None)
+        self.log(review=True, scheduled=True)
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("CREATE TABLE replies(channel, message_ts)")
         result = report(self.root)
-        for part in ("実行 4件", "回答 ID のある評価記録なし", "改善 / codex", "理由不明 1件",
+        for part in ("実行 5件", "回答 ID のある評価記録なし", "改善 / codex", "理由不明 1件", "評価分析 / codex",
                      "定期実行 / claude / claude-opus-4-8 / high", "実験分析", "モデル確認",
                      "トークン 0（", "トークン 未取得"):
             self.assertIn(part, result)

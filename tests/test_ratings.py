@@ -69,6 +69,40 @@ class RatingsTest(BotTestCase):
         self.assertNotIn("本文は保存しない".encode(), self.db.read_bytes())
         self.client.chat_postMessage.assert_called_once()
 
+    def test_second_press_withdraws_just_my_vote_and_does_not_replay(self):
+        ratings = self.bot.ratings
+        ratings.register("C1", "100.1", "200.1")
+        for i, value in enumerate(("up", "down"), start=1):
+            user = f"U{i}"
+            self.press(value, "300.1", user=user)
+            self.press(value, "300.1", user=user)
+            self.assertEqual([v.user_id for v in ratings.pending()], [user])
+            self.press(value, "300.2", user=user, action=f"rate_reply_{value}")
+            self.press(value, "300.2", user=user)
+            self.press(value, "300.1", user=user)
+            self.assertFalse(ratings.pending())
+        self.press("up", "300.3")
+        self.assertEqual(self.rows(), [("U1", "up"), ("U2", None)])
+        self.assertEqual(ratings.pending(), [ratings.Rating("C1", "100.1", "200.1", "U1", "up", 300300000)])
+
+    def test_review_never_consumes_a_later_vote_even_when_the_value_matches_again(self):
+        ratings = self.bot.ratings
+        ratings.register("C1", "100.1", "200.1")
+        self.press("down", "300.2")
+        self.press("up", "300.1", user="U2")
+        votes = ratings.pending()
+        self.assertEqual([v.user_id for v in votes], ["U2", "U1"])
+        self.press("down", "300.3")
+        self.press("down", "300.4")
+        self.assertEqual(ratings.mark_reviewed(votes), 1)
+        self.assertEqual(ratings.mark_reviewed(votes), 0)
+        self.assertEqual(ratings.pending(), [ratings.Rating("C1", "100.1", "200.1", "U1", "down", 300400000)])
+        self.assertEqual(ratings.mark_reviewed(ratings.pending()), 1)
+        self.press("down", "300.4")
+        self.assertFalse(ratings.pending())
+        self.press("up", "300.5")
+        self.assertEqual([v.value for v in ratings.pending()], ["up"])
+
     def test_only_allowed_people_can_rate_that_bot_reply_in_its_original_thread(self):
         self.bot.post_reply(self.client, "C1", "100.1", "回答", footer="1s")
         for override in ({"user": "U3"}, {"channel": "C2"}, {"thread": "100.2"}, {"ts": "200.2"},
@@ -114,7 +148,11 @@ class RatingsTest(BotTestCase):
                 INSERT INTO replies VALUES ('C1','100.1','150.1');
                 INSERT INTO ratings VALUES ('C1','150.1','U1','up',1);
             """)
+        ratings = self.bot.ratings
+        self.assertEqual(ratings.pending(), [ratings.Rating("C1", "100.1", "150.1", "U1", "up", 1)])
+        self.assertEqual(ratings.mark_reviewed(ratings.pending()), 1)
         self.bot.post_reply(self.client, "C1", "100.1", "新規", footer="1s", reply_id="new")
+        self.assertFalse(ratings.pending())
         self.assertEqual(self.rows("SELECT reply_id FROM replies ORDER BY message_ts"), [(None,), ("new",)])
         self.assertEqual(self.rows(), [("U1", "up")])
 

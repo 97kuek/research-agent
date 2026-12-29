@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
 
-TASKS = {"probe": "モデル確認", "feedback": "改善", "scheduled": "定期実行", "experiment": "実験分析"}
+TASKS = {"probe": "モデル確認", "review": "評価分析", "feedback": "改善", "scheduled": "定期実行", "experiment": "実験分析"}
 FAILURES = {"timeout": "時間切れ", "unavailable": "CLI なし", "execution": "実行例外", "cli": "CLI エラー"}
 TOKENS = ("input_tokens", "output_tokens", "cache_tokens", "total_tokens")
 
@@ -84,7 +84,7 @@ def _lines(key, stats):
         incoming, outgoing, cache, total = (stats[k] for k in TOKENS)
         tokens = f"{total:,}（入力 {incoming:,}、出力 {outgoing:,}、キャッシュ {cache:,}）"
     yield f"  トークン {tokens}　計測 {stats['measured']}/{n}件"
-    if task != "probe":
+    if task not in ("probe", "review"):
         yield (f"  評価済み {stats['rated']}件（👍 {stats['up']}票、👎 {stats['down']}票）"
                f"　未評価 {stats['unrated']}件　照合なし {stats['unmatched']}件")
 
