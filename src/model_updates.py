@@ -9,7 +9,7 @@ import threading
 import time
 from itertools import batched
 
-from . import config, model_catalog, profiles, threadstate
+from . import config, model_catalog, profiles, slack_reader, threadstate
 from .slack_blocks import actions
 from .usage import Usage
 
@@ -47,7 +47,7 @@ def defaults_for(channel, profile):
 
 def _profile(client, channel):
     profile = profiles.current(client, channel)
-    return profile if profile and profile.name == "research" and profile.guard else None
+    return profile if profile and not profile.external and profile.name == "research" and profile.guard else None
 
 
 def _available(candidate, effort):
@@ -185,6 +185,8 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
             additions[channel] = dict(details=details, status="pending", at=time.time())
     if not additions:
         return "この環境で指定のモデルとエフォートを確認できませんでした。既定は変えていません。"
+    if not slack_reader.internal_channel(client, admin):
+        return "管理チャンネルの参加状況と共有範囲を確認してください。既定は変えていません。"
 
     with _lock:
         cards = threadstate.get(KEY).get(card_key, {})
@@ -265,11 +267,21 @@ def _selection(body, group):
 
 def _validated(client, model, group, selected, effort_only):
     """選んだ全チャンネルで条件が一致する場合だけ、まとめて保存する。"""
-    changes, expired = {}, set()
-    candidate = None
+    # 時間のかかる CLI の再確認を先に済ませ、適用先はその後に一度だけ照合する。
+    cutoff = time.time() - DAY
+    expired = [group[ch]["details"] for ch in selected if group[ch]["at"] < cutoff]
+    if expired:
+        if effort_only:
+            candidate = config.MODELS.get(expired[0]["old"])
+        else:
+            candidate = model_catalog.discover().get(model_catalog.family(model))
+        efforts = {info["effort"] for info in expired}
+        if (not candidate or candidate["id"] != model
+                or not all(_available(candidate, effort) for effort in efforts)):
+            return None
+    changes = {}
     for channel in selected:
-        card = group[channel]
-        info = card["details"]
+        info = group[channel]["details"]
         profile = _profile(client, channel)
         old = info["old"]
         if (not profile or not _matches_source(info, str(profile.work_dir.resolve()), defaults_for(channel, profile))
@@ -277,16 +289,6 @@ def _validated(client, model, group, selected, effort_only):
             return None
         changes[channel] = dict(id=old if effort_only else model, base=profile.model or config.DEFAULT_MODEL,
                                 effort=info["effort"], base_effort=profile.effort)
-        if time.time() - card["at"] > DAY:
-            expired.add(info["effort"])
-            if effort_only:
-                candidate = config.MODELS[old]
-    if expired:
-        if not effort_only:
-            candidate = model_catalog.discover().get(model_catalog.family(model))
-        if (not candidate or candidate["id"] != model
-                or not all(_available(candidate, effort) for effort in expired)):
-            return None
     return changes
 
 
@@ -324,6 +326,8 @@ def respond(client, body):
                                       text="選択先の設定かモデルを確認できません。既定は変更していません。")
             return
 
+    if not slack_reader.internal_channel(client, admin):
+        return
     # CLI の確認中に別の管理者が回答したり、新版の提案に替わったりすることがある。
     with _lock:
         data = threadstate.get(KEY)

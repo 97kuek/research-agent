@@ -24,7 +24,7 @@ _STATUS = {"pending": "確認待ち", "proposed": "確認待ち", "code": "差�
            "source": "提案元だけに適用済み", "all": "全チャンネルに適用済み",
            "reject": "却下済み", "undo": "取り消し済み", "duplicate": "同じ指示がすでに適用されています"}
 _UNSAFE_TEXT = re.compile(
-    r"[<>`@$|\\{};=&]|[UWCG][A-Z0-9]{8,}|xox[a-z]-|(?i:https?://|www\.|slack\.com/)"
+    r"[<>`@$|\\{};=&]|(?i:slack\.com/)"
     r"|(?i:\b(?:sudo|bash|curl|wget|rm|exec|eval|import|python3?|sh)\s)|[a-zA-Z_]\w*\("
 )
 
@@ -34,8 +34,8 @@ def validate_improvement(reason, instruction) -> tuple[str, str]:
     for value, limit in ((reason, 160), (instruction, 240)):
         if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
             raise ValueError(f"改善案は1行{limit}文字以内の平文で書いてください。")
-        if _UNSAFE_TEXT.search(value):
-            raise ValueError("リンク、メンション、識別子、コードは改善案に含めないでください。")
+        if slack_reader.contains_private_text(value) or _UNSAFE_TEXT.search(value):
+            raise ValueError("認証情報、リンク、メンション、識別子、コードは改善案に含めないでください。")
     return reason.strip(), instruction.strip()
 
 
@@ -105,15 +105,15 @@ class Improvements:
 
     def proposal_source(self, client, channel):
         """公開範囲を確認でき、管理先へ改善案を送れるときだけ提案元の最新情報を返す。"""
-        def internal_channel(channel_id):
-            info = slack_reader.member_channel(client, channel_id)
-            if info and info.get("is_ext_shared") is False and isinstance(info.get("is_private"), bool):
+        def checked(channel_id):
+            info = slack_reader.internal_channel(client, channel_id)
+            if info and isinstance(info.get("is_private"), bool):
                 return info
 
-        admin = internal_channel(self.admin_channel)
+        admin = checked(self.admin_channel)
         if not admin or channel == self.admin_channel:
             return admin
-        source = internal_channel(channel)
+        source = checked(channel)
         if source and (not source["is_private"] or admin["is_private"]):
             return source
 
@@ -143,22 +143,27 @@ class Improvements:
             return "failed", "公開範囲を確認できず、改善案を送りませんでした。"
         if not source:
             return "access_changed", "チャンネルの公開範囲または参加状況により、改善案を管理先へ共有できません。"
-        if before_submit and (status := before_submit(source)):
-            return status, ""
-
         proposal = dict(id=secrets.token_hex(16), admin=self.admin_channel, source=channel,
                         reason=reason, instruction=instruction, state="proposed" if kind == "code" else "pending")
-        with self._db(write=True) as db:
-            # 投稿中に停止した場合、メッセージと照合できない予約は次回の再提案を妨げない。
-            db.execute("DELETE FROM improvements WHERE message_ts IS NULL AND created < unixepoch() - 300")
-            existing = db.execute("""SELECT state FROM improvements WHERE admin=? AND instruction=?
-                AND (state=? AND source=? OR (?='pending' AND (state='all' OR (source=? AND state='source'))))
-                ORDER BY state""", (self.admin_channel, instruction, proposal["state"], channel, proposal["state"], channel)).fetchone()
-            if existing:
-                return "duplicate", ("同じ改善案が確認待ちです。" if existing["state"] == proposal["state"]
-                                     else "同じ指示は適用済みです。")
-            db.execute("""INSERT INTO improvements (id, admin, source, reason, instruction, state)
-                          VALUES (:id, :admin, :source, :reason, :instruction, :state)""", proposal)
+        if before_submit and (status := before_submit(source)):
+            return status, ""
+        try:
+            with self._db(write=True) as db:
+                # 投稿中に停止した場合、メッセージと照合できない予約は次回の再提案を妨げない。
+                db.execute("DELETE FROM improvements WHERE message_ts IS NULL AND created < unixepoch() - 300")
+                existing = db.execute("""SELECT state FROM improvements WHERE admin=:admin AND instruction=:instruction
+                    AND (state=:state AND source=:source
+                         OR (:state='pending' AND (state='all' OR (source=:source AND state='source'))))
+                    ORDER BY state""", proposal).fetchone()
+                if existing:
+                    return "duplicate", ("同じ改善案が確認待ちです。" if existing["state"] == proposal["state"]
+                                         else "同じ指示は適用済みです。")
+                db.execute("""INSERT INTO improvements (id, admin, source, reason, instruction, state)
+                              VALUES (:id, :admin, :source, :reason, :instruction, :state)""", proposal)
+        except (OSError, sqlite3.Error):
+            # ここまでは Slack への送信前なので、夜間の評価も未処理に戻せる。
+            log.warning("改善案の投稿を予約できませんでした")
+            return "failed", "改善案を記録できず、管理者に送りませんでした。"
 
         # 通信中は SQLite の書き込みロックを解放する。送信先は管理者設定に固定。
         try:
@@ -167,8 +172,11 @@ class Improvements:
                 raise ValueError("投稿先またはメッセージが不明です。")
         except Exception as exc:
             log.warning("改善案の管理者向け投稿に失敗しました")
-            with self._db(write=True) as db:
-                db.execute("DELETE FROM improvements WHERE id=?", (proposal["id"],))
+            try:
+                with self._db(write=True) as db:
+                    db.execute("DELETE FROM improvements WHERE id=?", (proposal["id"],))
+            except (OSError, sqlite3.Error):
+                log.warning("改善案の投稿予約を解除できませんでした")
             if isinstance(exc, SlackApiError) and exc.response.get("error") in {
                 "ratelimited", "rate_limited", "not_in_channel", "channel_not_found", "missing_scope", "is_archived"
             }:
@@ -200,6 +208,8 @@ class Improvements:
         action = actions[0]
         choice = next((name for name in _LABELS if action.get("action_id") == f"improvement_{name}"), None)
         if not choice or not isinstance(action.get("value"), str):
+            return
+        if not slack_reader.internal_channel(client, channel):
             return
         with self._db(write=True) as db:
             row = db.execute("SELECT * FROM improvements WHERE id=? AND admin=? AND message_ts=?",

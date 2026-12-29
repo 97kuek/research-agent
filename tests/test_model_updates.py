@@ -31,7 +31,9 @@ class ModelUpdateTest(unittest.TestCase):
         self.clock = self.enterContext(patch.object(updates, "time"))
         self.clock.time.return_value = 1_800_000_000
         self.client = Mock()
-        self.client.conversations_info.side_effect = lambda channel: {"channel": {"id": channel, "is_member": True}}
+        self.admin = {"id": "C9", "is_member": True, "is_ext_shared": False}
+        self.client.conversations_info.side_effect = lambda channel: {
+            "channel": self.admin if channel == "C9" else {"id": channel, "is_member": True, "is_ext_shared": False}}
         self.client.chat_postMessage.side_effect = lambda **kw: {
             "ok": True, "channel": kw["channel"], "ts": f"200.{self.client.chat_postMessage.call_count}",
         }
@@ -146,6 +148,8 @@ class ModelUpdateTest(unittest.TestCase):
         self.press(select=["C1"], ts="100.1")
         self.press(select=["C1"], token="wrong")
         self.press(select=["C1"], channel="C1")
+        with patch.dict(self.admin, is_ext_shared=True):
+            self.press(select=["C1"])
         block = self.client.chat_postMessage.call_args.kwargs["blocks"][1]["block_id"]
         for name, channels in [(block, ["C1", "C3"]), ("wrong", ["C1"])]:
             self.press(state={"values": {name: {"model_targets": {
@@ -154,13 +158,19 @@ class ModelUpdateTest(unittest.TestCase):
         self.client.chat_update.assert_not_called()
         self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
 
-    def test_changed_selection_blocks_the_whole_batch_but_not_a_valid_subset(self):
+    def test_workspace_change_during_probe_blocks_the_whole_batch_but_not_a_valid_subset(self):
         self.default()
         self.default("C2")
         updates.scan(self.client)
-        self.profile_for.side_effect = lambda info: (replace(self.profile, work_dir=self.root / "moved")
-                                                     if info["id"] == "C2" else self.profile)
-        self.press(select=["C1", "C2"])
+        self.clock.time.return_value += updates.DAY + 1
+
+        def move_workspace(candidate, effort):
+            moved = replace(self.profile, work_dir=self.root / "moved")
+            self.profile_for.side_effect = lambda info: moved if info["id"] == "C2" else self.profile
+            return True
+
+        with patch.object(updates, "_available", side_effect=move_workspace):
+            self.press(select=["C1", "C2"])
         self.client.chat_update.assert_not_called()
         self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
         self.press(select=["C1"])
@@ -220,6 +230,9 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual(self.default(), SOL["id"])
 
     def test_unconfirmed_or_misdelivered_cards_are_never_accepted(self):
+        with patch.dict(self.admin, is_ext_shared=True):
+            updates.request(self.client, "C1", "sol")
+        self.client.chat_postMessage.assert_not_called()
         self.client.chat_postMessage.side_effect = [{"ok": False, "ts": "200.1"}, {"ts": "200.2", "channel": "C1"}]
         for index in (1, 2):
             updates.request(self.client, "C1", "sol")

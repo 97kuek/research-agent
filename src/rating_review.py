@@ -26,12 +26,10 @@ def _proposal(text, samples):
         raise ValueError("改善方法が不明です。")
     basis = {"explicit": "本人の説明", "inferred": "モデルの推測"}[data["basis"]]
     reason, instruction = validate_improvement(data["reason"], data["instruction"])
-    # 公開の管理先でも使う。元の会話の長い引用や認証情報を含む案を送らない。
+    # 元の会話の長い引用を含む案を送らない。
     source = json.dumps(samples, ensure_ascii=False)
     for field in (reason, instruction):
-        if slack_reader.contains_private_text(field) or any(
-            field[i:i + 16] in source for i in range(len(field) - 15)
-        ):
+        if any(field[i:i + 16] in source for i in range(len(field) - 15)):
             raise ValueError("資料の転記を含む改善案です。")
     up = sum(item["評価"] == "👍" for item in samples)
     reason = f"夜間の評価 👍{up} 👎{len(samples) - up}（{basis}）{reason}"

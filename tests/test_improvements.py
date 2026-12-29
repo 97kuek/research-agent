@@ -20,7 +20,7 @@ class ImprovementTest(unittest.TestCase):
         self.manager = Improvements(self.path, "C9", self.admins)
         self.client = Mock()
         self.info = {c: {"id": c, "is_member": True, "is_private": False, "is_ext_shared": False}
-                     for c in ("C3", "C4", "C9")}
+                     for c in ("C3", "C4", "C8", "C9")}
         self.client.conversations_info.side_effect = lambda channel: {"channel": self.info[channel]}
         self.client.chat_postMessage.side_effect = lambda **_: {"ts": str(self.client.chat_postMessage.call_count)}
 
@@ -49,6 +49,8 @@ class ImprovementTest(unittest.TestCase):
     def test_reject_invalid_text_and_disabled_review_without_posting(self):
         for text in ("https://team.slack.com/archives/x", "@here", "rm -rf ./sample"):
             self.propose(instruction=text)
+        self.propose(instruction="接続先を確認する ntn_" + "a" * 32)
+        self.propose(kind="code", reason="例のキー ghp_" + "x" * 35)
         self.propose(reason="U42 からの指摘")
         self.propose(reason="77.8 で発生")
         self.admins.clear()
@@ -63,6 +65,8 @@ class ImprovementTest(unittest.TestCase):
         self.assertIn(RULE, str(posted))
         self.assertNotIn("U42", str(posted))
         self.assertNotIn("77.8", str(posted))
+        with patch.dict(self.info["C9"], is_ext_shared=True):
+            self.click("source")
         self.admins.remove("U1")
         self.click("source")
         self.click("all", channel="C3", user="U2")

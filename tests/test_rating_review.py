@@ -172,16 +172,21 @@ class ReviewTest(unittest.TestCase):
         self.client.chat_postMessage.assert_not_called()
         self.assertEqual(len(ratings.pending()), 1)
 
-    def test_confirmed_rate_limit_retries_but_unknown_delivery_is_not_repeated(self):
+    def test_only_confirmed_unsent_proposals_are_retried(self):
         self.press()
+        with (patch("src.improvements.Improvements._db", side_effect=sqlite3.OperationalError("locked")),
+              self.assertLogs("src", "WARNING")):
+            self.assertEqual(self.night(), "failed")
+        self.client.chat_postMessage.assert_not_called()
+        self.assertEqual(len(ratings.pending()), 1)
         self.client.chat_postMessage.side_effect = SlackApiError("limit", {"error": "ratelimited"})
         with self.assertLogs("src.improvements", "WARNING"):
-            self.assertEqual(self.night(), "failed")
+            self.assertEqual(self.night(1), "failed")
         self.assertEqual(len(ratings.pending()), 1)
         self.client.chat_postMessage.side_effect = TimeoutError()
         with self.assertLogs("src.improvements", "WARNING"):
-            self.assertEqual(self.night(1), "unconfirmed")
-        self.assertEqual(self.night(2), "skipped")
+            self.assertEqual(self.night(2), "unconfirmed")
+        self.assertEqual(self.night(3), "skipped")
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
 
     def test_both_clis_run_without_research_tools_or_session_persistence(self):
