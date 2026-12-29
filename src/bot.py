@@ -769,6 +769,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 log.info("experiment card reply_id=%s outcome=%s", usage.reply_id, "not_confirmed" if notice else "sent")
                 if notice:
                     post_reply(client, channel, thread_ts, notice)
+                elif result is None and owner in current.get("experiment_cards", {}):
+                    # 既存のカードだけを更新すると、Slack に新しい返信は届かない。
+                    status.clear()
                 result = notice or result or args["title"]
             else:
                 send_answer()

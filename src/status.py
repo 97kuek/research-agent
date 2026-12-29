@@ -27,7 +27,7 @@ class StatusReporter:
             self._heartbeat.join()
 
     def clear(self):
-        """返信を投稿できなかったときだけ明示的に消す。"""
+        """カードの更新だけで終わったときや、新しい返信が届かなかったときに消す。"""
         self._send("")
 
     def _refresh(self):
@@ -40,5 +40,5 @@ class StatusReporter:
             self.client.assistant_threads_setStatus(channel_id=self.channel, thread_ts=self.thread_ts, status=text)
             return True
         except Exception as e:
-            log.warning("setStatus failed, disabling status updates: %s", e)
+            log.warning("setStatus failed, disabling status updates (%s)", type(e).__name__)
             return False

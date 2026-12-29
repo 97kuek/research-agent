@@ -320,6 +320,7 @@ class ControlsTest(BotTestCase):
                 self.assertIn(args["title"], state["context"]["exchanges"][-1]["text"])
                 self.assertNotIn("応答", state["context"]["exchanges"][-1]["text"])
         self.client.chat_postMessage.assert_called_once()
+        self.bot.StatusReporter.return_value.clear.assert_called_once()
         self.assertEqual(len((self.folder / "usage.jsonl").read_text().splitlines()), 2)
 
     def test_invalid_command_does_not_send_a_premature_answer_or_create_a_card(self):
