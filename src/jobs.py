@@ -141,13 +141,15 @@ class Store:
                     for row in rows]
 
     @staticmethod
-    def _edit(db, job_id, revision, owner, channel, thread):
+    def _edit(db, job_id, revision, owner, channel, thread, *, action=None):
         row = db.execute(
             "SELECT * FROM jobs WHERE id=? AND revision=? AND owner=? AND channel=? AND thread=?",
             (job_id, revision, owner, channel, thread),
         ).fetchone()
         if not row or job_id == REVIEW_JOB:
             raise ValueError("この予定は変更できません。元のスレッドで最新の一覧を確認してください。")
+        if action == "resume" and row["active"]:
+            raise ValueError("この予定はすでに稼働中です。")
         db.execute("UPDATE runs SET status='cancelled', result=NULL WHERE job_id=? AND status='ready'", (job_id,))
         return dict(row)
 
@@ -172,7 +174,7 @@ class Store:
         if action not in ("pause", "resume", "delete"):
             raise ValueError("予定の操作は休止、再開、削除から選んでください。")
         with self._db(write=True) as db:
-            job = self._edit(db, job_id, revision, owner, channel, thread)
+            job = self._edit(db, job_id, revision, owner, channel, thread, action=action)
             job.update(active=int(action == "resume"), revision=job["revision"] + 1)
             if action == "delete":
                 db.execute("DELETE FROM jobs WHERE id=?", (job_id,))

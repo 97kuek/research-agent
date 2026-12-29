@@ -150,8 +150,11 @@ def start(client, run_turn, post_reply, upload_outbox):
             run = None
             try:
                 if process is deliver:
-                    experiments.poll(client, run_turn, post_reply, reports.submit, recover=recover)
-                    recover = False
+                    try:
+                        experiments.poll(client, run_turn, post_reply, reports.submit, recover=recover)
+                        recover = False
+                    except Exception:
+                        log.exception("experiment polling failed")
                     if config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS and time.monotonic() >= next_check:
                         next_check = time.monotonic() + 3600
                         reports.submit(model_updates.scan, client)

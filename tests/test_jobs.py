@@ -202,6 +202,14 @@ class StoreTest(unittest.TestCase):
         self.assertFalse(self.store.current(run["run_id"]))
         self.assertIsNone(self.store.take_ready(self.due))
 
+    def test_resuming_an_active_job_does_not_repeat_prepared_work(self):
+        run = self.store.claim(self.start)
+        self.store.complete(run["run_id"], "{}", self.start)
+        with self.assertRaisesRegex(ValueError, "稼働中"):
+            self.change("resume", now=self.start + 10)
+        self.assertIsNone(self.store.claim(self.start + 10))
+        self.assertEqual(self.store.take_ready(self.due)["run_id"], run["run_id"])
+
     def test_recovery_keeps_ready_and_does_not_repeat_interrupted_work(self):
         first = self.store.claim(self.start)
         self.store.save(**self.params)

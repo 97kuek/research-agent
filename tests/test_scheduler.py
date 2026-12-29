@@ -275,20 +275,30 @@ class SchedulerTest(unittest.TestCase):
         self.assertIsNone(self.store.take_ready(self.due + 900))
         self.assertEqual(self.saved(), ("interrupted", None))
 
+    def delivery_loop(self, at):
+        # 実際の配信ループを最初の待機まで同期的に動かす。
+        with mock.patch.object(scheduler.threading, "Thread") as workers, mock.patch.object(scheduler, "time") as clock:
+            clock.time.return_value = at
+            clock.sleep.side_effect = StopIteration
+            scheduler.start(self.client, self.turn, self.post, self.upload)
+            delivery = next(c.kwargs for c in workers.call_args_list if c.kwargs["name"] == "schedule-delivery")
+            with self.assertLogs(scheduler.log, level="ERROR"), self.assertRaises(StopIteration):
+                delivery["target"](*delivery["args"])
+
+    def test_experiment_poll_failure_does_not_block_scheduled_delivery(self):
+        self.prepare()
+        with mock.patch.object(scheduler.experiments, "poll", side_effect=OSError()):
+            self.delivery_loop(self.due)
+        self.post.assert_called_once()
+        self.assertEqual(self.saved(), ("sent", None))
+
     def test_unconfirmed_delivery_checks_history_without_reposting(self):
         run = self.prepare()
         self.post.side_effect = TimeoutError("投稿の成否が不明")
         for offset in (0, 30, 150):
             self.defer_delivery(self.due + offset)
         self.assertEqual(self.client.conversations_replies.call_count, 3)
-        # 実際の配信ループを最初の待機まで同期的に動かす。
-        with mock.patch.object(scheduler.threading, "Thread") as workers, mock.patch.object(scheduler, "time") as clock:
-            clock.time.return_value = self.due + 630
-            clock.sleep.side_effect = StopIteration
-            scheduler.start(self.client, self.turn, self.post, self.upload)
-            delivery = next(c.kwargs for c in workers.call_args_list if c.kwargs["name"] == "schedule-delivery")
-            with self.assertLogs(scheduler.log, level="ERROR"), self.assertRaises(StopIteration):
-                delivery["target"](*delivery["args"])
+        self.delivery_loop(self.due + 630)
         self.post.assert_called_once()
         self.upload.assert_not_called()
         self.assertEqual(self.client.conversations_replies.call_count, 4)
