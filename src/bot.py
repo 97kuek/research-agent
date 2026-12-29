@@ -650,7 +650,18 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 sessions.save(key, session_id, provider, scope)
 
         try:
-            post_reply(client, channel, thread_ts, result, footer=footer, reply_id=usage.reply_id)
+            if result is None:
+                # 本文の代わりにカードを1枚送る。配信を始めた依頼を再起動時に再送しない。
+                if event["user"] not in ALLOWED_USER_IDS:
+                    return
+                threadstate.end_turn(key, ts)
+                proposal = requests.pop()["arguments"]
+                notice = experiments.offer(client, key, event["user"], model, profile.effort, target, proposal)
+                if notice:
+                    post_reply(client, channel, thread_ts, notice)
+                result = notice or proposal["title"]
+            else:
+                post_reply(client, channel, thread_ts, result, footer=footer, reply_id=usage.reply_id)
             if feedback_mode:
                 post_proposal(client, channel, thread_ts, is_error)
             else:

@@ -169,11 +169,15 @@ def respond(client, key, owner, message_ts, action):
 
 
 def prepare_reply(client, key, ts, directory, context, answer):
-    """応答範囲は依頼元だけに適用し、既定モデルの提案は送信結果を一度だけ伝える。"""
+    """本文と提案を分ける。実験の開始カードだけで答えられるときは本文を省く。"""
     try:
         requests = {item["name"]: item for item in request_tools.read_requests(Path(directory), context)}
     except ValueError:
         return "提案の内容を読み取れなかったため、設定は変更していません。", []
+    if experiment := requests.get("propose_experiment"):
+        include_answer = experiment["arguments"].pop("include_answer", False)
+        if len(requests) == 1 and not include_answer:
+            return None, [experiment]
     if watch := requests.pop("set_thread_watch", None):
         if not threadstate.set_watch(key, ts, **watch["arguments"]):
             answer = "新しい依頼で指定した返信範囲を維持しています。"
@@ -205,8 +209,8 @@ def submit(client, key, owner, model, effort, target, requests, rows):
             try:
                 if item["name"] == "prepare_paper_figure":
                     notices.append(experiments.publish_figure(client, key, owner, target, args))
-                else:
-                    experiments.preview(client, key, owner, model, effort, target, args)
+                elif notice := experiments.offer(client, key, owner, model, effort, target, args):
+                    notices.append(notice)
             except ValueError as exc:
                 notices.append(str(exc))
         elif item["name"] == "propose_improvement":

@@ -75,6 +75,18 @@ def preview(client, key, owner, model, effort, target, args):
         threadstate.update(key, experiment_card=run)
 
 
+def offer(client, key, owner, model, effort, target, args):
+    """送信結果が不明な場合もカードを再送せず、確認できた問題だけを返す。"""
+    try:
+        preview(client, key, owner, model, effort, target, args)
+    except ValueError as exc:
+        return str(exc)
+    except Exception as exc:
+        log.warning("experiment card unconfirmed (%s)", type(exc).__name__)
+        return "開始カードの送信を確認できませんでした。実験は開始していません。"
+    return ""
+
+
 def _show_details(client, run, thread):
     """確認時の条件は依頼者だけに表示し、開始と取り消しのボタンを残す。"""
     try:
@@ -348,10 +360,8 @@ def _finish(client, key, run, code, run_turn, post_reply):
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
         return
     if followup := proposals.get("propose_experiment"):
-        try:
-            preview(client, key, run["owner"], run["model"], run["effort"], run["scope"], followup)
-        except ValueError as exc:
-            post_reply(client, channel, thread, str(exc))
+        if notice := offer(client, key, run["owner"], run["model"], run["effort"], run["scope"], followup):
+            post_reply(client, channel, thread, notice)
 
 
 def poll(client, run_turn, post_reply, submit, *, recover=False):

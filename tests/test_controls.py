@@ -200,6 +200,73 @@ class ControlsTest(BotTestCase):
         self.client.chat_postMessage.assert_called_once()
         self.assertNotIn("schedule_cards", threadstate.get(self.KEY))
 
+    def experiment_args(self):
+        research = profiles.load("research", {"work_dir": str(self.folder)})
+        self.enterContext(mock.patch.object(profiles, "for_channel", return_value=research))
+        self.enterContext(mock.patch.object(profiles, "current", return_value=research))
+        self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {self.owner}))
+        self.client.conversations_replies.return_value = {"messages": []}
+        (self.folder / "compare.py").write_text("print(1)\n")
+        return dict(title="二つの設定の精度を比較", command="python compare.py", gpu_index=-1)
+
+    def test_experiment_alone_delivers_only_the_card_and_remembers_its_title(self):
+        args = self.experiment_args()
+        for ts, model in (("100.1", "astra"), ("100.2", "opus")):
+            with self.subTest(model=model), mock.patch.object(self.bot.ratings, "register") as rate:
+                self.client.chat_postMessage.reset_mock()
+                self.request("propose_experiment", args, ts, model)
+                self.client.chat_postMessage.assert_called_once()
+                card = self.client.chat_postMessage.call_args.kwargs
+                self.assertEqual(card["text"], args["title"])
+                self.assertEqual([b["type"] for b in card["blocks"]], ["section", "actions"])
+                self.assertEqual([b["action_id"] for b in card["blocks"][1]["elements"]],
+                                 ["experiment_start", "experiment_dismiss", "experiment_details"])
+                rate.assert_not_called()
+                state = threadstate.get(self.KEY)
+                self.assertEqual(state["experiment_card"]["title"], args["title"])
+                self.assertEqual(state["turns"], {})
+                self.assertIn(args["title"], state["context"]["exchanges"][-1]["text"])
+                self.assertNotIn("応答", state["context"]["exchanges"][-1]["text"])
+        self.assertEqual(len((self.folder / "usage.jsonl").read_text().splitlines()), 2)
+
+    def test_experiment_keeps_a_separate_answer_before_the_card(self):
+        args = self.experiment_args()
+        self.request("propose_experiment", {**args, "include_answer": True})
+        reply, card = [c.kwargs for c in self.client.chat_postMessage.call_args_list]
+        self.assertTrue(reply["text"].startswith("応答"))
+        self.assertEqual(card["text"], args["title"])
+        self.assertNotIn("include_answer", threadstate.get(self.KEY)["experiment_card"])
+
+    def test_experiment_rejection_shows_the_reason_instead_of_a_confirmation(self):
+        args = self.experiment_args()
+        self.request("propose_experiment", {**args, "command": "python missing.py"})
+        self.client.chat_postMessage.assert_called_once()
+        notice = self.client.chat_postMessage.call_args.kwargs["text"]
+        self.assertIn("Python ファイル", notice)
+        state = threadstate.get(self.KEY)
+        self.assertNotIn("experiment_card", state)
+        self.assertIn(notice, state["context"]["exchanges"][-1]["text"])
+
+    def test_card_delivery_timeout_does_not_retry_or_report_success(self):
+        args = self.experiment_args()
+        self.client.chat_postMessage.side_effect = [TimeoutError("private"), {"ts": "200.2"}]
+        self.request("propose_experiment", args)
+        attempt, notice = [c.kwargs for c in self.client.chat_postMessage.call_args_list]
+        self.assertEqual(attempt["text"], args["title"])
+        self.assertIn("確認できませんでした", notice["text"])
+        self.assertNotIn("private", notice["text"])
+        self.assertNotIn("experiment_card", threadstate.get(self.KEY))
+
+    def test_experiment_and_other_requests_keep_the_reply(self):
+        args = self.experiment_args()
+        context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", experiments=True)
+        request_tools._call(self.folder, context, "propose_experiment", args)
+        request_tools._call(self.folder, context, "set_thread_watch", {"enabled": False})
+        reply, items = controls.prepare_reply(self.client, self.KEY, "100.1", self.folder, context, "応答")
+        self.assertEqual(reply, "応答")
+        self.assertEqual([item["name"] for item in items], ["propose_experiment"])
+        self.assertTrue(threadstate.get(self.KEY)["mentions_only"])
+
     def test_research_tools_request_a_default_without_changing_the_current_model(self):
         research = profiles.load("research", {"work_dir": str(self.folder)})
         self.client.conversations_replies.return_value = {"messages": [{"user": self.owner, "text": "依頼"}]}

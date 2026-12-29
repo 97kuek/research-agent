@@ -100,6 +100,16 @@ class RequestToolsTest(unittest.TestCase):
             {"name": "propose_improvement", "arguments": IMPROVEMENT}, first["params"],
         ])
 
+    def test_only_interactive_experiments_accept_an_optional_boolean_for_the_answer(self):
+        args = dict(title="条件を比較", command="python run.py", gpu_index=-1)
+        invalid, accepted = self.run_stdio(call("propose_experiment", **args, include_answer="false"),
+                                           call("propose_experiment", **args, include_answer=True))
+        self.assertEqual(invalid["error"]["code"], -32602)
+        self.assertFalse(accepted["result"]["isError"])
+        self.assertTrue(read_requests(self.root, CONTEXT)[0]["arguments"]["include_answer"])
+        with self.assertRaises(ValueError):
+            read_requests(self.root, REPORT)
+
     def test_report_can_read_guide_and_measurements_but_only_propose_a_followup_without_results(self):
         args = {"title": "条件を比較", "command": "python run.py", "gpu_index": 0}
         context = {"report": True, "experiments": True}

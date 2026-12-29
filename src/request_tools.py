@@ -55,16 +55,21 @@ def _tools(context):
             "scientific-figures スキルを読む。比較の設計や図表の作成・確認に必要な資料を選ぶ。",
             {"topic": {"type": "string", "enum": list(figures.GUIDES)}}, ["topic"],
         ))
+        experiment = {"title": _text(50), "question": _text(180), "command": _text(1000),
+                      "gpu_index": {"type": "integer", "minimum": -1, "maximum": 999}}
+        reply = ""
+        if not context.get("report"):
+            experiment["include_answer"] = {"type": "boolean"}
+            reply = "提案だけならカードだけを表示。質問への回答や結果の説明も必要なときだけ include_answer を true にする。"
         tools.append(_tool(
             "propose_experiment",
             "実験の開始を本人に提案。開始ボタンには title だけが出る。何を比べるか短く平易に書く。先頭の▶︎はBotが付ける。"
+            f"{reply}"
             "比較したい条件や判断の基準があれば question に一文で残し、終了分析に引き継ぐ。"
             "command は python ファイル.py または python -m モジュール と引数。uv run は使えない。"
             "Bot が作業場の .venv（なければ Bot）の Python に -E -s を付けて詳細に出す。"
             "GPU は物理番号を1つ、CPU は -1。Bot が空きを再確認して開始し、終了後に結果を届ける。",
-            {"title": _text(50), "question": _text(180), "command": _text(1000),
-             "gpu_index": {"type": "integer", "minimum": -1, "maximum": 999}},
-            ["title", "command", "gpu_index"],
+            experiment, ["title", "command", "gpu_index"],
         ))
     if context.get("report"):
         tools.append(_tool(
@@ -328,7 +333,9 @@ def _call(directory, context, name, args, reader_key=None):
     if name == "propose_default_model":
         return _result("候補を保存しました。まだ未送信です。確認・送信の結果は Bot が伝えます。別の質問があれば、その回答だけを書いてください。")
     if name == "propose_experiment":
-        return _result("実験案を受け付けました。まだ開始していません。起動と終了検知は Bot が担当します。")
+        if context.get("report"):
+            return _result("次の実験案を受け付けました。今回の実験結果を報告してください。")
+        return _result("開始カードは Bot が表示します。最終回答は質問への答えや実験結果だけを書き、提案だけなら実験名を返してください。")
     if name in ("plot_metrics", "attach_figure"):
         return _result("終了報告に添える図の指定を受け付けました。")
     if name == "prepare_paper_figure":
