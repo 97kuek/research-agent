@@ -87,6 +87,7 @@ app = App(token=SLACK_BOT_TOKEN, listener_executor=ThreadPoolExecutor(max_worker
 app.use(IgnoreSelfExceptJoin())
 thread_locks = defaultdict(threading.RLock)
 seen_events = set()
+_events_lock = threading.Lock()
 
 
 def pick_model(prompt):
@@ -180,13 +181,14 @@ def post_reply(client, channel, thread_ts, text, footer=_NOTICE, *, reply_id=Non
 def accept(event):
     """二重に届いたイベントと、許可していないユーザーのメッセージを除外する。"""
     # 再接続時などに同じイベントが二重に届くことがある
-    event_key = f"{event['channel']}:{event['ts']}"
-    if event_key in seen_events:
-        return False
-    seen_events.add(event_key)
     if event.get("user") not in ALLOWED_USER_IDS:
         log.info("ignored message from %s", event.get("user"))
         return False
+    event_key = f"{event['channel']}:{event['ts']}"
+    with _events_lock:
+        if event_key in seen_events:
+            return False
+        seen_events.add(event_key)
     return True
 
 
