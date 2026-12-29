@@ -756,7 +756,9 @@ def on_reject_button(ack, body, client):
 def on_experiment(ack, body, client):
     ack()
     log.info("experiment button received")
-    experiments.respond(client, body)
+    if thread := body["message"].get("thread_ts"):
+        with thread_locks[sessions.thread_key(body["channel"]["id"], thread)]:
+            experiments.respond(client, body)
 
 
 @app.action("model_targets")

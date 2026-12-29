@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
 from . import figure_candidates, figures, profiles, request_tools, sessions, threadstate
 from .prompts import experiment_result
-from .slack_blocks import actions, plain
+from .slack_blocks import plain, posted_ts
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -40,12 +40,6 @@ def _profile(client, run):
     return profile
 
 
-def _posted(response, channel):
-    if not response.get("ts") or not response.get("ok", True) or response.get("channel", channel) != channel:
-        raise ValueError("Slack の投稿先を確認できませんでした。")
-    return response["ts"]
-
-
 def _title(value):
     name = " ".join(value.split()).lstrip("▶︎️ ").strip()
     if not name or len(name) > 50 or any(c in name for c in "<>@"):
@@ -54,8 +48,8 @@ def _title(value):
 
 
 def preview(client, key, owner, model, effort, target, args):
-    channel, thread = key.split(":", 1)
-    run = dict(**args, id=secrets.token_hex(16), owner=owner, channel=channel, source_thread=key,
+    channel = key.split(":", 1)[0]
+    run = dict(**args, owner=owner, channel=channel, source_thread=key,
                model=model, effort=effort, scope=target)
     run["title"] = _title(run["title"])
     profile = _profile(client, run)
@@ -72,10 +66,7 @@ def preview(client, key, owner, model, effort, target, args):
             run["gpu_preview"] = device.summary
         text = run["title"]
         choices = (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))
-        posted = client.chat_postMessage(channel=channel, thread_ts=thread, text=text,
-                                         blocks=[plain(text), actions("experiment", run["id"], choices)])
-        run["card"] = _posted(posted, channel)
-        threadstate.update(key, experiment_card=run)
+        controls.show_card(client, key, owner, "experiment", title=text, body=text, choices=choices, values=run)
 
 
 def offer(client, key, owner, model, effort, target, args):
@@ -149,15 +140,21 @@ def respond(client, body):
     owner, channel = body["user"]["id"], body["channel"]["id"]
     message, action = body["message"], body["actions"][0]
     key = sessions.thread_key(channel, message.get("thread_ts", ""))
+    if owner not in config.ALLOWED_USER_IDS:
+        return
+    details = action["action_id"] == "experiment_details"
     with _lock:
-        run = threadstate.get(key).get("experiment_card")
-        if (not run or owner not in config.ALLOWED_USER_IDS or owner != run["owner"] or run["channel"] != channel
-                or run["card"] != message.get("ts") or run["id"] != action.get("value")):
+        card = controls.matching_card(key, owner, "experiment", message.get("ts"), action.get("value"),
+                                      consume=not details)
+        if not card:
             return
-        if action["action_id"] == "experiment_details":
+        run = card["values"]
+        if run["owner"] != owner or run["channel"] != channel:
+            return
+        if details:
             _show_details(client, run, message["thread_ts"])
             return
-        threadstate.update(key, experiment_card=None)
+        run.update(id=card["token"], card=card["ts"])
         notice = "実験の開始を取り消しました。"
         if action["action_id"] == "experiment_start":
             try:
@@ -198,7 +195,7 @@ def _start(client, run):
     # Slack では依頼者の投稿を編集できない。Bot が実験ごとに親投稿を作成する。
     title = "▶︎" + run["title"]
     parent = client.chat_postMessage(channel=run["channel"], text=title, blocks=[plain(title)], mrkdwn=False)
-    key = sessions.thread_key(run["channel"], _posted(parent, run["channel"]))
+    key = sessions.thread_key(run["channel"], posted_ts(parent, run["channel"]))
     if threadstate.get(key).get("experiment"):
         raise ValueError("このスレッドにはすでに実験があります。")
     sessions.register(key)

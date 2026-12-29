@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from . import config, jobs, model_updates, profiles, request_tools, slack_reader, threadstate
 from .improvements import Improvements
-from .slack_blocks import actions, plain
+from .slack_blocks import actions, plain, publish_card
 
 log = logging.getLogger(__name__)
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
@@ -105,6 +105,51 @@ def _description(values):
             f"{config.MODELS[values['model']]['label']}（{values['effort']}）")
 
 
+class CardDeliveryError(ValueError):
+    """Slack で提案の表示を確認できなかった。"""
+
+
+def _cards(key, kind):
+    state = threadstate.get(key)
+    cards = state.get(f"{kind}_cards", {})
+    # 更新前に提案した実験も同じ投稿とボタンで引き継ぐ。
+    if kind == "experiment" and (run := state.get("experiment_card")):
+        cards[run["owner"]] = dict(ts=run.pop("card"), token=run.pop("id"), values=run)
+        threadstate.update(key, experiment_card=None, experiment_cards=cards)
+    return cards
+
+
+def show_card(client, key, owner, kind, *, title, body, choices, values, action=None):
+    """呼び出し側で同じ種類の提案とボタン操作を直列化する。"""
+    channel, thread = key.split(":", 1)
+    cards = _cards(key, kind)
+    ts = cards.get(owner, {}).get("ts")
+    token = secrets.token_hex(16)
+    blocks = [plain(body), actions(kind, token, choices)]
+    if ts:
+        # Slack が更新した直後に通信が切れても、旧条件での実行は許可しない。
+        cards[owner] = {"ts": ts}
+        threadstate.update(key, **{f"{kind}_cards": cards})
+    try:
+        ts = publish_card(client, channel, thread, ts, text=title, blocks=blocks)
+    except Exception as exc:
+        log.warning("%s card unconfirmed (%s)", kind, type(exc).__name__)
+        raise CardDeliveryError("カードの表示を確認できませんでした。もう一度提案を依頼してください。") from None
+    cards[owner] = dict(token=token, ts=ts, values=values, action=action)
+    threadstate.update(key, **{f"{kind}_cards": cards})
+
+
+def matching_card(key, owner, kind, ts, token, *, consume=True):
+    cards = _cards(key, kind)
+    card = cards.get(owner)
+    if not card or not token or card["ts"] != ts or card.get("token") != token:
+        return None
+    if consume:
+        del cards[owner]
+        threadstate.update(key, **{f"{kind}_cards": cards})
+    return card
+
+
 def preview(client, key, owner, model, effort, target, args, rows):
     """確認カードには実行する内容を全文載せ、ボタンに操作や依頼本文を持たせない。"""
     channel, thread = key.split(":", 1)
@@ -131,23 +176,16 @@ def preview(client, key, owner, model, effort, target, args, rows):
             text += "\n今後の実行を止めます。すでに開始した処理は続きます。"
     label = _ACTIONS[action]
     title = f"定期実行の{label}を確認してください"
-    nonce = secrets.token_hex(16)
     choices = (("confirm", label + "する"), ("dismiss", "取り消す"))
-    blocks = [plain(title + "\n" + text), actions("schedule", nonce, choices)]
-    response = client.chat_postMessage(channel=channel, thread_ts=thread, text=title, blocks=blocks)
-    cards = threadstate.get(key).get("schedule_cards", {})
-    cards[owner] = dict(token=nonce, ts=response["ts"], values=values, action=action)
-    threadstate.update(key, schedule_cards=cards)
+    show_card(client, key, owner, "schedule", title=title, body=title + "\n" + text,
+              choices=choices, values=values, action=action)
 
 
 def respond(client, key, owner, message_ts, action):
     """呼び出し側で許可利用者を照合し、スレッドのロックを持って操作する。"""
-    cards = threadstate.get(key).get("schedule_cards", {})
-    card = cards.get(owner)
-    if not card or card["ts"] != message_ts or card["token"] != action.get("value"):
+    card = matching_card(key, owner, "schedule", message_ts, action.get("value"))
+    if not card:
         return
-    del cards[owner]
-    threadstate.update(key, schedule_cards=cards)
     values, operation = card["values"], card["action"]
     text = "定期実行の操作を取り消しました。"
     if action["action_id"] == "schedule_confirm":
@@ -218,6 +256,8 @@ def submit(client, key, owner, model, effort, target, requests, rows):
         elif item["name"] in ("schedule_task", "manage_task"):
             try:
                 preview(client, key, owner, model, effort, target, args, rows)
+            except CardDeliveryError as exc:
+                notices.append(str(exc))
             except ValueError:
                 notices.append("予定を作れませんでした。日時、タイムゾーン、モデル、エフォートを確認してください。")
     return "\n".join(notices)

@@ -17,6 +17,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
+from slack_sdk.errors import SlackApiError
+
 with (mock.patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
       mock.patch("dotenv.load_dotenv"), mock.patch("dotenv.dotenv_values", return_value={})):
     from src import config, controls, experiment_runner, experiments, figures, gpu, profiles, request_tools, sessions, threadstate
@@ -49,6 +51,7 @@ class ExperimentTest(unittest.TestCase):
         self.client.files_upload_v2.return_value = {"ok": True, "files": [{"id": "F1"}]}
         self.client.conversations_info.return_value = {"channel": self.info}
         self.client.chat_postMessage.side_effect = lambda **kw: {"ts": f"200.{self.client.chat_postMessage.call_count}"}
+        self.client.chat_update.side_effect = lambda channel, ts, **kw: {"ok": True, "channel": channel, "ts": ts}
         self.client.chat_getPermalink.side_effect = lambda channel, message_ts: {
             "permalink": f"https://example.invalid/archives/{channel}/p{message_ts.replace('.', '')}"
         }
@@ -57,9 +60,9 @@ class ExperimentTest(unittest.TestCase):
         self.turn = mock.Mock(return_value=("分析結果", "report-session", False))
         self.post = mock.Mock()
 
-    def preview(self, index=-1, *, key=None, title="合計を確認", **extra):
+    def preview(self, index=-1, *, key=None, owner="U1", title="合計を確認", **extra):
         args = {"title": title, "command": "python sum.py 5", "gpu_index": index, **extra}
-        experiments.preview(self.client, key or self.key, "U1", "opus", "high", self.scope, args)
+        experiments.preview(self.client, key or self.key, owner, "opus", "high", self.scope, args)
 
     def press(self, *, owner="U1", channel="C1", thread=None, ts=None, nonce=None, dismiss=False, details=False):
         cards = [(i, call.kwargs) for i, call in enumerate(self.client.chat_postMessage.call_args_list, 1)
@@ -426,10 +429,67 @@ class ExperimentTest(unittest.TestCase):
         self.press(dismiss=True)
         self.press()
         self.preview()
-        card = threadstate.get(self.key)["experiment_card"]
-        threadstate.update(self.key, experiment_card={**card, "at": 0})
+        cards = threadstate.get(self.key)["experiment_cards"]
+        cards["U1"]["values"]["at"] = 0
+        threadstate.update(self.key, experiment_cards=cards)
         self.press()
         self.assert_not_started()
+
+    def test_revised_card_uses_new_details_and_only_launches_the_new_command_once(self):
+        self.preview(question="元の条件")
+        self.preview(title="条件を変更", question="新しい条件", command="python sum.py 6")
+        self.client.chat_postMessage.assert_called_once()
+        self.client.chat_update.assert_called_once()
+        revised = self.client.chat_update.call_args.kwargs
+        self.assertEqual((revised["ts"], revised["text"]), ("200.1", "条件を変更"))
+        token = revised["blocks"][-1]["elements"][0]["value"]
+        self.press()
+        self.press(dismiss=True)
+        self.press(details=True)
+        self.assert_not_started()
+        self.client.chat_postEphemeral.assert_not_called()
+        self.press(nonce=token, details=True)
+        details = self.client.chat_postEphemeral.call_args.kwargs["text"]
+        self.assertIn("新しい条件", details)
+        self.assertIn("sum.py 6", details)
+        self.press(nonce=token)
+        self.press(nonce=token)
+        self.wait_for_exit()
+        self.assert_parent(2, "▶︎条件を変更")
+        self.assertEqual((self.work / "started.txt").read_text(), "6\n")
+
+    def test_revision_keeps_another_owners_pending_experiment(self):
+        self.preview()
+        self.preview(owner="U2")
+        self.preview(title="新しい条件")
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.assertEqual(self.client.chat_update.call_args.kwargs["ts"], "200.1")
+        self.press(owner="U2", dismiss=True)
+        self.assertEqual(self.client.chat_update.call_args.kwargs["ts"], "200.2")
+        self.assertEqual(list(threadstate.get(self.key)["experiment_cards"]), ["U1"])
+
+    def test_unconfirmed_update_disables_both_versions_and_the_next_edit_reuses_the_card(self):
+        self.preview()
+        self.client.chat_update.side_effect = [TimeoutError(), {"ts": "200.9"}, {"ts": "200.1"}]
+        for _ in range(2):
+            with self.assertLogs(controls.log), self.assertRaises(controls.CardDeliveryError):
+                self.preview(command="python sum.py 6")
+            token = self.client.chat_update.call_args.kwargs["blocks"][-1]["elements"][0]["value"]
+            self.press()
+            self.press(nonce=token)
+            self.assert_not_started()
+        self.preview()
+        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual([call.kwargs["ts"] for call in self.client.chat_update.call_args_list], ["200.1"] * 3)
+
+    def test_deleted_legacy_card_is_replaced_only_after_slack_confirms_it_is_missing(self):
+        old = dict(owner="U1", channel="C1", card="100.2", id="old")
+        threadstate.update(self.key, experiment_card=old)
+        self.client.chat_update.side_effect = SlackApiError("deleted", {"error": "message_not_found"})
+        self.preview()
+        self.assertEqual(self.client.chat_update.call_args.kwargs["ts"], "100.2")
+        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual(threadstate.get(self.key)["experiment_cards"]["U1"]["ts"], "200.1")
 
     def test_file_changed_after_preview(self):
         self.preview()

@@ -16,6 +16,7 @@ class ControlsTest(BotTestCase):
         super().setUp()
         self.client = mock.MagicMock()
         self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": f"200.{self.client.chat_postMessage.call_count}"}
+        self.client.chat_update.side_effect = lambda channel, ts, **kwargs: {"ok": True, "channel": channel, "ts": ts}
         self.profile = profiles.load("default", {"work_dir": str(self.folder)})
         self.owner = "U1"
         self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {self.owner, "U2"}))
@@ -42,11 +43,14 @@ class ControlsTest(BotTestCase):
                                  "text": f"<@BOT> {model} いつもの集計、見やすくしてほしい"}, self.client)
         self.assertFalse(self.runs[-1][1].request_dir.exists())
 
-    def press(self, number=-1, *, owner="U1", channel="C1", thread="100.1", confirm=True, token=None):
-        posted = self.client.chat_postMessage.call_args_list[number].kwargs
-        selected = posted["blocks"][-1]["elements"][0 if confirm else 1]
-        timestamp = self.client.chat_postMessage.call_args_list.index(self.client.chat_postMessage.call_args_list[number])
-        body = {"user": {"id": owner}, "channel": {"id": channel}, "message": {"thread_ts": thread, "ts": f"200.{timestamp+1}"},
+    def posted_card(self):
+        posted = self.client.chat_postMessage
+        return {**posted.call_args.kwargs, "ts": f"200.{posted.call_count}"}
+
+    def press(self, card=None, *, owner="U1", channel="C1", thread="100.1", confirm=True, token=None):
+        card = card or self.posted_card()
+        selected = card["blocks"][-1]["elements"][0 if confirm else 1]
+        body = {"user": {"id": owner}, "channel": {"id": channel}, "message": {"thread_ts": thread, "ts": card["ts"]},
                 "actions": [{**selected, "value": token or selected["value"]}]}
         ack = mock.Mock()
         self.bot.on_schedule(ack, body, self.client)
@@ -115,9 +119,12 @@ class ControlsTest(BotTestCase):
 
     def test_schedule_edit_pause_resume_and_delete(self):
         self.request("schedule_task", self.schedule)
+        original = self.posted_card()
         self.press()
         job = self.tasks()[0]["id"]
         self.request("schedule_task", {**self.schedule, "job_id": job, "cron": "0 10 * * 1"}, "100.2", "opus")
+        self.assertNotEqual(self.posted_card()["ts"], original["ts"])
+        self.assertEqual(self.tasks()[0]["cron"], self.schedule["cron"])
         self.press()
         self.assertEqual(self.tasks()[0]["model"], "astra")
         self.assertEqual(self.tasks()[0]["cron"], "0 10 * * 1")
@@ -158,13 +165,46 @@ class ControlsTest(BotTestCase):
         self.request("list_tasks", {}, "100.3")
         self.assertEqual(self.runs[-1][2]["jobs"][0]["last_status"], "sent")
 
-    def test_replaced_cancelled_and_error_turns_do_not_register(self):
+    def test_schedule_revision_updates_only_the_requesters_pending_card(self):
         self.request("schedule_task", self.schedule)
+        old = self.posted_card()
+        self.owner = "U2"
         self.request("schedule_task", self.schedule, "100.2")
-        self.press(1)
+        other = self.posted_card()
+        self.owner = "U1"
+        self.request("schedule_task", {**self.schedule, "cron": "0 10 * * 1"}, "100.3")
+        self.client.chat_update.assert_called_once()
+        revised = self.client.chat_update.call_args.kwargs
+        self.assertEqual((revised["channel"], revised["ts"]), ("C1", old["ts"]))
+        self.assertIn("10:00", revised["blocks"][0]["text"]["text"])
+        self.assertNotEqual(old["blocks"][-1]["elements"][0]["value"], revised["blocks"][-1]["elements"][0]["value"])
+        cards = [c for c in self.client.chat_postMessage.call_args_list if c.kwargs["blocks"][-1]["type"] == "actions"]
+        self.assertEqual(len(cards), 2)
+        self.press(old)
+        self.assertFalse(self.tasks())
+        self.press(revised)
+        self.press(revised)
+        self.press(other, owner="U2")
+        self.assertEqual([j["cron"] for j in self.tasks()], ["0 10 * * 1"])
+        self.assertEqual([j["cron"] for j in controls.store().list("U2", "C1", "100.1")], [self.schedule["cron"]])
+
+    def test_schedule_update_timeout_cannot_register_the_previous_time(self):
+        self.request("schedule_task", self.schedule)
+        old = self.posted_card()
+        self.client.chat_update.side_effect = TimeoutError("private")
+        self.request("schedule_task", {**self.schedule, "cron": "0 10 * * 1"}, "100.2")
+        notice = self.client.chat_postMessage.call_args.kwargs["text"]
+        self.assertIn("カードの表示を確認できませんでした", notice)
+        self.assertNotIn("private", notice)
+        self.press(old)
+        self.press(self.client.chat_update.call_args.kwargs)
+        self.assertFalse(self.tasks())
+
+    def test_cancelled_and_error_turns_do_not_register(self):
+        self.request("schedule_task", self.schedule)
         self.press(confirm=False)
         self.press()
-        self.request("schedule_task", self.schedule, "100.3", failed=True)
+        self.request("schedule_task", self.schedule, "100.2", failed=True)
         self.assertFalse(self.tasks())
         self.assertFalse(threadstate.get(self.KEY)["schedule_cards"])
 
@@ -211,22 +251,23 @@ class ControlsTest(BotTestCase):
 
     def test_experiment_alone_delivers_only_the_card_and_remembers_its_title(self):
         args = self.experiment_args()
-        for ts, model in (("100.1", "astra"), ("100.2", "opus")):
+        for ts, model, delivery in (("100.1", "astra", self.client.chat_postMessage),
+                                    ("100.2", "opus", self.client.chat_update)):
             with self.subTest(model=model), mock.patch.object(self.bot.ratings, "register") as rate:
-                self.client.chat_postMessage.reset_mock()
                 self.request("propose_experiment", args, ts, model)
-                self.client.chat_postMessage.assert_called_once()
-                card = self.client.chat_postMessage.call_args.kwargs
+                delivery.assert_called_once()
+                card = delivery.call_args.kwargs
                 self.assertEqual(card["text"], args["title"])
                 self.assertEqual([b["type"] for b in card["blocks"]], ["section", "actions"])
                 self.assertEqual([b["action_id"] for b in card["blocks"][1]["elements"]],
                                  ["experiment_start", "experiment_dismiss", "experiment_details"])
                 rate.assert_not_called()
                 state = threadstate.get(self.KEY)
-                self.assertEqual(state["experiment_card"]["title"], args["title"])
+                self.assertEqual(state["experiment_cards"][self.owner]["values"]["title"], args["title"])
                 self.assertEqual(state["turns"], {})
                 self.assertIn(args["title"], state["context"]["exchanges"][-1]["text"])
                 self.assertNotIn("応答", state["context"]["exchanges"][-1]["text"])
+        self.client.chat_postMessage.assert_called_once()
         self.assertEqual(len((self.folder / "usage.jsonl").read_text().splitlines()), 2)
 
     def test_experiment_keeps_a_separate_answer_before_the_card(self):
@@ -235,7 +276,7 @@ class ControlsTest(BotTestCase):
         reply, card = [c.kwargs for c in self.client.chat_postMessage.call_args_list]
         self.assertTrue(reply["text"].startswith("応答"))
         self.assertEqual(card["text"], args["title"])
-        self.assertNotIn("include_answer", threadstate.get(self.KEY)["experiment_card"])
+        self.assertNotIn("include_answer", threadstate.get(self.KEY)["experiment_cards"][self.owner]["values"])
 
     def test_experiment_rejection_shows_the_reason_instead_of_a_confirmation(self):
         args = self.experiment_args()
@@ -244,7 +285,7 @@ class ControlsTest(BotTestCase):
         notice = self.client.chat_postMessage.call_args.kwargs["text"]
         self.assertIn("Python ファイル", notice)
         state = threadstate.get(self.KEY)
-        self.assertNotIn("experiment_card", state)
+        self.assertNotIn("experiment_cards", state)
         self.assertIn(notice, state["context"]["exchanges"][-1]["text"])
 
     def test_card_delivery_timeout_does_not_retry_or_report_success(self):
@@ -255,7 +296,7 @@ class ControlsTest(BotTestCase):
         self.assertEqual(attempt["text"], args["title"])
         self.assertIn("確認できませんでした", notice["text"])
         self.assertNotIn("private", notice["text"])
-        self.assertNotIn("experiment_card", threadstate.get(self.KEY))
+        self.assertNotIn("experiment_cards", threadstate.get(self.KEY))
 
     def test_experiment_and_other_requests_keep_the_reply(self):
         args = self.experiment_args()
