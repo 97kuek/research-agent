@@ -27,8 +27,13 @@ def _target(client, store, run, *, delivering=False):
         return None
     if run.get("notion"):
         try:
-            profile = notion.checked_channel(client, run["owner"], run["channel"])
-            notion.grant(run["owner"], run["channel"], run["notion"], verify=delivering)
+            owner, channel, grant = run["owner"], run["channel"], run["notion"]
+            if delivering:
+                notion.checked_channel(client, owner, channel)
+                notion.grant(owner, channel, grant, verify=True)
+            # Notion の応答を待つ間に Slack の共有範囲や接続キーが変わることもある。
+            profile = notion.checked_channel(client, owner, channel)
+            notion.grant(owner, channel, grant)
         except notion.NotionTemporaryError as exc:
             # 配信直前の読み取りだけ再試行する。ページ作成やモデルの実行は繰り返さない。
             raise ConnectionError("Notion の共有状態を確認できません。") from exc
@@ -52,7 +57,7 @@ def _scheduled_tools(client, store, run, profile, env):
 
     def call(name, args):
         if _target(client, store, run) is None:
-            raise ValueError("予定の変更を確認してください。")
+            raise notion.NotionError("予定や権限を確認できないため、Notion には書き込んでいません。")
         return notion.tool(client, owner, channel, name, args, scheduled=grant,
                            current=lambda: _target(client, store, run) is not None)
 
@@ -79,7 +84,8 @@ def execute(client, store, run, run_turn):
         store.finish(rid, "access_changed")
         return
     profile = controls.improved(profile, run["channel"])
-    profile = profiles.with_outbox(profile, _outbox(profile, run))
+    outbox = _outbox(profile, run)
+    profile = profiles.with_outbox(profile, outbox)
     settings = json.loads(profile.settings)
     settings["autoMemoryEnabled"] = False
     profile = replace(profile, settings=json.dumps(settings), effort=run["effort"])
@@ -96,6 +102,8 @@ def execute(client, store, run, run_turn):
         usage.failed(exc)
         log.error("scheduled CLI failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)
         result, error = "今回の定期実行でエラーが起きました。モデルと作業場の設定を確認してください。", True
+    if error:
+        workspace.hold(outbox)
     payload = {"text": result, "footer": usage.finish(error), "error": error, "reply_id": usage.reply_id}
     store.complete(rid, json.dumps(payload, ensure_ascii=False), time.time())
 

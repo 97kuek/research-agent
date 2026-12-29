@@ -83,7 +83,9 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
                 call("add_notion_page", properties=props, page=str(uuid4()))
             self.assertFalse(call("add_notion_page", properties=props, unique_by="DOI")["isError"])
             self.schedule("read:" + self.papers.key)
-            self.assertTrue(call("add_notion_page", properties=props)["isError"])
+            denied = call("add_notion_page", properties=props)
+            self.assertTrue(denied["isError"])
+            self.assertIn("書き込んでいません", denied["content"][0]["text"])
 
         self.exercise(check)
         self.api.create.assert_called_once_with(self.papers.source_id, properties=props, unique_by="DOI")
@@ -107,6 +109,20 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
         self.assert_delivery_blocked(self.store.take_ready(self.due + 30))
         self.api.schema.assert_called_with(self.papers.source_id)
         self.turn.assert_called_once()
+
+    def test_access_changed_during_notion_verification_blocks_delivery(self):
+        self.schedule("read:" + self.papers.key)
+        changes = {"Slack": lambda _: self.info.update(is_ext_shared=True),
+                   "Notion": lambda _: config.NOTION_TOKENS.clear()}
+        for day, (name, change) in enumerate(changes.items()):
+            with self.subTest(revoked=name):
+                self.info["is_ext_shared"] = False
+                self.api.schema.reset_mock()
+                self.api.schema.side_effect = change
+                offset = day * 86400
+                self.prepare(offset)
+                self.assert_delivery_blocked(self.store.take_ready(self.due + offset))
+                self.api.schema.assert_called_once_with(self.papers.source_id)
 
     def test_external_sharing_enabled_after_preparation_blocks_delivery(self):
         self.schedule("read:" + self.papers.key)

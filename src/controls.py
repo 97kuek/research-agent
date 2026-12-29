@@ -111,10 +111,11 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *, 
             raise ValueError("依頼者の権限を確認できません。")
         if name in request_tools.NOTION_TOOLS:
             def current():
-                return notion.connection(owner) == connection and scope(profiles.current(client, channel)) == target
+                profile = profiles.current(client, channel)
+                return profile is not None and scope(profile) == target and notion.connection(owner) == connection
 
             if name != "manage_notion" and (not connection or not current()):
-                raise ValueError("Notion の接続が変わりました。")
+                raise notion.NotionError("作業場または Notion の接続が変わったため、操作していません。")
             return notion.tool(client, owner, channel, name, args, current=current)
         if name == "search_slack":
             return slack_reader.search_slack(client, channel, allowed, **args)

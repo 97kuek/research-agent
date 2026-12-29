@@ -27,13 +27,13 @@ def supported(profile, channel):
 
 def checked_channel(client, owner, channel):
     if owner not in config.ALLOWED_USER_IDS:
-        raise ValueError("利用者を確認できません。")
+        raise NotionError("利用者を確認できません。")
     info = slack_reader.internal_channel(client, channel)
     if not info:
-        raise ValueError("このチャンネルでは Notion を利用できません。")
+        raise NotionError("このチャンネルでは Notion を利用できません。")
     profile = profiles.from_info(info)
     if not supported(profile, channel):
-        raise ValueError("管理・研究チャンネルで利用できます。")
+        raise NotionError("管理・研究チャンネルで利用できます。")
     return profile
 
 
@@ -163,7 +163,7 @@ def _check_write(client, owner, channel, key, current=None):
     checked_channel(client, owner, channel)
     resolve(owner, channel, key, write=True)
     if current and not current():
-        raise ValueError("予定や作業場が変更されました。")
+        raise NotionError("予定や作業場が変わったため、Notion には書き込んでいません。")
 
 
 def tool(client, owner, channel, name, args, *, scheduled=None, current=None):
@@ -180,7 +180,7 @@ def tool(client, owner, channel, name, args, *, scheduled=None, current=None):
     key = args.pop("database")
     if scheduled is not None and (scheduled not in ("read:" + key, "add:" + key) or (
             name == "add_notion_page" and scheduled != "add:" + key)):
-        raise ValueError("登録した予定の範囲外です。")
+        raise NotionError("登録した予定の範囲外です。")
     api, binding = resolve(owner, channel, key, write=name == "add_notion_page")
     if name == "add_notion_page":
         if binding.kind == "page" and ("title" not in args or "properties" in args or "unique_by" in args):

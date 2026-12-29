@@ -221,7 +221,7 @@ def _tools(context):
         ),
         _tool(
             "schedule_task",
-            f"定期実行を提案する。新規は task を指定。{edit_existing}{edit}"
+            f"定期実行を提案する。新規は task と cron を指定。{edit_existing}{edit}"
             "変更しない設定は省略。新規の model と effort は指定がなければ会話を引き継ぐ。"
             f"cron は分・時・日・月・曜日の数値5項目。新規の既定は {context['timezone']}、"
             "lead_minutes は開始時刻なら0、配信時刻なら10程度。",
@@ -234,7 +234,7 @@ def _tools(context):
                 **notion,
                 **({"revise_pending": {"type": "boolean"}} if pending else {}),
             },
-            ["cron"] if pending or has_jobs else ["task", "cron"],
+            [] if pending or has_jobs else ["task", "cron"],
         ),
         listing,
     ])
@@ -247,6 +247,30 @@ def _tools(context):
     return tools
 
 
+def _schedule_args(args, context):
+    """確認中の案、または指定された登録済みの予定から省略した条件を補う。"""
+    if not args.keys() - {"job_id", "revise_pending", "include_answer"}:
+        raise ValueError("変更する項目を指定してください。")
+    if pending := context.get("pending_schedule"):
+        same = (args["job_id"] == pending.get("job_id") if "job_id" in args
+                else "task" not in args or args["task"] == pending["task"])
+        if args.get("revise_pending", same):
+            if "job_id" in args and args["job_id"] != pending.get("job_id"):
+                raise ValueError("確認待ちの案と定期実行の ID が異なります。")
+            args = {**pending, **args}
+    previous = next((job for job in context.get("jobs", []) if job["id"] == args.get("job_id")), {})
+    defaults = {"timezone": context["timezone"], "lead_minutes": 0}
+    for key in ("task", "cron", "timezone", "lead_minutes"):
+        if key in previous:
+            defaults[key] = previous[key]
+    if previous.get("notion"):
+        defaults["notion"] = previous["notion"]
+    values = {**defaults, **args}
+    if not {"task", "cron"} <= values.keys():
+        raise ValueError("新規の定期実行には task と cron を指定してください。")
+    return values
+
+
 def _validate(name, args, context):
     schema = next((tool["inputSchema"] for tool in _tools(context) if tool["name"] == name), None)
     if schema is None or not isinstance(args, dict):
@@ -255,20 +279,7 @@ def _validate(name, args, context):
     if not set(schema["required"]) <= args.keys() <= props.keys():
         raise ValueError("指定された引数に過不足があります。")
     if name == "schedule_task":
-        if pending := context.get("pending_schedule"):
-            same = (args["job_id"] == pending.get("job_id") if "job_id" in args
-                    else "task" not in args or args["task"] == pending["task"])
-            if args.get("revise_pending", same):
-                if "job_id" in args and args["job_id"] != pending.get("job_id"):
-                    raise ValueError("確認待ちの案と定期実行の ID が異なります。")
-                args = {**pending, **args}
-        previous = next((job for job in context.get("jobs", []) if job["id"] == args.get("job_id")), {})
-        if previous.get("notion") and "notion" not in args:
-            if "notion" not in props:
-                raise ValueError("Notion の連携先を再確認してください。")
-            args["notion"] = previous["notion"]
-        args = {"task": previous.get("task"), "timezone": previous.get("timezone", context["timezone"]),
-                "lead_minutes": previous.get("lead_minutes", 0), **args}
+        args = _schedule_args(args, context)
     for key, value in args.items():
         if key not in props:
             raise ValueError("確認待ちの設定を見直してください。")

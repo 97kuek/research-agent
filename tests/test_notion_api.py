@@ -82,6 +82,11 @@ class NotionTest(unittest.TestCase):
         self.assertEqual(result, {"id": ID, "url": URL, "created": False})
         self.assertEqual(self.call.call_args.args[2]["filter"]["property"], "DOI")
         self.assertEqual(self.call.call_count, 2)
+        self.call.reset_mock()
+        self.call.side_effect = [SCHEMA, {**EMPTY, "results": [{**PAGE, "in_trash": True}]}]
+        with self.assertRaisesRegex(NotionError, "ゴミ箱"):
+            self.api.create(SOURCE, {"論文名": "別名", "DOI": "10.1234/example"}, unique_by="DOI")
+        self.assertEqual(self.call.call_count, 2)
 
     def test_incomplete_duplicate_check_stops_creation(self):
         partial = {**EMPTY, "request_status": {"type": "incomplete"}}
@@ -150,12 +155,13 @@ class NotionTransportTest(unittest.TestCase):
                     self.assertTrue(calls[-1].args[1].endswith("/query"))
 
     def test_access_check_distinguishes_revocation_from_temporary_failure(self):
-        for status in (403, 404, 429, 503):
+        self.response.read.return_value = b'{"object":"data_source",'
+        for status in (200, 403, 404, 408, 429, 503):
             with self.subTest(status=status):
                 self.response.status = status
                 with self.assertRaises(NotionError) as error:
                     self.api.schema(SOURCE)
-                self.assertEqual(isinstance(error.exception, NotionTemporaryError), status in (429, 503))
+                self.assertEqual(isinstance(error.exception, NotionTemporaryError), status not in (403, 404))
 
     def test_lost_create_response_never_repeats_the_write_or_exposes_the_token(self):
         self.response.read.side_effect = [json.dumps(SCHEMA).encode(), json.dumps(EMPTY).encode(),

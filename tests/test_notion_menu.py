@@ -96,6 +96,12 @@ class NotionMenuTest(unittest.TestCase):
         self.assertEqual(self.api.create.call_count, 2)
         self.client.chat_postEphemeral.assert_not_called()
 
+    def test_denied_before_write_is_reported_as_not_written(self):
+        args = {"database": self.target()["database"], "properties": {"題名": "例"}}
+        self.api.create.side_effect = lambda *a, **kw: self.api.before_write()
+        with self.assertRaisesRegex(notion.NotionError, "書き込んでいません"):
+            notion.tool(self.client, "U1", "C1", "add_notion_page", args, current=lambda: False)
+
     def test_discovery_preserves_read_only_access_for_manual_and_scheduled_adds(self):
         key = self.legacy_read_only_key()
         target = self.target()

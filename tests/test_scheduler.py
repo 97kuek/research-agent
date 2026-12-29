@@ -93,6 +93,20 @@ class SchedulerTest(SchedulerCase):
         self.prepare(offset=86400)
         self.assertNotEqual(self.turn.call_args.args[6].edit_dir, outbox)
 
+    def test_failed_turn_holds_partial_attachment(self):
+        def fail(*args):
+            outbox = args[6].edit_dir
+            outbox.mkdir(parents=True)
+            (outbox / "draft.txt").write_text("作成中")
+            return "処理に失敗しました。", None, True
+
+        self.turn.side_effect = fail
+        self.deliver(self.prepare_delivery())
+        self.upload.assert_not_called()
+        self.assertEqual(self.saved(), ("failed", None))
+        outbox = self.turn.call_args.args[6].edit_dir
+        self.assertEqual((outbox / "held" / "draft.txt").read_text(), "作成中")
+
     def test_revoked_owner_cannot_start(self):
         config.ALLOWED_USER_IDS.clear()
         run = self.prepare()

@@ -79,7 +79,7 @@ class RequestToolsTest(unittest.TestCase):
         self.assertNotIn("job_id", tools["schedule_task"])
         self.assertIn("error", denied)
         pending = {**SCHEDULE, "timezone": "Europe/Paris", "lead_minutes": 15, "model": "opus", "effort": "high"}
-        context = {**CONTEXT, "pending_schedule": pending}
+        context = {**CONTEXT, "jobs": [{**JOB, "notion": ""}], "pending_schedule": pending}
         for change, timezone, lead in [
             ({"task": "別の集計"}, "Asia/Tokyo", 0), ({"revise_pending": False}, "Asia/Tokyo", 0),
             ({"job_id": "job1"}, "UTC", 10),
@@ -90,8 +90,16 @@ class RequestToolsTest(unittest.TestCase):
                 self.assertEqual(read_requests(self.root, context)[0]["arguments"],
                                  {**args, "timezone": timezone, "lead_minutes": lead})
                 (self.root / "schedule.json").unlink()
-        denied, = self.run_stdio(call("schedule_task", **SCHEDULE, job_id="job1", revise_pending=True), context=context)
-        self.assertEqual(denied["error"]["code"], -32602)
+        invalid = [
+            call("schedule_task", **SCHEDULE, job_id="job1", revise_pending=True),
+            call("schedule_task", task="別の集計"),
+            call("schedule_task", cron="0 6 * * *", revise_pending=False),
+            call("schedule_task", job_id="job1"),
+            call("schedule_task"),
+        ]
+        for denied in self.run_stdio(*invalid, context=context):
+            self.assertEqual(denied["error"]["code"], -32602)
+        self.assertFalse((self.root / "schedule.json").exists())
 
     def test_missing_context_allows_no_writes(self):
         listing, jobs, denied = self.run_stdio(LIST, call("list_tasks"), call("schedule_task", **SCHEDULE), context=None)

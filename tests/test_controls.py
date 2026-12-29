@@ -109,13 +109,14 @@ class ControlsTest(BotTestCase):
         self.request("schedule_task", {"job_id": job["id"], "cron": "0 9 * * *"}, "100.2", "opus")
         self.press()
         self.assertEqual(self.tasks()[0]["notion"], grant)
-        self.request("schedule_task", {"job_id": job["id"], "cron": "0 9 * * *", "notion": "none"}, "100.3")
+        self.request("schedule_task", {"job_id": job["id"], "notion": "none"}, "100.3")
         card = self.posted_card()
-        self.request("schedule_task", {"cron": "0 10 * * *"}, "100.4")
+        self.request("schedule_task", {"effort": "low"}, "100.4")
         self.assertEqual(self.runs[-1][2]["pending_schedule"]["notion"], "none")
+        self.request("schedule_task", {"cron": "0 10 * * *"}, "100.5")
         self.press({**card, **self.client.chat_update.call_args.kwargs})
         job, = self.tasks()
-        self.assertEqual((job["notion"], job["cron"]), ("", "0 10 * * *"))
+        self.assertEqual((job["notion"], job["cron"], job["effort"]), ("", "0 10 * * *", "low"))
 
     def test_read_only_tools_receive_scoped_experiment_details_on_demand(self):
         research = profiles.load("research", {"work_dir": str(self.folder)})
@@ -223,11 +224,12 @@ class ControlsTest(BotTestCase):
         job, = self.tasks()
         self.assertEqual((job["model"], job["effort"], job["timezone"], job["lead_minutes"]),
                          ("astra", "high", "UTC", 10))
-        self.request("schedule_task", {**changes, "model": "Opus", "effort": "medium"}, "100.3")
+        self.request("schedule_task", {"job_id": job["id"], "model": "Opus", "effort": "medium"}, "100.3")
         self.assertEqual(self.tasks()[0]["model"], "astra")
         self.press()
         job, = self.tasks()
-        self.assertEqual((job["model"], job["effort"]), ("opus", "medium"))
+        self.assertEqual((job["model"], job["effort"], job["cron"], job["task"]),
+                         ("opus", "medium", changes["cron"], args["task"]))
 
     def test_pending_schedule_time_change_keeps_settings_until_confirmation(self):
         args = {**self.schedule, "timezone": "UTC", "effort": "high"}

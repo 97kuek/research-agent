@@ -64,10 +64,13 @@ def _link(uid):
 def _page(row, source=None, expected=None, *, kind="data_source_id"):
     parent = row.get("parent", {})
     uid = _id(row.get("id"))
-    if (row.get("object") != "page" or _removed(row) or expected and uid != expected
+    if (row.get("object") != "page" or expected and uid != expected
             or (source is None and parent.get("type") not in _REGULAR)
             or (source is not None and (parent.get("type") != kind or _id(parent.get(kind)) != source))):
         raise NotionError("このページは指定した Notion の範囲で確認できません。")
+    if _removed(row):
+        location = "ゴミ箱" if row.get("in_trash") else "アーカイブ"
+        raise NotionError(f"該当するページが{location}にあります。必要なら Notion で復元してください。")
     return _link(uid)
 
 
@@ -191,7 +194,7 @@ class Notion:
                     raise NotionError("Notion の共有範囲と権限を確認してください。")
                 if response.status in (429, 529):
                     raise NotionTemporaryError("Notion の利用制限中です。時間をおいて確認してください。")
-                if 500 <= response.status < 600:
+                if response.status == 408 or 500 <= response.status < 600:
                     raise NotionTemporaryError(uncertain)
                 if 200 <= response.status < 300:
                     raw = response.read(_MAX_RESPONSE + 1)
@@ -199,7 +202,7 @@ class Notion:
                         return data
         except NotionError:
             raise
-        except (OSError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException, json.JSONDecodeError, UnicodeDecodeError):
             raise NotionTemporaryError(uncertain) from None
         except (ValueError, RecursionError):
             pass
