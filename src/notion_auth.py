@@ -15,7 +15,7 @@ class Binding:
     source_id: str
     name: str
     write: bool
-    kind: str = "database"
+    kind: str
 
 
 class Auth:
@@ -77,34 +77,15 @@ class Auth:
             raise ValueError("Notion の接続設定を確認してください。")
         return self._tokens[owner]
 
-    def bindings(self, owner, channel):
+    def binding(self, owner, channel, key):
         with self._db() as db:
-            rows = db.execute("""SELECT key, source_id, name, writable, kind FROM bindings JOIN accounts USING(owner)
-                                 WHERE owner=? AND channel=? AND fingerprint=? ORDER BY name, key""",
-                              (owner, channel, self._fingerprints.get(owner)))
-            return [Binding(key, source_id, name, bool(write), kind) for key, source_id, name, write, kind in rows]
-
-    @staticmethod
-    def _take_read_only(db, owner, channel, source):
-        return db.execute("""DELETE FROM read_only WHERE owner=? AND channel=? AND source_id=? RETURNING 1""",
-                          (owner, channel, source)).fetchone() is not None
-
-    def bind(self, owner, channel, source_id, name, write=False, *, version, kind="database"):
-        if (not channel or not isinstance(write, bool) or not name.strip() or len(name) > 200
-                or kind not in ("database", "page")):
-            raise ValueError("Notion の接続先を確認してください。")
-        source_id = str(UUID(source_id))
-        with self._db(write=True) as db:
-            if not version or version != self._version(db, owner):
-                raise ValueError("Notion の接続設定が変わりました。もう一度選択してください。")
-            self._take_read_only(db, owner, channel, source_id)
-            # 名前の変更は引き継ぐ。接続先の種類・書き込み権限の変更後は、以前のキーで操作させない。
-            row = db.execute("""INSERT INTO bindings VALUES(?,?,?,?,?,?,?)
-                ON CONFLICT(owner, channel, source_id) DO UPDATE SET name=excluded.name,
-                    key=CASE WHEN kind=excluded.kind AND writable=excluded.writable THEN key ELSE excluded.key END,
-                    writable=excluded.writable, kind=excluded.kind
-                RETURNING key""", (owner, channel, source_id, secrets.token_hex(16), name, write, kind)).fetchone()
-            return Binding(row[0], source_id, name, write, kind)
+            row = db.execute("""SELECT source_id, name, writable, kind FROM bindings JOIN accounts USING(owner)
+                                WHERE key=? AND owner=? AND channel=? AND fingerprint=?""",
+                             (key, owner, channel, self._fingerprints.get(owner))).fetchone()
+        if row is None:
+            return None
+        source_id, name, write, kind = row
+        return Binding(key, source_id, name, bool(write), kind)
 
     def discover(self, owner, channel, items, *, kind, version):
         """検索結果にこの本人・チャンネルだけで使えるキーを付ける。以前の閲覧限定は維持する。"""
@@ -116,20 +97,12 @@ class Auth:
                 raise ValueError("Notion の接続が変わりました。")
             for item in items:
                 source = str(UUID(item["id"]))
-                write = not self._take_read_only(db, owner, channel, source)
+                restricted = db.execute("""DELETE FROM read_only
+                    WHERE owner=? AND channel=? AND source_id=? RETURNING 1""", (owner, channel, source)).fetchone()
                 row = db.execute("""INSERT INTO bindings VALUES(?,?,?,?,?,?,?)
                     ON CONFLICT(owner, channel, source_id) DO UPDATE SET name=excluded.name
                     WHERE kind=excluded.kind RETURNING key, writable""",
-                    (owner, channel, source, secrets.token_hex(16), item["title"], write, kind)).fetchone()
+                    (owner, channel, source, secrets.token_hex(16), item["title"], restricted is None, kind)).fetchone()
                 if row:
                     found.append({"database": row[0], "title": item["title"], "kind": kind, "write": bool(row[1])})
         return found
-
-    def unbind(self, owner, channel, key):
-        with self._db(write=True) as db:
-            removed = db.execute("DELETE FROM bindings WHERE owner=? AND channel=? AND key=?",
-                                 (owner, channel, key)).rowcount
-            if removed:
-                # 閲覧済みの本文を含む CLI セッションを次回再開しない。
-                db.execute("UPDATE accounts SET version=? WHERE owner=?", (secrets.token_hex(16), owner))
-            return bool(removed)

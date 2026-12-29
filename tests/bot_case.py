@@ -7,10 +7,18 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from uuid import uuid4
 
 with (mock.patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
       mock.patch("dotenv.load_dotenv"), mock.patch("dotenv.dotenv_values", return_value={})):
     from src import approvals, config, sessions, threadstate
+
+
+def discover_notion(auth, title, *, kind="database"):
+    """架空の検索結果を U1 の C1 で使える保存先にする。"""
+    item = {"id": str(uuid4()), "title": title}
+    target, = auth.discover("U1", "C1", [item], kind=kind, version=auth.version("U1"))
+    return auth.binding("U1", "C1", target["database"])
 
 
 class BotTestCase(unittest.TestCase):

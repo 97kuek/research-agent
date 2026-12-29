@@ -6,7 +6,7 @@ import sys
 from dataclasses import replace
 from unittest import mock
 
-from bot_case import BotTestCase
+from bot_case import BotTestCase, discover_notion
 from src import config, controls, feedback, notion, profiles, request_tools, threadstate
 
 
@@ -63,8 +63,7 @@ class ControlsTest(BotTestCase):
         self.enterContext(mock.patch.multiple(config, RUNTIME_DIR=self.folder, NOTION_TOKENS={"U1": "example"}))
         research = profiles.load("research", {"work_dir": str(self.folder)})
         self.enterContext(mock.patch.object(profiles, "from_info", return_value=research))
-        auth = notion.account()
-        return auth.bind("U1", "C1", "11111111-1111-4111-8111-111111111111", "論文DB", True, version=auth.version("U1"))
+        return discover_notion(notion.account(), "論文DB")
 
     def test_notion_update_requires_the_original_owner_and_card_once(self):
         binding = self.connect_notion()
@@ -84,14 +83,14 @@ class ControlsTest(BotTestCase):
             api.update.assert_called_once_with(binding.source_id, page=args["page"], properties=args["properties"])
             self.assertIn("更新済み", self.client.chat_update.call_args.kwargs["text"])
 
-    def test_notion_change_and_schedule_cannot_be_approved_after_unbinding(self):
+    def test_notion_change_and_schedule_cannot_be_approved_after_key_rotation(self):
         binding = self.connect_notion()
         self.request("schedule_task", {**self.schedule, "notion": "add:" + binding.key})
         schedule = self.posted_card()
         self.request("propose_notion_change", {"database": binding.key, "page": "2" * 32,
                                                "properties": {"既読": True}}, "100.2")
         change = self.posted_card()
-        notion.account().unbind("U1", "C1", binding.key)
+        config.NOTION_TOKENS["U1"] = "replacement"
         with mock.patch.object(notion, "Notion", autospec=True) as connect:
             self.press(change)
             self.press(schedule)

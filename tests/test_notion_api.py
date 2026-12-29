@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from src.notion_api import Notion, NotionError
+from src.notion_api import Notion, NotionError, NotionTemporaryError
 
 SOURCE = "00000000-0000-4000-8000-000000000001"
 OTHER = "00000000-0000-4000-8000-000000000002"
@@ -149,10 +149,18 @@ class NotionTransportTest(unittest.TestCase):
                 if "POST" in methods:
                     self.assertTrue(calls[-1].args[1].endswith("/query"))
 
+    def test_access_check_distinguishes_revocation_from_temporary_failure(self):
+        for status in (403, 404, 429, 503):
+            with self.subTest(status=status):
+                self.response.status = status
+                with self.assertRaises(NotionError) as error:
+                    self.api.schema(SOURCE)
+                self.assertEqual(isinstance(error.exception, NotionTemporaryError), status in (429, 503))
+
     def test_lost_create_response_never_repeats_the_write_or_exposes_the_token(self):
         self.response.read.side_effect = [json.dumps(SCHEMA).encode(), json.dumps(EMPTY).encode(),
                                           TimeoutError("test-token")]
-        with self.assertRaises(NotionError) as error:
+        with self.assertRaises(NotionTemporaryError) as error:
             self.api.create(SOURCE, {"論文名": "実験"})
         self.assertNotIn("test-token", str(error.exception))
         self.assertEqual([c.args[1] for c in self.conn.request.call_args_list].count("/v1/pages"), 1)

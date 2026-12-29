@@ -6,11 +6,10 @@ import subprocess
 import sys
 from unittest.mock import MagicMock, patch
 
-from bot_case import BotTestCase
+from bot_case import BotTestCase, discover_notion
 from src import approvals, config, notion, profiles, request_tools, threadstate
 
 
-PARENT = "11111111-1111-4111-8111-111111111111"
 PAGE = "22222222-2222-4222-8222-222222222222"
 TOKEN = "fictional-notion-token"
 
@@ -32,8 +31,6 @@ class NotionTurnsTest(BotTestCase):
             "channel": {"id": channel, "is_member": True, "is_private": False, "is_ext_shared": False}}
         self.client.conversations_replies.return_value = {"messages": []}
         self.api = self.enterContext(patch.object(notion, "Notion", autospec=True)).return_value
-        self.auth = notion.account()
-        self.binding = self.auth.bind("U1", "C1", PARENT, "実験資料", True, version=self.auth.version("U1"), kind="page")
         self.sequence = 0
 
     def call_tool(self, directory, env, tool):
@@ -156,12 +153,13 @@ class NotionTurnsTest(BotTestCase):
         self.assertIn(rid, self.turn("opus")["prompt"])
 
     def test_access_changed_after_read_withholds_reply_and_ends_turn(self):
+        parent = discover_notion(notion.account(), "実験資料", kind="page")
         self.api.read_child.return_value = {"id": PAGE, "text": "架空の非公開本文"}
         seen = self.turn("opus", reply="架空の非公開本文",
-                         tool=("read_notion", {"database": self.binding.key, "page": PAGE}),
-                         during=lambda: self.auth.unbind("U1", "C1", self.binding.key))
+                         tool=("read_notion", {"database": parent.key, "page": PAGE}),
+                         during=config.NOTION_TOKENS.clear)
         self.assertEqual(seen["result"], self.api.read_child.return_value)
-        self.api.read_child.assert_called_once_with(PARENT, page=PAGE)
+        self.api.read_child.assert_called_once_with(parent.source_id, page=PAGE)
         self.post.assert_not_called()
         self.client.chat_postMessage.assert_not_called()
         self.assertFalse(threadstate.get(self.KEY).get("turns"))

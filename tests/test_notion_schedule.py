@@ -5,6 +5,7 @@ from unittest import mock
 from uuid import uuid4
 
 import test_scheduler
+from bot_case import discover_notion
 from src import config, notion, request_tools
 
 _READ = {"notion_schema", "search_notion", "read_notion"}
@@ -13,16 +14,12 @@ _READ = {"notion_schema", "search_notion", "read_notion"}
 class ScheduledNotionTest(test_scheduler.SchedulerCase):
     def setUp(self):
         super().setUp()
-        self.info["is_ext_shared"] = False
-        self.enterContext(mock.patch.object(config, "RUNTIME_DIR", self.root))
-        self.enterContext(mock.patch.object(config, "NOTION_TOKENS", {"U1": "fake"}))
+        self.enterContext(mock.patch.multiple(config, RUNTIME_DIR=self.root, ENV_FILE=self.root / ".env",
+                                               NOTION_TOKENS={"U1": "fake"}))
         self.api = self.enterContext(mock.patch.object(notion, "Notion")).return_value
         self.api.create.return_value = {"created": True}
         self.api.search.return_value = {"items": []}
-        self.auth = notion.account()
-        version = self.auth.version("U1")
-        self.papers = self.auth.bind("U1", "C1", str(uuid4()), "論文", True, version=version)
-        self.notes = self.auth.bind("U1", "C1", str(uuid4()), "議事録", True, version=version)
+        self.papers = discover_notion(notion.account(), "論文")
 
     def schedule(self, permission):
         self.job = self.store.save(**self.params, notion=permission,
@@ -61,6 +58,7 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
         self.assertFalse(self.turn.call_args.args[6].request_dir.exists())
 
     def test_read_only_schedule_cannot_write_even_with_writable_binding(self):
+        notes = discover_notion(notion.account(), "議事録")
         self.schedule("read:" + self.papers.key)
 
         def check(tools, call):
@@ -69,7 +67,7 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
             with self.assertRaises(ValueError):
                 call("add_notion_page", properties={"題名": "例"})
             with self.assertRaises(ValueError):
-                call("search_notion", database=self.notes.key, query="別の資料")
+                call("search_notion", database=notes.key, query="別の資料")
 
         self.exercise(check)
         self.api.search.assert_called_once_with(self.papers.source_id, query="比較")
@@ -94,10 +92,21 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
 
     def test_revocation_before_execution(self):
         self.schedule("read:" + self.papers.key)
-        self.auth.unbind("U1", "C1", self.papers.key)
+        config.NOTION_TOKENS.clear()
         self.prepare()
         self.turn.assert_not_called()
         self.assertFalse(self.api.method_calls)
+
+    def test_delivery_rechecks_notion_without_repeating_the_task(self):
+        self.schedule("read:" + self.papers.key)
+        self.prepare()
+        self.api.schema.side_effect = [notion.NotionTemporaryError("一時障害"), notion.NotionError("共有解除")]
+        with mock.patch.object(test_scheduler.scheduler.time, "time", return_value=self.due):
+            self.deliver(self.store.take_ready(self.due))
+        self.post.assert_not_called()
+        self.assert_delivery_blocked(self.store.take_ready(self.due + 30))
+        self.api.schema.assert_called_with(self.papers.source_id)
+        self.turn.assert_called_once()
 
     def test_external_sharing_enabled_after_preparation_blocks_delivery(self):
         self.schedule("read:" + self.papers.key)

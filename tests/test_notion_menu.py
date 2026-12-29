@@ -20,7 +20,8 @@ class NotionMenuTest(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.tokens = {"U1": "mock-first-secret", "U2": "mock-second-secret"}
-        self.enterContext(patch.multiple(config, RUNTIME_DIR=root, NOTION_TOKENS=self.tokens, ADMIN_CHANNEL_ID="C9",
+        self.enterContext(patch.multiple(config, RUNTIME_DIR=root, ENV_FILE=root / ".env",
+                                         NOTION_TOKENS=self.tokens, ADMIN_CHANNEL_ID="C9",
                                          ALLOWED_USER_IDS={"U1", "U2", "U3"}))
         self.profile = SimpleNamespace(name="research", guard=True)
         self.enterContext(patch.object(notion.profiles, "from_info", return_value=self.profile))
@@ -32,9 +33,12 @@ class NotionMenuTest(unittest.TestCase):
         self.api = self.connection.return_value
         self.api.sources.return_value = {"items": [MINUTES]}
 
-    def bind_read_only(self):
-        auth = notion.account()
-        return auth.bind("U1", "C1", MINUTES["id"], MINUTES["title"], version=auth.version("U1")).key
+    def legacy_read_only_key(self):
+        # 旧版で「閲覧のみ」を選んだときの保存状態を再現する。
+        key = self.target()["database"]
+        with notion.account()._db(write=True) as db:
+            db.execute("UPDATE bindings SET writable=0 WHERE key=?", (key,))
+        return key
 
     def target(self, owner="U1", channel="C1"):
         result = notion.tool(self.client, owner, channel, "find_notion_targets", {"kind": "database", "query": "議事録"})
@@ -56,9 +60,10 @@ class NotionMenuTest(unittest.TestCase):
         file.write_text("NOTION_TOKEN_U3=synthetic-example\n")
         notion.check_connection(self.client, {"user": {"id": "U2"}, "channel": {"id": "C1"}, "actions": [check]})
         self.connection.assert_not_called()
-        notion.check_connection(self.client, {"user": {"id": "U3"}, "channel": {"id": "C1"}, "actions": [check]})
+        with patch.object(notion.Auth, "discover") as discover:
+            notion.check_connection(self.client, {"user": {"id": "U3"}, "channel": {"id": "C1"}, "actions": [check]})
+        discover.assert_not_called()
         self.connection.assert_called_once_with("synthetic-example")
-        self.assertFalse(notion.databases("U3", "C1"))
         messages = str(self.client.chat_postEphemeral.call_args_list)
         self.assertNotIn("synthetic-", messages)
         self.assertNotIn(MINUTES["title"], messages)
@@ -74,7 +79,6 @@ class NotionMenuTest(unittest.TestCase):
             with self.subTest(reason=reason), change, self.assertRaises(ValueError):
                 self.target()
         self.connection.assert_not_called()
-        self.assertFalse(notion.databases("U1", "C1"))
 
     def test_discovery_from_another_channel_uses_a_separate_key_for_the_same_target(self):
         key = self.target()["database"]
@@ -93,7 +97,7 @@ class NotionMenuTest(unittest.TestCase):
         self.client.chat_postEphemeral.assert_not_called()
 
     def test_discovery_preserves_read_only_access_for_manual_and_scheduled_adds(self):
-        key = self.bind_read_only()
+        key = self.legacy_read_only_key()
         target = self.target()
         self.assertEqual(key, target["database"])
         self.assertFalse(target["write"])
@@ -113,10 +117,9 @@ class NotionMenuTest(unittest.TestCase):
         self.api.sources.side_effect = rotate
         with self.assertRaisesRegex(ValueError, "接続が変わりました"):
             self.target()
-        self.assertFalse(notion.databases("U1", "C1"))
 
     def test_reconnecting_cannot_promote_a_read_only_destination(self):
-        previous = self.bind_read_only()
+        previous = self.legacy_read_only_key()
         self.tokens["U1"] = "mock-new-key"
         with self.assertRaises(ValueError):
             notion.grant("U1", "C1", "read:" + previous)

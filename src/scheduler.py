@@ -21,14 +21,17 @@ from .usage import Usage
 log = logging.getLogger(__name__)
 
 
-def _target(client, store, run):
+def _target(client, store, run, *, delivering=False):
     """実行前・配信前に登録者、チャンネル、作業場と予定の版を再確認する。"""
     if run["owner"] not in config.ALLOWED_USER_IDS or not store.current(run["run_id"]):
         return None
     if run.get("notion"):
         try:
             profile = notion.checked_channel(client, run["owner"], run["channel"])
-            notion.grant(run["owner"], run["channel"], run["notion"])
+            notion.grant(run["owner"], run["channel"], run["notion"], verify=delivering)
+        except notion.NotionTemporaryError as exc:
+            # 配信直前の読み取りだけ再試行する。ページ作成やモデルの実行は繰り返さない。
+            raise ConnectionError("Notion の共有状態を確認できません。") from exc
         except ValueError:
             return None
     else:
@@ -111,7 +114,7 @@ def deliver(client, store, run, post_reply, upload_outbox):
 
     try:
         while True:
-            profile = _target(client, store, run)
+            profile = _target(client, store, run, delivering=True)
             if profile is None:
                 store.finish(rid, "access_changed")
                 return

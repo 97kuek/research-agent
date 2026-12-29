@@ -3,8 +3,8 @@
 import tempfile
 import unittest
 from pathlib import Path
-from uuid import uuid4
 
+from bot_case import discover_notion
 from src.notion_auth import Auth
 
 
@@ -15,8 +15,8 @@ class AuthTest(unittest.TestCase):
         self.auth = Auth(self.root, self.tokens)
 
     def test_restart_preserves_scope_without_writing_secrets(self):
-        current = self.auth.bind("U1", "C1", str(uuid4()), "議事録", version=self.auth.version("U1"))
-        self.assertEqual(Auth(self.root, self.tokens).bindings("U1", "C1"), [current])
+        current = discover_notion(self.auth, "議事録")
+        self.assertEqual(Auth(self.root, self.tokens).binding("U1", "C1", current.key), current)
         private = self.root / "notion"
         self.assertEqual(private.stat().st_mode & 0o777, 0o700)
         for path in private.iterdir():

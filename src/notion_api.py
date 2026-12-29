@@ -27,6 +27,10 @@ class NotionUnauthorized(NotionError):
     """Notion が明示的に認証を拒否した。"""
 
 
+class NotionTemporaryError(NotionError):
+    """通信障害や利用制限で共有状況を確認できない。書き込みは自動再試行しない。"""
+
+
 def _id(value):
     if isinstance(value, str) and len(value) in (32, 36):
         try:
@@ -175,6 +179,7 @@ class Notion:
             self.before_write()
         headers = {"Authorization": f"Bearer {self._token}", "Notion-Version": _VERSION,
                    "Content-Type": "application/json"}
+        uncertain = "Notion の応答を確認できませんでした。操作結果を Notion で確認してください。"
         try:
             content = json.dumps(body, allow_nan=False).encode() if body is not None else None
             with closing(http.client.HTTPSConnection("api.notion.com", timeout=8)) as conn:
@@ -185,17 +190,21 @@ class Notion:
                 if response.status in (403, 404):
                     raise NotionError("Notion の共有範囲と権限を確認してください。")
                 if response.status in (429, 529):
-                    raise NotionError("Notion の利用制限中です。時間をおいて確認してください。")
+                    raise NotionTemporaryError("Notion の利用制限中です。時間をおいて確認してください。")
+                if 500 <= response.status < 600:
+                    raise NotionTemporaryError(uncertain)
                 if 200 <= response.status < 300:
                     raw = response.read(_MAX_RESPONSE + 1)
                     if len(raw) <= _MAX_RESPONSE and isinstance(data := json.loads(raw), dict):
                         return data
         except NotionError:
             raise
-        except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        except (OSError, http.client.HTTPException):
+            raise NotionTemporaryError(uncertain) from None
+        except (ValueError, RecursionError):
             pass
         # 書き込みの成否が不明なら、同じ書き込みを自動では繰り返さない。
-        raise NotionError("Notion の応答を確認できませんでした。操作結果を Notion で確認してください。")
+        raise NotionError(uncertain)
 
     def _search_titles(self, kind, cursor, query):
         body = {"filter": {"property": "object", "value": kind}, "page_size": 25, **_cursor(cursor)}

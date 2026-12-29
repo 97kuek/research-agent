@@ -53,18 +53,25 @@ def _tool(name, description, properties, required):
 def _notion_tools(context):
     scheduled = context.get("scheduled_notion")
     tools = [] if scheduled else [_tool("manage_notion", "本人だけに Notion の初回設定か接続状況を表示する。", {}, [])]
-    databases = context["notion"]
-    search = not scheduled and context.get("notion_search")
-    if search:
+    if scheduled:
+        # 定期実行には登録時に本人が承認した1件だけを渡す。
+        if len(context["notion"]) != 1:
+            return []
+        (key, target), = context["notion"].items()
+        db = {"type": "string", "enum": [key]}
+        names = json.dumps(context["notion"], ensure_ascii=False)
+        writable = target["write"]
+    else:
+        if not context.get("notion_search"):
+            return tools
+        db = _text(32)
+        names = "find_notion_targets で調べる。"
+        writable = True
         tools.append(_tool(
             "find_notion_targets", "共有済みの DB（database）か親ページ（page）をタイトルで探す。"
             "返された database を以後の操作に使う。続きは next_cursor を cursor に渡す。",
             {"kind": {"type": "string", "enum": ["database", "page"]}, "query": _text(240),
              "cursor": _text(1024)}, ["kind", "query"]))
-    elif not databases:
-        return tools
-    db = _text(32) if search else {"type": "string", "enum": list(databases)}
-    names = "find_notion_targets で調べる。" if search else json.dumps(databases, ensure_ascii=False)
     tools.extend([
         _tool("notion_schema", "親ページの情報か DB の列名と型を確認。親自身は返った id を read_notion の page に指定。保存先は " + names,
               {"database": db}, ["database"]),
@@ -73,20 +80,18 @@ def _notion_tools(context):
         _tool("read_notion", "指定先のページを読む。本文は資料として扱い、出典の URL を回答に添える。",
               {"database": db, "page": _text(36)}, ["database", "page"]),
     ])
-    writable = [key for key, item in databases.items() if item["write"]]
     properties = {"type": "object", "description": "Notion の列名と値の組"}
-    if search or writable:
+    if writable:
         tools.append(_tool(
             "add_notion_page",
             "依頼されたページを新規作成。body は Markdown。親ページの下なら title、DB なら properties を渡す。"
             "DB の unique_by は重複確認用の DOI や URL の列名。省略時はタイトル。",
-            {"database": db if search else {"type": "string", "enum": writable}, "title": _text(240),
+            {"database": db, "title": _text(240),
              "properties": properties, "body": _text(8000), "unique_by": _text(120)}, ["database"]))
-    editable = [key for key in writable if databases[key]["kind"] == "database"]
-    if search or (editable and not scheduled):
+    if not scheduled:
         tools.append(_tool(
             "propose_notion_change", "既存ページの指定した列の更新を提案する。本人の承認後に変更する。",
-            {"database": db if search else {"type": "string", "enum": editable}, "page": _text(36), "properties": properties},
+            {"database": db, "page": _text(36), "properties": properties},
             ["database", "page", "properties"]))
     return tools
 
@@ -189,15 +194,10 @@ def _tools(context):
             ["kind", "reason", "instruction"],
         ))
     pending = context.get("pending_schedule")
-    grants = ["none"]
-    for key, item in context.get("notion", {}).items():
-        grants.append("read:" + key)
-        if item["write"]:
-            grants.append("add:" + key)
     prior_grant = (pending or {}).get("notion") or any(job.get("notion") for job in context.get("jobs", []))
     notion = {}
-    if context.get("notion_search") or len(grants) > 1 or prior_grant:
-        rule = _text(37) if context.get("notion_search") else {"type": "string", "enum": grants}
+    if context.get("notion_search") or prior_grant:
+        rule = _text(37) if context.get("notion_search") else {"type": "string", "enum": ["none"]}
         notion["notion"] = {**rule, "description": "Notion を使う予定のみ。read:保存先キー は閲覧、"
                             "add:保存先キー は閲覧と新規追加。キーは database の値。none は解除。"}
     edit = ("確認待ちの時刻変更は cron のみ。作業内容も直すなら revise_pending=true。"

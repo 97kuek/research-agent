@@ -5,19 +5,13 @@ import shlex
 import sys
 
 from . import config, profiles, slack_reader
-from .notion_api import Notion, NotionError, NotionUnauthorized
+from .notion_api import Notion, NotionError, NotionTemporaryError, NotionUnauthorized
 from .notion_auth import Auth
 from .slack_blocks import plain
 
 
 def account():
     return Auth(config.RUNTIME_DIR, config.notion_tokens())
-
-
-def databases(owner, channel):
-    if not (config.RUNTIME_DIR / "notion" / "bindings.sqlite3").exists():
-        return {}
-    return {b.key: {"name": b.name, "write": b.write, "kind": b.kind} for b in account().bindings(owner, channel)}
 
 
 def connection(owner):
@@ -34,8 +28,8 @@ def supported(profile, channel):
 def checked_channel(client, owner, channel):
     if owner not in config.ALLOWED_USER_IDS:
         raise ValueError("利用者を確認できません。")
-    info = slack_reader.member_channel(client, channel)
-    if not info or info.get("is_ext_shared") is not False:
+    info = slack_reader.internal_channel(client, channel)
+    if not info:
         raise ValueError("このチャンネルでは Notion を利用できません。")
     profile = profiles.from_info(info)
     if not supported(profile, channel):
@@ -123,20 +117,22 @@ def resolve(owner, channel, key, *, write=False):
     """会話の開始後でも、権限を外した接続や再設定前のキーは使わない。"""
     auth = account()
     version = auth.version(owner)
-    if version:
-        for binding in auth.bindings(owner, channel):
-            if binding.key == key:
-                if write and not binding.write:
-                    raise NotionError("この保存先には以前の閲覧限定の設定が残っています。書き込みは行っていません。")
-                return Notion(auth.access_token(owner, version=version)), binding
-    raise NotionError("保存先を確認できません。Notion の共有設定を確認してから再検索してください。")
+    binding = auth.binding(owner, channel, key) if version else None
+    if binding is None:
+        raise NotionError("保存先を確認できません。Notion の共有設定を確認してから再検索してください。")
+    if write and not binding.write:
+        raise NotionError("この保存先には以前の閲覧限定の設定が残っています。書き込みは行っていません。")
+    return Notion(auth.access_token(owner, version=version)), binding
 
 
-def grant(owner, channel, value):
+def grant(owner, channel, value, *, verify=False):
     action, _, key = value.partition(":")
     if action not in ("read", "add"):
         raise ValueError("Notion の操作を確認してください。")
-    _, binding = resolve(owner, channel, key, write=action == "add")
+    api, binding = resolve(owner, channel, key, write=action == "add")
+    if verify:
+        # 準備後に Notion 側で共有を解除された場合も、配信前に検知する。
+        _call(api, binding, "notion_schema", {})
     return binding, action == "add"
 
 
