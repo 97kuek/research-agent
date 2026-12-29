@@ -7,6 +7,8 @@ import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from slack_sdk.errors import SlackApiError
+
 log = logging.getLogger(__name__)
 
 # 上限に達したら既存の指示を黙って落とさず、管理者に取り消しを依頼する。
@@ -97,18 +99,24 @@ class Improvements:
             yield db
 
     def propose(self, client, *, channel, thread, owner, reason, instruction, kind) -> str:
+        _, notice = self.submit(client, channel=channel, thread=thread, owner=owner, reason=reason,
+                                instruction=instruction, kind=kind)
+        return notice
+
+    def submit(self, client, *, channel, reason, instruction, kind, thread=None, owner=None):
+        """対話と夜間の棚卸しで同じ検査・承認を行い、処理結果と対話用の案内を返す。"""
         if kind not in ("instruction", "code"):
-            return "改善方法を確認できませんでした。"
+            return "failed", "改善方法を確認できませんでした。"
         if not self.admin_channel or not re.fullmatch(r"[CG][A-Z0-9]+", self.admin_channel) or not self.admins:
-            return "改善案の送信先または管理者が設定されていません。"
+            return "failed", "改善案の送信先または管理者が設定されていません。"
         if not channel or not re.fullmatch(r"[CGD][A-Z0-9]+", channel):
-            return "改善案の提案元を確認できませんでした。"
+            return "failed", "改善案の提案元を確認できませんでした。"
         try:
             reason, instruction = validate_improvement(reason, instruction)
         except ValueError as exc:
-            return str(exc)
+            return "failed", str(exc)
         if any(value and value in text for value in (thread, owner) for text in (reason, instruction)):
-            return "利用者やスレッドの識別子は改善案に含めないでください。"
+            return "failed", "利用者やスレッドの識別子は改善案に含めないでください。"
 
         proposal = dict(id=secrets.token_hex(16), admin=self.admin_channel, source=channel,
                         reason=reason, instruction=instruction, state="proposed" if kind == "code" else "pending")
@@ -119,7 +127,8 @@ class Improvements:
                 AND (state=? AND source=? OR (?='pending' AND (state='all' OR (source=? AND state='source'))))
                 ORDER BY state""", (self.admin_channel, instruction, proposal["state"], channel, proposal["state"], channel)).fetchone()
             if existing:
-                return "同じ改善案が確認待ちです。" if existing["state"] == proposal["state"] else "同じ指示は適用済みです。"
+                return "duplicate", ("同じ改善案が確認待ちです。" if existing["state"] == proposal["state"]
+                                     else "同じ指示は適用済みです。")
             db.execute("""INSERT INTO improvements (id, admin, source, reason, instruction, state)
                           VALUES (:id, :admin, :source, :reason, :instruction, :state)""", proposal)
 
@@ -128,15 +137,19 @@ class Improvements:
             posted = client.chat_postMessage(channel=proposal["admin"], **_card(proposal))
             if not posted.get("ts") or posted.get("channel", proposal["admin"]) != proposal["admin"]:
                 raise ValueError("投稿先またはメッセージが不明です。")
-        except Exception:
+        except Exception as exc:
             log.warning("改善案の管理者向け投稿に失敗しました")
             with self._db(write=True) as db:
                 db.execute("DELETE FROM improvements WHERE id=?", (proposal["id"],))
-            return "改善案を管理者に送れませんでした。"
+            if isinstance(exc, SlackApiError) and exc.response.get("error") in {
+                "ratelimited", "rate_limited", "not_in_channel", "channel_not_found", "missing_scope", "is_archived"
+            }:
+                return "failed", "改善案を管理者に送れませんでした。"
+            return "unconfirmed", "改善案を管理者に送れませんでした。"
         with self._db(write=True) as db:
             if not db.execute("UPDATE improvements SET message_ts=? WHERE id=?", (posted["ts"], proposal["id"])).rowcount:
-                return "投稿に時間がかかり、改善案を登録できませんでした。"
-        return "改善案を管理者に送りました。承認されるまで反映されません。"
+                return "unconfirmed", "投稿に時間がかかり、改善案を登録できませんでした。"
+        return "sent", "改善案を管理者に送りました。承認されるまで反映されません。"
 
     def instructions(self, channel) -> str:
         if not self.admin_channel or not self.admins or not self.path.exists():

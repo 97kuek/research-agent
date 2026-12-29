@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import config, controls, experiments, model_updates, profiles, workspace
+from . import config, controls, experiments, jobs, model_updates, profiles, rating_review, workspace
 from .prompts import render
 from .usage import Usage
 
@@ -32,6 +32,10 @@ def _outbox(profile, run):
 
 
 def execute(client, store, run, run_turn):
+    if run["id"] == jobs.REVIEW_JOB:
+        status = rating_review.execute(client, store, run, run_turn)
+        store.finish(run["run_id"], status)
+        return
     profile = _target(client, store, run)
     rid = run["run_id"]
     if profile is None:
@@ -77,6 +81,8 @@ def start(client, run_turn, post_reply, upload_outbox):
     """起動時に一度だけ復旧する。CLI の完了を待つ間も準備済みの結果は配信できる。"""
     store = controls.store()
     store.recover()
+    store.sync_rating_review(owner=min(config.ADMIN_USER_IDS, default=""), channel=config.ADMIN_CHANNEL_ID,
+                             timezone=config.SCHEDULE_TIMEZONE, now=time.time())
     reports = ThreadPoolExecutor(max_workers=2, thread_name_prefix="experiment-report")
 
     def loop(claim, process, *callbacks):
