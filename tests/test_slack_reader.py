@@ -4,6 +4,8 @@ import json
 import unittest
 from unittest import mock
 
+from slack_sdk.errors import SlackApiError
+
 from src import slack_reader
 
 
@@ -27,6 +29,64 @@ class SlackReaderTest(unittest.TestCase):
             "channel": {"id": "C1", "is_member": True, "is_archived": False},
         }
         self.allowed = {"U1", "U2"}
+
+    def context(self, ts="1700000005.000001", user="U1"):
+        return slack_reader.rating_context(self.client, "C1", self.allowed, PARENT, ts, user)
+
+    def test_rating_context_follows_pages_around_own_reply_and_hides_identifiers(self):
+        def reply(i, text, **fields):
+            return message(f"170000000{i}.000001", text, thread_ts=PARENT, **fields)
+
+        parent = message(PARENT, "親投稿")
+        replies = self.client.conversations_replies
+        replies.side_effect = [
+            {"messages": [parent, reply(1, "精度を比較 <@U99>"), reply(2, "別のアプリ", bot_id="B9"),
+                          reply(3, "許可外", user="U9"), reply(4, "長さ", user="U2")],
+             "response_metadata": {"next_cursor": "a"}},
+            {"messages": [parent, reply(5, "精度\n<https://example.test|リンク> API_KEY=hidden", bot_id="BBOT"),
+                          reply(6, "別チャンネル", channel="C2"), reply(7, "別スレッド") | {"thread_ts": "123.1"},
+                          reply(8, "内容は良いが長すぎる xapp-test-token")],
+             "response_metadata": {"next_cursor": "b"}},
+            {"messages": [reply(9, "短くまとめます", user="UBOT")]},
+        ]
+        result = self.context()
+        self.assertEqual([p["発言者"] for p in result["直前"]], ["評価者", "評価者", "他の参加者"])
+        self.assertEqual([p["発言者"] for p in result["直後"]], ["評価者", "Research Agent"])
+        self.assertIn("精度", result["評価対象"])
+        self.assertIn("長すぎる", result["直後"][0]["本文"])
+        for hidden in ("別のアプリ", "許可外", "別チャンネル", "別スレッド", "U99", "リンク", "hidden",
+                       PARENT, "BBOT", "UBOT", "U1", "U2", "example.test", "xapp-test-token"):
+            self.assertNotIn(hidden, str(result))
+        self.assertEqual([call.kwargs.get("cursor") for call in replies.call_args_list], [None, "a", "b"])
+
+    def test_rating_context_bounds_text_and_includes_only_nearest_posts(self):
+        replies = self.client.conversations_replies
+        posts = [message(f"170000000{i}.000001", str(i) + "あ" * 5000, thread_ts=PARENT,
+                         user="UBOT" if i == 5 else "U1") for i in range(10)]
+        replies.return_value = {"messages": posts, "response_metadata": {"next_cursor": "unused"}}
+        result = self.context()
+        self.assertEqual([p["本文"][0] for p in result["直前"]], ["2", "3", "4"])
+        self.assertEqual([p["本文"][0] for p in result["直後"]], ["6", "7", "8"])
+        self.assertLess(len(str(result)), 9500)
+        replies.assert_called_once()
+
+    def test_rating_context_skips_deleted_and_foreign_targets_but_propagates_transient_errors(self):
+        replies = self.client.conversations_replies
+        with self.assertRaises(ValueError):
+            self.context(user="U9")
+        replies.assert_not_called()
+        replies.side_effect = [
+            {"messages": []}, {"messages": [message(PARENT, "他の返信", bot_id="B9")]},
+            SlackApiError("deleted", {"error": "thread_not_found"}),
+            SlackApiError("later", {"error": "ratelimited"}),
+            {"messages": [message(PARENT, "未完", user="UBOT")], "has_more": True},
+        ]
+        for _ in range(3):
+            self.assertIsNone(self.context(PARENT))
+        with self.assertRaises(SlackApiError):
+            self.context(PARENT)
+        with self.assertRaises(RuntimeError):
+            self.context(PARENT)
 
     def test_search_finds_parent_on_later_page_in_the_same_channel(self):
         history = self.client.conversations_history
