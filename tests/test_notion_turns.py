@@ -6,8 +6,8 @@ import subprocess
 import sys
 from unittest.mock import MagicMock, patch
 
-from test_turns import BotTestCase
-from src import approvals, config, notion, profiles, request_tools, sessions, threadstate
+from bot_case import BotTestCase
+from src import approvals, config, notion, profiles, request_tools, threadstate
 
 
 PARENT = "11111111-1111-4111-8111-111111111111"
@@ -22,7 +22,6 @@ class NotionTurnsTest(BotTestCase):
         self.enterContext(patch.multiple(config, RUNTIME_DIR=self.folder, NOTION_TOKENS={"U1": TOKEN},
                                          ALLOWED_USER_IDS=allowed, ADMIN_USER_IDS=set(), ADMIN_CHANNEL_ID=""))
         self.enterContext(patch.object(self.bot, "ALLOWED_USER_IDS", allowed))
-        self.enterContext(patch.object(sessions, "SESSIONS_FILE", self.folder / "sessions.json"))
         self.enterContext(patch.object(self.bot, "StatusReporter"))
         self.enterContext(patch.object(self.bot, "thread_brief", return_value="架空の実験"))
         self.post = self.enterContext(patch.object(self.bot, "post_reply"))

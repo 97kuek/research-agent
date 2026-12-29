@@ -3,13 +3,12 @@
 import json
 import os
 import threading
-import tomllib
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest import mock
 
-from test_turns import BotTestCase
-from src import approvals, cli, codex, profiles, request_tools, sessions, threadstate
+from bot_case import BotTestCase
+from src import approvals, profiles, request_tools, sessions, threadstate
 
 
 class ModelSelectionTest(BotTestCase):
@@ -19,10 +18,8 @@ class ModelSelectionTest(BotTestCase):
         self.context = SimpleNamespace(bot_user_id="B1")
         self.profile = profiles.load("default", {"work_dir": str(self.folder), "model": "Opus"})
         self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"U1"}))
-        self.enterContext(mock.patch.object(self.bot, "seen_events", set()))
         self.enterContext(mock.patch.object(self.bot.feedback, "pending", return_value=None))
         self.enterContext(mock.patch.object(self.bot, "post_reply"))
-        self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.folder / "sessions.json"))
         self.lookup = self.enterContext(mock.patch.object(profiles, "for_channel", return_value=self.profile))
         self.claude = self.enterContext(mock.patch.object(self.bot, "run_claude", return_value=("答え", "C", False)))
         self.codex = self.enterContext(mock.patch.object(self.bot, "run_codex", return_value=("答え", "X", False)))
@@ -197,28 +194,6 @@ class ModelSelectionTest(BotTestCase):
             self.assertIn(str(profiles.ROOT_DIR / name), excluded)
             self.assertNotIn(str(self.folder / name), excluded)
 
-    def test_only_research_exposes_the_guarded_host_command(self):
-        research = profiles.load("research", {"work_dir": str(self.folder)})
-        env = {"PATH": "/test/bin", "VIRTUAL_ENV": "/test/venv", "HTTPS_PROXY": "dummy-proxy",
-               "GITHUB_TOKEN": "hidden", "SLACK_BOT_TOKEN": "hidden", "SERVICE_API_KEY": "hidden"}
-        with mock.patch.object(codex, "CODEX_BIN", "/bin/true"), mock.patch.object(cli, "CLI_ENV", env):
-            for profile in (self.profile, research, replace(research, name="custom"),
-                            replace(self.profile, name="experiment-report"), replace(self.profile, name="research+feedback")):
-                with self.subTest(profile=profile.name):
-                    args = codex.command("test", profile, None)
-                    options = tomllib.loads("\n".join(args[i+1] for i, arg in enumerate(args) if arg == "-c"))
-                    self.assertFalse(options["permissions"]["slack"]["network"]["enabled"])
-                    self.assertEqual(options["shell_environment_policy"]["set"]["CUDA_VISIBLE_DEVICES"], "")
-                    server = options.get("mcp_servers", {}).get("research")
-                    if profile is not research:
-                        self.assertIsNone(server)
-                        continue
-                    self.assertEqual(server["args"], ["-I", "-m", "src.guarded_shell", str(self.folder.resolve())])
-                    self.assertEqual(set(server["env_vars"]), {"PATH", "VIRTUAL_ENV", "HTTPS_PROXY", "AGENT_THREAD",
-                                                               "AGENT_SCOPE", "AGENT_OWNER", "CUDA_VISIBLE_DEVICES"})
-                    self.assertNotIn("dummy-proxy", str(args))
-                    self.assertNotIn("hidden", str(args))
-
     def test_model_only_persists_for_this_thread_and_runs_no_model(self):
         self.mention("100.1", "astra", thread=None)
         self.claude.assert_not_called()
@@ -262,31 +237,25 @@ class ModelSelectionTest(BotTestCase):
         self.assertEqual(self.claude.call_args.args[0], "別の質問 --high の意味")
         self.assertEqual(self.claude.call_args.args[3].effort, "medium")
 
-    def test_switch_back_and_forth_preserves_both_sessions(self):
-        self.mention("100.2", "sonnet Claude の質問")
-        self.mention("100.3", "astra $literature-review 調査")
-        self.mention("100.4", "haiku /literature-review 追加")
-        self.mention("100.5", "sol 続き")
-        self.assertEqual([c.args[1] for c in self.claude.call_args_list], [None, "C"])
-        self.assertEqual([c.args[1] for c in self.codex.call_args_list], [None, "X"])
-        self.assertTrue(self.claude.call_args.args[0].startswith("/literature-review 追加"))
-        self.assertTrue(self.codex.call_args_list[0].args[0].startswith("$literature-review 調査"))
-
     def test_only_intervening_questions_and_answers_cross_providers(self):
         self.claude.return_value = ("仮説は A", "C", False)
         self.mention("100.2", "opus 仮説を立てて")
         self.codex.return_value = ("棄却できない", "X", False)
-        self.mention("100.3", "astra 検証")
+        self.mention("100.3", "astra $literature-review 調査")
         self.assertIn("仮説を立てて", self.codex.call_args.args[0])
         self.assertIn("仮説は A", self.codex.call_args.args[0])
         self.reply("100.4", "もう一度")
         self.assertEqual(self.codex.call_args.args[0], "もう一度")
-        self.mention("100.5", "sonnet 次の実験は？")
+        self.mention("100.5", "haiku /literature-review 追加")
         prompt, resume = self.claude.call_args.args[:2]
         self.assertEqual(resume, "C")
         self.assertIn("棄却できない", prompt)
         self.assertIn("もう一度", prompt)
         self.assertNotIn("仮説を立てて", prompt)
+        self.assertTrue(prompt.startswith("/literature-review 追加"))
+        self.assertTrue(self.codex.call_args_list[0].args[0].startswith("$literature-review 調査"))
+        self.mention("100.6", "sol 続き")
+        self.assertEqual([c.args[1] for c in self.codex.call_args_list], [None, "X", "X"])
 
     def test_handoff_excludes_other_workspaces_and_revoked_users(self):
         threadstate.remember(self.KEY, ["ws"], "claude", "U1", "秘密", "結果", ["data"])
@@ -560,15 +529,6 @@ class ModelSelectionTest(BotTestCase):
         ids = [json.loads(line)["reply_id"] for line in (self.folder / "usage.jsonl").read_text().splitlines()]
         self.assertEqual(len(set(ids)), 2)
         self.assertEqual(ids, [call.kwargs["reply_id"] for call in self.bot.post_reply.call_args_list])
-
-    def test_only_last_chunk_contains_usage_in_context_and_accessible_text(self):
-        self.bot.post_chunks(self.client, "C1", "100.1", "a" * 3600, footer="12s / usage")
-        first, last = self.client.chat_postMessage.call_args_list
-        self.assertNotIn("usage", str(first))
-        self.assertTrue(last.kwargs["text"].endswith("12s / usage"))
-        block = last.kwargs["blocks"][-1]
-        self.assertEqual(block["type"], "context")
-        self.assertEqual(block["elements"][0]["text"], "12s / usage")
 
     def test_codex_error_does_not_switch_providers_or_leak_details(self):
         self.codex.side_effect = OSError("PRIVATE")

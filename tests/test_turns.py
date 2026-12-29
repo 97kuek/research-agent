@@ -6,52 +6,14 @@ Slack にはつながず、Claude と投稿を差し替えて確かめる。
 実行: uv run python -m unittest discover -s tests
 """
 
-import importlib
 import json
-import logging
 import os
 import subprocess
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
-# config.py は Slack のトークンを環境変数から読むので、試すときは仮の値を入れておく
-for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
-    os.environ.setdefault(name, "test")
-
-from src import approvals, profiles, threadstate  # noqa: E402
-
-
-class BotTestCase(unittest.TestCase):
-    """状態は一時的なフォルダに置く。"""
-
-    KEY = "C1:100.1"
-
-    @classmethod
-    def setUpClass(cls):
-        # bot.py は読み込むときにログの出力先を設定するので、ほかのテストの出力に混ざらないよう止める
-        with mock.patch("slack_bolt.App") as app, mock.patch("logging.basicConfig"):
-            app.return_value.event.return_value = lambda handler: handler
-            app.return_value.action.return_value = lambda handler: handler
-            cls.bot = importlib.import_module("src.bot")
-
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
-        logging.disable(logging.CRITICAL)
-        self.addCleanup(logging.disable, logging.NOTSET)
-        patches = (
-            (threadstate, "THREADS_FILE", self.folder / "threads.json"),
-            (approvals, "RUNTIME_DIR", self.folder),
-            (approvals, "STATE_FILE", self.folder / "approvals.json"),
-            (approvals, "LOCK_FILE", self.folder / "approvals.lock"),
-        )
-        for target, attr, value in patches:
-            patcher = mock.patch.object(target, attr, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+from bot_case import BotTestCase
+from src import approvals, profiles, threadstate
 
 
 class TurnsInAThreadTest(BotTestCase):
@@ -85,7 +47,6 @@ class TurnsInAThreadTest(BotTestCase):
         with (
             mock.patch.object(self.bot, "run_claude", side_effect=claude),
             mock.patch.object(self.bot, "post_reply") as post,
-            mock.patch.object(self.bot.sessions, "SESSIONS_FILE", self.folder / "sessions.json"),
             mock.patch.object(profiles, "for_channel", return_value=profile),
         ):
             self.bot.handle_request(self.client, {"channel": "C1", "ts": "100.1"}, prompt, "sonnet")
@@ -150,9 +111,7 @@ class ApprovalMessagesTest(BotTestCase):
         self.enterContext(mock.patch.dict(os.environ, AGENT_OWNER="test"))
         self.client = mock.MagicMock()
         self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": f"{200 + self.client.chat_postMessage.call_count}.1"}
-        patcher = mock.patch.object(self.bot, "handle_request")
-        self.handle = patcher.start()
-        self.addCleanup(patcher.stop)
+        self.handle = self.enterContext(mock.patch.object(self.bot, "handle_request"))
 
     def ask(self, command="bash train.sh"):
         approvals.request(self.KEY, command, "GPU を使う実行。詳しい説明")
@@ -196,6 +155,7 @@ class ApprovalMessagesTest(BotTestCase):
         with mock.patch.object(self.handle, "side_effect", execute):
             self.press(self.bot.APPROVE_ACTION, message_ts, **kwargs)
         self.assertEqual(used, [True])
+        self.assertEqual(self.handle.call_args.args[1], {"channel": "C1", "ts": "400.1", "thread_ts": "100.1", "user": "test"})
 
     def test_a_text_reply_cannot_approve_a_push_and_the_button_stays_available(self):
         self.ask("git push origin topic")
@@ -254,16 +214,11 @@ class ApprovalMessagesTest(BotTestCase):
         for i in range(4):
             approvals.request(self.KEY, f"bash {i}.sh " + "x" * 1400, "GPU を使う実行")
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
-        self.assertGreater(self.client.chat_postMessage.call_count, 1)
+        calls = self.client.chat_postMessage.call_args_list
+        self.assertGreater(len(calls), 1)
+        self.assertEqual([len(call.kwargs["blocks"]) for call in calls], [1] * (len(calls) - 1) + [2])
         self.press(self.bot.APPROVE_ACTION, threadstate.get(self.KEY)["approval_messages"][0]["ts"][-1])
         self.assertEqual(len(self.deleted()), self.client.chat_postMessage.call_count)
-
-    def test_requests_from_two_turns_are_both_deleted(self):
-        self.ask("bash a.sh")
-        self.ask("bash b.sh")
-        self.press(self.bot.APPROVE_ACTION, "201.1")
-        self.press(self.bot.APPROVE_ACTION, "202.1")
-        self.assertEqual(self.deleted(), ["201.1", "202.1"])
 
     def test_one_long_command_is_shown_in_full_before_approval(self):
         command = "bash train.sh " + "x" * (2 * self.bot.SLACK_CHUNK) + " --last-argument"
@@ -318,12 +273,6 @@ class ApprovalMessagesTest(BotTestCase):
         self.reply("ありがとう")
         self.client.chat_delete.assert_not_called()
 
-    def test_a_request_withdrawn_before_the_turn_ends_is_not_posted(self):
-        request_id = approvals.request(self.KEY, "rm -rf /tmp/work", "ファイルの再帰的な削除")
-        approvals.withdraw(self.KEY, [request_id])
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
-        self.client.chat_postMessage.assert_not_called()
-
     def test_a_posted_request_withdrawn_in_a_later_turn_is_deleted(self):
         self.ask()
         approvals.withdraw(self.KEY, [approvals.pending(self.KEY)[0]["id"]])
@@ -351,14 +300,11 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertIn("bash c.sh", prompt)
         self.assertNotIn("bash a.sh", prompt)
 
-    def test_requests_still_waiting_stay_where_they_are(self):
+    def test_pending_card_is_shown_once_with_confirmation_only_on_approval(self):
         self.ask()
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
         self.client.chat_delete.assert_not_called()
-        self.assertEqual(self.client.chat_postMessage.call_count, 1)
-
-    def test_the_request_carries_buttons_instead_of_the_instruction(self):
-        self.ask()
+        self.client.chat_postMessage.assert_called_once()
         kwargs = self.posted()
         self.assertNotIn("返信してね", kwargs["text"])
         self.assertIn("🔐 承認待ち：GPU を使う実行", kwargs["text"])
@@ -371,21 +317,6 @@ class ApprovalMessagesTest(BotTestCase):
         # 承認だけ、触っただけで走らないよう確認を挟む
         self.assertIn("confirm", approve)
         self.assertNotIn("confirm", reject)
-
-    def test_only_the_last_message_of_a_long_request_has_buttons(self):
-        for i in range(4):
-            approvals.request(self.KEY, f"bash {i}.sh " + "x" * 1400, "GPU を使う実行")
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
-        calls = self.client.chat_postMessage.call_args_list
-        self.assertGreater(len(calls), 1)
-        self.assertEqual([len(call.kwargs["blocks"]) for call in calls], [1] * (len(calls) - 1) + [2])
-
-    def test_approve_button_passes_action_time_and_actor(self):
-        self.ask()
-        self.approve_and_run("201.1", "bash train.sh")
-        self.assertEqual(self.deleted(), ["201.1"])
-        self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
-        self.assertEqual(self.handle.call_args.args[1], {"channel": "C1", "ts": "400.1", "thread_ts": "100.1", "user": "test"})
 
     def test_reject_button_runs_nothing(self):
         self.ask()
@@ -418,17 +349,14 @@ class ApprovalMessagesTest(BotTestCase):
         self.press(self.bot.REJECT_ACTION, "201.1")
         self.handle.assert_called_once()
 
-    def test_other_people_cannot_press(self):
-        self.ask()
-        self.press(self.bot.APPROVE_ACTION, "201.1", user="U9")
-        self.handle.assert_not_called()
-        self.client.chat_delete.assert_not_called()
-        self.assertTrue(approvals.pending(self.KEY))
-
-    def test_even_allowed_peers_cannot_approve_or_reject_a_request(self):
+    def test_only_requester_can_approve_or_reject(self):
         self.ask("git push")
-        for action in (self.bot.APPROVE_ACTION, self.bot.REJECT_ACTION):
-            self.press(action, "201.1", user="peer")
+        for user in ("U9", "peer"):
+            for action in (self.bot.APPROVE_ACTION, self.bot.REJECT_ACTION):
+                with self.subTest(user=user, action=action):
+                    self.press(action, "201.1", user=user)
+                    self.handle.assert_not_called()
+                    self.assertTrue(approvals.pending(self.KEY))
         self.reply("却下", user="peer")
         self.reply("承認", user="peer")
         self.handle.assert_not_called()

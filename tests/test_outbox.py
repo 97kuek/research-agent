@@ -16,7 +16,7 @@ for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
 
 from src import profiles, workspace  # noqa: E402
 from src.config import ROOT_DIR  # noqa: E402
-from test_turns import BotTestCase  # noqa: E402
+from bot_case import BotTestCase  # noqa: E402
 
 
 class OutboxTest(unittest.TestCase):

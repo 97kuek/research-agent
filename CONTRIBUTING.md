@@ -40,7 +40,9 @@
 ## 動作確認と更新
 
 - 本番の再起動は進行中の依頼や実験を中断し得る。稼働状況を確かめてから更新する。実行中の `scripts/run.sh` を変更する際は別ファイルを用意して `mv` で置き換える。
-- `uv run python -m unittest discover -s tests` で Slack とモデル API を呼ばずに試す。CLI の更新時は再開、権限、利用量の形式を確認する。
+- 普段は変更した機能だけを試す。例えば招待から最初の会話までは `uv run python -m unittest discover -s tests -k test_onboarding -k test_invite_events`、定期実行は `-k test_jobs -k test_scheduler -k test_notion_schedule` で絞れる。
+- 反映前は `uv run python -m unittest discover -s tests --durations 5` で全件を確認する。Slack とモデル API は呼ばない。ローカルソケットが使えない環境では連携の一部がスキップされる。CLI の更新時は再開、権限、利用量の形式も確認する。
+- 同じ操作で入力だけが異なる場合は `subTest` で失敗した条件を示す。実際のファイル生成や通信はその動作を確かめるテストに絞り、権限、二重実行、中断後の復旧はそれぞれ失敗を再現できる形で残す。
 - `src/`、`scripts/`、依存関係、環境変数の変更は再起動で反映する。`.agents/profiles/` とチャンネル設定の内容は依頼ごとに読む。
 - 再起動で停止した通常の依頼は、次回起動時に1回だけ続行を試みる。定期実行は保存済みの配信待ちを引き継ぐ。実行中や送信中に停止して結果が不明な回は再試行しない。
 

@@ -7,8 +7,8 @@ import tomllib
 from dataclasses import replace
 from unittest import mock
 
-from test_turns import BotTestCase
-from src import claude, codex, config, controls, feedback, notion, profiles, request_tools, sessions, threadstate
+from bot_case import BotTestCase
+from src import claude, codex, config, controls, feedback, notion, profiles, request_tools, threadstate
 
 
 class ControlsTest(BotTestCase):
@@ -25,9 +25,7 @@ class ControlsTest(BotTestCase):
         self.enterContext(mock.patch.object(config, "ADMIN_CHANNEL_ID", "C9"))
         self.enterContext(mock.patch.object(config, "ADMIN_USER_IDS", {"U9"}))
         self.enterContext(mock.patch.object(config, "SCHEDULE_TIMEZONE", "Asia/Tokyo"))
-        self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.folder / "sessions.json"))
         self.enterContext(mock.patch.object(self.bot, "StatusReporter"))
-        self.enterContext(mock.patch.object(self.bot, "seen_events", set()))
         self.enterContext(mock.patch.object(profiles, "for_channel", return_value=self.profile))
         self.schedule = dict(task="実験ごとの結果を集計する", cron="0 8 * * 1-5", lead_minutes=10)
         self.runs = []

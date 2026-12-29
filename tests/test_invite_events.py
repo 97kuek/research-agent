@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import yaml
 from slack_sdk.errors import SlackApiError
-from test_turns import BotTestCase
+from bot_case import BotTestCase
 from src import config, onboarding, profiles, sessions, threadstate
 
 
@@ -16,9 +16,8 @@ class InvitationTest(BotTestCase):
         runtime = self.folder / "runtime"
         self.enterContext(patch.multiple(config, RUNTIME_DIR=runtime, RESEARCH_ROOT=self.folder / "research",
                                          ADMIN_CHANNEL_ID="C9", ALLOWED_USER_IDS={"U1"}, ADMIN_USER_IDS={"U1"}))
-        self.enterContext(patch.multiple(self.bot, ALLOWED_USER_IDS={"U1"}, seen_events=set(), StatusReporter=MagicMock()))
+        self.enterContext(patch.multiple(self.bot, ALLOWED_USER_IDS={"U1"}, StatusReporter=MagicMock()))
         self.enterContext(patch.object(profiles, "CHANNELS_FILE", self.folder / "channels.toml"))
-        self.enterContext(patch.object(sessions, "SESSIONS_FILE", self.folder / "sessions.json"))
         self.client = MagicMock()
         info = dict(id="C1", name="paper-review", is_member=True, is_ext_shared=False)
         self.client.conversations_info.return_value = {"channel": info}

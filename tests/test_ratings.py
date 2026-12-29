@@ -1,15 +1,12 @@
 """Slack の評価は最終回答に一つ。本文も操作の権限も引き継がない。"""
 
 import json
-import os
 import sqlite3
 from contextlib import closing
 from types import SimpleNamespace
 from unittest import mock
 
-with (mock.patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
-      mock.patch("dotenv.load_dotenv"), mock.patch("dotenv.dotenv_values", return_value={})):
-    from test_turns import BotTestCase
+from bot_case import BotTestCase
 
 
 class RatingsTest(BotTestCase):
@@ -42,7 +39,10 @@ class RatingsTest(BotTestCase):
         for call in (notice, first):
             self.assertEqual([b["type"] for b in call.kwargs["blocks"]], ["markdown"])
         self.assertEqual(last.kwargs["text"], "x\n\n1s")
-        block = last.kwargs["blocks"][-1]
+        self.assertNotIn("1s", str(first))
+        context, block = last.kwargs["blocks"][-2:]
+        self.assertEqual(context["type"], "context")
+        self.assertEqual(context["elements"][0]["text"], "1s")
         self.assertEqual(block["type"], "context_actions")
         buttons, = block["elements"]
         self.assertEqual(buttons["type"], "feedback_buttons")

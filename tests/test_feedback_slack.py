@@ -2,7 +2,7 @@
 
 from unittest import mock
 
-from test_turns import BotTestCase
+from bot_case import BotTestCase
 from src import config, controls, feedback, sessions, threadstate
 
 
@@ -13,7 +13,6 @@ class FeedbackSlackTest(BotTestCase):
         super().setUp()
         self.enterContext(mock.patch.multiple(config, ADMIN_CHANNEL_ID="C9", ADMIN_USER_IDS={"U9", "U8"}))
         self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"U1", "U9"}))
-        self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.folder / "sessions.json"))
         self.enterContext(mock.patch.multiple(
             feedback, STATE_FILE=self.folder / "pending.json", WORKTREE=self.folder / "worktree",
             REPOSITORY=self.folder / "local.git", ROOT_DIR=self.folder,
@@ -70,14 +69,13 @@ class FeedbackSlackTest(BotTestCase):
         self.bot.route(self.client, event, text, "astra")
 
     def test_admin_mentions_go_to_the_model_even_with_the_old_fb_prefix(self):
-        with mock.patch.object(self.bot, "seen_events", set()):
-            for i, text in enumerate(("fb 進捗表示を直して", "進捗表示を直して")):
-                event = {"channel": "C9", "ts": f"300.{i}", "user": "U9", "text": f"<@BOT> {text}"}
-                self.bot.on_mention(event, self.client)
-                self.handle.assert_called_once()
-                self.assertEqual(self.handle.call_args.args[2], text)
-                self.assertFalse(self.handle.call_args.kwargs.get("feedback_mode"))
-                self.handle.reset_mock()
+        for i, text in enumerate(("fb 進捗表示を直して", "進捗表示を直して")):
+            event = {"channel": "C9", "ts": f"300.{i}", "user": "U9", "text": f"<@BOT> {text}"}
+            self.bot.on_mention(event, self.client)
+            self.handle.assert_called_once()
+            self.assertEqual(self.handle.call_args.args[2], text)
+            self.assertFalse(self.handle.call_args.kwargs.get("feedback_mode"))
+            self.handle.reset_mock()
         self.start.assert_not_called()
         self.save.assert_not_called()
 

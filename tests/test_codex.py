@@ -11,7 +11,7 @@ from unittest.mock import patch
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
-from src import codex, profiles
+from src import cli, codex, profiles
 from src.request_tools import NAMES, READER_KEY
 
 SESSION = "0199a213-81c0-7800-8aa1-bbab2a035a53"
@@ -64,21 +64,40 @@ class CodexTest(unittest.TestCase):
                 self.assertNotIn("非公開", text)
                 self.assertNotIn("途中", text)
 
-    def test_guard_has_no_direct_shell(self):
-        profile = profiles.load("research", {"work_dir": str(self.work)})
-        cmd = codex.command("test", profile, None)
-        self.assertIn("approval_policy=\"never\"", cmd)
-        for flag in ["shell_tool", "unified_exec", "hooks", "plugins"]:
-            self.assertEqual(cmd[cmd.index(flag)-1], "--disable")
-        settings = tomllib.loads("\n".join(cmd[i+1] for i, arg in enumerate(cmd) if arg == "-c"))
-        server = settings["mcp_servers"]["research"]
-        self.assertIn("src.guarded_shell", server["args"])
-        self.assertTrue(server["required"])
-        self.assertEqual(server["tool_timeout_sec"], 150)
-        self.assertIn("AGENT_SCOPE", server["env_vars"])
-        self.assertEqual(settings["project_root_markers"], [])
-        self.assertEqual(server["tools"]["run_command"]["approval_mode"], "approve")
-        self.assertFalse(settings["permissions"]["slack"]["network"]["enabled"])
+    def test_only_research_exposes_the_guarded_host_command(self):
+        research = profiles.load("research", {"work_dir": str(self.work)})
+        env = {"PATH": "/test/bin", "VIRTUAL_ENV": "/test/venv", "HTTPS_PROXY": "dummy-proxy",
+               "GITHUB_TOKEN": "hidden", "SLACK_BOT_TOKEN": "hidden", "SERVICE_API_KEY": "hidden"}
+        with patch.object(cli, "CLI_ENV", env):
+            for profile in (self.profile, research, replace(research, name="custom"),
+                            replace(self.profile, name="onboarding"),
+                            replace(self.profile, name="experiment-report"), replace(self.profile, name="research+feedback")):
+                with self.subTest(profile=profile.name):
+                    args = codex.command("test", profile, None)
+                    options = tomllib.loads("\n".join(args[i+1] for i, arg in enumerate(args) if arg == "-c"))
+                    self.assertFalse(options["permissions"]["slack"]["network"]["enabled"])
+                    self.assertEqual(options["shell_environment_policy"]["set"]["CUDA_VISIBLE_DEVICES"], "")
+                    if profile.name == "onboarding":
+                        self.assertEqual(options["web_search"], "disabled")
+                        self.assertIn("--ephemeral", args)
+                        self.assertNotIn("mcp_servers", options)
+                    if profile.guard or profile.name in ("experiment-report", "onboarding"):
+                        for flag in ("shell_tool", "unified_exec", "hooks", "plugins"):
+                            self.assertEqual(args[args.index(flag) - 1], "--disable")
+                    server = options.get("mcp_servers", {}).get("research")
+                    if profile is not research:
+                        self.assertIsNone(server)
+                        continue
+                    self.assertEqual(options["approval_policy"], "never")
+                    self.assertEqual(options["project_root_markers"], [])
+                    self.assertTrue(server["required"])
+                    self.assertEqual(server["tool_timeout_sec"], 150)
+                    self.assertEqual(server["tools"]["run_command"]["approval_mode"], "approve")
+                    self.assertEqual(server["args"], ["-I", "-m", "src.guarded_shell", str(self.work.resolve())])
+                    self.assertEqual(set(server["env_vars"]), {"PATH", "VIRTUAL_ENV", "HTTPS_PROXY", "AGENT_THREAD",
+                                                               "AGENT_SCOPE", "AGENT_OWNER", "CUDA_VISIBLE_DEVICES"})
+                    self.assertNotIn("dummy-proxy", str(args))
+                    self.assertNotIn("hidden", str(args))
 
     def test_request_server_only_inherits_the_reader_key_for_research_and_reports(self):
         folder = self.root / '実験 "比較" 🧪'

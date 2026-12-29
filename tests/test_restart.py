@@ -5,7 +5,6 @@
 実行: uv run python -m unittest discover -s tests
 """
 
-import importlib
 import json
 import logging
 import os
@@ -20,11 +19,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-# config.py は Slack のトークンを環境変数から読むので、試すときは仮の値を入れておく
-for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
-    os.environ.setdefault(name, "test")
-
-from src import approvals, cli, feedback, profiles, sessions, threadstate  # noqa: E402
+from bot_case import BotTestCase
+from src import cli, feedback, profiles, sessions, threadstate  # noqa: E402
 from src.config import RESTART_GIVE_UP, RESTART_NOTICE  # noqa: E402
 
 KEY = "C1:100.1"
@@ -46,36 +42,18 @@ def init_and_die(on_event):
     die()
 
 
-class RestartTestCase(unittest.TestCase):
+class RestartTestCase(BotTestCase):
     """状態は一時的なフォルダに置き、Claude の実行と投稿はファイルに残す（子プロセスの分も読めるように）。"""
 
-    @classmethod
-    def setUpClass(cls):
-        # bot.py は読み込むときにログの出力先を設定するので、ほかのテストの出力に混ざらないよう止める
-        with mock.patch("slack_bolt.App") as app, mock.patch("logging.basicConfig"):
-            app.return_value.event.return_value = lambda handler: handler
-            app.return_value.action.return_value = lambda handler: handler
-            cls.bot = importlib.import_module("src.bot")
-
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
-        logging.disable(logging.CRITICAL)
-        self.addCleanup(logging.disable, logging.NOTSET)
+        super().setUp()
         self.client = mock.MagicMock()
         self.client.chat_postMessage.return_value = {"ts": "300.1"}
         self.profile = profiles.Profile("default", "指示", "{}", self.folder / "work")
         self.during_claude = init
         self.mocks = {name: mock.Mock() for name in ("stop_leftovers", "socket")}
         patches = (
-            (approvals, "RUNTIME_DIR", self.folder),
-            (approvals, "STATE_FILE", self.folder / "approvals.json"),
-            (approvals, "LOCK_FILE", self.folder / "approvals.lock"),
-            (threadstate, "THREADS_FILE", self.folder / "threads.json"),
-            (sessions, "SESSIONS_FILE", self.folder / "sessions.json"),
             (profiles, "for_channel", lambda client, channel: self.profile),
-            (self.bot, "RUNTIME_DIR", self.folder),
             (self.bot, "ALLOWED_USER_IDS", {"U1"}),
             (self.bot, "WORK_DIR", self.folder / "work"),
             (self.bot, "run_claude", self.fake_claude),
@@ -85,9 +63,7 @@ class RestartTestCase(unittest.TestCase):
             (self.bot.app, "client", self.client),
         )
         for target, attr, value in patches:
-            patcher = mock.patch.object(target, attr, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext(mock.patch.object(target, attr, value))
 
     def fake_claude(self, prompt, session, model, profile, on_event, env=None):
         run = {"prompt": prompt, "session": session, "model": model, "effort": profile.effort, "system": profile.prompt}
@@ -387,9 +363,7 @@ class StopLeftoversTest(unittest.TestCase):
         logging.disable(logging.CRITICAL)
         self.addCleanup(logging.disable, logging.NOTSET)
         for target, attr, value in ((cli, "PROC_DIR", self.proc), (cli, "CLAUDE_BIN", "/usr/local/bin/claude")):
-            patcher = mock.patch.object(target, attr, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext(mock.patch.object(target, attr, value))
         patcher = mock.patch.object(cli.os, "kill")
         self.kill = patcher.start()
         self.addCleanup(patcher.stop)

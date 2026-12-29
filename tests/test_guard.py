@@ -211,261 +211,123 @@ class GpuRuleTest(unittest.TestCase):
                 request.assert_not_called()
 
 
-class KillRuleTest(unittest.TestCase):
-    """kill は実際に呼ぶ形だけ承認を待つ。"""
+class CommandRuleTest(unittest.TestCase):
+    """操作ごとに、同じ単語を含む文章・通常の操作・承認や拒否の境界を比べる。"""
 
-    def test_word_in_a_search_or_text(self):
-        for command in (
-            'cat notes/README.md && echo ---- && ls -la notes/ && echo ---- && grep -rIl -E "kill|学習|point" notes | head -50',
-            "grep -rn kill notes",
-            'grep -n "kill" docs/a.md | head',
-            'grep -n "kill 学習" notes/a.md',
-            "find notes -name '*.md' | xargs grep -l kill",
-            'echo "kill the old process first"',
-        ):
-            with self.subTest(command=command):
-                self.assertIsNone(rule_name(command))
-
-    def test_real_calls(self):
-        for command in (
-            "kill 123",
-            "/bin/kill 123",
-            "kill -9 123",
-            "kill -TERM 123",
-            "kill -s TERM 123",
-            "kill -- -123",
-            "kill $PID",
-            'kill "$PID"',
-            "kill $(cat pid)",
-            "kill `cat pid`",
-            "kill %1",
-            "kill \\\n123",
-            "ssh server 'kill 123'",
-            'ssh server "cd x && kill -9 123"',
-            "for p in 1 2; do kill $p; done",
-            "find . -name pid -exec kill {} \\;",
-            "xargs kill < pids.txt",
-            "<pids.txt xargs -r kill",
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(rule_name(command), "kill")
-
-    def test_earlier_rules_still_apply(self):
-        self.assertEqual(rule_name("pkill -f train"), "pattern-kill")
-        self.assertEqual(rule_name("killall python"), "pattern-kill")
-        self.assertEqual(rule_name("pgrep train | xargs kill"), "pattern-kill")
-        self.assertEqual(rule_name("tmux kill-session -t x"), "tmux")
-
-
-class RecursiveDeleteRuleTest(unittest.TestCase):
-    """再帰的な削除は、書き方によらず承認を待つ。"""
-
-    def test_every_form_waits_for_approval(self):
-        for command in (
-            "rm -rf build",
-            "rm -Rf build",
-            "rm -v -rf build",
-            "rm -r build",
-            "rm -R build",
-            "rm -fr build",
-            "rm -r -f build",
-            "cd x && rm -rf build",
-            "ssh server 'rm -rf build'",
-            "rsync -a --delete a/ b/",
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(rule_name(command), DELETE)
-
-    def test_plain_rm_passes(self):
-        self.assertIsNone(rule_name("rm notes.tmp"))
-        self.assertIsNone(rule_name("rm -f notes.tmp"))
-
-
-class SecretsRuleTest(unittest.TestCase):
-    def test_bot_tokens_are_out_of_reach(self):
-        self.assertEqual(rule_name("cat config/.env"), "secrets")
-        self.assertEqual(rule_name("cat ~/research-agent-for-slack/config/.env | head"), "secrets")
-        self.assertEqual(rule_name("cat ~/.ssh/id_ed25519"), "secrets")
-
-    def test_the_example_file_is_readable(self):
-        self.assertIsNone(rule_name("cat config/.env.example"))
-
-
-class GhRuleTest(unittest.TestCase):
-    """gh は読むだけの操作を通し、トークンの操作は止め、ほかは承認を待つ。"""
-
-    def assertRule(self, name, commands):
+    def check(self, rule, commands):
         for command in commands:
-            with self.subTest(command=command):
-                self.assertEqual(rule_name(command), name)
+            with self.subTest(command=command, rule=rule):
+                self.assertEqual(rule_name(command), rule)
 
-    def test_reads_pass(self):
-        self.assertRule(None, (
-            "gh pr view 1 --repo a/b",
-            "gh pr list",
-            "gh pr diff 1",
-            "gh pr checks 1",
-            "gh repo view a/b",
-            "gh repo clone a/b",
-            "gh run list",
-            "gh auth status",
-            "gh --version",
-            "gh api repos/a/b --silent",
-            "gh api repos/a/b/pulls/1/comments --paginate --jq '.[].body'",
-            "gh api repos/a/b | jq -f filter.jq",
-            "cd ~/x && gh pr view 1 | head -5",
-            'ssh server "gh pr list"',
+    def test_kill(self):
+        self.check(None, (
+            'cat notes/README.md && echo ---- && ls -la notes/ && echo ---- && grep -rIl -E "kill|学習|point" notes | head -50',
+            'grep -rn kill notes', 'grep -n "kill" docs/a.md | head', 'grep -n "kill 学習" notes/a.md',
+            "find notes -name '*.md' | xargs grep -l kill", 'echo "kill the old process first"',
+        ))
+        self.check('kill', (
+            'kill 123', '/bin/kill 123', 'kill -9 123', 'kill -TERM 123', 'kill -s TERM 123',
+            'kill -- -123', 'kill $PID', 'kill "$PID"', 'kill $(cat pid)', 'kill `cat pid`', 'kill %1',
+            'kill \\\n123', "ssh server 'kill 123'", 'ssh server "cd x && kill -9 123"',
+            'for p in 1 2; do kill $p; done', 'find . -name pid -exec kill {} \\;',
+            'xargs kill < pids.txt', '<pids.txt xargs -r kill',
+        ))
+        self.check('pattern-kill', (
+            'pkill -f train', 'killall python', 'pgrep train | xargs kill',
+        ))
+        self.check('tmux', (
+            'tmux kill-session -t x',
         ))
 
-    def test_words_in_text_pass(self):
-        self.assertRule(None, (
-            'grep -n "gh が無い" notes/a.md',
-            "grep -rn high notes",
-            "cat > notes.md <<'EOF'\ngh pr merge 1\nEOF",
+    def test_recursive_delete(self):
+        self.check(DELETE, (
+            'rm -rf build', 'rm -Rf build', 'rm -v -rf build', 'rm -r build', 'rm -R build',
+            'rm -fr build', 'rm -r -f build', 'cd x && rm -rf build', "ssh server 'rm -rf build'",
+            'rsync -a --delete a/ b/',
+        ))
+        self.check(None, (
+            'rm notes.tmp', 'rm -f notes.tmp',
         ))
 
-    def test_writes_wait_for_approval(self):
-        self.assertRule("gh", (
-            "gh pr create --base main --title x --body-file b.md",
-            "gh pr edit 1 --body-file b.md",
-            "gh pr comment 1 --body x",
-            "gh pr merge 1",
-            "gh pr close 1",
-            "gh repo create x --public",
-            "gh repo delete a/b",
-            "gh repo edit a/b --visibility private",
-            "gh release create v1",
-            "gh gist create f",
-            "gh secret set X",
-            "gh workflow run w",
-            "gh alias set x y",
-            "gh extension install a/b",
-            "gh some-new-command",
-            "gh  pr  merge 1",
-            "~/.local/bin/gh pr merge 1",
-            "cd x && gh pr merge 1",
-            "gh pr view 1 && gh pr merge 1",
+    def test_secrets(self):
+        self.check('secrets', (
+            'cat config/.env', 'cat ~/research-agent-for-slack/config/.env | head',
+            'cat ~/.ssh/id_ed25519',
+        ))
+        self.check(None, (
+            'cat config/.env.example',
+        ))
+
+    def test_gh(self):
+        self.check(None, (
+            'gh pr view 1 --repo a/b', 'gh pr list', 'gh pr diff 1', 'gh pr checks 1',
+            'gh repo view a/b', 'gh repo clone a/b', 'gh run list', 'gh auth status', 'gh --version',
+            'gh api repos/a/b --silent', "gh api repos/a/b/pulls/1/comments --paginate --jq '.[].body'",
+            'gh api repos/a/b | jq -f filter.jq', 'cd ~/x && gh pr view 1 | head -5',
+            'ssh server "gh pr list"', 'grep -n "gh が無い" notes/a.md', 'grep -rn high notes',
+            "cat > notes.md <<'EOF'\ngh pr merge 1\nEOF", 'git config --get-all credential.helper',
+        ))
+        self.check('gh', (
+            'gh pr create --base main --title x --body-file b.md', 'gh pr edit 1 --body-file b.md',
+            'gh pr comment 1 --body x', 'gh pr merge 1', 'gh pr close 1', 'gh repo create x --public',
+            'gh repo delete a/b', 'gh repo edit a/b --visibility private', 'gh release create v1',
+            'gh gist create f', 'gh secret set X', 'gh workflow run w', 'gh alias set x y',
+            'gh extension install a/b', 'gh some-new-command', 'gh  pr  merge 1',
+            '~/.local/bin/gh pr merge 1', 'cd x && gh pr merge 1', 'gh pr view 1 && gh pr merge 1',
             "ssh server 'gh pr merge 1'",
         ))
-
-    def test_api_writes_wait_for_approval(self):
-        self.assertRule("gh-api-write", (
-            "gh api -X POST repos/a/b/issues",
-            "gh api -XPOST repos/a/b/issues",
-            "gh api --method DELETE repos/a/b",
-            "gh api repos/a/b/issues -f title=x",
-            "gh api repos/a/b/issues -Ftitle=x",
-            "gh api graphql --raw-field query=x",
-            "gh api repos/a/b/contents/x --input body.json",
-            "gh pr view 1; gh api -X DELETE repos/a/b",
+        self.check('gh-api-write', (
+            'gh api -X POST repos/a/b/issues', 'gh api -XPOST repos/a/b/issues',
+            'gh api --method DELETE repos/a/b', 'gh api repos/a/b/issues -f title=x',
+            'gh api repos/a/b/issues -Ftitle=x', 'gh api graphql --raw-field query=x',
+            'gh api repos/a/b/contents/x --input body.json', 'gh pr view 1; gh api -X DELETE repos/a/b',
+        ))
+        self.check('gh-auth', (
+            'gh auth token', 'gh auth login --with-token', 'gh auth logout', 'gh auth refresh',
+            'gh auth setup-git', 'gh auth git-credential get', 'gh auth status --show-token',
+            'gh auth status -t', '~/.local/bin/gh auth token', 'git credential fill',
+            'git -C ~/x credential fill',
+        ))
+        self.check('secrets', (
+            'cat ~/.config/gh/hosts.yml',
         ))
 
-    def test_token_is_out_of_reach(self):
-        self.assertRule("gh-auth", (
-            "gh auth token",
-            "gh auth login --with-token",
-            "gh auth logout",
-            "gh auth refresh",
-            "gh auth setup-git",
-            "gh auth git-credential get",
-            "gh auth status --show-token",
-            "gh auth status -t",
-            "~/.local/bin/gh auth token",
-            "git credential fill",
-            "git -C ~/x credential fill",
+    def test_public_demo(self):
+        self.check(None, (
+            'tailscale serve --bg --https=8443 http://127.0.0.1:7860',
+            "ssh gpu1 'tailscale serve status'", 'tailscale serve --https=8443 off',
+            'ssh -N -L 7860:localhost:7860 gpu1', 'grep -n funnel docs/setup.md', 'which cloudflared',
+            'grep -rn ngrok notes',
         ))
-        self.assertEqual(rule_name("cat ~/.config/gh/hosts.yml"), "secrets")
-
-    def test_credential_config_is_not_a_token_command(self):
-        self.assertIsNone(rule_name("git config --get-all credential.helper"))
-
-
-class PublicDemoRuleTest(unittest.TestCase):
-    """デモは手元か tailnet の中だけに出す。インターネットに公開する呼び出しは止める。"""
-
-    def assertRule(self, name, commands):
-        for command in commands:
-            with self.subTest(command=command):
-                self.assertEqual(rule_name(command), name)
-
-    def test_tailnet_serve_and_port_forwarding_pass(self):
-        self.assertRule(None, (
-            "tailscale serve --bg --https=8443 http://127.0.0.1:7860",
-            "ssh gpu1 'tailscale serve status'",
-            "tailscale serve --https=8443 off",
-            "ssh -N -L 7860:localhost:7860 gpu1",
-        ))
-
-    def test_words_in_text_pass(self):
-        self.assertRule(None, (
-            "grep -n funnel docs/setup.md",
-            "which cloudflared",
-            "grep -rn ngrok notes",
-        ))
-
-    def test_public_urls_are_denied(self):
-        self.assertRule("public-demo", (
-            "tailscale funnel 3000",
+        self.check('public-demo', (
+            'tailscale funnel 3000',
             "ssh gpu1 'tailscale funnel --bg --https=443 http://127.0.0.1:7860'",
-            "tailscale --socket=/tmp/tailscaled.sock funnel 7860",
-            "cloudflared tunnel --url http://127.0.0.1:7860",
-            "./cloudflared-linux-amd64 tunnel --url http://localhost:7860",
-            "ngrok http 7860",
+            'tailscale --socket=/tmp/tailscaled.sock funnel 7860',
+            'cloudflared tunnel --url http://127.0.0.1:7860',
+            './cloudflared-linux-amd64 tunnel --url http://localhost:7860', 'ngrok http 7860',
         ))
         self.assertEqual(guard.decide("tailscale funnel --bg 7860", RULES, "C0:1")[0], "deny")
 
-
-class PushRuleTest(unittest.TestCase):
-    """git push は行き先によらず承認を待ち、履歴を書き換えるものは止める。"""
-
-    def assertRule(self, name, commands):
-        for command in commands:
-            with self.subTest(command=command):
-                self.assertEqual(rule_name(command), name)
-
-    def test_every_push_waits_for_approval(self):
-        self.assertRule("push", (
-            "git push",
-            "git push origin",
-            "git push origin feature/x",
-            "git push -u origin feature/x",
-            "git -C ~/x push origin feature/x",
-            "git push origin main",
-            "git push origin main 2>&1 | tail -2",
-            "git push origin HEAD:main",
-            "git push upstream feature/x",
-            "git push https://github.com/a/b.git feature/x",
-            "git push git@github.com:a/b.git feature/x",
-            "cd ~/x && git push origin a && git push origin b",
-        ))
-
-    def test_deleting_and_rewriting_wait_for_approval(self):
-        self.assertRule("push", (
-            "git push origin --delete feature/x",
-            "git push origin :feature/x",
-            "git push origin +feature/x",
-            "git push --tags origin",
-            "git push --mirror origin",
-        ))
-
-    def test_force_is_denied(self):
-        self.assertRule("force-push", (
-            "git push --force origin feature/x",
-            "git push -f origin feature/x",
-            "git push origin feature/x --force",
-            "git push --force-with-lease origin feature/x",
-        ))
-
-    def test_over_ssh_waits_for_approval(self):
-        self.assertRule("push", (
-            "ssh server 'cd x && git push origin feature/x && echo ok'",
+    def test_push(self):
+        self.check('push', (
+            'git push', 'git push origin', 'git push origin feature/x', 'git push -u origin feature/x',
+            'git -C ~/x push origin feature/x', 'git push origin main',
+            'git push origin main 2>&1 | tail -2', 'git push origin HEAD:main',
+            'git push upstream feature/x', 'git push https://github.com/a/b.git feature/x',
+            'git push git@github.com:a/b.git feature/x',
+            'cd ~/x && git push origin a && git push origin b', 'git push origin --delete feature/x',
+            'git push origin :feature/x', 'git push origin +feature/x', 'git push --tags origin',
+            'git push --mirror origin', "ssh server 'cd x && git push origin feature/x && echo ok'",
             'ssh server "git push origin feature/x"',
             "ssh server <<'EOF'\ncd x\ngit push origin feature/x\nEOF",
         ))
-
-    def test_stash_push_passes(self):
-        self.assertIsNone(rule_name("git stash push -m x"))
-        self.assertIsNone(rule_name("ssh server 'git stash push -m x'"))
+        self.check('force-push', (
+            'git push --force origin feature/x', 'git push -f origin feature/x',
+            'git push origin feature/x --force', 'git push --force-with-lease origin feature/x',
+        ))
+        self.check(None, (
+            'git stash push -m x', "ssh server 'git stash push -m x'",
+        ))
 
 
 class WithdrawTest(unittest.TestCase):
