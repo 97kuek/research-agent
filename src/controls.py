@@ -67,12 +67,17 @@ def prepare(directory, owner, channel, thread, *, experiments=False, paper=False
     return context, {row["id"]: row for row in rows}
 
 
+def readable_experiment(run, channel, allowed, target):
+    """会話の引き継ぎと Slack 検索で実験記録の参照範囲をそろえる。"""
+    return bool(run and run.get("channel") == channel and run.get("owner") in allowed
+                and run.get("scope") == target)
+
+
 def reader(client, channel, owner, allowed, target, directory, context, env):
     """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
     def experiment(key):
         run = threadstate.get(key).get("experiment")
-        if (run and run.get("channel") == channel and run.get("owner") in allowed
-                and run.get("scope") == target):
+        if readable_experiment(run, channel, allowed, target):
             return {field: run[field] for field in ("question", "source_thread") if run.get(field)}
 
     def read(name, args):

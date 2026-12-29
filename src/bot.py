@@ -554,24 +554,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if effort:
         profile = replace(profile, effort=effort)
     request = prompt
-    files = [Path(path) for path in saved_files]
-    notices = []
-    if saved := attachments.download(event, notices):
-        files.extend(path for path, _ in saved)
-        prompt = "\n\n".join([prompt or "（本文なし。添付ファイルを確認して）", attachments.describe(saved)])
-    if not feedback_mode and not resumed and event.get("thread_ts") and not selected.get("mentions_only"):
-        # CLI を替えた直後は保存済みの依頼と回答を使い、Slack の過去の全文を重ねて渡さない。
-        context = selected.get("context", {})
-        after = context.get("attachments_through") if context.get("scope") == scope else None
-        # 同時依頼や保存済み添付の欠落時は、確認済みの範囲も取り直す。
-        rescan = bool(after) and (bool(selected.get("turns"))
-                                  or any(not Path(path).is_file() for path, _ in context.get("files", [])))
-        if found := attachments.earlier(client, channel, thread_ts, ts, not context, notices, after=after,
-                                        rescan=rescan, since=selected.get("watch_since")):
-            files.extend(path for _, saved in found for path, _ in saved)
-            prompt += "\n\n" + attachments.describe_earlier(found)
-    if notices:
-        prompt += "\n\n【添付の取得状況】回答に必要な資料が不足するときは、ファイル名と理由を伝える。\n" + "\n".join(notices)
+    prompt, files, complete = attachments.prepare(
+        client, event, prompt, state=selected, scope=scope, saved_files=saved_files,
+        include_history=not feedback_mode and not resumed,
+    )
     outbox = None
     target = controls.scope(profile)
     if feedback_mode:
@@ -579,8 +565,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     else:
         profile = controls.improved(profile, channel)
         outbox = workspace.outbox_dir(profile.work_dir, thread_ts)
-        profile = profiles.allow_edit(profile, outbox)
-        profile = replace(profile, prompt=profile.prompt + "\n\n" + render("outbox", dir=outbox))
+        profile = profiles.with_outbox(profile, outbox)
     env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope, "AGENT_OWNER": event.get("user") or ""}
     turn = nullcontext()
     if not feedback_mode:
@@ -617,15 +602,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
             # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。
             prompt += history
-            if run and run["scope"] == target and run["owner"] in ALLOWED_USER_IDS:
-                status = f"終了コード {run['code']}" if run.get("code") is not None else "終了は未確認"
-                prompt += (f"\n\n【実験ノート {key}】{run['title']}　{status}\n{run['command']}"
-                           "\n実行時刻、ログの場所、測定値は作業場の EXPERIMENTS.sqlite3 で確認できる。")
-                if prepared and prepared[0]["paper"]:
-                    plot = run["figure"]
-                    prompt += f"\n終了時の図（資料）　{plot['kind']}　指標名と単位 {json.dumps(plot['labels'], ensure_ascii=False)}"
-                elif run.get("artifact") and run["owner"] == event.get("user"):
-                    prompt += f"\n実験が生成した図（資料）　{run['artifact']['name']}.png　出所は同じ実験の出力ログを参照。"
+            prompt += experiments.context(key, run, event.get("user"), ALLOWED_USER_IDS, target,
+                                          paper=prepared and prepared[0]["paper"])
             if prior and history:
                 prompt += "\n前の添付ファイル\n" + "\n".join(prior)
             files_for_cli = [*map(Path, prior), *files]
@@ -680,7 +658,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 threadstate.end_turn(key, ts)
                 if not is_error and event.get("user") in ALLOWED_USER_IDS:
                     threadstate.remember(key, scope, provider, event["user"], request, result, files,
-                                         attachments_through=ts if not resumed and not notices else None)
+                                         attachments_through=ts if not resumed and complete else None)
                 post_approval_requests(client, channel, thread_ts, key)
                 upload_outbox(client, channel, thread_ts, outbox)
                 if requests and event["user"] in ALLOWED_USER_IDS:

@@ -128,6 +128,29 @@ def download(event, notices=None):
     return fetch(event["channel"], event["ts"], event.get("files") or [], notices)
 
 
+def prepare(client, event, prompt, *, state, scope, saved_files=(), include_history=True):
+    """今回の投稿、引き継げる過去の添付、取得できなかった資料を両 CLI に同じ形で渡す。"""
+    files = [Path(path) for path in saved_files]
+    notices = []
+    if saved := download(event, notices):
+        files.extend(path for path, _ in saved)
+        prompt = "\n\n".join([prompt or "（本文なし。添付ファイルを確認して）", describe(saved)])
+    if include_history and event.get("thread_ts") and not state.get("mentions_only"):
+        context = state.get("context", {})
+        after = context.get("attachments_through") if context.get("scope") == scope else None
+        # 同時依頼や保存済み添付の欠落時は、確認済みの範囲も取り直す。
+        rescan = bool(after) and (bool(state.get("turns"))
+                                  or any(not Path(path).is_file() for path, _ in context.get("files", [])))
+        found = earlier(client, event["channel"], event["thread_ts"], event["ts"], not context, notices,
+                        after=after, rescan=rescan, since=state.get("watch_since"))
+        if found:
+            files.extend(path for _, entries in found for path, _ in entries)
+            prompt += "\n\n" + describe_earlier(found)
+    if notices:
+        prompt += "\n\n【添付の取得状況】回答に必要な資料が不足するときは、ファイル名と理由を伝える。\n" + "\n".join(notices)
+    return prompt, files, not notices
+
+
 def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=None, *, after=None, rescan=False, since=None):
     """スレッドの before_ts より前の、許可した利用者の投稿のうち、モデルに届いていないものを返す。
 

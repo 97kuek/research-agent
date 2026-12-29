@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import slack_reader
+from .prompts import render
 from .config import (
     CHANNELS_FILE,
     CLAUDE_MD_EXCLUDES,
@@ -199,3 +200,8 @@ def allow_edit(profile, folder):
     settings = json.loads(profile.settings)
     settings.setdefault("permissions", {}).setdefault("allow", []).append(f"Edit(/{folder}/**)")
     return replace(profile, settings=json.dumps(settings, ensure_ascii=False), edit_dir=folder)
+
+
+def with_outbox(profile, folder):
+    """対話と定期実行で、添付先の書き込み権限と案内を一致させる。"""
+    return replace(allow_edit(profile, folder), prompt=profile.prompt + "\n\n" + render("outbox", dir=folder))

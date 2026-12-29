@@ -248,6 +248,15 @@ class ControlsTest(BotTestCase):
         self.assertEqual([call.args[2] for call in run.call_args_list],
                          [config.MODELS[m]["id"] for m in ("sol", "sol", "astra")])
 
+    def test_experiment_context_requires_matching_channel_workspace_and_access(self):
+        run = dict(channel="C1", owner=self.owner, scope="lab", title="比較", command="python compare.py", code=0)
+        context = self.bot.experiments.context
+        allowed = {self.owner}
+        self.assertIn("python compare.py", context(self.KEY, run, self.owner, allowed, "lab"))
+        for key, members, target in (("C2:100.1", allowed, "lab"), (self.KEY, set(), "lab"),
+                                     (self.KEY, allowed, "other")):
+            self.assertEqual(context(key, run, self.owner, members, target), "")
+
     def test_both_providers_can_finish_the_same_figure_in_its_original_thread(self):
         research = profiles.load("research", {"work_dir": str(self.folder)})
         target = controls.scope(research)

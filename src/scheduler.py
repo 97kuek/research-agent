@@ -42,12 +42,10 @@ def execute(client, store, run, run_turn):
         store.finish(rid, "access_changed")
         return
     profile = controls.improved(profile, run["channel"])
-    outbox = _outbox(profile, run)
-    profile = profiles.allow_edit(profile, outbox)
+    profile = profiles.with_outbox(profile, _outbox(profile, run))
     settings = json.loads(profile.settings)
     settings["autoMemoryEnabled"] = False
-    profile = replace(profile, settings=json.dumps(settings), effort=run["effort"], git_sync=False,
-                      prompt=profile.prompt + "\n\n" + render("outbox", dir=outbox))
+    profile = replace(profile, settings=json.dumps(settings), effort=run["effort"], git_sync=False)
     due = datetime.fromtimestamp(run["due_at"], ZoneInfo(run["timezone"]))
     prompt = render("scheduled", due=due, timezone=run["timezone"], task=run["task"])
     key = f"scheduled:{rid}"

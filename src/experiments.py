@@ -238,6 +238,21 @@ def can_publish(run, owner, channel, target):
                 and run["owner"] == owner and run["channel"] == channel and run["scope"] == target)
 
 
+def context(key, run, owner, allowed, target, *, paper=False):
+    """同じ実験の続きで参照できる実行記録と図を案内する。"""
+    if not controls.readable_experiment(run, key.split(":", 1)[0], allowed, target):
+        return ""
+    status = f"終了コード {run['code']}" if run.get("code") is not None else "終了は未確認"
+    text = (f"\n\n【実験ノート {key}】{run['title']}　{status}\n{run['command']}"
+            "\n実行時刻、ログの場所、測定値は作業場の EXPERIMENTS.sqlite3 で確認できる。")
+    if paper:
+        plot = run["figure"]
+        text += f"\n終了時の図（資料）　{plot['kind']}　指標名と単位 {json.dumps(plot['labels'], ensure_ascii=False)}"
+    elif run.get("artifact") and run["owner"] == owner:
+        text += f"\n実験が生成した図（資料）　{run['artifact']['name']}.png　出所は同じ実験の出力ログを参照。"
+    return text
+
+
 def publish_figure(client, key, owner, target, args):
     """同じ実験の測定値を照合し、指定寸法の PDF を出力する。"""
     run = threadstate.get(key).get("experiment")
