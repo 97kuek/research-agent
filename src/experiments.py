@@ -134,6 +134,10 @@ def _finish_estimate(run):
     return finish.strftime("%H:%Mごろ" if started.date() == finish.date() else "%m/%d %H:%Mごろ")
 
 
+def _linked_card(text):
+    return text, {"type": "section", "text": {"type": "mrkdwn", "text": text, "verbatim": True}}
+
+
 def _started_card(run):
     """見積もりが取れなくても、起動済みの実験へのリンクは残す。"""
     try:
@@ -147,7 +151,7 @@ def _started_card(run):
         text = f"<{link}|▶︎{title}>"
         if timing:
             text += "\n" + timing
-        return text, {"type": "section", "text": {"type": "mrkdwn", "text": text, "verbatim": True}}
+        return _linked_card(text)
     text = run["title"] + "\n" + (timing or "開始しました。")
     return text, plain(text)
 
@@ -181,12 +185,13 @@ def respond(client, body):
             except Exception:
                 log.exception("experiment start unconfirmed")
                 notice = "開始を確認できませんでした。実行記録を確認してください。"
-    if notice is None:
-        text, block = _started_card(run)
-    else:
-        text = run["title"] + "\n" + notice
-        block = plain(text)
-    client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[block])
+        # 短い実験でも、終了検知より先に開始表示の更新を終える。
+        if notice is None:
+            text, block = _started_card(run)
+        else:
+            text = run["title"] + "\n" + notice
+            block = plain(text)
+        client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[block])
 
 
 def _start(client, run):
@@ -339,16 +344,21 @@ def publish_figure(client, key, owner, target, args):
     return f"{args['venue']} 用の PDF を添付しました（幅 {args['width_mm']} mm、文字 {args['font_pt']} pt）。"
 
 
-def _retry(key, run, exc=None):
+def _defer(state, exc):
     """同じ実験の監視で再開する。長い障害中は15分に1回まで間隔を広げる。"""
-    attempts = run.get("retries", 0)
+    attempts = state.get("retries", 0)
     delay = (30, 120, 480, 900)[min(attempts, 3)]
     if isinstance(exc, SlackApiError):
         headers = getattr(exc.response, "headers", {}) or {}
         retry_after = headers.get("Retry-After") or headers.get("retry-after")
         if str(retry_after).isdigit():
             delay = max(delay, int(retry_after))
-    run.update(phase="retry", retries=attempts + 1, retry_at=time.time() + delay)
+    state.update(retries=attempts + 1, retry_at=time.time() + delay)
+
+
+def _retry(key, run, exc=None):
+    _defer(run, exc)
+    run["phase"] = "retry"
     threadstate.update(key, experiment=run)
 
 
@@ -411,19 +421,53 @@ def _report_chunk(client, key, run, post_reply, chunk, last):
     if not check:
         final = {"footer": report["footer"], "reply_id": report["reply_id"]} if last else {}
         try:
-            post_reply(client, channel, thread, chunk, metadata=metadata, **final)
-            return True
+            return post_reply(client, channel, thread, chunk, metadata=metadata, **final)
         except Exception as exc:
             if _not_sent(exc):
                 del report["receipt"]
                 raise
     message = slack_reader.report_message(client, channel, thread, metadata)
     if message is None:
-        return False
+        return None
     if last and any(b.get("type") in ("actions", "context_actions") for b in message.get("blocks", [])):
         ratings.register(channel, thread, message["ts"], report["reply_id"])
     log.info("experiment reply confirmed reply_id=%s", report["reply_id"])
-    return True
+    return message["ts"]
+
+
+def _update_result_card(client, key, run):
+    """配信済みの報告へのリンクだけを更新する。削除済みの開始カードは作り直さない。"""
+    pending = run["result_card"]
+    channel, thread = key.split(":", 1)
+    can_retry = pending.get("retries", 0) < 3
+    try:
+        if (channel != run["channel"] or not run["source_thread"].startswith(channel + ":")
+                or run["card"] in (thread, pending["ts"])):
+            raise ValueError("開始カードの更新先を確認できません。")
+        _profile(client, run)
+        try:
+            response = client.chat_getPermalink(channel=channel, message_ts=pending["ts"])
+            report_link = response.get("permalink") if response.get("channel", channel) == channel else None
+        except Exception as exc:
+            if not run.get("permalink") and can_retry and _temporary(exc):
+                raise
+            report_link = None
+        if link := report_link or run.get("permalink"):
+            title = run["title"].replace("&", "&amp;")
+            text, block = _linked_card(f"▶︎{title}\n<{link}|結果を見る>")
+        else:
+            text = f"▶︎{run['title']}\n終了報告は実験スレッドにあります。"
+            block = plain(text)
+        updated = client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[block])
+        posted_ts(updated, channel, expected=run["card"])
+    except Exception as exc:
+        if _temporary(exc) and can_retry:
+            _defer(pending, exc)
+            threadstate.update(key, experiment=run)
+            return
+        log.warning("experiment result card unconfirmed (%s)", type(exc).__name__)
+    del run["result_card"]
+    threadstate.update(key, experiment=run)
 
 
 def _deliver(client, key, run, post_reply, groups=None):
@@ -442,13 +486,15 @@ def _deliver(client, key, run, post_reply, groups=None):
         while True:
             _profile(client, run)
             chunk, rest = report["text"][:config.SLACK_CHUNK], report["text"][config.SLACK_CHUNK:]
-            if not _report_chunk(client, key, run, post_reply, chunk, not rest):
+            ts = _report_chunk(client, key, run, post_reply, chunk, not rest)
+            if not ts:
                 # 履歴への反映待ち。見つからなくても未送信とは断定しない。
                 if report.get("checks", 0) >= 3:
                     raise ValueError("終了報告の受領を確認できません。")
                 report["checks"] = report.get("checks", 0) + 1
                 _retry(key, run)
                 return
+            report.setdefault("first_ts", ts)
             if not rest:
                 break
             report["text"] = rest
@@ -464,7 +510,11 @@ def _deliver(client, key, run, post_reply, groups=None):
         return
     del run["report"]
     run["phase"] = "sent"
+    if run.get("card"):
+        run["result_card"] = {"ts": report["first_ts"]}
     threadstate.update(key, experiment=run)
+    if "result_card" in run:
+        _update_result_card(client, key, run)
     if followup := report.get("followup"):
         choice = run.get("report_settings", run)
         if notice := offer(client, key, run["owner"], choice["model"], choice["effort"], run["scope"], followup):
@@ -542,6 +592,14 @@ def poll(client, run_turn, post_reply, submit, *, recover=False):
         return
     try:
         for key, run in threadstate.experiments().items():
+            if run["phase"] == "sent" and (pending := run.get("result_card")):
+                # 更新中の重複を避ける。再起動後は同じカードだけを再度更新できる。
+                due = pending.get("retry_at")
+                if (recover and due is None) or (due is not None and time.time() >= due):
+                    pending.pop("retry_at", None)
+                    threadstate.update(key, experiment=run)
+                    submit(_update_result_card, client, key, run)
+                continue
             retry = run["phase"] == "retry" and time.time() >= run["retry_at"]
             if run.get("report") and (retry or (recover and run["phase"] == "sending")):
                 run["phase"] = "sending"

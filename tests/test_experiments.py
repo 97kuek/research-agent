@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -58,7 +59,7 @@ class ExperimentTest(unittest.TestCase):
         self.idle = self.enterContext(mock.patch.object(gpu, "idle_gpu"))
         self.idle.return_value = gpu.GPU("GPU-00000000-0000-0000-0000-000000000001", 2, "GPU 2 空き")
         self.turn = mock.Mock(return_value=("分析結果", "report-session", False))
-        self.post = mock.Mock()
+        self.post = mock.Mock(return_value="300.1")
 
     def preview(self, index=-1, *, key=None, owner="U1", title="合計を確認", **extra):
         args = {"title": title, "command": "python sum.py 5", "gpu_index": index, **extra}
@@ -130,6 +131,109 @@ class ExperimentTest(unittest.TestCase):
         self.wait_for_exit()
         self.assert_parent(2, "▶︎合計を確認")
         self.assertEqual(self.client.chat_update.call_args.kwargs["text"], "合計を確認\n開始しました。")
+        self.client.chat_getPermalink.side_effect = None
+        self.client.chat_getPermalink.return_value = {"permalink": "https://example.invalid/result"}
+        self.poll()
+        self.assertIn("<https://example.invalid/result|結果を見る>", self.client.chat_update.call_args.kwargs["text"])
+
+    def test_report_replaces_estimate_on_original_card_without_an_extra_message(self):
+        self.preview(estimated_seconds=900, title="条件 A & B")
+        self.press()
+        self.wait_for_exit()
+        start = self.client.chat_update.call_args.kwargs
+        self.assertIn("終了見込み", start["text"])
+        self.poll()
+        self.poll(recover=True)
+        self.assertEqual(self.client.chat_update.call_count, 2)
+        update = self.client.chat_update.call_args.kwargs
+        self.assertEqual((update["channel"], update["ts"]), ("C1", start["ts"]))
+        self.assertEqual(update["text"], "▶︎条件 A &amp; B\n<https://example.invalid/archives/C1/p3001|結果を見る>")
+        self.assertEqual(update["blocks"][0]["text"]["text"], update["text"])
+        self.assertEqual(len(update["blocks"]), 1)
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.post.assert_called_once()
+        self.assertNotIn("result_card", threadstate.get(self.run_key)["experiment"])
+
+    def test_report_link_falls_back_to_experiment_thread_even_without_estimate(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.client.chat_getPermalink.side_effect = TimeoutError()
+        self.poll()
+        update = self.client.chat_update.call_args.kwargs
+        self.assertIn("<https://example.invalid/archives/C1/p2002|結果を見る>", update["text"])
+
+    def test_finished_card_clears_timing_even_when_no_link_is_available(self):
+        self.client.chat_getPermalink.side_effect = SlackApiError("unavailable", {"error": "message_not_found"})
+        self.preview(estimated_seconds=600)
+        self.press()
+        self.wait_for_exit()
+        self.poll()
+        update = self.client.chat_update.call_args.kwargs
+        self.assertNotIn("終了見込み", update["text"])
+        self.assertIn("終了報告は実験スレッド", update["text"])
+        self.assertEqual(update["blocks"][0]["text"]["type"], "plain_text")
+
+    def test_fast_experiment_cannot_finish_the_card_before_start_update_returns(self):
+        updates = []
+
+        def update(channel, ts, text, **kw):
+            if "終了見込み" in text:
+                self.wait_for_exit()
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(self.poll).result(timeout=3)
+            updates.append(text)
+            return {"ts": ts, "channel": channel}
+
+        self.client.chat_update.side_effect = update
+        self.preview(estimated_seconds=120)
+        self.press()
+        self.poll()
+        self.assertEqual(len(updates), 2)
+        self.assertIn("終了見込み", updates[0])
+        self.assertIn("結果を見る", updates[1])
+
+    def test_card_retry_only_edits_the_existing_message_and_honors_access(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.client.chat_update.side_effect = TimeoutError()
+        self.poll()
+        run = threadstate.get(self.run_key)["experiment"]
+        self.assertEqual(run["phase"], "sent")
+        self.assertNotIn("report", run)
+        due = run["result_card"]["retry_at"]
+        self.poll(recover=True)
+        self.assertEqual(self.client.chat_update.call_count, 2)
+        self.info["is_member"] = False
+        with mock.patch.object(experiments.time, "time", return_value=due), self.assertLogs(experiments.log):
+            self.poll()
+        self.assertEqual(self.client.chat_update.call_count, 2)
+        self.assertNotIn("result_card", threadstate.get(self.run_key)["experiment"])
+        self.post.assert_called_once()
+        self.turn.assert_called_once()
+
+    def test_restart_after_delivery_retries_card_only_and_does_not_replace_deleted_cards(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        self.client.chat_update.side_effect = [KeyboardInterrupt(), TimeoutError(),
+                                               SlackApiError("deleted", {"error": "message_not_found"})]
+        with self.assertRaises(KeyboardInterrupt):
+            self.poll()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "sent")
+        self.poll(recover=True)
+        pending = threadstate.get(self.run_key)["experiment"]["result_card"]
+        with mock.patch.object(experiments.time, "time", return_value=pending["retry_at"]), self.assertLogs(experiments.log):
+            self.poll()
+        self.poll(recover=True)
+        updates = self.client.chat_update.call_args_list[1:]
+        self.assertEqual([call.kwargs["ts"] for call in updates], ["200.1"] * 3)
+        self.assertTrue(all("結果を見る" in call.kwargs["text"] for call in updates))
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.post.assert_called_once()
+        self.turn.assert_called_once()
+        self.assertNotIn("result_card", threadstate.get(self.run_key)["experiment"])
 
     @mock.patch.object(config, "SCHEDULE_TIMEZONE", "UTC")
     def test_start_card_uses_actual_start_time_and_shows_the_next_date(self):
@@ -853,7 +957,9 @@ class ExperimentTest(unittest.TestCase):
         self.turn.return_value = (head + "残り", None, False)
         self.post.side_effect = ["201.1", SlackApiError("limit", {"error": "ratelimited"}), "201.2"]
         self.poll()
+        self.client.chat_update.assert_called_once()
         self.retry_delivery()
+        self.assertIn("/p2011|結果を見る>", self.client.chat_update.call_args.kwargs["text"])
         first, rejected, last = self.post.call_args_list
         self.assertEqual([c.args[3] for c in (first, rejected, last)], [head, "残り", "残り"])
         self.assertNotIn("footer", first.kwargs)
@@ -885,6 +991,7 @@ class ExperimentTest(unittest.TestCase):
             self.poll(recover=True)
             register.assert_called_once_with("C1", "200.2", "300.1", self.post.call_args.kwargs["reply_id"])
         self.assertEqual(self.client.conversations_replies.call_args.kwargs["cursor"], "page2")
+        self.assertIn("/p3001|結果を見る>", self.client.chat_update.call_args.kwargs["text"])
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "sent")
         self.turn.assert_called_once()
         self.post.assert_called_once()
@@ -904,6 +1011,7 @@ class ExperimentTest(unittest.TestCase):
         with self.assertLogs(experiments.log, "ERROR"):
             for _ in range(4):
                 self.retry_delivery()
+        self.client.chat_update.assert_called_once()
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
         self.post.assert_called_once()
         self.turn.assert_called_once()
