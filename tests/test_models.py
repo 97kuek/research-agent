@@ -274,6 +274,43 @@ class ModelSelectionTest(BotTestCase):
             self.assertTrue(approvals.consume(self.KEY, "git push"))
             self.assertFalse(approvals.consume(self.KEY, "git push"))
 
+    def test_failed_reply_still_presents_the_approval_once(self):
+        def ask(prompt, session, model, profile, on_event, env):
+            with mock.patch.dict(os.environ, env):
+                approvals.request(self.KEY, "git push", "送信")
+            return "確認してください", "C", False
+
+        self.claude.side_effect = ask
+        self.client.chat_postMessage.return_value = {"ts": "200.1"}
+        self.bot.post_reply.side_effect = TimeoutError()
+        self.mention("100.1", "opus 送って", thread=None)
+        self.bot.post_reply.assert_called_once()
+        self.client.chat_postMessage.assert_called_once()
+        item, = threadstate.get(self.KEY)["approval_messages"]
+        self.assertEqual(item["ids"], [approvals.pending(self.KEY)[0]["id"]])
+
+    def test_unfinished_files_cannot_follow_a_later_reply(self):
+        self.bot.ALLOWED_USER_IDS.add("U2")
+
+        def write(*args):
+            outbox = args[3].edit_dir
+            outbox.mkdir(parents=True, exist_ok=True)
+            (outbox / "unfinished.csv").write_text("確認前")
+            return "回答", "C", cli_failed
+
+        self.claude.side_effect = write
+        for n, cli_failed in enumerate((True, False)):
+            with self.subTest(cli_failed=cli_failed):
+                ts = f"100.{n}"
+                self.bot.post_reply.side_effect = None if cli_failed else TimeoutError()
+                self.mention(ts, "opus 集計して", thread=None)
+                self.bot.post_reply.side_effect = None
+                self.mention(f"200.{n}", "astra 別の質問", thread=ts, user="U2")
+                self.client.files_upload_v2.assert_not_called()
+                outbox = self.claude.call_args.args[3].edit_dir
+                self.assertTrue((outbox / "held/unfinished.csv").exists())
+                self.assertNotEqual(outbox, self.codex.call_args.args[3].edit_dir)
+
     def test_sharing_changed_during_generation_withholds_answer_and_files(self):
         def share(*args):
             outbox = args[3].edit_dir
@@ -287,7 +324,7 @@ class ModelSelectionTest(BotTestCase):
             self.mention("100.1", "opus 資料をまとめて", thread=None)
             self.bot.post_reply.assert_not_called()
             upload.assert_not_called()
-            self.assertTrue((self.folder / "outbox/100.1/held/private.csv").exists())
+            self.assertTrue((self.claude.call_args.args[3].edit_dir / "held/private.csv").exists())
         self.claude.side_effect = None
         with mock.patch.object(self.bot.controls, "improvements") as instructions:
             self.mention("100.2", "opus 続き")
@@ -306,20 +343,25 @@ class ModelSelectionTest(BotTestCase):
         self.assertIsNone(self.claude.call_args.args[1])
         self.assertEqual(self.claude.call_args.args[3].work_dir, self.folder / "other")
 
-    def test_changed_workspace_cannot_receive_approved_operations(self):
-        self.mention("100.1", "opus 送って", thread=None)
-        env = self.claude.call_args.args[-1]
-        with mock.patch.dict(os.environ, env):
-            rid = approvals.request(self.KEY, "git push", "承認")
-        self.client.chat_postMessage.return_value = {"ts": "100.2"}
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
-        self.lookup.return_value = replace(self.profile, work_dir=self.folder / "other")
-        event = {"channel": "C1", "ts": "100.3", "user": "U1", "thread_ts": "100.1"}
-        self.bot.finish_approval(self.client, event, None, None, True, [rid], "100.2")
-        self.claude.assert_called_once()
-        self.assertIn("再開しませんでした", self.bot.post_reply.call_args.args[3])
-        with mock.patch.dict(os.environ, env):
-            self.assertFalse(approvals.consume(self.KEY, "git push"))
+    def test_changed_workspace_or_permissions_cannot_receive_approved_operations(self):
+        for ts, change in [("100.1", {"work_dir": self.folder / "other"}), ("100.2", {"settings": "{}"})]:
+            with self.subTest(change=change):
+                key = f"C1:{ts}"
+                self.lookup.return_value = self.profile
+                self.mention(ts, "opus 送って", thread=None)
+                env = self.claude.call_args.args[-1]
+                with mock.patch.dict(os.environ, env):
+                    rid = approvals.request(key, "git push", "承認")
+                self.client.chat_postMessage.return_value = {"ts": "200.1"}
+                self.bot.post_approval_requests(self.client, "C1", ts, key)
+                self.lookup.return_value = replace(self.profile, **change)
+                event = {"channel": "C1", "ts": "200.2", "user": "U1", "thread_ts": ts}
+                self.claude.reset_mock()
+                self.bot.finish_approval(self.client, event, None, None, True, [rid], "200.1")
+                self.claude.assert_not_called()
+                self.assertIn("再開しませんでした", self.bot.post_reply.call_args.args[3])
+                with mock.patch.dict(os.environ, env):
+                    self.assertFalse(approvals.consume(key, "git push"))
 
     def test_changed_defaults_do_not_receive_an_approved_command(self):
         self.mention("100.2", "opus 質問")

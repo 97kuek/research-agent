@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from bot_case import BotTestCase
-from src import cli, profiles, threadstate  # noqa: E402
+from src import approvals, cli, profiles, threadstate  # noqa: E402
 from src.config import RESTART_GIVE_UP, RESTART_NOTICE  # noqa: E402
 
 KEY = "C1:100.1"
@@ -196,6 +196,18 @@ class NotResumedTest(RestartTestCase):
         self.assertEqual(len(self.runs()), before)
         self.assertNotIn(RESTART_NOTICE, self.posts())
 
+    def test_restart_expires_only_granted_operations_and_does_not_replay_them(self):
+        with mock.patch.dict(os.environ, AGENT_OWNER="U1"):
+            grant = approvals.request(KEY, "git push", "送信")
+            pending = approvals.request(KEY, "git push origin other", "送信")
+            approvals.approve(KEY, [grant], owner="U1", button=True)
+            with threadstate.turn(KEY, "200.1", user="U1", approved=True, prompt="承認済み", model="opus"):
+                self.start_bot()
+            self.assertFalse(approvals.consume(KEY, "git push"))
+            self.assertEqual([r["id"] for r in approvals.pending(KEY)], [pending])
+            self.assertEqual(self.runs(), [])
+            self.assertIn("承認", self.posts()[0])
+
     def test_killed_after_the_reply_was_posted(self):
         # 返信後に添付を送るところで止まっても、届けた回答は生成し直さない。
         with mock.patch.object(self.bot, "upload_outbox", side_effect=lambda *args, **kwargs: die()):
@@ -253,28 +265,49 @@ class StopLeftoversTest(unittest.TestCase):
         self.addCleanup(logging.disable, logging.NOTSET)
         for target, attr, value in ((cli, "PROC_DIR", self.proc), (cli, "CLAUDE_BIN", "/usr/local/bin/claude")):
             self.enterContext(mock.patch.object(target, attr, value))
-        patcher = mock.patch.object(cli.os, "kill")
-        self.kill = patcher.start()
-        self.addCleanup(patcher.stop)
+        self.sessions = {}
+        self.alive = set()
+        # このテストの PID は架空。実際のプロセスの照会・停止や FD の操作を一切行わない。
+        self.os = self.enterContext(mock.patch.object(cli, "os"))
+        self.os.fsencode = os.fsencode
+        self.os.geteuid.return_value = self.proc.stat().st_uid
+        self.os.getsid.side_effect = self.sessions.__getitem__
+        self.os.pidfd_open.side_effect = lambda pid: pid + 1000
+        self.os.kill.side_effect = self.os.killpg.side_effect = AssertionError("PID への直接送信")
+        self.signals = self.enterContext(mock.patch.object(signal, "pidfd_send_signal", create=True))
+        self.enterContext(mock.patch.object(cli, "STOP_WAIT_SEC", 0))
 
-    def process(self, pid, comm, environ=None):
+    def process(self, pid, comm, environ=None, session=None):
+        self.sessions[pid] = session or pid
+        self.alive.add(pid + 1000)
         folder = self.proc / str(pid)
         folder.mkdir()
         (folder / "comm").write_text(comm + "\n")
-        # environ がないのは、ほかのユーザーのプロセス（読めない）の代わり
         if environ is not None:
             (folder / "environ").write_bytes(environ)
 
-    def test_stops_only_the_claude_the_bot_started(self):
-        self.process(100, "claude", b"HOME=/home/a\0AGENT_THREAD=C1:100.1\0")
-        self.process(101, "claude", b"HOME=/home/a\0")
-        self.process(102, "python3", b"AGENT_THREAD=C1:100.1\0")
+    def test_only_stop_orphans_from_this_bot_and_their_session(self):
+        self.os.getpid.return_value = 42
+        env = cli.environment({"AGENT_THREAD": KEY})
+        marker = "AGENT_CLI_PARENT="
+        thread = b"AGENT_THREAD=C1:100.1\0"
+        owned = thread + os.fsencode(marker + env["AGENT_CLI_PARENT"])
+        self.process(100, "claude", owned)
+        self.process(101, "codex", thread)
+        self.process(102, "python3", owned)
         self.process(103, "claude")
-        self.process(104, "codex", b"HOME=/home/a\0")
-        # SIGTERM で止まる
-        self.kill.side_effect = lambda pid, sig: (self.proc / str(pid) / "comm").unlink()
-        cli.stop_leftovers()
-        self.kill.assert_called_once_with(100, signal.SIGTERM)
+        self.process(104, "codex", thread + b"AGENT_CLI_PARENT=/another/bot:42")
+        self.process(105, "claude", owned.replace(b":42", b":102"))  # 親がまだ稼働中
+        self.process(106, "sleep", session=100)
+        self.process(107, "claude", owned, session=102)
+        self.process(108, "sleep", session=102)
+        self.signals.side_effect = lambda fd, sig: self.alive.discard(fd) if fd == 1100 else None
+        with mock.patch.object(cli, "_running", side_effect=self.alive.__contains__):
+            cli.stop_leftovers()
+        self.assertEqual(self.signals.call_args_list, [
+            mock.call(1100, signal.SIGTERM), mock.call(1106, signal.SIGTERM), mock.call(1106, signal.SIGKILL)])
+        for fd in (1100, 1106):
+            self.assertIn(mock.call(fd), self.os.close.call_args_list)
 
 
 if __name__ == "__main__":

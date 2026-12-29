@@ -38,12 +38,25 @@ def _digest(command):
 
 
 @contextmanager
-def _entry(thread):
-    """期限切れを除き、今回のスレッドに変化があったときだけ保存する。"""
+def _locked_state():
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     with open(LOCK_FILE, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = state_file.read(STATE_FILE)
+        yield state_file.read(STATE_FILE)
+
+
+def expire_grants():
+    """再起動前の実行許可は持ち越さず、まだ判断されていない依頼は残す。"""
+    with _locked_state() as state:
+        if any(item["granted"] for item in state.values()):
+            state_file.write(STATE_FILE, {key: {**item, "granted": []} for key, item in state.items()
+                                         if item["pending"]})
+
+
+@contextmanager
+def _entry(thread):
+    """期限切れを除き、今回のスレッドに変化があったときだけ保存する。"""
+    with _locked_state() as state:
         previous = state.get(thread, {"pending": [], "granted": []})
         now = time.time()
         entry = {

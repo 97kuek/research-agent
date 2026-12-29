@@ -203,6 +203,20 @@ class TurnTest(RestartTestCase):
         self.assertNotIn("https://", prompt)
         self.assertNotIn("internal detail", prompt)
 
+    def test_restart_recovers_only_the_original_requests_outbox(self):
+        def stop_after_writing(prompt, session, model, profile, on_event, env):
+            profile.edit_dir.mkdir(parents=True)
+            (profile.edit_dir / "result.csv").write_text("1")
+            init_and_die(on_event)
+
+        with mock.patch.object(self.bot, "run_claude", side_effect=stop_after_writing):
+            self.killed_in(self.request)
+        self.client.files_upload_v2.return_value = {"ok": True}
+        self.start_bot()
+        self.request(ts="300.1")
+        self.client.files_upload_v2.assert_called_once()
+        self.assertEqual(self.client.files_upload_v2.call_args.kwargs["filename"], "result.csv")
+
     def test_a_turn_stopped_by_a_restart_still_has_them(self):
         # 依頼の記録に残るので、Claude に届く前に止まっても、続きのターンで渡る。重ねては渡さない
         self.during_claude = init_and_die

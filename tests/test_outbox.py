@@ -32,7 +32,7 @@ class DeliveryTest(BotTestCase):
             (outbox / f"{i:02}.csv").write_text("result")
         client = mock.Mock()
         client.files_upload_v2.side_effect = [TimeoutError(), *[{"ok": True}] * 9]
-        with mock.patch.object(self.bot, "post_reply") as post:
+        with mock.patch.object(self.bot, "post_reply", side_effect=TimeoutError) as post:
             self.bot.upload_outbox(client, "C1", "100.1", outbox)
             self.bot.upload_outbox(client, "C1", "100.1", outbox)
         self.assertEqual(client.files_upload_v2.call_count, 10)

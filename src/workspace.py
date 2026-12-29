@@ -1,16 +1,19 @@
-"""スレッドの添付ファイルを送信済みの sent/ と保留中の held/ に分ける。"""
+"""依頼ごとの添付ファイルを送信済みの sent/ と保留中の held/ に分ける。"""
 
+import logging
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 OUTBOX = "outbox"
 SENT = "sent"
 HELD = "held"
 
 
-def outbox_dir(work_dir, thread_ts):
-    if not thread_ts or thread_ts == ".." or Path(thread_ts).name != thread_ts:
-        raise ValueError("スレッド ID が不正です。")
-    return Path(work_dir).resolve() / OUTBOX / thread_ts
+def outbox_dir(work_dir, key):
+    if not key or key == ".." or Path(key).name != key:
+        raise ValueError("送信先の識別子 が不正です。")
+    return Path(work_dir).resolve() / OUTBOX / key
 
 
 def _safe_outbox(outbox):
@@ -41,3 +44,12 @@ def archive(path, *, sent):
     folder = path.parent / (SENT if sent else HELD)
     folder.mkdir(exist_ok=True)
     path.replace(folder / path.name)
+
+
+def hold(outbox):
+    """実行や返信に失敗した回の資料を、送信せずに保留する。"""
+    try:
+        for path in unsent(outbox):
+            archive(path, sent=False)
+    except (OSError, ValueError):
+        log.exception("failed to hold attachments in %s", outbox)

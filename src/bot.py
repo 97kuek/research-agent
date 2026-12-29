@@ -341,6 +341,9 @@ def finish_approval(client, event, model, effort, approve, ids=None, message_ts=
             if ids is None or (last_ts == message_ts and request["ids"] == ids):
                 shown.extend(request["ids"])
         if not shown:
+            if ids is None:
+                client.chat_postEphemeral(channel=event["channel"], thread_ts=key.split(":", 1)[1], user=owner,
+                                          text="この投稿より前に、あなたが回答できる承認依頼はありません。")
             return
         if approve and (ids is None or not message_ts):
             post_reply(client, event["channel"], event.get("thread_ts") or event["ts"], "コマンドを確認し、承認ボタンを押してください。")
@@ -390,7 +393,7 @@ def pending_commands(key, scope_for, owner):
     return {item["id"]: item["command"] for item in approvals.pending(key, scope_for=scope_for) if item["owner"] == owner}
 
 
-def post_approval_requests(client, channel, thread_ts, key):
+def post_approval_requests(client, channel, thread_ts, key, *, can_share=None):
     """ガードが承認待ちに積んだ操作を、ボタンを付けてスレッドに出す。ターンの終わりに呼ぶ。
 
     エージェントが取り下げた操作（agent-approval）は出さない。前に出した依頼を取り下げていたら、そのメッセージを消し、
@@ -409,6 +412,8 @@ def post_approval_requests(client, channel, thread_ts, key):
     for i, item in pending.items():
         if i not in shown and item["owner"] in ALLOWED_USER_IDS:
             groups[item["owner"]].append(item)
+    if groups and can_share is not None and not can_share():
+        return
     for owner, items in groups.items():
         lines = [
             f"🔐 承認待ち：{re.sub(r'（[^）]*）', '', item['reason'].split('。')[0])}\n```\n{item['command']}\n```"
@@ -446,7 +451,12 @@ def upload_outbox(client, channel, thread_ts, outbox, *, can_share=None):
             log.warning("attachment destination unconfirmed (%s)", type(exc).__name__)
             return False
 
-    files = workspace.unsent(outbox)
+    try:
+        files = workspace.unsent(outbox)
+    except (OSError, ValueError):
+        log.exception("failed to list attachments")
+        workspace.hold(outbox)
+        return
     notices = []
     blocked = False
     for index, path in enumerate(files):
@@ -478,7 +488,11 @@ def upload_outbox(client, channel, thread_ts, outbox, *, can_share=None):
         rest = f" ほか{len(extra) - 3}件" if len(extra) > 3 else ""
         notices.append(f"添付上限（{MAX_UPLOADS}件）を超えたため保留しました。{names}{rest}")
     if notices and not blocked and allowed():
-        post_reply(client, channel, thread_ts, "\n".join(notices))
+        # 補足通知の通信エラーで、配信済みの本文を「送信結果不明」に戻さない。
+        try:
+            post_reply(client, channel, thread_ts, "\n".join(notices))
+        except Exception:
+            log.exception("failed to post attachment notice")
 
 
 def thread_brief(client, channel, thread_ts, key):
@@ -546,7 +560,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
-    作業場を git で同期するチャンネルでは、実行前に早送りで pull する。
     feedback_mode では Bot の修正案を作らせ、返答のあとに差分と確認の案内を貼る。
     それ以外は、受けてから返信するまでを記録し、bot が途中で止まったら次の起動で続きをさせる（resume_thread）。
     resumed はその続きの実行で、また止まっても、もう続けない。
@@ -584,17 +597,23 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     effort = effort or default_effort
     if not feedback_mode and ("model" not in selected or "effort" not in selected):
         threadstate.update(key, model=model, effort=effort)
-    approval_scope = json.dumps([*scope, model])
+    target = controls.scope(profile)
+
+    def operation_scope(context):
+        # 同じ作業場・モデル名でも、許可設定や実際のモデル ID が変われば再承認する。
+        return json.dumps([*context, model, MODELS[model]["id"], target])
+
+    approval_scope = operation_scope(scope)
 
     def scope_for(user):
         # 同じスレッドで別の人が質問しても、本人の接続に紐づく承認を取り消さない。
         if user == owner:
             return approval_scope
         connection = notion.connection(user) if use_notion else None
-        return json.dumps([*session_scope(user, connection), model])
+        return operation_scope(session_scope(user, connection))
 
     if approved_scopes is not None and approved_scopes != {approval_scope}:
-        post_reply(client, channel, thread_ts, "実行先かモデルが変わったため、承認した操作を再開しませんでした。")
+        post_reply(client, channel, thread_ts, "実行先、権限、モデルのいずれかが変わったため、承認した操作を再開しませんでした。")
         return
     provider = MODELS[model]["provider"]
     profile = replace(profile, effort=effort)
@@ -604,7 +623,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         include_history=not feedback_mode and not resumed,
     )
     outbox = None
-    target = controls.scope(profile)
 
     def can_share():
         if owner and owner not in ALLOWED_USER_IDS:
@@ -625,7 +643,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         profile = feedback.profile(profile)
     else:
         profile = controls.improved(profile, channel)
-        outbox = workspace.outbox_dir(profile.work_dir, f"external-{thread_ts}" if profile.external else thread_ts)
+        # 投稿ごとに分け、再起動から同じ依頼を再開するときだけ作成済みの資料を引き継ぐ。
+        outbox = workspace.outbox_dir(profile.work_dir, f"reply-{channel}-{ts}")
         profile = profiles.with_outbox(profile, outbox)
     env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope, "AGENT_OWNER": event.get("user") or ""}
     turn = nullcontext()
@@ -633,7 +652,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         # 順番待ちのあいだも記録する。CLI に届く前に止まっても続けられるよう、依頼の文も残す
         turn = threadstate.turn(
             key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort,
-            automatic=automatic, resumed=resumed, scope=scope, files=[str(path) for path in files],
+            automatic=automatic, resumed=resumed, approved=bool(approved_scopes),
+            scope=scope, files=[str(path) for path in files],
         )
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
     with turn, thread_locks[key], tempfile.TemporaryDirectory() as directory:
@@ -724,10 +744,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         footer = usage.finish(is_error)
         if not can_share():
             status.clear()
-            # 送れなかった資料が別の人の次の依頼に添付されないよう保留する。
             if outbox:
-                for path in workspace.unsent(outbox):
-                    workspace.archive(path, sent=False)
+                workspace.hold(outbox)
             return
         if session_id:
             if feedback_mode:
@@ -736,57 +754,80 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 sessions.save(key, session_id, provider, scope)
 
         try:
-            shown = []
-
-            def send_answer():
-                post_reply(client, channel, thread_ts, result, footer=footer, reply_id=usage.reply_id)
-                shown.append(result)
-
-            cards = [item for item in requests if item["name"] in request_tools.CARD_KINDS]
-            if cards:
-                # 送信し始めた提案を、再起動時にもう一度作らない。
-                threadstate.end_turn(key, ts)
-                for item in cards:
-                    requests.remove(item)
-                    before = send_answer if not shown and result is not None else None
-                    text, notice = controls.offer_card(client, key, owner, model, profile.effort, target, item,
-                                                       prepared[1], before_card=before)
-                    kind = request_tools.CARD_KINDS[item["name"]]
-                    log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id,
-                             "not_confirmed" if notice else "sent")
-                    if notice:
-                        post_reply(client, channel, thread_ts, notice)
-                    elif result is None and owner in current.get(f"{kind}_cards", {}):
-                        status.clear()
-                    shown.append(notice or text)
-                result = "\n".join(shown)
-            else:
-                send_answer()
+            result, remaining = _deliver_answer(
+                client, key, ts, result, requests, footer, usage, status,
+                owner=owner, model=model, target=target, rows=prepared[1] if prepared else {},
+            )
             if feedback_mode:
                 post_proposal(client, channel, thread_ts, is_error)
-            else:
-                # 配信後に添付が失敗しても、完了済みの CLI を再実行しない。
-                threadstate.end_turn(key, ts)
-                if not is_error and event.get("user") in ALLOWED_USER_IDS:
-                    if prepared and prepared[0]["experiments"] and not profile.external:
-                        research_review.track(channel, owner, target, thread_ts)
-                    threadstate.remember(key, scope, provider, event["user"], request, result, files,
-                                         attachments_through=ts if not resumed and complete else None)
-                post_approval_requests(client, channel, thread_ts, key)
-                upload_outbox(client, channel, thread_ts, outbox, can_share=can_share)
-                if requests and event["user"] in ALLOWED_USER_IDS:
-                    notice = controls.submit(client, key, owner, target, requests)
-                    if notice:
-                        post_reply(client, channel, thread_ts, notice)
+                return
+            # 配信後に記録や添付が失敗しても、完了済みの CLI を再実行しない。
+            threadstate.end_turn(key, ts)
+            if is_error:
+                workspace.hold(outbox)
+                return
+            if owner in ALLOWED_USER_IDS:
+                if prepared and prepared[0]["experiments"] and not profile.external:
+                    research_review.track(channel, owner, target, thread_ts)
+                threadstate.remember(key, scope, provider, owner, request, result, files,
+                                     attachments_through=ts if not resumed and complete else None)
+            upload_outbox(client, channel, thread_ts, outbox, can_share=can_share)
+            if remaining and owner in ALLOWED_USER_IDS:
+                notice = controls.submit(client, key, owner, target, remaining)
+                if notice:
+                    post_reply(client, channel, thread_ts, notice)
         except Exception:
             log.exception("failed to post reply")
             status.clear()
+            if outbox:
+                workspace.hold(outbox)
+        finally:
+            # 本文の投稿失敗や未送信の添付で、操作の承認ボタンが消えないようにする。
+            if not feedback_mode:
+                try:
+                    post_approval_requests(client, channel, thread_ts, key, can_share=can_share)
+                except Exception:
+                    log.exception("failed to post approval requests")
+
+
+def _deliver_answer(client, key, ts, answer, requests, footer, usage, status, *, owner, model, target, rows):
+    """確認カードと一緒に表示した内容と、回答後に扱う依頼を返す。"""
+    channel, thread = key.split(":", 1)
+    shown = []
+
+    def send_answer():
+        post_reply(client, channel, thread, answer, footer=footer, reply_id=usage.reply_id)
+        shown.append(answer)
+
+    cards, remaining = [], []
+    for item in requests:
+        (cards if item["name"] in request_tools.CARD_KINDS else remaining).append(item)
+    if not cards:
+        send_answer()
+        return answer, remaining
+
+    # 送信し始めた提案を、再起動時にもう一度作らない。
+    threadstate.end_turn(key, ts)
+    current = threadstate.get(key)
+    for item in cards:
+        # 検査前に「開始できます」などと伝えない。検査で止まったらその理由だけを表示する。
+        before = send_answer if not shown and answer is not None else None
+        text, notice = controls.offer_card(client, key, owner, model, usage.effort, target, item,
+                                           rows, before_card=before)
+        kind = request_tools.CARD_KINDS[item["name"]]
+        log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id, "not_confirmed" if notice else "sent")
+        if notice:
+            post_reply(client, channel, thread, notice)
+        elif answer is None and owner in current.get(f"{kind}_cards", {}):
+            status.clear()
+        shown.append(notice or text)
+    return "\n".join(shown), remaining
 
 
 def resume_thread(key, turns):
     """bot が止まって終わらなかったターン（threadstate.turn の記録）を、スレッドに知らせてから順に続けさせる。
 
-    続けるのは 1 回だけ。続きの実行がまた止まったら、知らせるだけにする。承認はガードが今までどおり止める。
+    続けるのは 1 回だけ。続きの実行がまた止まったら、知らせるだけにする。承認した操作の成否が不明なときは自動再実行しない。
     """
     channel, thread_ts = key.split(":", 1)
     client = app.client
@@ -795,9 +836,15 @@ def resume_thread(key, turns):
              and (not turn.get("automatic") or threadstate.accepts_reply(state, ts))}
     if not turns:
         return
-    fresh = {ts: turn for ts, turn in turns.items() if not turn.get("resumed")}
+    fresh = {ts: turn for ts, turn in turns.items() if not turn.get("resumed") and not turn.get("approved")}
     log.info("resuming %d of %d unfinished turns in %s", len(fresh), len(turns), key)
-    lines = ([RESTART_GIVE_UP] if len(fresh) < len(turns) else []) + ([RESTART_NOTICE] if fresh else [])
+    lines = []
+    if any(t.get("approved") for t in turns.values()):
+        lines.append("承認した操作の途中で再起動しました。実行状況を確認してから、必要なら改めて依頼してください。")
+    if any(t.get("resumed") for t in turns.values()):
+        lines.append(RESTART_GIVE_UP)
+    if fresh:
+        lines.append(RESTART_NOTICE)
     try:
         post_reply(client, channel, thread_ts, "\n".join(lines))
     except Exception:
@@ -1058,6 +1105,7 @@ def main():
     log.info("starting Research Agent")
     # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
+    approvals.expire_grants()
     onboarding.restore()
     if config.notion_tokens() or (RUNTIME_DIR / "notion" / "bindings.sqlite3").exists():
         notion.account()  # 削除・変更された鍵に紐づく連携を無効にする。
