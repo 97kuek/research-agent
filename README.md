@@ -41,7 +41,7 @@ Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り
 
 ## 初回セットアップ
 
-1. Linux に [uv](https://docs.astral.sh/uv/) と tmux を用意し、使う CLI に Bot の実行ユーザーでログインする。Claude Code は 2.1.295 以降、Codex CLI の動作確認版は 0.177.4。Office 添付の PDF 変換には LibreOffice が必要。
+1. Linux に [uv](https://docs.astral.sh/uv/) と tmux を用意し、使う CLI に Bot の実行ユーザーでログインする。Claude Code は 2.1.295 以降、Codex CLI の動作確認版は 0.177.4。[実験終了後の作図](docs/operations.md#実験の図を論文に使う)には bubblewrap、Office 添付の PDF 変換には LibreOffice が必要。
 2. [Slack アプリ管理画面](https://api.slack.com/apps) で [マニフェスト](config/slack-manifest.yaml) を使う。新規なら **Create New App → From a manifest** で作成してワークスペースにインストールする。既存アプリなら **App Manifest** で差分を確認して保存し、権限を追加したら再インストールする。[Slack の更新手順](https://docs.slack.dev/app-manifests/#updating-configurations-via-manifests)
 3. 下記を実行し、`config/.env` に同じアプリの **OAuth & Permissions** にある Bot User OAuth Token（`SLACK_BOT_TOKEN`）、**Basic Information → App-Level Tokens** で発行する `connections:write` 付きトークン（`SLACK_APP_TOKEN`）、依頼者の Slack メンバー ID（`ALLOWED_USER_IDS`）を設定する。
 
