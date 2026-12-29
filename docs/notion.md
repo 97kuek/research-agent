@@ -11,10 +11,32 @@
 
 ## 初回だけ行う設定
 
-1. Notion のワークスペース所有者が [開発者ポータル](https://app.notion.com/developers/connections) で内部接続（Internal connection）を作る。読み取りには Read content、ページ追加には Insert content、既存の列の変更も使うなら Update content を有効にする。[Notion の認証と共有](https://developers.notion.com/guides/authorization/overview)
-2. Notion で利用したい親ページかデータベースをその接続に共有する。子ページにもアクセスが及ぶので、研究ごとに必要な範囲を選ぶ。
-3. Slack で `@Research Agent Notion を連携したい` と伝える。未設定なら、本人だけに設定名が表示される。管理者がサーバーの `config/.env` に `NOTION_TOKEN_U12345678=` の形で追加する。末尾の ID を本人の Slack メンバー ID に置き換え、等号の後に内部接続のトークンを入れる。鍵は Slack、チャット、Git に載せない。設定を保存したら [更新手順](operations.md#更新時の注意) に従って Bot に読み込ませる。
-4. 同じ研究チャンネルで再度連携を依頼し、本人だけに見える一覧から **閲覧のみで連携** か **閲覧とページの追加を許可して連携** を選ぶ。通常ページの下に作りたいときは **親ページを選ぶ** を押す。選択肢は10分間有効。選んだ後の依頼から使える。
+### 1. 内部接続を作る
+
+ワークスペース所有者が [Notion の開発者ポータル](https://app.notion.com/developers/connections) で新しい内部接続（Internal connection）を作る。研究に使うワークスペースを選び、名前を「Research Agent」にする。[Notion の公式手順](https://developers.notion.com/guides/authorization/overview)
+
+| したいこと | 有効にする権限 |
+| --- | --- |
+| 議事録を検索する | Read content |
+| 論文や議事録を追加する | Read content と Insert content |
+| 既存の列の値も変更する | さらに Update content |
+
+### 2. 必要なページを共有する
+
+Notion で対象の親ページかデータベースを開き、右上の **••• → 接続を追加（Add connections） → Research Agent** を選ぶ。子ページにも権限が及ぶため、研究に必要な範囲に絞る。
+
+### 3. キーを一度だけ登録する
+
+1. Slack の研究チャンネルで `@Research Agent` だけ送って **Notion を接続** を押す。本人だけに自分の Slack メンバー ID が入ったコマンドが表示される。
+2. 開発者ポータルで今作った接続を開き、**Configuration → Show** で API トークンをコピーする。
+3. Bot を動かしているサーバーの端末で、Slack に表示されたコマンドを実行する。例は `.venv/bin/python -I -m src.setup_notion U12345678`。入力を求められたらキーを貼り付けて Enter を押す。入力中は文字が表示されない。
+4. Slack で **接続を確認** を押す。画面を閉じた場合は **Notion を接続** から開き直せる。
+
+キーを Slack、チャット、コマンド引数に書かない。サーバーを操作できない場合は管理者に内部接続の設定を依頼する。登録コマンドは読み取りを確認してから、Bot 実行ユーザー所有の `config/.env`（権限 600）の `NOTION_TOKEN_メンバーID` を更新する。再起動は不要。起動元の環境変数に同じ名前がある場合はそちらを優先し、変更には Bot の再起動が必要になる。
+
+### 4. 保存先を決める
+
+**閲覧のみで連携** か **閲覧とページの追加を許可して連携** から保存先を選ぶ。通常ページの下に作る場合は **親ページを選ぶ** を押す。候補にない場合は共有した接続を確認し、**再読み込み** を押す。選択肢は10分間有効。連携後は「この議事録で評価方法を決めた箇所を探して」のように依頼できる。
 
 Bot から Notion API への HTTPS 通信だけで動く。サーバーの公開、受信用ポート、OAuth の戻り先は不要。両 CLI は Bot が用意した共通の MCP ツールを使い、内部接続の鍵を受け取らない。
 

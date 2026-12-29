@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+from dotenv import dotenv_values
 from slack_sdk.models.blocks import StaticSelectElement
 
 with (patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
@@ -67,10 +68,44 @@ class NotionMenuTest(unittest.TestCase):
         return binding.key
 
     def test_unconfigured_owner_gets_private_setup_instructions_only(self):
-        self.assertEqual(self.menu("U3"), {})
-        self.assertIn("NOTION_TOKEN_U3", self.client.chat_postEphemeral.call_args.kwargs["text"])
+        self.assertEqual(set(self.menu("U3")), {"notion_check"})
+        posted = self.client.chat_postEphemeral.call_args.kwargs
+        for phrase in ("app.notion.com/developers/connections", "Configuration", "Show", "接続を追加",
+                       "Slack に貼らない", "src.setup_notion U3", "接続を確認"):
+            self.assertIn(phrase, str(posted["blocks"]))
         self.connection.assert_not_called()
         self.assertFalse(notion.databases("U3", "C1"))
+
+    def test_check_reads_saved_key_without_restart_or_leaking_it_to_slack(self):
+        file = config.RUNTIME_DIR / "synthetic.env"
+        self.enterContext(patch.object(config, "dotenv_values", dotenv_values))
+        self.enterContext(patch.object(config, "ENV_FILE", file))
+        check = self.menu("U3")["notion_check"]
+        file.write_text("NOTION_TOKEN_U3=synthetic-example\n")
+        self.choose(check, owner="U2")
+        self.choose(check, owner="U3", channel="C2")
+        self.connection.assert_not_called()
+        self.choose(check, owner="U3")
+        self.connection.assert_called_once_with("synthetic-example")
+        self.choose(self.options()["notion_read"], owner="U3")
+        self.assertTrue(notion.databases("U3", "C1"))
+        file.write_text("NOTION_TOKEN_U3=synthetic-replacement\n")
+        self.assertFalse(notion.databases("U3", "C1"))
+        file.unlink()
+        self.choose(check, owner="U3")
+        self.assertIn("notion_check", self.options())
+        self.assertNotIn("synthetic-", str(self.client.chat_postEphemeral.call_args_list))
+
+    def test_invalid_key_or_missing_content_has_a_private_retry(self):
+        self.api.sources.side_effect = [notion.NotionUnauthorized("mock-first-secret"), {"items": []},
+                                        {"items": [MINUTES]}]
+        check = self.menu()["notion_check"]
+        self.assertIn("受け付けません", self.client.chat_postEphemeral.call_args.kwargs["text"])
+        self.choose(check)
+        self.assertIn("接続を追加", str(self.client.chat_postEphemeral.call_args.kwargs))
+        self.choose(self.options()["notion_more"])
+        self.assertIn("notion_read", self.options())
+        self.assertNotIn("mock-first-secret", str(self.client.chat_postEphemeral.call_args_list))
 
     def test_private_options_are_bound_to_owner_channel_operation_and_used_once(self):
         options = self.menu()

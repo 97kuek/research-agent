@@ -3,11 +3,13 @@
 import json
 import logging
 import secrets
+import shlex
+import sys
 import threading
 import time
 
 from . import config, profiles, slack_reader
-from .notion_api import Notion, NotionError
+from .notion_api import Notion, NotionError, NotionUnauthorized
 from .notion_auth import Auth
 from .slack_blocks import plain
 
@@ -17,11 +19,11 @@ _lock = threading.Lock()
 
 
 def account():
-    return Auth(config.RUNTIME_DIR, config.NOTION_TOKENS)
+    return Auth(config.RUNTIME_DIR, config.notion_tokens())
 
 
 def databases(owner, channel):
-    if owner not in config.NOTION_TOKENS:
+    if not (config.RUNTIME_DIR / "notion" / "bindings.sqlite3").exists():
         return {}
     return {b.key: {"name": b.name, "write": b.write, "kind": b.kind} for b in account().bindings(owner, channel)}
 
@@ -46,26 +48,58 @@ def _label(text):
     return {"type": "plain_text", "text": text, "emoji": False}
 
 
+def _check_button(owner, channel):
+    return {"type": "button", "action_id": "notion_check", "text": _label("接続を確認"),
+            "value": f"{owner}:{channel}"}
+
+
+def _setup(client, owner, channel, *, invalid=False):
+    title = "Notion がキーを受け付けませんでした" if invalid else "Notion の初回設定"
+    command = shlex.join([sys.executable, "-I", "-m", "src.setup_notion", owner])
+    text = (
+        f"*{title}*　この案内はあなただけに表示されます。\n"
+        "*1. 内部接続を作る*\n"
+        "ワークスペース所有者が <https://app.notion.com/developers/connections|Notion の開発者ポータル> で "
+        "Internal connection を作ります。名前は Research Agent。Read content を有効にし、ページを追加するなら Insert content も選びます。\n"
+        "*2. 使うページを共有する*\n"
+        "Notion で対象ページか DB の右上「•••」→「接続を追加」から、作った接続を選びます。\n"
+        "*3. キーを登録する*\n"
+        "開発者ポータルの Configuration → Show でキーをコピー。Bot のサーバーの端末で次のコマンドを実行し、"
+        "入力を求められたら貼り付けて Enter を押します。\n"
+        f"```{command}```\n"
+        "*キーは Slack に貼らないでください。* サーバーを操作できない場合は管理者に設定を依頼してください。"
+    )
+    _ephemeral(client, owner, channel, text, [
+        {"type": "section", "text": {"type": "mrkdwn", "text": text, "verbatim": True}},
+        {"type": "actions", "elements": [_check_button(owner, channel)]},
+    ])
+
+
 def menu(client, owner, channel, cursor=None, *, kind="database"):
     """候補は本人だけに表示し、接続先と操作は Bot に短時間だけ保持する。"""
     research_channel(client, owner, channel)
     if kind not in ("database", "page"):
         raise ValueError("データベースか親ページを選んでください。")
-    if owner not in config.NOTION_TOKENS:
-        _ephemeral(client, owner, channel,
-                   "Notion の内部接続を作り、使うデータベースや親ページを共有してください。\n"
-                   f"管理者がサーバーで NOTION_TOKEN_{owner} を設定すると選べます。鍵は Slack に貼らないでください。")
-        return
     auth = account()
     version = auth.version(owner)
-    api = Notion(auth.access_token(owner, version=version))
+    if not version:
+        return _setup(client, owner, channel)
     parent = kind == "page"
-    listing = api.parents(cursor) if parent else api.sources(cursor)
+    try:
+        api = Notion(auth.access_token(owner, version=version))
+        listing = api.parents(cursor) if parent else api.sources(cursor)
+    except NotionUnauthorized:
+        return _setup(client, owner, channel, invalid=True)
+    except NotionError as exc:
+        text = str(exc)
+        return _ephemeral(client, owner, channel, text, [
+            plain(text), {"type": "actions", "elements": [_check_button(owner, channel)]},
+        ])
     current = [b for b in auth.bindings(owner, channel) if b.kind == kind]
     target = "親ページ" if parent else "データベース"
-    title = f"このチャンネルで使う Notion の{target}を選択"
-    blocks = [plain(title + "\nこの画面は本人だけに表示されます。回答はチャンネルの参加者にも見えます。"
-                    "権限を変えた場合、以前の連携を使う予定は再設定してください。")]
+    title = f"Notion に接続できました。このチャンネルで使う{target}を選んでください。"
+    notice = "\n権限を変えた場合、以前の連携を使う予定は再設定してください。" if current else ""
+    blocks = [plain(title + "\nこの画面は本人だけに表示されます。回答はチャンネルの参加者にも見えます。" + notice)]
     now = time.monotonic()
     choices = {}
 
@@ -93,10 +127,13 @@ def menu(client, owner, channel, cursor=None, *, kind="database"):
     entries = [(row["title"][:61] + " · " + row["id"][-8:], row["id"], row["title"]) for row in listing["items"]]
     if not entries:
         blocks.append(plain(f"この一覧に{target}はありません。次の候補を確認してください。" if listing.get("next_cursor")
-                            else f"{target}が見つかりません。Notion で内部接続の共有先を確認してください。"))
+                            else f"{target}が見つかりません。Notion の「•••」→「接続を追加」で共有し、もう一度確認してください。"))
     select("notion_read", "閲覧のみで連携", entries)
     select("notion_write", "閲覧とページの追加を許可して連携", entries)
     navigation = []
+    if not entries and not listing.get("next_cursor"):
+        navigation.append({"type": "button", "action_id": "notion_more", "text": _label("再読み込み"),
+                           "value": option("notion_more")})
     if listing.get("next_cursor"):
         navigation.append({"type": "button", "action_id": "notion_more", "text": _label("次の候補"),
                            "value": option("notion_more", value=listing["next_cursor"])})
@@ -118,6 +155,10 @@ def menu(client, owner, channel, cursor=None, *, kind="database"):
 def select_database(client, body):
     owner, channel = body["user"]["id"], body["channel"]["id"]
     action = body["actions"][0]
+    if action["action_id"] == "notion_check":
+        if action.get("value") == f"{owner}:{channel}":
+            return menu(client, owner, channel)
+        return
     key = action.get("value") or (action.get("selected_option") or {}).get("value")
     with _lock:
         choice = _options.get(key)

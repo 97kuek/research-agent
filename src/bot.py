@@ -851,7 +851,7 @@ def on_improvement(ack, body, client):
         request_feedback(client, event, request)
 
 
-@app.action(re.compile(r"^notion_(read|write|remove|more|switch)$"))
+@app.action(re.compile(r"^notion_(read|write|remove|more|switch|check)$"))
 def on_notion(ack, body, client):
     ack()
     if body["user"]["id"] in ALLOWED_USER_IDS:
@@ -989,7 +989,7 @@ def main():
     log.info("starting Research Agent")
     # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
-    if config.NOTION_TOKENS or (RUNTIME_DIR / "notion" / "bindings.sqlite3").exists():
+    if config.notion_tokens() or (RUNTIME_DIR / "notion" / "bindings.sqlite3").exists():
         notion.account()  # 削除・変更された鍵に紐づく連携を無効にする。
     model_updates.restore()
     unfinished = threadstate.take_unfinished_turns()

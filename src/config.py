@@ -3,6 +3,7 @@
 import os
 import re
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 from dotenv import dotenv_values, load_dotenv
@@ -20,6 +21,30 @@ RUNTIME_DIR = ROOT_DIR / "runtime"
 ATTACHMENTS_DIR = RUNTIME_DIR / "attachments"
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 ENV_FILE = CONFIG_DIR / ".env"
+
+
+def _notion_keys(values):
+    return {key.removeprefix("NOTION_TOKEN_"): value.strip() for key, value in values.items()
+            if re.fullmatch(r"NOTION_TOKEN_[UW][A-Z0-9]+", key) and value and value.strip()}
+
+
+# 起動元の環境変数を優先し、ファイルで登録した Notion の鍵だけを再起動なしで読み替える。
+NOTION_TOKENS = _notion_keys(os.environ)
+
+
+@lru_cache(maxsize=1)
+def _file_keys(path, inode, modified):
+    return _notion_keys(dotenv_values(path, interpolate=False))
+
+
+def notion_tokens():
+    try:
+        info = ENV_FILE.stat()
+    except FileNotFoundError:
+        return NOTION_TOKENS
+    return _file_keys(ENV_FILE, info.st_ino, info.st_mtime_ns) | NOTION_TOKENS
+
+
 load_dotenv(ENV_FILE)
 
 SLACK_BOT_TOKEN = os.environ["SLACK_BOT_TOKEN"]
@@ -28,9 +53,6 @@ ALLOWED_USER_IDS = {u.strip() for u in os.environ["ALLOWED_USER_IDS"].split(",")
 ADMIN_USER_IDS = {u.strip() for u in os.getenv("ADMIN_USER_IDS", "").split(",") if u.strip()}
 ADMIN_CHANNEL_ID = os.getenv("ADMIN_CHANNEL_ID", "").strip()
 SCHEDULE_TIMEZONE = os.getenv("SCHEDULE_TIMEZONE", "Asia/Tokyo")
-# Slack の依頼者ごとに Notion の内部接続を割り当てる。どの CLI にも渡さない。
-NOTION_TOKENS = {name.removeprefix("NOTION_TOKEN_"): value.strip() for name, value in os.environ.items()
-                 if re.fullmatch(r"NOTION_TOKEN_[UW][A-Z0-9]+", name) and value.strip()}
 
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
