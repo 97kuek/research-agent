@@ -95,7 +95,29 @@ class Auth:
                 RETURNING key""", (owner, channel, source_id, secrets.token_hex(16), name, write, kind)).fetchone()
             return Binding(row[0], source_id, name, write, kind)
 
+    def discover(self, owner, channel, items, *, kind, version):
+        """検索結果にこの本人・チャンネルだけで使えるキーを付ける。以前の閲覧限定は維持する。"""
+        if not channel or kind not in ("database", "page"):
+            raise ValueError("Notion の保存先を確認してください。")
+        found = []
+        with self._db(write=True) as db:
+            if not version or version != self._version(db, owner):
+                raise ValueError("Notion の接続が変わりました。")
+            for item in items:
+                source = str(UUID(item["id"]))
+                row = db.execute("""INSERT INTO bindings VALUES(?,?,?,?,?,1,?)
+                    ON CONFLICT(owner, channel, source_id) DO UPDATE SET name=excluded.name
+                    WHERE kind=excluded.kind RETURNING key, writable""",
+                    (owner, channel, source, secrets.token_hex(16), item["title"], kind)).fetchone()
+                if row:
+                    found.append({"database": row[0], "title": item["title"], "kind": kind, "write": bool(row[1])})
+        return found
+
     def unbind(self, owner, channel, key):
         with self._db(write=True) as db:
-            return bool(db.execute("DELETE FROM bindings WHERE owner=? AND channel=? AND key=?",
-                                   (owner, channel, key)).rowcount)
+            removed = db.execute("DELETE FROM bindings WHERE owner=? AND channel=? AND key=?",
+                                 (owner, channel, key)).rowcount
+            if removed:
+                # 閲覧済みの本文を含む CLI セッションを次回再開しない。
+                db.execute("UPDATE accounts SET version=? WHERE owner=?", (secrets.token_hex(16), owner))
+            return bool(removed)

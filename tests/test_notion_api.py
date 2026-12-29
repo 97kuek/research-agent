@@ -40,7 +40,13 @@ class NotionTest(unittest.TestCase):
         self.api = Notion("test-token")
         self.call = self.enterContext(patch.object(self.api, "_request"))
 
-    def test_chooser_lists_data_sources_only_and_propagates_pagination(self):
+    def test_schema_identifies_the_parent_for_same_title_databases(self):
+        api = Notion("dummy")
+        data = dict(SCHEMA, parent={"type": "database_id", "database_id": ID})
+        with patch.object(api, "_request", return_value=data):
+            self.assertEqual(api.schema(SOURCE)["database_url"], URL)
+
+    def test_lists_data_sources_without_query_and_propagates_pagination(self):
         self.call.return_value = {"results": [SCHEMA, {**SCHEMA, "in_trash": True}],
                                   "next_cursor": "more", "has_more": True}
         data = self.api.sources(cursor="next")
@@ -48,6 +54,35 @@ class NotionTest(unittest.TestCase):
             "filter": {"property": "object", "value": "data_source"}, "page_size": 25, "start_cursor": "next",
         })
         self.assertEqual(data, {"items": [{"id": SOURCE, "title": "論文"}], "next_cursor": "more", "truncated": True})
+
+    def test_search_targets_by_title_preserves_query_filter_and_cursor(self):
+        for search, kind, title, rows in (
+            (self.api.sources, "data_source", "論文", [SCHEMA, {**SCHEMA, "in_trash": True}]),
+            (self.api.parents, "page", "定例会議", [PARENT, PAGE, {**CHILD, "is_archived": True}]),
+        ):
+            with self.subTest(kind=kind):
+                self.call.reset_mock()
+                self.call.return_value = {"results": rows, "next_cursor": "more", "has_more": True}
+                data = search("next", query=title)
+                self.call.assert_called_once_with("POST", "search", {
+                    "filter": {"property": "object", "value": kind}, "query": title,
+                    "page_size": 25, "start_cursor": "next",
+                })
+                self.assertEqual([(p["id"], p["title"]) for p in data["items"]], [(SOURCE, title)])
+                self.assertEqual(data["next_cursor"], "more")
+                self.assertTrue(data["truncated"])
+
+    def test_invalid_title_query_does_not_fall_back_to_unfiltered_listing(self):
+        for search in (self.api.sources, self.api.parents):
+            for query in ("", "  ", [], "あ" * 241):
+                with self.assertRaises(NotionError):
+                    search(query=query)
+        self.call.assert_not_called()
+
+    def test_untitled_source_keeps_its_identity_without_guessing_a_name(self):
+        for title in ([], None, [{"plain_text": "  "}]):
+            self.call.return_value = {**EMPTY, "results": [{**SCHEMA, "title": title}]}
+            self.assertEqual(self.api.sources()["items"], [{"id": SOURCE, "title": f"無題（{SOURCE[:8]}）"}])
 
     def test_schema_is_limited_to_supported_fields(self):
         self.call.return_value = SCHEMA
@@ -157,7 +192,7 @@ class NotionTest(unittest.TestCase):
         self.assertEqual(result, {"id": ID, "url": URL})
         self.assertEqual(self.call.call_args.args, ("PATCH", f"pages/{ID}", {"properties": {"確認済み": {"checkbox": True}}}))
 
-    def test_regular_page_chooser_excludes_data_source_rows(self):
+    def test_regular_page_listing_excludes_data_source_rows(self):
         self.call.return_value = {**EMPTY, "results": [PAGE, PARENT, {**CHILD, "in_trash": True}]}
         result = self.api.parents()
         self.assertEqual(self.call.call_args.args[2]["filter"], {"property": "object", "value": "page"})

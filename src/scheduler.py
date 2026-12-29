@@ -27,7 +27,7 @@ def _target(client, store, run):
         return None
     if run.get("notion"):
         try:
-            profile = notion.research_channel(client, run["owner"], run["channel"])
+            profile = notion.checked_channel(client, run["owner"], run["channel"])
             notion.grant(run["owner"], run["channel"], run["notion"])
         except ValueError:
             return None

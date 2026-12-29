@@ -578,10 +578,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     members = hashlib.sha256(json.dumps(sorted(ALLOWED_USER_IDS)).encode()).hexdigest()
     scope = [str(profile.work_dir.resolve()), profile.name, profile.guard, members]
     owner = event.get("user")
-    linked = notion.databases(owner, channel) if profile.name == "research" and not feedback_mode else {}
+    use_notion = not feedback_mode and not profile.external and notion.supported(profile, channel)
+    linked = notion.connection(owner) if use_notion else None
     if linked:
-        # Slack に投稿していない取得内容を別の利用者や連携解除後の CLI に引き継がない。
-        scope.append([owner, sorted(linked)])
+        # 保存先を見つけても会話は続け、鍵の変更や他の利用者には履歴を渡さない。
+        scope.append([owner, linked])
     if saved_scope is not None and scope != saved_scope:
         post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
@@ -608,8 +609,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if not linked:
             return True
         try:
-            current_profile = notion.research_channel(client, owner, channel)
-            return controls.scope(current_profile) == target and notion.databases(owner, channel) == linked
+            current_profile = notion.checked_channel(client, owner, channel)
+            return controls.scope(current_profile) == target and notion.connection(owner) == linked
         except Exception as exc:
             log.warning("Notion access unconfirmed (%s)", type(exc).__name__)
             return False
@@ -639,10 +640,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             latest = _request_profile(client, channel, thread_ts)
             if latest is None:
                 return
-            if controls.scope(latest) != target:
+            if controls.scope(latest) != target or (linked and latest.external):
                 post_reply(client, channel, thread_ts, "待機中に作業場か権限が変わりました。改めて依頼してください。")
                 return
-        if not can_share():
+        if linked and notion.connection(owner) != linked:
+            post_reply(client, channel, thread_ts, "Notion の接続が変わりました。もう一度依頼してください。")
             return
         sync_errors = stack.enter_context(workspace.synced(profile))
         directory = stack.enter_context(tempfile.TemporaryDirectory())
@@ -653,13 +655,12 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             prepared = controls.prepare(directory, event["user"], channel, thread_ts, target,
                                         mentions_only=current.get("mentions_only", False),
                                         experiments=profile.name == "research" and profile.guard,
+                                        notion_access=bool(linked) if use_notion else None,
                                         paper=experiments.can_publish(run, event["user"], channel, target))
             tool_context = prepared[0]
-            if tool_context.get("notion", {}) != linked:
-                return
-            if tool_context["experiments"]:
+            if tool_context["experiments"] or use_notion:
                 reader = controls.reader(client, channel, event["user"], ALLOWED_USER_IDS, target,
-                                         Path(directory), tool_context, env)
+                                         Path(directory), tool_context, env, connection=linked)
             profile = replace(profile, request_dir=Path(directory),
                               prompt=profile.prompt + "\n\n" + interactive(tool_context))
         if not feedback_mode:
@@ -867,11 +868,11 @@ def on_improvement(ack, body, client):
         request_feedback(client, event, request)
 
 
-@app.action(re.compile(r"^notion_(read|write|remove|more|switch|check)$"))
+@app.action("notion_check")
 def on_notion(ack, body, client):
     ack()
     if body["user"]["id"] in ALLOWED_USER_IDS:
-        notion.select_database(client, body)
+        notion.check_connection(client, body)
 
 
 @app.action(re.compile(r"^(schedule|notion)_(confirm|dismiss)$"))

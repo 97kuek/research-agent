@@ -45,12 +45,13 @@ def interactive(context):
     parts = [hints["watch"].format(state=state), hints["schedule"]]
     if context["experiments"]:
         parts.append(hints["experiment"])
-        if "notion" in context:
-            parts.append(hints["notion"])
-            if context["notion"]:
-                parts.append(render("notion"))
         if context["paper"]:
             parts.append(hints["paper_figure"])
+    if "notion" in context:
+        if context.get("notion_search"):
+            parts.extend([hints["notion"], render("notion")])
+        else:
+            parts.append("Notion を使う依頼では manage_notion で本人に初回設定を案内する。")
     if context["improvements"]:
         parts.append(hints["improvement"])
         if context["experiments"]:

@@ -21,7 +21,7 @@ from .model_catalog import EFFORTS
 from .notion_api import NotionError
 
 log = logging.getLogger(__name__)
-NOTION_TOOLS = ("manage_notion", "notion_schema", "search_notion", "read_notion", "add_notion_page")
+NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
 READERS = ("search_slack", "read_thread", "read_metrics", *NOTION_TOOLS)
 READER_KEY = "AGENT_READER_KEY"
 FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propose_improvement",),
@@ -52,14 +52,21 @@ def _tool(name, description, properties, required):
 
 def _notion_tools(context):
     scheduled = context.get("scheduled_notion")
-    tools = [] if scheduled else [_tool("manage_notion", "本人だけに Notion の連携・解除画面を開く。鍵は求めない。", {}, [])]
+    tools = [] if scheduled else [_tool("manage_notion", "本人だけに Notion の初回設定か接続状況を表示する。", {}, [])]
     databases = context["notion"]
-    if not databases:
+    search = not scheduled and context.get("notion_search")
+    if search:
+        tools.append(_tool(
+            "find_notion_targets", "共有済みの DB（database）か親ページ（page）をタイトルで探す。"
+            "返された database を以後の操作に使う。続きは next_cursor を cursor に渡す。",
+            {"kind": {"type": "string", "enum": ["database", "page"]}, "query": _text(240),
+             "cursor": _text(1024)}, ["kind", "query"]))
+    elif not databases:
         return tools
-    db = {"type": "string", "enum": list(databases)}
-    names = json.dumps(databases, ensure_ascii=False)
+    db = _text(32) if search else {"type": "string", "enum": list(databases)}
+    names = "find_notion_targets で調べる。" if search else json.dumps(databases, ensure_ascii=False)
     tools.extend([
-        _tool("notion_schema", "親ページの情報か DB の列名と型を確認。利用可能な database と名前の対応は " + names,
+        _tool("notion_schema", "親ページの情報か DB の列名と型を確認。親自身は返った id を read_notion の page に指定。保存先は " + names,
               {"database": db}, ["database"]),
         _tool("search_notion", "DB 内または親ページ直下のタイトルと本文を検索。続きは next_cursor を cursor に渡す。",
               {"database": db, "query": _text(240), "cursor": _text(1024)}, ["database", "query"]),
@@ -68,18 +75,18 @@ def _notion_tools(context):
     ])
     writable = [key for key, item in databases.items() if item["write"]]
     properties = {"type": "object", "description": "Notion の列名と値の組"}
-    if writable:
+    if search or writable:
         tools.append(_tool(
             "add_notion_page",
             "依頼されたページを新規作成。body は Markdown。親ページの下なら title、DB なら properties を渡す。"
             "DB の unique_by は重複確認用の DOI や URL の列名。省略時はタイトル。",
-            {"database": {"type": "string", "enum": writable}, "title": _text(240),
+            {"database": db if search else {"type": "string", "enum": writable}, "title": _text(240),
              "properties": properties, "body": _text(8000), "unique_by": _text(120)}, ["database"]))
     editable = [key for key in writable if databases[key]["kind"] == "database"]
-    if editable and not scheduled:
+    if search or (editable and not scheduled):
         tools.append(_tool(
             "propose_notion_change", "既存ページの指定した列の更新を提案する。本人の承認後に変更する。",
-            {"database": {"type": "string", "enum": editable}, "page": _text(36), "properties": properties},
+            {"database": db if search else {"type": "string", "enum": editable}, "page": _text(36), "properties": properties},
             ["database", "page", "properties"]))
     return tools
 
@@ -188,9 +195,11 @@ def _tools(context):
         if item["write"]:
             grants.append("add:" + key)
     prior_grant = (pending or {}).get("notion") or any(job.get("notion") for job in context.get("jobs", []))
-    notion = {"notion": {"type": "string", "enum": grants, "description":
-              "Notion を使う予定だけ指定。read:キー は閲覧、add:キー は閲覧と新規追加。none は解除。"}
-              } if len(grants) > 1 or prior_grant else {}
+    notion = {}
+    if context.get("notion_search") or len(grants) > 1 or prior_grant:
+        rule = _text(37) if context.get("notion_search") else {"type": "string", "enum": grants}
+        notion["notion"] = {**rule, "description": "Notion を使う予定のみ。read:保存先キー は閲覧、"
+                            "add:保存先キー は閲覧と新規追加。キーは database の値。none は解除。"}
     edit = ("確認待ちの時刻変更は cron のみ。作業内容も直すなら revise_pending=true。"
             "同じ作業を別に登録するなら job_id を省き revise_pending=false。" if pending else "")
     return tools + [
@@ -281,12 +290,14 @@ def _validate(name, args, context):
         args["reason"], args["instruction"] = validate_improvement(args["reason"], args["instruction"])
     if name == "propose_notion_change":
         args["page"] = str(UUID(args["page"]))
-    if name == "add_notion_page":
-        if context["notion"][args["database"]]["kind"] == "page":
-            if "title" not in args or "properties" in args or "unique_by" in args:
-                raise ValueError("親ページの下には title と任意の body を指定してください。")
-        elif "properties" not in args or "title" in args:
-            raise ValueError("DB ではタイトルを含む properties を指定してください。")
+    if context and context.get("notion_search"):
+        if "database" in args and not re.fullmatch("[0-9a-f]{32}", args["database"]):
+            raise ValueError("検索結果の database を指定してください。")
+        if "notion" in args and not re.fullmatch(r"none|(?:read|add):[0-9a-f]{32}", args["notion"]):
+            raise ValueError("Notion の操作と保存先を指定してください。")
+    if name == "add_notion_page" and (("title" in args) == ("properties" in args)
+                                      or "title" in args and "unique_by" in args):
+        raise ValueError("親ページには title、DB には properties と必要に応じて unique_by を指定してください。")
     if name == "plot_metrics":
         series = [context["metrics"][mid] for mid in args["metrics"]]
         if len({(s["unit"], s["count"]) for s in series}) != 1:

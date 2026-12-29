@@ -118,7 +118,10 @@ def help_menu(client, channel, owner):
     profile = profiles.from_info(info)
     if profile and profile.name == "research" and profile.guard:
         text += ("\n" if text else "") + "研究の目的や、次に試したいことをメンションに続けて書いてください。"
-        choices += (("files", "記録の場所"), ("notion", "Notion を接続"))
+        choices += (("files", "記録の場所"),)
+    if notion.supported(profile, channel):
+        label = "Notion の接続状況" if owner in config.notion_tokens() else "Notion を接続"
+        choices += (("notion", label),)
     if not choices:
         if profiles.configured(info):
             return False

@@ -53,6 +53,7 @@ class Profile:
     effort: str = DEFAULT_EFFORT
     edit_dir: Path | None = None
     attachments: tuple[Path, ...] = ()
+    external: bool = False  # 外部共有または共有範囲が分からないチャンネル
     request_dir: Path | None = None  # この依頼だけで使う MCP ツールの受け渡し先
 
 
@@ -92,7 +93,10 @@ def for_channel(client, channel_id):
 def current(client, channel):
     """毎回 Slack で参加状況と現在の名前を照合する。通信失敗時の再試行は呼び出し元が決める。"""
     info = slack_reader.member_channel(client, channel)
-    return from_info(info) if info is not None else None
+    profile = from_info(info) if info is not None else None
+    if profile and info.get("is_ext_shared") is not False:
+        return replace(profile, external=True)
+    return profile
 
 
 def configured(info):

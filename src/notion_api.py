@@ -46,7 +46,7 @@ def _source(row, expected=None):
     uid = _id(row.get("id"))
     if (row.get("object") != "data_source" or row.get("in_trash") or expected and uid != expected):
         raise NotionError("選択した Notion データベースを確認できません。")
-    return {"id": uid, "title": _text(row.get("title", []))[:120] or f"無題（{uid[:8]}）"}
+    return {"id": uid, "title": _text(row.get("title") or []).strip()[:120] or f"無題（{uid[:8]}）"}
 
 
 def _link(uid):
@@ -187,16 +187,22 @@ class Notion:
         # 書き込みの成否が不明なら、同じ書き込みを自動では繰り返さない。
         raise NotionError("Notion の応答を確認できませんでした。操作結果を Notion で確認してください。")
 
-    def sources(self, cursor=None):
-        """本人が接続先を選ぶ画面にだけ一覧を返す。"""
-        data = self._request("POST", "search", {"filter": {"property": "object", "value": "data_source"},
-                                                "page_size": 25, **_cursor(cursor)})
+    def _search_titles(self, kind, cursor, query):
+        body = {"filter": {"property": "object", "value": kind}, "page_size": 25, **_cursor(cursor)}
+        if query is not None:
+            if not isinstance(query, str) or not query.strip() or len(query) > 240:
+                raise NotionError("Notion の検索語を指定してください。")
+            body["query"] = query.strip()
+        return self._request("POST", "search", body)
+
+    def sources(self, cursor=None, *, query=None):
+        """接続に共有されたデータソースをタイトルで探す。"""
+        data = self._search_titles("data_source", cursor, query)
         return _listing(data, [_source(row) for row in data["results"] if not row.get("in_trash")])
 
-    def parents(self, cursor=None):
-        """接続先の選択画面に通常ページだけを返す。データベースの行は含めない。"""
-        data = self._request("POST", "search", {"filter": {"property": "object", "value": "page"},
-                                                "page_size": 25, **_cursor(cursor)})
+    def parents(self, cursor=None, *, query=None):
+        """親に使える通常のページをタイトルで探す。データベースの行は含めない。"""
+        data = self._search_titles("page", cursor, query)
         items = [{**_page(row), "title": _title(row["properties"])[:120] or "無題"} for row in data["results"]
                  if row.get("parent", {}).get("type") in _REGULAR and not row.get("in_trash") and not row.get("is_archived")]
         return _listing(data, items)
@@ -223,6 +229,10 @@ class Notion:
     def _fields(self, source):
         row = self._request("GET", f"data_sources/{source}")
         info = _source(row, source)
+        # 同名のデータソースを、本人が共有したデータベースのリンクと照合する。
+        parent = row.get("parent") or {}
+        if parent.get("type") == "database_id":
+            info["database_url"] = _link(_id(parent.get("database_id")))["url"]
         fields = {k: v for k, v in row["properties"].items() if v["type"] in _TYPES}
         title = next((k for k, v in fields.items() if v["type"] == "title"), None)
         if not title:

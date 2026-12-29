@@ -52,7 +52,7 @@ class RequestToolsTest(unittest.TestCase):
         schemas = {tool["name"]: tool["inputSchema"] for tool in listing["result"]["tools"]}
         self.assertEqual(set(schemas), set(NAMES) - {
             "plot_metrics", "read_metrics", "prepare_paper_figure", "view_figure", "attach_figure",
-            "manage_notion", "notion_schema", "search_notion", "read_notion", "add_notion_page", "propose_notion_change",
+            "manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page", "propose_notion_change",
         })
         # 変更時にクライアントが新規登録用の既定値を補わないようにする。
         for field in "timezone", "lead_minutes":

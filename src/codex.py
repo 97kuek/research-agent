@@ -84,7 +84,7 @@ def command(model_id, profile, session_id):
         args += ["-c", _mcp_config("research", server, ["run_command"])]
     if profile.request_dir:
         server, tools = request_server(profile.request_dir)
-        if research or profile.name == "experiment-report":
+        if research or profile.name == "experiment-report" or (profile.request_dir / "reader.sock").is_socket():
             from .request_tools import READER_KEY
             server["env_vars"] = [READER_KEY]
         args += ["-c", _mcp_config("requests", server, tools)]

@@ -48,7 +48,8 @@ def scope(profile):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
-def prepare(directory, owner, channel, thread, target, *, experiments=False, paper=False, mentions_only=False):
+def prepare(directory, owner, channel, thread, target, *, experiments=False, paper=False, mentions_only=False,
+            notion_access=None):
     """実行先や権限を決める情報は bot 側に残す。予定は本人の同じスレッド分だけ。"""
     rows = [row for row in store().list(owner, channel, thread) if row["scope"] == target]
     by_id = {row["id"]: row for row in rows}
@@ -61,8 +62,10 @@ def prepare(directory, owner, channel, thread, target, *, experiments=False, pap
         "jobs": [{k: row[k] for k in ("id", "active", *fields)} for row in rows],
         "timezone": config.SCHEDULE_TIMEZONE,
     }
-    if experiments:
-        context["notion"] = notion.databases(owner, channel)
+    if notion_access is not None:
+        # 保存先の名前は必要なときにだけ検索し、予定には登録された1件だけを渡す。
+        context["notion"] = {}
+        context["notion_search"] = notion_access
     for job, row in zip(context["jobs"], rows):
         if row.get("notion"):
             job["notion"] = row["notion"]
@@ -92,7 +95,7 @@ def readable_experiment(run, channel, allowed, target):
                 and run.get("scope") == target)
 
 
-def reader(client, channel, owner, allowed, target, directory, context, env):
+def reader(client, channel, owner, allowed, target, directory, context, env, *, connection=None):
     """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
     def experiment(key):
         run = threadstate.get(key).get("experiment")
@@ -103,8 +106,12 @@ def reader(client, channel, owner, allowed, target, directory, context, env):
         if owner not in allowed:
             raise ValueError("依頼者の権限を確認できません。")
         if name in request_tools.NOTION_TOOLS:
-            return notion.tool(client, owner, channel, name, args,
-                               current=lambda: scope(profiles.current(client, channel)) == target)
+            def current():
+                return notion.connection(owner) == connection and scope(profiles.current(client, channel)) == target
+
+            if name != "manage_notion" and (not connection or not current()):
+                raise ValueError("Notion の接続が変わりました。")
+            return notion.tool(client, owner, channel, name, args, current=current)
         if name == "search_slack":
             return slack_reader.search_slack(client, channel, allowed, **args)
         if name == "read_thread":
