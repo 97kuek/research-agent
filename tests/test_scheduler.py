@@ -29,7 +29,7 @@ class SchedulerCase(unittest.TestCase):
         self.client = mock.Mock(spec=["conversations_info", "auth_test", "conversations_replies"])
         self.client.auth_test.return_value = {"bot_id": "B1"}
         self.client.conversations_replies.return_value = {"messages": []}
-        self.info = {"id": "C1", "is_member": True, "is_archived": False}
+        self.info = {"id": "C1", "is_member": True, "is_archived": False, "is_ext_shared": False}
         self.client.conversations_info.return_value = {"channel": self.info}
         self.turn = mock.Mock(return_value=("集計結果", "job-session", False))
         self.post, self.upload = mock.Mock(return_value="200.1"), mock.Mock()
@@ -96,6 +96,12 @@ class SchedulerTest(SchedulerCase):
         ready = self.prepare_delivery()
         self.lookup.return_value = replace(self.profile, work_dir=self.root / "other")
         self.assert_delivery_blocked(ready)
+
+    def test_internal_result_is_withheld_when_channel_becomes_shared(self):
+        ready = self.prepare_delivery()
+        self.info["is_ext_shared"] = True
+        self.assert_delivery_blocked(ready)
+        self.assertEqual(self.saved(), ("access_changed", None))
 
     def defer_delivery(self, at):
         with mock.patch.object(scheduler.time, "time", return_value=at), self.assertLogs(scheduler.log, "WARNING"):

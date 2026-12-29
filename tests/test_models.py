@@ -274,9 +274,28 @@ class ModelSelectionTest(BotTestCase):
             self.assertTrue(approvals.consume(self.KEY, "git push"))
             self.assertFalse(approvals.consume(self.KEY, "git push"))
 
+    def test_sharing_changed_during_generation_withholds_answer_and_files(self):
+        def share(*args):
+            outbox = args[3].edit_dir
+            outbox.mkdir(parents=True, exist_ok=True)
+            (outbox / "private.csv").write_text("内部資料")
+            self.lookup.return_value = replace(self.profile, external=True)
+            return "内部の回答", "C", False
+
+        self.claude.side_effect = share
+        with mock.patch.object(self.bot, "upload_outbox") as upload:
+            self.mention("100.1", "opus 資料をまとめて", thread=None)
+            self.bot.post_reply.assert_not_called()
+            upload.assert_not_called()
+            self.assertTrue((self.folder / "outbox/100.1/held/private.csv").exists())
+        self.claude.side_effect = None
+        self.mention("100.2", "opus 続き")
+        self.assertIsNone(self.claude.call_args.args[1])
+        self.assertNotIn("内部の回答", self.claude.call_args.args[0])
+
     def test_changed_workspace_does_not_resume_or_retrieve_previous_attachments(self):
         self.mention("100.1", "opus 質問", thread=None)
-        self.lookup.assert_called_once_with(self.client, "C1")
+        self.lookup.assert_called_with(self.client, "C1")
         self.lookup.return_value = replace(self.profile, work_dir=self.folder / "other")
         with mock.patch.object(self.bot.attachments, "earlier") as earlier:
             self.reply("100.2", "続き")

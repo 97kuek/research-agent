@@ -94,6 +94,10 @@ class FeedbackSlackTest(BotTestCase):
         self.click(action, ts=ts, thread="199.1")
         self.click(action, ts="190.1")
         self.click({**action, "value": "old-token"}, ts=ts)
+        with mock.patch.object(self.client, "conversations_info", return_value={
+            "channel": {"id": "C9", "is_member": True, "is_ext_shared": True}
+        }):
+            self.click(action, ts=ts)
         event = {"channel": "C9", "ts": "300.1", "thread_ts": "200.1", "user": "U9"}
         self.bot.route(self.client, event, "承認", "astra")
         self.handle.assert_not_called()
@@ -130,7 +134,8 @@ class FeedbackSlackTest(BotTestCase):
         self.snapshot.return_value = ("tree", diff, [])
         self.client.files_upload_v2.return_value = {"ok": True, "files": [{"id": "F1"}]}
         self.show()
-        self.assertEqual(self.client.method_calls[0][0], "files_upload_v2")
+        calls = [call[0] for call in self.client.method_calls]
+        self.assertLess(calls.index("files_upload_v2"), calls.index("chat_postMessage"))
         upload = self.client.files_upload_v2.call_args.kwargs
         self.assertEqual((upload["channel"], upload["thread_ts"], upload["content"]), ("C9", "200.1", diff))
         posted = self.client.chat_postMessage.call_args.kwargs

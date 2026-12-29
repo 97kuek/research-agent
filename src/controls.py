@@ -43,7 +43,7 @@ def scope(profile):
     development_file = str(config.ROOT_DIR / "AGENTS.md")
     if excluded and excluded[-1] == development_file:
         excluded.pop()
-    fields = [str(profile.work_dir.resolve()), profile.name, json.dumps(settings, ensure_ascii=False),
+    fields = [*profiles.workspace_key(profile), json.dumps(settings, ensure_ascii=False),
               guard.read_text() if profile.guard else ""]
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 

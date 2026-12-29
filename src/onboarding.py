@@ -92,8 +92,8 @@ def _greet(client, info, ts, inviter, admin, run_turn):
     channel = info["id"]
     key = sessions.thread_key(channel, ts)
     message, footer, reply_id = _opening(client, info, key, admin, run_turn)
-    latest = slack_reader.member_channel(client, channel)
-    if (not latest or latest.get("is_ext_shared") is not False or inviter not in config.ALLOWED_USER_IDS
+    latest = slack_reader.internal_channel(client, channel)
+    if (not latest or inviter not in config.ALLOWED_USER_IDS
             or admin != (channel == config.ADMIN_CHANNEL_ID) or profiles.from_info(latest) != profiles.from_info(info)):
         return
     state = threadstate.get(key)
@@ -159,8 +159,8 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
             return
         if expected and expected != ("research" if config.ADMIN_CHANNEL_ID else "admin"):
             return
-        info = slack_reader.member_channel(client, channel)
-        if not info or not info.get("name") or info.get("is_ext_shared") is not False:
+        info = slack_reader.internal_channel(client, channel)
+        if not info or not info.get("name"):
             return
         if not config.ADMIN_CHANNEL_ID:
             if config.ADMIN_USER_IDS and inviter not in config.ADMIN_USER_IDS:
@@ -207,8 +207,8 @@ def help_menu(client, channel, owner):
     """既存チャンネルでもメンションだけで本人用の案内を開ける。"""
     if owner not in config.ALLOWED_USER_IDS:
         return False
-    info = slack_reader.member_channel(client, channel)
-    if not info or info.get("is_ext_shared") is not False:
+    info = slack_reader.internal_channel(client, channel)
+    if not info:
         return False
     if channel == config.ADMIN_CHANNEL_ID:
         text, choices = _admin()
@@ -248,8 +248,8 @@ def respond(client, body, *, run_turn=None):
     if action["action_id"] == "setup_notion":
         notion.menu(client, owner, channel)
         return
-    info = slack_reader.member_channel(client, channel)
-    if not info or info.get("is_ext_shared") is not False:
+    info = slack_reader.internal_channel(client, channel)
+    if not info:
         return
     if action["action_id"] == "setup_guide":
         if channel == config.ADMIN_CHANNEL_ID:

@@ -36,6 +36,12 @@ def member_channel(client, channel):
     return info
 
 
+def internal_channel(client, channel):
+    """参加中で、外部組織との共有がないと確認できたチャンネルに限る。"""
+    info = member_channel(client, channel)
+    return info if info and info.get("is_ext_shared") is False else None
+
+
 def _identity(client, channel):
     if member_channel(client, channel) is None:
         raise ValueError("研究チャンネルへの参加を確認できません。")

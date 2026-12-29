@@ -57,6 +57,14 @@ class Profile:
     request_dir: Path | None = None  # この依頼だけで使う MCP ツールの受け渡し先
 
 
+def workspace_key(profile):
+    """内部の既存記録と互換性を保ち、共有範囲が違う場合は別の作業場として照合する。"""
+    fields = [str(profile.work_dir.resolve()), profile.name]
+    if profile.external:
+        fields.append("external")
+    return fields
+
+
 def _normalize(name):
     # 全角・半角や大文字・小文字の違いで一致しなくならないようにそろえる
     return unicodedata.normalize("NFKC", name).lower()
@@ -117,6 +125,8 @@ def from_info(info):
             return None
         return load("research", {"work_dir": folder})
     if entry := configured(info):
+        if entry["profile"] == "research" and info.get("is_ext_shared") is not False:
+            return None
         return load(entry["profile"], entry)
     if info.get("id") and threadstate.get(info["id"] + ":setup").get("blocked"):
         return None

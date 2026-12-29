@@ -31,7 +31,7 @@ from slack_bolt.middleware.ignoring_self_events import IgnoringSelfEvents
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
-from . import notion, onboarding, profiles, ratings, scheduler, sessions, threadstate, workspace
+from . import notion, onboarding, profiles, ratings, scheduler, sessions, slack_reader, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -203,7 +203,7 @@ def permalink(client, channel, ts):
 def report(client, text):
     """フィードバック反映の報告チャンネルに投稿する（channels.toml で設定していなければ何もしない）。"""
     try:
-        if channel := profiles.report_channel(client):
+        if (channel := profiles.report_channel(client)) and slack_reader.internal_channel(client, channel):
             post_reply(client, channel, None, text)
     except Exception:
         log.exception("failed to post report")
@@ -224,6 +224,8 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
         answer = unicodedata.normalize("NFKC", prompt).strip()
         approve = APPROVE_PATTERN.match(answer)
         if admin and (feedback.pending() or {}).get("thread") == key:
+            if not slack_reader.internal_channel(client, channel):
+                return
             if CANCEL_PATTERN.match(answer):
                 finish_feedback(client, key, approve=False)
             elif approve:
@@ -272,6 +274,8 @@ def post_proposal(client, channel, thread_ts, is_error):
         if not diff:
             feedback.discard()
             post_reply(client, channel, thread_ts, "差分がないため、修正案を閉じました。")
+            return
+        if channel != config.ADMIN_CHANNEL_ID or not slack_reader.internal_channel(client, channel):
             return
         if len(diff) > DIFF_MAX_LEN:
             uploaded = client.files_upload_v2(channel=channel, thread_ts=thread_ts, content=diff,
@@ -341,7 +345,8 @@ def on_feedback(ack, body, client):
                 or card["token"] != action.get("value") or card["branch"] != pending.get("branch")
                 or not review.get("shown") or card["digest"] != review.get("digest")):
             return
-        finish_feedback(client, key, approve=action["action_id"] == "feedback_approve")
+        if slack_reader.internal_channel(client, channel):
+            finish_feedback(client, key, approve=action["action_id"] == "feedback_approve")
 
 
 def finish_approval(client, event, model, effort, approve, ids=None, message_ts=None):
@@ -578,7 +583,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         return
     # CLI の履歴には以前許可されていた人の投稿や添付もある。利用者の範囲が変わったら再開しない。
     members = hashlib.sha256(json.dumps(sorted(ALLOWED_USER_IDS)).encode()).hexdigest()
-    base_scope = [str(profile.work_dir.resolve()), profile.name, profile.guard, members]
+    if feedback_mode and profile.external:
+        return
+    base_scope = [*profiles.workspace_key(profile), profile.guard, members]
     owner = event.get("user")
     use_notion = not feedback_mode and not profile.external and notion.supported(profile, channel)
     linked = notion.connection(owner) if use_notion else None
@@ -618,20 +625,25 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     target = controls.scope(profile)
 
     def can_share():
-        if not linked:
-            return True
+        if owner and owner not in ALLOWED_USER_IDS:
+            return False
         try:
-            current_profile = notion.checked_channel(client, owner, channel)
-            return controls.scope(current_profile) == target and notion.connection(owner) == linked
+            if linked:
+                current_profile = notion.checked_channel(client, owner, channel)
+                if notion.connection(owner) != linked:
+                    return False
+            else:
+                current_profile = profiles.for_channel(client, channel)
+            return current_profile is not None and controls.scope(current_profile) == target
         except Exception as exc:
-            log.warning("Notion access unconfirmed (%s)", type(exc).__name__)
+            log.warning("reply destination unconfirmed (%s)", type(exc).__name__)
             return False
 
     if feedback_mode:
         profile = feedback.profile(profile)
     else:
         profile = controls.improved(profile, channel)
-        outbox = workspace.outbox_dir(profile.work_dir, thread_ts)
+        outbox = workspace.outbox_dir(profile.work_dir, f"external-{thread_ts}" if profile.external else thread_ts)
         profile = profiles.with_outbox(profile, outbox)
     env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope, "AGENT_OWNER": event.get("user") or ""}
     turn = nullcontext()
@@ -652,7 +664,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             latest = _request_profile(client, channel, thread_ts)
             if latest is None:
                 return
-            if controls.scope(latest) != target or (linked and latest.external):
+            if controls.scope(latest) != target:
                 post_reply(client, channel, thread_ts, "待機中に作業場か権限が変わりました。改めて依頼してください。")
                 return
         if linked and notion.connection(owner) != linked:
@@ -715,11 +727,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     # 作業場を変えたチャンネルでは、前の作業場で始めたセッションを再開できないので、新しく始める
                     log.warning("session unavailable, starting a new one reply_id=%s", usage.reply_id)
                     result, session_id, is_error = execute(None)
-            if not is_error and prepared and event.get("user") in ALLOWED_USER_IDS:
-                if can_share():
-                    result, requests = controls.prepare_reply(client, key, ts, directory, prepared[0], result)
-                else:
+            if not is_error and prepared and owner in ALLOWED_USER_IDS:
+                if linked and not can_share():
                     result, is_error = "Notion の共有範囲を確認できないため、回答を保留しました。", True
+                else:
+                    result, requests = controls.prepare_reply(client, key, ts, directory, prepared[0], result)
         except Exception as e:
             usage.failed(e)
             log.error("execution failed reply_id=%s (%s)", usage.reply_id, type(e).__name__)
@@ -728,8 +740,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             status.stop()
         footer = usage.finish(is_error)
         if not can_share():
-            threadstate.end_turn(key, ts)
             status.clear()
+            # 送れなかった資料が別の人の次の依頼に添付されないよう保留する。
+            if outbox:
+                for path in workspace.unsent(outbox):
+                    workspace.archive(path, sent=False)
             return
         if session_id:
             if feedback_mode:
