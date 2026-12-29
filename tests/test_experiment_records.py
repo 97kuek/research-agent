@@ -1,5 +1,6 @@
 """架空の実験ログだけで実験ノートの再開、数値の出所、別ファイルの保護を確認する。"""
 
+import errno
 import hashlib
 import sqlite3
 import tempfile
@@ -94,6 +95,24 @@ class ExperimentRecordsTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT status, exit_code, invalid_metrics FROM experiments"),
                          [("failed", 7, len(bad))])
         self.assertEqual(self.rows("SELECT line_no FROM metrics ORDER BY line_no"), [(len(bad)+2,), (len(bad)+3,)])
+
+    def test_interrupted_first_record_does_not_block_the_next_experiment(self):
+        with patch("src.experiment_records._experiment", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            record(self.work, KEY, self.run, self.folder)
+        self.assertFalse(self.db.exists())
+        with patch("src.experiment_records.ctypes.CDLL") as libc, patch("ctypes.get_errno", return_value=errno.EINVAL):
+            libc.return_value.renameat2.return_value = -1
+            record(self.work, KEY, self.run, self.folder)
+        self.assertEqual(self.db.stat().st_nlink, 1)
+        self.assertEqual(self.rows("SELECT status FROM experiments"), [("running",)])
+
+    def test_first_record_never_replaces_a_file_created_during_initialization(self):
+        def create_other(*args):
+            self.db.write_bytes(b"original")
+
+        with patch("src.experiment_records._experiment", side_effect=create_other), self.assertRaises(FileExistsError):
+            record(self.work, KEY, self.run, self.folder)
+        self.assertEqual(self.db.read_bytes(), b"original")
 
     def test_concurrent_creation_and_key_collision(self):
         def start(i):

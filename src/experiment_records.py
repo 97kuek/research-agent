@@ -1,5 +1,7 @@
 """作業場の実験ノート。数値は出力ログの METRIC 行だけから取り込み、考察は保存しない。"""
 
+import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -8,6 +10,7 @@ import math
 import os
 import sqlite3
 import stat
+import tempfile
 from collections import deque
 from contextlib import closing, contextmanager
 from itertools import islice
@@ -34,6 +37,47 @@ _MISMATCH = "実験ノートと実験の出力ログを照合できません。"
 MAX_FIGURE_POINTS = 100_000
 
 
+def _publish_notebook(directory, staging, path):
+    """Linux の RENAME_NOREPLACE で、既存ファイルを残しつつ初回の記録を一度で公開する。"""
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is not None:
+        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        if rename(directory, os.fsencode(staging.name), directory, os.fsencode(path.name), 1) == 0:
+            return
+        code = ctypes.get_errno()
+        if code not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise OSError(code, os.strerror(code), path)
+    # 共有ファイルシステムが未対応でも上書きは禁止。一時名はロックを解く前に外す。
+    os.link(staging.name, path.name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+    os.unlink(staging.name, dir_fd=directory)
+
+
+@contextmanager
+def _notebook_path(directory, path, readonly):
+    new = not os.path.lexists(path)
+    if new and readonly:
+        raise ValueError(_INVALID)
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        file = path.with_name(path.name + suffix)
+        if os.path.lexists(file):
+            info = file.lstat()
+            if new or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError(_INVALID)
+    if new:
+        # 初回は最初の記録を確定してから公開する。中断で空のノートを残さず、既存のファイルも上書きしない。
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False) as staging:
+            staging.close()
+            temp = Path(staging.name)
+            yield temp
+            _publish_notebook(directory, temp, path)
+    else:
+        # 別の SQLite ファイルを開いてジャーナルを復旧することも避ける。
+        with path.open("rb") as source:
+            if source.read(72)[68:72] != b"RAEX":
+                raise ValueError(_INVALID)
+        yield path
+
+
 @contextmanager
 def _database(work_dir, *, readonly=False):
     path = work_dir / "EXPERIMENTS.sqlite3"
@@ -43,33 +87,19 @@ def _database(work_dir, *, readonly=False):
     directory = os.open(work_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(directory, fcntl.LOCK_SH if readonly else fcntl.LOCK_EX)
-        for file in (path, *(path.with_name(path.name + s) for s in ("-journal", "-wal", "-shm"))):
-            if os.path.lexists(file):
-                info = file.lstat()
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        with _notebook_path(directory, path, readonly) as target:
+            mode = "ro" if readonly else "rw"
+            with closing(sqlite3.connect(target.absolute().as_uri() + "?mode=" + mode, uri=True)) as db, db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("BEGIN" if readonly else "BEGIN IMMEDIATE")
+                if target != path:
+                    db.execute(f"PRAGMA application_id={_APP_ID}")
+                    for statement in _SCHEMA:
+                        db.execute(statement)
+                elif {r[0] for r in db.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL")} != set(_SCHEMA):
                     raise ValueError(_INVALID)
-        new = not path.exists()
-        if new:
-            if readonly:
-                raise ValueError(_INVALID)
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-        else:
-            # 別の SQLite ファイルを開いてジャーナルを復旧することも避ける。
-            with path.open("rb") as source:
-                if source.read(72)[68:72] != b"RAEX":
-                    raise ValueError(_INVALID)
-        mode = "ro" if readonly else "rw"
-        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=" + mode, uri=True)) as db, db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("BEGIN" if readonly else "BEGIN IMMEDIATE")
-            if new:
-                db.execute(f"PRAGMA application_id={_APP_ID}")
-                for statement in _SCHEMA:
-                    db.execute(statement)
-            elif {r[0] for r in db.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL")} != set(_SCHEMA):
-                raise ValueError(_INVALID)
-            yield db
+                yield db
     finally:
         os.close(directory)
 

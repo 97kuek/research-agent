@@ -1,7 +1,10 @@
 """合成スクリプトだけを使い、実験の起動前検査と引数を確認する。"""
 
 import json
+import os
+import py_compile
 import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -41,6 +44,18 @@ class ExperimentCommandTest(unittest.TestCase):
         self.install_venv()
         argv, digest = self.prepare("python -m examples.demo --device cuda:0", gpu=2, model="astra")
         self.assertEqual(self.prepare(shlex.join(argv), gpu=2, model="opus"), (argv, digest))
+
+    def test_module_runs_the_reviewed_source_even_when_cached_bytecode_matches_time_and_size(self):
+        self.script.write_text("print('old')\n")
+        original = self.script.stat()
+        py_compile.compile(str(self.script), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+        self.script.write_text("print('new')\n")
+        os.utime(self.script, ns=(original.st_atime_ns, original.st_mtime_ns))
+        prior = [sys.executable, "-E", "-s", "-m", "train"]
+        argv, digest = self.prepare("python -m train")
+        self.assertEqual(commands.recorded_argv(argv), prior)
+        self.assertEqual(self.prepare(shlex.join(prior)), (argv, digest))
+        self.assertEqual(subprocess.check_output(argv, cwd=self.work, env={}, timeout=5), b"new\n")
 
     def test_recorded_form_still_requires_the_same_interpreter_flags_and_guard(self):
         python = self.install_venv()

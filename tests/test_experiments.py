@@ -519,6 +519,36 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
         self.assert_parent(2, "▶︎合計を確認")
 
+    def test_transient_access_checks_only_allow_a_fresh_click_on_the_same_card(self):
+        self.preview()
+        info = {"channel": self.info}
+        # 最初の照会時、親投稿直後、ノート作成後の順に障害が起きる。
+        for count in (1, 2, 3):
+            self.client.conversations_info.side_effect = [info] * (count - 1) + [TimeoutError()]
+            self.press(action_ts=f"201.{count}")
+            self.assert_not_started()
+            self.assertIn("U1", threadstate.get(self.key)["experiment_cards"])
+            self.assertIn("もう一度", self.client.chat_update.call_args.kwargs["text"])
+        self.client.conversations_info.side_effect = None
+        self.press(action_ts="201.3")
+        self.assert_not_started()
+        self.press(action_ts="201.4")
+        self.wait_for_exit()
+        self.assert_parent(2, "▶︎合計を確認")
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+
+    def test_parent_post_can_only_be_retried_when_slack_did_not_accept_it(self):
+        self.preview()
+        self.client.chat_postMessage.side_effect = [SlackApiError("limit", {"error": "ratelimited"}), TimeoutError()]
+        self.press(action_ts="201.1")
+        self.assertIn("U1", threadstate.get(self.key)["experiment_cards"])
+        with self.assertLogs(experiments.log, level="ERROR"):
+            self.press(action_ts="201.2")
+        self.press(action_ts="201.3")
+        self.assertFalse(threadstate.get(self.key)["experiment_cards"])
+        self.assertEqual(self.client.chat_postMessage.call_count, 3)
+        self.assert_not_started()
+
     def test_busy_does_not_extend_ttl_and_dismiss_still_works(self):
         self.preview(2)
         created = threadstate.get(self.key)["experiment_cards"]["U1"]["values"]["at"]

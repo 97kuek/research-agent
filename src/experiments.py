@@ -24,6 +24,8 @@ from .usage import Usage
 log = logging.getLogger(__name__)
 _lock = threading.RLock()
 CARD_TTL = 3600
+_GPU_WAIT = "GPU は使用中です。空いたらもう一度「開始」を押してください。"
+_SLACK_WAIT = "Slack との通信に失敗しました。時間をおいてもう一度「開始」を押してください。"
 _CHOICES = (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))
 
 
@@ -96,10 +98,13 @@ def _show_details(client, run, thread):
 
 def _finish_estimate(run):
     """同じ条件で成功した直近3回の中央値を優先し、実績がなければ提案時の見積もりを使う。"""
-    fields = ("owner", "channel", "scope", "command", "digest", "gpu_index", "uuid")
+    fields = ("owner", "channel", "scope", "digest", "gpu_index", "uuid")
+    commands = {run["command"], shlex.join(experiment_command.recorded_argv(shlex.split(run["command"])))}
     durations = []
     for past in threadstate.experiments().values():
-        if past.get("code") != 0 or any(past.get(field) != run[field] for field in fields):
+        if past.get("code") != 0 or past.get("command") not in commands:
+            continue
+        if any(past.get(field) != run[field] for field in fields):
             continue
         start, end = past.get("started"), past.get("ended")
         if (isinstance(start, (int, float)) and isinstance(end, (int, float))
@@ -155,7 +160,7 @@ def respond(client, body):
         if details:
             _show_details(client, run, message["thread_ts"])
             return
-        # 同じクリックの遅延や再配信で、空いた GPU を自動的に使い始めない。
+        # クリックの遅延や再配信で、通信や GPU の空きが回復した直後に自動起動しない。
         if card.get("busy_at") and Decimal(action.get("action_ts") or 0) <= Decimal(card["busy_at"]):
             return
         if not controls.matching_card(key, owner, "experiment", card["ts"], card["token"]):
@@ -165,20 +170,15 @@ def respond(client, body):
             try:
                 run = _start(client, card)
                 notice = None
-            except gpu.Busy as exc:
-                if "phase" in run:
-                    notice = "開始を確認できませんでした。実行記録を確認してください。"
-                elif exc.uuid != run["uuid"]:
-                    notice = "開始していません。対象の GPU が変わりました。再度確認してください。"
-                else:
-                    # 未開始が確実なときだけ同じカードを戻す。提案時刻と承認内容は変えない。
-                    card["busy_at"] = action.get("action_ts")
-                    with threadstate.edit(key) as state:
-                        state["experiment_cards"][owner] = card
-                    text = run["title"] + "\nGPU は使用中です。空いたらもう一度「開始」を押してください。"
-                    client.chat_update(channel=channel, ts=card["ts"], text=text,
-                                       blocks=[plain(text), actions("experiment", card["token"], _CHOICES)])
-                    return
+            except _RetryStart as exc:
+                # 未開始が確実なときだけ同じカードを戻す。提案時刻と承認内容は変えない。
+                card["busy_at"] = action.get("action_ts")
+                with threadstate.edit(key) as state:
+                    state["experiment_cards"][owner] = card
+                text = run["title"] + "\n" + str(exc)
+                client.chat_update(channel=channel, ts=card["ts"], text=text,
+                                   blocks=[plain(text), actions("experiment", card["token"], _CHOICES)])
+                return
             except ValueError as exc:
                 notice = f"開始していません。{exc}"
             except Exception:
@@ -193,6 +193,10 @@ def respond(client, body):
         client.chat_update(channel=channel, ts=card["ts"], text=text, blocks=[block])
 
 
+class _RetryStart(ValueError):
+    """実験は未起動で、同じ承認内容を本人が再確認できる。"""
+
+
 def _start(client, card):
     run = card["values"]
     command, execution = run["command"], run.get("execution")
@@ -205,24 +209,36 @@ def _start(client, card):
             raise ValueError("Python または引数を再確認するため、実験を改めて依頼してください。")
         return argv
 
-    def checked_resources():
-        if time.time() - run["at"] > CARD_TTL:
-            raise ValueError("確認から1時間を過ぎました。再度依頼してください。")
+    def checked_profile():
         try:
-            profile = _profile(client, run)
+            return _profile(client, run)
         except ValueError:
             raise
         except Exception as exc:
+            if slack_delivery.temporary(exc):
+                raise _RetryStart(_SLACK_WAIT) from exc
             raise ValueError("実験の権限を確認できませんでした。") from exc
-        if run["uuid"] and gpu.idle_gpu(run["gpu_index"]).uuid != run["uuid"]:
-            raise ValueError("対象の GPU が変わりました。再度確認してください。")
+
+    def checked_resources():
+        if time.time() - run["at"] > CARD_TTL:
+            raise ValueError("確認から1時間を過ぎました。再度依頼してください。")
+        profile = checked_profile()
+        if run["uuid"]:
+            try:
+                current = gpu.idle_gpu(run["gpu_index"]).uuid
+            except gpu.Busy as exc:
+                if exc.uuid == run["uuid"]:
+                    raise _RetryStart(_GPU_WAIT) from exc
+                current = exc.uuid
+            if current != run["uuid"]:
+                raise ValueError("対象の GPU が変わりました。再度確認してください。")
         return profile
 
     checked_command(checked_resources())
     # 開始操作は直列に処理する。自分の仮記録を作る前に他の実験の予約だけを調べる。
     if run["uuid"] and any(other["uuid"] == run["uuid"] and other["phase"] in ("starting", "running")
                            for other in threadstate.experiments().values()):
-        raise gpu.Busy(run["uuid"], "この GPU は別の実験が使用中です。")
+        raise _RetryStart(_GPU_WAIT)
     folder = _folder({"id": card["token"]})
     if folder.exists():
         raise ValueError("実験の保存先に以前の記録があります。")
@@ -230,7 +246,14 @@ def _start(client, card):
     reuse = "parent_ts" in run
     if not reuse:
         title = "▶︎" + run["title"]
-        parent = client.chat_postMessage(channel=run["channel"], text=title, blocks=[plain(title)], mrkdwn=False)
+        # 二重投稿を避ける。Slack が受理していないと分かる場合だけ同じカードで確認し直す。
+        try:
+            parent = slack_delivery.without_retries(client).chat_postMessage(
+                channel=run["channel"], text=title, blocks=[plain(title)], mrkdwn=False)
+        except Exception as exc:
+            if slack_delivery.not_sent(exc):
+                raise _RetryStart(_SLACK_WAIT) from exc
+            raise
         run["parent_ts"] = posted_ts(parent, run["channel"])
     key = sessions.thread_key(run["channel"], run["parent_ts"])
     if threadstate.get(key).get("experiment"):
@@ -240,11 +263,13 @@ def _start(client, card):
         threadstate.update(key, model=run["model"], effort=run["effort"])
     try:
         run["permalink"] = client.chat_getPermalink(channel=run["channel"], message_ts=run["parent_ts"])["permalink"]
-    except Exception:
+    except Exception as exc:
         if reuse:
+            if slack_delivery.temporary(exc):
+                raise _RetryStart(_SLACK_WAIT) from exc
             raise ValueError("実験スレッドを確認できません。改めて依頼してください。") from None
         log.warning("could not get permalink for %s", key)
-    profile = _profile(client, run)
+    profile = checked_profile()
     # 再試行用のカードには親投稿と元の依頼を残し、実験ノートには実行コマンドを残す。
     run = run.copy()
     run.pop("parent_ts")
@@ -262,8 +287,8 @@ def _start(client, card):
         experiment_runner.launch(folder, profile.work_dir, argv, run["uuid"], config.CLI_ENV)
     except (ValueError, FileExistsError) as exc:
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
-        # 空き待ちに戻すのは、起動前の仮記録を取り消せたときだけ。
-        retry = isinstance(exc, gpu.Busy) and exc.uuid == run["uuid"]
+        # 同じカードで再試行できるのは、起動前の仮記録を取り消せたときだけ。
+        retry = isinstance(exc, _RetryStart)
         experiment_records.cancel_start(profile.work_dir, key, run, folder, retry=retry)
         if retry:
             with threadstate.edit(key) as thread:

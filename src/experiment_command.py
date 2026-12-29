@@ -14,6 +14,16 @@ from .config import MODELS, PROFILES_DIR, ROOT_DIR
 
 _INVALID = "実験の起動方法を確認できず、開始カードを作れませんでした。実験は始まっていません。"
 _UNSAFE = "作業場の外、隠しファイル、リンクは実験に指定できません。"
+# 同じ秒に同じ長さで編集した -m の主ファイルも、確認したソースから読み直す。
+_MODULE_FLAGS = ["-B", "-X", "pycache_prefix=/dev/null"]
+
+
+def recorded_argv(argv):
+    """以前の実験ノートと照合するときだけ、Bot が追加したキャッシュ設定を外す。"""
+    module = 3 + len(_MODULE_FLAGS)
+    if argv[1:module + 1] == ["-E", "-s", *_MODULE_FLAGS, "-m"]:
+        return argv[:3] + argv[module:]
+    return argv
 
 
 def _local(root, name):
@@ -129,7 +139,7 @@ def prepare(profile, model: str, command: str, gpu_index: int) -> tuple[list[str
         # 実験ノートに残した起動形を再利用できる。別の仮想環境の同じ実体へのリンクは認めない。
         original = " ".join(parts)
         if parts[:3] == prefix:
-            parts = ["python", *parts[3:]]
+            parts = ["python", *recorded_argv(parts)[3:]]
         elif parts[0] not in ("python", "python3", ".venv/bin/python"):
             raise ValueError(_INVALID)
         if parts[0] == ".venv/bin/python" and python != str(root / parts[0]):
@@ -144,6 +154,8 @@ def prepare(profile, model: str, command: str, gpu_index: int) -> tuple[list[str
             raise ValueError("作業場にある実験用の Python ファイルを指定してください。")
         with script.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
+        if parts[1] == "-m":
+            prefix.extend(_MODULE_FLAGS)
         return [*prefix, *parts[1:]], digest
     except (OSError, RuntimeError):
         raise ValueError("作業場の Python または実験ファイルを確認できませんでした。") from None
