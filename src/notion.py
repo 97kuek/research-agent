@@ -114,7 +114,8 @@ def _find(owner, channel, kind, query, cursor=None):
     version = auth.version(owner)
     api = Notion(auth.access_token(owner, version=version))
     listing = (api.parents if kind == "page" else api.sources)(cursor, query=query)
-    items = auth.discover(owner, channel, listing["items"], kind=kind, version=version)
+    # 検索中のキー交換を反映し、古い接続の結果は保存先にも応答にも使わない。
+    items = account().discover(owner, channel, listing["items"], kind=kind, version=version)
     return json.dumps({**listing, "items": items}, ensure_ascii=False)
 
 

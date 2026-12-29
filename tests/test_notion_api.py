@@ -79,6 +79,14 @@ class NotionTest(unittest.TestCase):
                     search(query=query)
         self.call.assert_not_called()
 
+    def test_archived_source_cannot_be_discovered_or_written(self):
+        archived = {**SCHEMA, "is_archived": True}
+        self.call.side_effect = [{**EMPTY, "results": [archived]}, archived]
+        self.assertEqual(self.api.sources(query="論文")["items"], [])
+        with self.assertRaises(NotionError):
+            self.api.create(SOURCE, {"論文名": "例"})
+        self.assertEqual(self.call.call_count, 2)
+
     def test_untitled_source_keeps_its_identity_without_guessing_a_name(self):
         for title in ([], None, [{"plain_text": "  "}]):
             self.call.return_value = {**EMPTY, "results": [{**SCHEMA, "title": title}]}
@@ -238,6 +246,17 @@ class NotionTest(unittest.TestCase):
         with self.assertRaises(NotionError):
             self.api.create_child(SOURCE, "別件")
         self.assertTrue(all(c.args[0] == "GET" for c in self.call.call_args_list))
+
+    def test_incomplete_child_listing_cannot_authorize_creation(self):
+        for cursor in (None, "more"):
+            with self.subTest(cursor=cursor):
+                self.call.reset_mock()
+                partial = {"results": [], "request_status": {"type": "incomplete"},
+                           "has_more": bool(cursor), "next_cursor": cursor}
+                self.call.side_effect = [PARENT, partial, EMPTY, CHILD]
+                with self.assertRaises(NotionError):
+                    self.api.create_child(SOURCE, "例")
+                self.assertEqual(self.call.call_count, 2)
 
     def test_markdown_cannot_add_mentions_media_or_change_other_pages(self):
         for body in ('<mention url="user://id" />', '<synced-block-reference url="id">text</synced-block-reference>',

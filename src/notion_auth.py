@@ -40,11 +40,16 @@ class Auth:
                     source_id TEXT NOT NULL, key TEXT UNIQUE NOT NULL, name TEXT NOT NULL, writable INTEGER NOT NULL,
                     kind TEXT NOT NULL DEFAULT 'database',
                     PRIMARY KEY(owner, channel, source_id));
+                CREATE TABLE IF NOT EXISTS read_only(
+                    owner TEXT, channel TEXT, source_id TEXT, PRIMARY KEY(owner, channel, source_id));
                 BEGIN IMMEDIATE;
             """)
             # トークンの変更・削除時は全チャンネルの接続先と古い予約の権限を無効にする。
             for user, prior in db.execute("SELECT owner, fingerprint FROM accounts").fetchall():
                 if prior != self._fingerprints.get(user):
+                    # 閲覧制限だけを次の検索まで残し、古いキー・名前・予定の権限は引き継がない。
+                    db.execute("""INSERT OR IGNORE INTO read_only SELECT owner, channel, source_id
+                                  FROM bindings WHERE owner=? AND writable=0""", (user,))
                     db.execute("DELETE FROM accounts WHERE owner=?", (user,))
             for user, fingerprint in self._fingerprints.items():
                 db.execute("INSERT OR IGNORE INTO accounts VALUES(?,?,?)", (user, fingerprint, secrets.token_hex(16)))
@@ -79,6 +84,11 @@ class Auth:
                               (owner, channel, self._fingerprints.get(owner)))
             return [Binding(key, source_id, name, bool(write), kind) for key, source_id, name, write, kind in rows]
 
+    @staticmethod
+    def _take_read_only(db, owner, channel, source):
+        return db.execute("""DELETE FROM read_only WHERE owner=? AND channel=? AND source_id=? RETURNING 1""",
+                          (owner, channel, source)).fetchone() is not None
+
     def bind(self, owner, channel, source_id, name, write=False, *, version, kind="database"):
         if (not channel or not isinstance(write, bool) or not name.strip() or len(name) > 200
                 or kind not in ("database", "page")):
@@ -87,6 +97,7 @@ class Auth:
         with self._db(write=True) as db:
             if not version or version != self._version(db, owner):
                 raise ValueError("Notion の接続設定が変わりました。もう一度選択してください。")
+            self._take_read_only(db, owner, channel, source_id)
             # 名前の変更は引き継ぐ。接続先の種類・書き込み権限の変更後は、以前のキーで操作させない。
             row = db.execute("""INSERT INTO bindings VALUES(?,?,?,?,?,?,?)
                 ON CONFLICT(owner, channel, source_id) DO UPDATE SET name=excluded.name,
@@ -105,10 +116,11 @@ class Auth:
                 raise ValueError("Notion の接続が変わりました。")
             for item in items:
                 source = str(UUID(item["id"]))
-                row = db.execute("""INSERT INTO bindings VALUES(?,?,?,?,?,1,?)
+                write = not self._take_read_only(db, owner, channel, source)
+                row = db.execute("""INSERT INTO bindings VALUES(?,?,?,?,?,?,?)
                     ON CONFLICT(owner, channel, source_id) DO UPDATE SET name=excluded.name
                     WHERE kind=excluded.kind RETURNING key, writable""",
-                    (owner, channel, source, secrets.token_hex(16), item["title"], kind)).fetchone()
+                    (owner, channel, source, secrets.token_hex(16), item["title"], write, kind)).fetchone()
                 if row:
                     found.append({"database": row[0], "title": item["title"], "kind": kind, "write": bool(row[1])})
         return found

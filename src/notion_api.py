@@ -42,9 +42,13 @@ def _text(parts):
     return "".join(part.get("plain_text", "") for part in parts)
 
 
+def _removed(row):
+    return row.get("in_trash") or row.get("is_archived")
+
+
 def _source(row, expected=None):
     uid = _id(row.get("id"))
-    if (row.get("object") != "data_source" or row.get("in_trash") or expected and uid != expected):
+    if row.get("object") != "data_source" or _removed(row) or expected and uid != expected:
         raise NotionError("選択した Notion データベースを確認できません。")
     return {"id": uid, "title": _text(row.get("title") or []).strip()[:120] or f"無題（{uid[:8]}）"}
 
@@ -56,7 +60,7 @@ def _link(uid):
 def _page(row, source=None, expected=None, *, kind="data_source_id"):
     parent = row.get("parent", {})
     uid = _id(row.get("id"))
-    if (row.get("object") != "page" or row.get("in_trash") or row.get("is_archived") or expected and uid != expected
+    if (row.get("object") != "page" or _removed(row) or expected and uid != expected
             or (source is None and parent.get("type") not in _REGULAR)
             or (source is not None and (parent.get("type") != kind or _id(parent.get(kind)) != source))):
         raise NotionError("このページは指定した Notion の範囲で確認できません。")
@@ -77,6 +81,12 @@ def _listing(data, items, truncated=False):
         truncated = True
     _cursor(cursor)
     return {"items": items, "next_cursor": cursor, "truncated": bool(cursor or truncated)}
+
+
+def _duplicates_checked(data):
+    if (data.get("request_status") or {}).get("type") == "incomplete":
+        raise NotionError("Notion の重複確認が完了しませんでした。")
+    return data.get("has_more") is False and not data.get("next_cursor")
 
 
 def _plain(prop):
@@ -198,13 +208,13 @@ class Notion:
     def sources(self, cursor=None, *, query=None):
         """接続に共有されたデータソースをタイトルで探す。"""
         data = self._search_titles("data_source", cursor, query)
-        return _listing(data, [_source(row) for row in data["results"] if not row.get("in_trash")])
+        return _listing(data, [_source(row) for row in data["results"] if not _removed(row)])
 
     def parents(self, cursor=None, *, query=None):
         """親に使える通常のページをタイトルで探す。データベースの行は含めない。"""
         data = self._search_titles("page", cursor, query)
         items = [{**_page(row), "title": _title(row["properties"])[:120] or "無題"} for row in data["results"]
-                 if row.get("parent", {}).get("type") in _REGULAR and not row.get("in_trash") and not row.get("is_archived")]
+                 if row.get("parent", {}).get("type") in _REGULAR and not _removed(row)]
         return _listing(data, items)
 
     def parent(self, page):
@@ -217,7 +227,7 @@ class Notion:
         data = self._request("GET", f"blocks/{source}/children?{params}")
         pages = []
         for block in data["results"]:
-            if block.get("type") != "child_page" or block.get("in_trash") or block.get("is_archived"):
+            if block.get("type") != "child_page" or _removed(block):
                 continue
             parent = block.get("parent", {})
             if (block.get("object") != "block" or parent.get("type") != "page_id"
@@ -334,8 +344,7 @@ class Notion:
             })
             if data["results"]:
                 return {**_page(data["results"][0], source), "created": False}
-            if (data.get("has_more") is not False or data.get("next_cursor")
-                    or (data.get("request_status") or {}).get("type") == "incomplete"):
+            if not _duplicates_checked(data):
                 raise NotionError("Notion の重複確認が完了しませんでした。")
             return {**_page(self._request("POST", "pages", payload), source), "created": True}
 
@@ -354,7 +363,7 @@ class Notion:
                     if item["title"].strip().casefold() == title.strip().casefold():
                         return {"id": item["id"], "url": item["url"], "created": False}
                 cursor = data.get("next_cursor")
-                if data.get("has_more") is False and not cursor:
+                if _duplicates_checked(data):
                     row = self._request("POST", "pages", payload)
                     return {**_page(row, source, kind="page_id"), "created": True}
                 if not cursor:

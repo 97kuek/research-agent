@@ -196,6 +196,35 @@ class NotionMenuTest(unittest.TestCase):
         self.assertNotEqual(self.discover()["items"][0]["database"], key)
         self.connection.assert_called_with(self.tokens["U1"])
 
+    def test_connection_change_during_search_discards_the_old_results(self):
+        def rotate(*args, **kwargs):
+            self.tokens["U1"] = "mock-new-key"
+            return {"items": [MINUTES]}
+
+        self.api.sources.side_effect = rotate
+        with self.assertRaisesRegex(ValueError, "接続が変わりました"):
+            self.discover()
+        self.assertFalse(notion.databases("U1", "C1"))
+
+    def test_reconnecting_cannot_promote_a_read_only_destination(self):
+        previous = self.bind()
+        for replacement in ("mock-replacement", None, "mock-new-key"):
+            if replacement is None:
+                del self.tokens["U1"]
+                self.assertIsNone(notion.connection("U1"))
+                continue
+            self.tokens["U1"] = replacement
+            with self.assertRaises(ValueError):
+                notion.grant("U1", "C1", "read:" + previous)
+            target, = self.discover()["items"]
+            self.assertNotEqual(previous, target["database"])
+            self.assertFalse(target["write"])
+            previous = target["database"]
+            with self.assertRaises(ValueError):
+                notion.grant("U1", "C1", "add:" + previous)
+            self.assertTrue(self.discover(channel="C2")["items"][0]["write"])
+            self.assertTrue(self.discover(owner="U2")["items"][0]["write"])
+
     def test_schedules_cannot_discover_new_targets(self):
         key = self.bind(write=True)
         for scope in ("read:" + key, "add:" + key):
