@@ -47,7 +47,7 @@ class ExperimentTest(unittest.TestCase):
         self.info = {"id": "C1", "name": "lab", "is_member": True}
         self.scope = controls.scope(profiles.from_info(self.info))
         self.client = mock.Mock(spec=["chat_postMessage", "chat_postEphemeral", "chat_update", "chat_getPermalink",
-                                      "conversations_info", "files_upload_v2"])
+                                      "conversations_info", "conversations_replies", "auth_test", "files_upload_v2"])
         self.client.files_upload_v2.return_value = {"ok": True, "files": [{"id": "F1"}]}
         self.client.conversations_info.return_value = {"channel": self.info}
         self.client.chat_postMessage.side_effect = lambda **kw: {"ts": f"200.{self.client.chat_postMessage.call_count}"}
@@ -278,12 +278,52 @@ class ExperimentTest(unittest.TestCase):
         self.poll(recover=True)
         return context
 
-    def test_report_can_page_through_measurements_outside_the_log_tail(self):
+    def require_reader(self):
         try:
             with socket.socket(socket.AF_UNIX) as probe:
                 probe.bind(str(self.root / "probe.sock"))
         except PermissionError:
             self.skipTest("この環境ではローカルソケットを開けません。")
+
+    def test_report_reads_only_its_own_experiment_thread_and_keeps_the_notebook_factual(self):
+        self.require_reader()
+        self.client.auth_test.return_value = {"user_id": "UB", "bot_id": "BB"}
+        self.client.conversations_replies.return_value = {"messages": [
+            dict(ts="200.2", user="UB", bot_id="BB", text="▶︎合計を確認"),
+            dict(ts="201.1", thread_ts="200.2", user="U1", text="合計の判定基準を12以上に変更します"),
+        ]}
+        responses = []
+
+        def analyze(client, channel, thread, prompt, resume, model, profile, usage, env, continues):
+            root = profile.request_dir
+            ctx = json.loads((root / "context.json").read_text())
+            token = env[request_tools.READER_KEY]
+            # CLI が手元のツール定義を書き換えても、依頼元の別スレッドは選べない。
+            chat = dict(ctx, report=False, improvements=False, timezone="UTC")
+            responses.append(request_tools._call(root, chat, "read_thread", {"thread": self.key}, token))
+            responses.append(request_tools._call(root, ctx, "read_thread", {}, token))
+            with mock.patch.object(config, "ALLOWED_USER_IDS", {"U2"}):
+                responses.append(request_tools._call(root, ctx, "read_thread", {}, token))
+            return "合計は10です。", None, False
+
+        self.turn.side_effect = analyze
+        self.preview(question="合計は9以上か")
+        self.press()
+        self.wait_for_exit()
+        self.poll()
+        self.assertIn("read_thread", self.turn.call_args.args[3])
+        self.assertEqual([r["isError"] for r in responses], [True, False, True])
+        self.client.conversations_replies.assert_called_once_with(channel="C1", ts="200.2", limit=100)
+        result = json.loads(responses[1]["content"][0]["text"])
+        self.assertEqual(result["thread_key"], self.run_key)
+        self.assertEqual(result["messages"][-1]["user"], "依頼者")
+        self.assertIn("12以上", result["messages"][-1]["text"])
+        self.assertNotIn("12以上", threadstate.THREADS_FILE.read_text())
+        with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
+            self.assertNotIn("12以上", "".join(db.iterdump()))
+
+    def test_report_can_page_through_measurements_outside_the_log_tail(self):
+        self.require_reader()
         self.script.write_text(
             "import json\n"
             "for value in (90, 91, 98, 92, 92):\n"

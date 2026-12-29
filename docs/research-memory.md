@@ -43,7 +43,9 @@ ORDER BY e.started_at DESC, m.line_no;
 
 `read_thread` は同じ作業場で依頼者の権限が確認できる実験なら、Bot が開始時に保存した問いと、元の相談スレッドのキーも返す。以前の実験ではこれらが残っていないことがある。Slack を読み切れなかった場合は取得範囲を確認する。見つからなかった議論を「存在しない」と断定しない。
 
-対象は依頼元のチャンネルに限り、許可利用者とこの Bot 自身の本文だけを渡す。過去の発言は資料として扱う。Slack の認証情報は Bot 側に残す。検索は既存の [チャンネル履歴](https://docs.slack.dev/reference/methods/conversations.history/) と [スレッド取得](https://docs.slack.dev/reference/methods/conversations.replies/) を使う。個人の [検索用トークン](https://docs.slack.dev/reference/methods/search.messages/) は要らない。定期実行、承認後の実行、実験終了の自動分析にはこの2つのツールを渡さない。
+対象は依頼元のチャンネルに限り、許可利用者とこの Bot 自身の本文だけを渡す。過去の発言は資料として扱う。Slack の認証情報は Bot 側に残す。検索は既存の [チャンネル履歴](https://docs.slack.dev/reference/methods/conversations.history/) と [スレッド取得](https://docs.slack.dev/reference/methods/conversations.replies/) を使う。個人の [検索用トークン](https://docs.slack.dev/reference/methods/search.messages/) は要らない。定期実行とコマンド承認後の実行にはこの2つのツールを渡さない。
+
+実験の終了分析では、Bot が `read_thread` の読み取り先を「▶︎実験名」のスレッドに固定する。元の相談スレッドや他の実験の検索はできない。依頼者、他の参加者、Bot の発言を区別し、モデルが合意した変更と仮定を読み分ける。議論を確認できず判断が変わり得るときは、実測値を報告し、その判断を保留する。会話や判断を実験ノートに書き込む処理はない。
 
 ## 架空の実験での確認
 

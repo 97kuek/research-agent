@@ -15,7 +15,7 @@ from statistics import median
 from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
-from . import figure_candidates, figures, profiles, request_tools, sessions, threadstate
+from . import figure_candidates, figures, profiles, request_tools, sessions, slack_reader, threadstate
 from .prompts import experiment_result
 from .slack_blocks import plain, posted_ts
 from .usage import Usage
@@ -247,9 +247,14 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
                          settings=json.dumps(settings), effort=run["effort"], request_dir=root, git_sync=False)
 
         def read(name, args):
-            if name != "read_metrics" or run["owner"] not in config.ALLOWED_USER_IDS:
-                raise ValueError("この実験の測定値を参照できません。")
-            return experiment_records.read_metrics(profile.work_dir, key, run, _folder(run), **args)
+            if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, controls.scope(profile)):
+                raise ValueError("この実験を参照できません。")
+            if name == "read_thread":
+                return slack_reader.read_thread(client, channel, config.ALLOWED_USER_IDS, thread,
+                                                after=args.get("after"), requester=run["owner"])
+            if name == "read_metrics":
+                return experiment_records.read_metrics(profile.work_dir, key, run, _folder(run), **args)
+            raise ValueError("この実験の会話か測定値を指定してください。")
 
         env = {"AGENT_THREAD": "experiment:" + run["id"], request_tools.READER_KEY: secrets.token_hex(32)}
         usage = Usage(key, run["model"], run["effort"], None, False, experiment=True)

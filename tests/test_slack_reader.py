@@ -167,6 +167,21 @@ class SlackReaderTest(unittest.TestCase):
                 self.assertEqual(replies.call_args.kwargs["channel"], "C1")
                 self.assertEqual(replies.call_args.kwargs["ts"], PARENT)
 
+    def test_report_distinguishes_speakers_and_excludes_other_conversations(self):
+        def reply(i, text, **fields):
+            return message(f"170000000{i}.000001", text, thread_ts=PARENT, **fields)
+
+        self.client.conversations_replies.return_value = {"messages": [
+            message(PARENT, "▶︎比較", user="UBOT", bot_id="BBOT"),
+            reply(1, "仮に95%なら？", user="U2"), reply(2, "90%で決定 <@U1>"),
+            reply(3, "別の人", user="U9"), reply(4, "別のチャンネル", channel="C2"),
+            reply(5, "別アプリ", bot_id="B9"), message("1700000006.000001", "別の親投稿"),
+        ]}
+        result = json.loads(slack_reader.read_thread(self.client, "C1", self.allowed, PARENT, requester="U1"))
+        self.assertEqual([p["user"] for p in result["messages"]], ["Research Agent", "他の参加者", "依頼者"])
+        self.assertIn("90%で決定", result["messages"][-1]["text"])
+        self.assertNotIn("U1", str(result))
+
     def test_thread_continues_after_the_last_message_within_each_limit(self):
         replies = self.client.conversations_replies
         for count, text in ((50, "測定"), (2, "あ" * 6000)):

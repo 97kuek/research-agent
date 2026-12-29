@@ -185,7 +185,7 @@ def search_slack(client, channel, allowed, query, before=None):
     return json.dumps(result, ensure_ascii=False)
 
 
-def read_thread(client, channel, allowed, thread, after=None, *, experiment=None):
+def read_thread(client, channel, allowed, thread, after=None, *, experiment=None, requester=None):
     """実験ノートのキー、親投稿の時刻、Slack リンクのいずれかから会話を読む。"""
     ts = _parent(channel, thread)
     options = {"oldest": _timestamp(after)} if after else {}
@@ -207,7 +207,7 @@ def read_thread(client, channel, allowed, thread, after=None, *, experiment=None
                 result["next_after"] = last
             return json.dumps(result, ensure_ascii=False)
         for message in page["messages"]:
-            if message["ts"] != ts and message.get("thread_ts") != ts:
+            if message.get("channel", channel) != channel or (message.get("thread_ts") or message["ts"]) != ts:
                 continue
             if after and message["ts"] == ts:
                 continue
@@ -219,6 +219,10 @@ def read_thread(client, channel, allowed, thread, after=None, *, experiment=None
                 if len(post["text"]) > budget:
                     post["text"] = post["text"][:budget]
                     post["truncated"] = True
+                if requester is not None:
+                    if post["user"] != "Research Agent":
+                        post["user"] = "依頼者" if post["user"] == requester else "他の参加者"
+                    post["text"] = _PRIVATE.sub("［省略］", post["text"])
                 posts.append(post)
                 budget -= len(post["text"])
             last = message["ts"]

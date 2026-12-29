@@ -126,8 +126,8 @@ class RequestToolsTest(unittest.TestCase):
         listing, denied, invalid, proposal = self.run_stdio(
             LIST, call("schedule_task", **SCHEDULE), call("propose_experiment", **{**args, "gpu_index": True}),
             call("propose_experiment", **args), context=context)
-        self.assertEqual([t["name"] for t in listing["result"]["tools"]],
-                         ["read_figure_guide", "propose_experiment", "read_metrics"])
+        self.assertEqual({t["name"] for t in listing["result"]["tools"]},
+                         {"read_figure_guide", "propose_experiment", "read_metrics", "read_thread"})
         self.assertIn("error", denied)
         self.assertIn("error", invalid)
         self.assertEqual(read_requests(self.root, context), [{"name": "propose_experiment", "arguments": args}])
@@ -142,6 +142,13 @@ class RequestToolsTest(unittest.TestCase):
                 self.assertEqual(reply["result"]["content"][0]["text"], figures.instructions(topic))
             self.assertEqual(denied["error"]["code"], -32602)
             self.assertEqual(read_requests(self.root, context), [])
+
+    def test_report_cannot_choose_a_slack_target_or_search(self):
+        invalid = [call("read_thread", **args) for args in (
+            {"thread": "C1:100.2"}, {"channel": "C2"}, {"user": "U2"}, {"after": "1" * 25},
+        )]
+        for reply in self.run_stdio(*invalid, call("search_slack", query="比較"), context=REPORT):
+            self.assertEqual(reply["error"]["code"], -32602)
 
     def test_read_metrics_is_report_only_and_never_accepts_a_thread_or_path(self):
         denied, = self.run_stdio(call("read_metrics"))
@@ -158,7 +165,8 @@ class RequestToolsTest(unittest.TestCase):
         plot = call("plot_metrics", kind="line", metrics=["m2", "m1"])
         listing, first, second, duplicate = self.run_stdio(LIST, plot, experiment, plot, context=REPORT)
         schemas = {tool["name"]: tool["inputSchema"] for tool in listing["result"]["tools"]}
-        self.assertEqual(set(schemas), {"read_figure_guide", "propose_experiment", "plot_metrics", "read_metrics"})
+        self.assertEqual(set(schemas), {"read_figure_guide", "propose_experiment", "plot_metrics", "read_metrics",
+                                        "read_thread"})
         self.assertEqual(schemas["plot_metrics"]["properties"]["metrics"]["items"]["enum"], list(METRICS))
         self.assertFalse(first["result"]["isError"])
         self.assertFalse(second["result"]["isError"])

@@ -98,11 +98,18 @@ class ControlsTest(BotTestCase):
             self.assertFalse(request_tools.read_requests(self.folder, context))
         self.assertTrue(request_tools._call(self.folder, context, "read_thread", {"thread": self.KEY}, key)["isError"])
 
-    def test_slack_read_tools_only_during_research_conversations(self):
-        for context in (None, {"experiments": True, "report": True},
-                        {"experiments": False, "improvements": False, "timezone": "UTC"}):
+    def test_slack_read_tools_are_scoped_to_the_task(self):
+        for context in (None, {"experiments": False, "improvements": False, "timezone": "UTC"}):
             names = {tool["name"] for tool in request_tools._tools(context)}
             self.assertFalse(names.intersection({"search_slack", "read_thread"}))
+        context = {"experiments": True, "improvements": False, "timezone": "UTC"}
+        chat = {t["name"]: t["inputSchema"] for t in request_tools._tools(context)}
+        self.assertIn("search_slack", chat)
+        self.assertEqual(chat["read_thread"]["required"], ["thread"])
+        report = {t["name"]: t["inputSchema"] for t in request_tools._tools({**context, "report": True})}
+        self.assertNotIn("search_slack", report)
+        self.assertEqual(report["read_thread"]["required"], [])
+        self.assertEqual(report["read_thread"]["properties"], {"after": chat["read_thread"]["properties"]["after"]})
 
     def test_only_owner_can_confirm_the_exact_card_once(self):
         self.request("schedule_task", self.schedule)
