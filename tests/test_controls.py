@@ -287,7 +287,11 @@ class ControlsTest(BotTestCase):
     def test_improvement_requires_admin_and_applies_to_both_models(self):
         rule = "実験ごとの表を先頭に置く。"
         self.request("propose_improvement", {"kind": "instruction", "reason": "数字を比較したい", "instruction": rule})
-        card, = (c.kwargs for c in self.client.chat_postMessage.call_args_list if c.kwargs["channel"] == "C9")
+        answer, card_post = self.client.chat_postMessage.call_args_list
+        self.assertEqual(answer.kwargs["channel"], "C1")
+        self.assertIn("応答", answer.kwargs["text"])
+        card = card_post.kwargs
+        self.assertEqual(card["channel"], "C9")
         self.assertNotIn("いつもの集計", str(card))
         button = card["blocks"][-1]["elements"][0]
         self.assertEqual(button["action_id"], "improvement_source")
@@ -305,10 +309,20 @@ class ControlsTest(BotTestCase):
             self.request("propose_improvement", {"kind": "code", "reason": "数字を比較したい",
                                                   "instruction": "集計表を並べ替えるボタンを追加する。"}, model="opus")
             start.assert_not_called()
+        self.assertEqual([c.kwargs["channel"] for c in self.client.chat_postMessage.call_args_list], ["C1", "C9"])
         card, = (c.kwargs for c in self.client.chat_postMessage.call_args_list if c.kwargs["channel"] == "C9")
         self.assertEqual([button["action_id"] for button in card["blocks"][-1]["elements"]],
                          ["improvement_code", "improvement_reject"])
         self.assertFalse(controls.improvements().instructions("C1"))
+
+    def test_unsent_improvement_still_warns_the_requester(self):
+        self.client.conversations_info.side_effect = TimeoutError()
+        self.request("propose_improvement", {"kind": "instruction", "reason": "数字を比較したい",
+                                             "instruction": "比較は表で示す。"})
+        answer, warning = self.client.chat_postMessage.call_args_list
+        self.assertIn("応答", answer.kwargs["text"])
+        self.assertEqual(warning.kwargs["channel"], "C1")
+        self.assertIn("改善案を送りませんでした", warning.kwargs["text"])
 
     def test_no_proposal_by_keyword_or_quoted_text(self):
         self.request(None, {})

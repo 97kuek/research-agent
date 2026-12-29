@@ -177,7 +177,7 @@ class Improvements:
         with self._db(write=True) as db:
             if not db.execute("UPDATE improvements SET message_ts=? WHERE id=?", (posted["ts"], proposal["id"])).rowcount:
                 return "unconfirmed", "投稿に時間がかかり、改善案を登録できませんでした。"
-        return "sent", "改善案を管理者に送りました。承認されるまで反映されません。"
+        return "sent", ""
 
     def instructions(self, channel) -> str:
         if not self.admin_channel or not self.admins or not self.path.exists():

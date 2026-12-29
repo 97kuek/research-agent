@@ -39,7 +39,7 @@ class ImprovementTest(unittest.TestCase):
         })
 
     def test_only_sanitized_text_and_source_id_reach_admin_channel(self):
-        self.assertIn("承認", self.propose())
+        self.assertEqual(self.propose(), "")
         card = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(card["channel"], "C9")
         self.assertNotIn("thread_ts", card)
@@ -73,13 +73,13 @@ class ImprovementTest(unittest.TestCase):
         self.assertNotIn("secret", str(logs.output) + notice)
         self.client.chat_postMessage.assert_not_called()
         self.assertFalse(self.path.exists())
-        self.assertIn("承認", self.propose())
+        self.assertEqual(self.propose(), "")
 
     def test_private_admin_accepts_private_and_public_sources(self):
         self.info["C9"]["is_private"] = True
         self.info["C3"]["is_private"] = True
         for channel in ("C3", "C4"):
-            self.assertIn("承認", self.propose(channel))
+            self.assertEqual(self.propose(channel), "")
 
     def test_same_channel_is_checked_once_and_cannot_be_external(self):
         self.info["C9"]["is_ext_shared"] = True

@@ -274,7 +274,8 @@ def submit(client, key, owner, model, effort, target, requests, rows):
             except ValueError as exc:
                 notices.append(str(exc))
         elif item["name"] == "propose_improvement":
-            notices.append(improvements().propose(client, channel=channel, thread=thread, owner=owner, **args))
+            if notice := improvements().propose(client, channel=channel, thread=thread, owner=owner, **args):
+                notices.append(notice)
         elif item["name"] in ("schedule_task", "manage_task"):
             try:
                 preview(client, key, owner, model, effort, target, args, rows)
