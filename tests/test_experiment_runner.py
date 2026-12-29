@@ -32,15 +32,18 @@ sys.exit(7)
 """
         args = ["a b", "$HOME", ";", "*.txt"]
         env = dict(LANG="C.UTF-8", CUDA_VISIBLE_DEVICES="all", AGENT_THREAD="thread", RESEARCH_FIGURE_DIR="outside",
-                   SLACK_BOT_TOKEN="test", PASSWORD="example", GITHUB_TOKEN="test", PYTHONPATH="other")
+                   AGENT_EXPERIMENT_DIR="outside", SLACK_BOT_TOKEN="test", PASSWORD="example", GITHUB_TOKEN="test", PYTHONPATH="other")
         launch(self.folder, self.work, [sys.executable, "-I", "-c", command, *args], None, env)
         self.assertEqual(self.finished(), ("finished", 7))
         line, diagnostic = (self.folder / "output.log").read_text().splitlines()
         cwd, received, child_env = json.loads(line)
         self.assertEqual((cwd, received, diagnostic), (str(self.work), args, "diagnostic"))
         figures = self.folder / "figures"
-        self.assertEqual(child_env, {"LANG": "C.UTF-8", "CUDA_VISIBLE_DEVICES": "", "RESEARCH_FIGURE_DIR": str(figures)})
-        self.assertEqual(figures.stat().st_mode & 0o777, 0o700)
+        outputs = self.folder / "outputs"
+        self.assertEqual(child_env, {"LANG": "C.UTF-8", "CUDA_VISIBLE_DEVICES": "",
+                                     "AGENT_EXPERIMENT_DIR": str(outputs), "RESEARCH_FIGURE_DIR": str(figures)})
+        for directory in (outputs, figures):
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
 
     def test_partial_run_directory_is_never_reused(self):
         self.folder.mkdir(parents=True)

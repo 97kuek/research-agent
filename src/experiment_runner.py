@@ -10,6 +10,9 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
+# 各実験の成果物は監視用のログ・終了記録と分ける。名前だけを失敗時の分析にも渡す。
+OUTPUT_DIRS = {"AGENT_EXPERIMENT_DIR": "outputs", "RESEARCH_FIGURE_DIR": "figures"}
+
 
 def launch(folder: Path, work_dir: Path, argv: list[str], gpu_uuid: str | None, env: dict[str, str]) -> None:
     """確認済みの引数で一度だけ起動する。中断した場合も同じフォルダは再利用しない。"""
@@ -19,16 +22,17 @@ def launch(folder: Path, work_dir: Path, argv: list[str], gpu_uuid: str | None, 
     if folder.resolve() != folder:
         raise ValueError("実験の保存先にリンクは使えません。")
     folder.mkdir(mode=0o700, parents=True)
-    figures = folder / "figures"
     allowed = ("HOME", "USER", "PATH", "LANG", "LC_ALL", "CODEX_HOME")
     child_env = {name: env[name] for name in allowed if name in env}
     child_env["CUDA_VISIBLE_DEVICES"] = gpu_uuid or ""
-    child_env["RESEARCH_FIGURE_DIR"] = str(figures)
+    for variable, name in OUTPUT_DIRS.items():
+        destination = folder / name
+        destination.mkdir(mode=0o700)
+        child_env[variable] = str(destination)
 
     # 排他的に作ったファイルのロックを監視プロセスに引き継ぐ。PID の再利用や再起動の影響を受けない。
     with (folder / "runner.lock").open("xb") as lock, (folder / "output.log").open("xb") as log:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        figures.mkdir(mode=0o700)
         runner = subprocess.Popen(
             [sys.executable, "-I", "-S", "-B", __file__, folder, *argv],
             cwd=work_dir, env=child_env, start_new_session=True, pass_fds=(lock.fileno(),),
