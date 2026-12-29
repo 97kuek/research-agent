@@ -5,22 +5,17 @@ import json
 import logging
 import secrets
 import shlex
-import socket
 import tempfile
 import threading
 import time
-from copy import copy
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from statistics import median
 from zoneinfo import ZoneInfo
 
-from slack_sdk import WebClient
-from slack_sdk.errors import SlackApiError
-
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
-from . import figure_candidates, figures, profiles, ratings, request_tools, sessions, slack_reader, threadstate
+from . import figure_candidates, figures, profiles, request_tools, sessions, slack_delivery, slack_reader, threadstate
 from .prompts import experiment_result
 from .slack_blocks import plain, posted_ts
 from .usage import Usage
@@ -344,38 +339,10 @@ def publish_figure(client, key, owner, target, args):
     return f"{args['venue']} 用の PDF を添付しました（幅 {args['width_mm']} mm、文字 {args['font_pt']} pt）。"
 
 
-def _defer(state, exc):
-    """同じ実験の監視で再開する。長い障害中は15分に1回まで間隔を広げる。"""
-    attempts = state.get("retries", 0)
-    delay = (30, 120, 480, 900)[min(attempts, 3)]
-    if isinstance(exc, SlackApiError):
-        headers = getattr(exc.response, "headers", {}) or {}
-        retry_after = headers.get("Retry-After") or headers.get("retry-after")
-        if str(retry_after).isdigit():
-            delay = max(delay, int(retry_after))
-    state.update(retries=attempts + 1, retry_at=time.time() + delay)
-
-
 def _retry(key, run, exc=None):
-    _defer(run, exc)
+    slack_delivery.defer(run, exc)
     run["phase"] = "retry"
     threadstate.update(key, experiment=run)
-
-
-def _not_sent(exc):
-    """接続前の失敗や Slack の送信制限だけ、履歴を照合せず再送できる。"""
-    if isinstance(getattr(exc, "reason", exc), (socket.gaierror, ConnectionRefusedError)):
-        return True
-    return isinstance(exc, SlackApiError) and (
-        getattr(exc.response, "status_code", None) == 429 or exc.response.get("error") in ("ratelimited", "rate_limited")
-    )
-
-
-def _temporary(exc):
-    """照会の一時障害を、退室や権限の変更と区別する。"""
-    return isinstance(exc, OSError) or _not_sent(exc) or (
-        isinstance(exc, SlackApiError) and (getattr(exc.response, "status_code", 0) or 0) >= 500
-    )
 
 
 def _deliver_figure(client, key, run, profile, groups):
@@ -399,7 +366,7 @@ def _deliver_figure(client, key, run, profile, groups):
         threadstate.update(key, experiment=run)
         _send_figure(client, key, run, png)
     except Exception as exc:
-        if _not_sent(exc):
+        if slack_delivery.not_sent(exc):
             report.update(image=image, text=text)
             raise
         log.error("experiment figure delivery unconfirmed (%s)", type(exc).__name__)
@@ -407,32 +374,6 @@ def _deliver_figure(client, key, run, profile, groups):
         report["text"] = text
         run[field] = info
     threadstate.update(key, experiment=run)
-
-
-def _report_chunk(client, key, run, post_reply, chunk, last):
-    """投稿直前に照合用の乱数を保存する。成否不明の投稿は履歴の確認だけを行う。"""
-    channel, thread = key.split(":", 1)
-    report = run["report"]
-    check = "receipt" in report
-    if not check:
-        report["receipt"] = secrets.token_hex(16)
-        threadstate.update(key, experiment=run)
-    metadata = {"event_type": "research_agent_report", "event_payload": {"receipt": report["receipt"]}}
-    if not check:
-        final = {"footer": report["footer"], "reply_id": report["reply_id"]} if last else {}
-        try:
-            return post_reply(client, channel, thread, chunk, metadata=metadata, **final)
-        except Exception as exc:
-            if _not_sent(exc):
-                del report["receipt"]
-                raise
-    message = slack_reader.report_message(client, channel, thread, metadata)
-    if message is None:
-        return None
-    if last and any(b.get("type") in ("actions", "context_actions") for b in message.get("blocks", [])):
-        ratings.register(channel, thread, message["ts"], report["reply_id"])
-    log.info("experiment reply confirmed reply_id=%s", report["reply_id"])
-    return message["ts"]
 
 
 def _update_result_card(client, key, run):
@@ -449,7 +390,7 @@ def _update_result_card(client, key, run):
             response = client.chat_getPermalink(channel=channel, message_ts=pending["ts"])
             report_link = response.get("permalink") if response.get("channel", channel) == channel else None
         except Exception as exc:
-            if not run.get("permalink") and can_retry and _temporary(exc):
+            if not run.get("permalink") and can_retry and slack_delivery.temporary(exc):
                 raise
             report_link = None
         if link := report_link or run.get("permalink"):
@@ -461,8 +402,8 @@ def _update_result_card(client, key, run):
         updated = client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[block])
         posted_ts(updated, channel, expected=run["card"])
     except Exception as exc:
-        if _temporary(exc) and can_retry:
-            _defer(pending, exc)
+        if slack_delivery.temporary(exc) and can_retry:
+            slack_delivery.defer(pending, exc)
             threadstate.update(key, experiment=run)
             return
         log.warning("experiment result card unconfirmed (%s)", type(exc).__name__)
@@ -474,10 +415,11 @@ def _deliver(client, key, run, post_reply, groups=None):
     """保存した報告だけを配信する。結果が不明な投稿は Slack で受領を確認する。"""
     channel, thread = key.split(":", 1)
     report = run["report"]
-    if isinstance(client, WebClient):
-        # 接続が切れたとき、受領を照合する前に SDK が再投稿するのを防ぐ。
-        client = copy(client)
-        client.retry_handlers = []
+    client = slack_delivery.without_retries(client)
+
+    def save():
+        threadstate.update(key, experiment=run)
+
     try:
         if channel != run["channel"]:
             raise ValueError("実験の投稿先が変わりました。")
@@ -485,24 +427,10 @@ def _deliver(client, key, run, post_reply, groups=None):
             _deliver_figure(client, key, run, _profile(client, run), groups)
         while True:
             _profile(client, run)
-            chunk, rest = report["text"][:config.SLACK_CHUNK], report["text"][config.SLACK_CHUNK:]
-            ts = _report_chunk(client, key, run, post_reply, chunk, not rest)
-            if not ts:
-                # 履歴への反映待ち。見つからなくても未送信とは断定しない。
-                if report.get("checks", 0) >= 3:
-                    raise ValueError("終了報告の受領を確認できません。")
-                report["checks"] = report.get("checks", 0) + 1
-                _retry(key, run)
-                return
-            report.setdefault("first_ts", ts)
-            if not rest:
+            if slack_delivery.send_chunk(client, channel, thread, report, post_reply, save):
                 break
-            report["text"] = rest
-            del report["receipt"]
-            report.pop("checks", None)
-            threadstate.update(key, experiment=run)
     except Exception as exc:
-        if _temporary(exc):
+        if slack_delivery.temporary(exc):
             _retry(key, run, exc)
             return
         log.error("experiment report unconfirmed (%s)", type(exc).__name__)
@@ -527,7 +455,7 @@ def _finish(client, key, run, code, run_turn, post_reply):
         try:
             profile = _profile(client, run)
         except Exception as exc:
-            if not _temporary(exc):
+            if not slack_delivery.temporary(exc):
                 raise
             _retry(key, run, exc)
             return

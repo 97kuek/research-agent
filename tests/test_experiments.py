@@ -986,7 +986,7 @@ class ExperimentTest(unittest.TestCase):
             {"messages": wrong, "response_metadata": {"next_cursor": "page2"}},
             {"messages": [message]},
         ]
-        with mock.patch.object(experiments.ratings, "register") as register:
+        with mock.patch("src.ratings.register") as register:
             self.poll(recover=True)
             self.poll(recover=True)
             register.assert_called_once_with("C1", "200.2", "300.1", self.post.call_args.kwargs["reply_id"])

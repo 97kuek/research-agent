@@ -84,7 +84,7 @@ def report_message(client, channel, thread, metadata):
             return None
         cursor = page.get("response_metadata", {}).get("next_cursor")
         if not cursor or cursor in cursors:
-            raise ValueError("実験終了報告の投稿を確認できません。")
+            raise ValueError("報告の投稿を確認できません。")
         cursors.add(cursor)
         options["cursor"] = cursor
 
