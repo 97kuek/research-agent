@@ -1,9 +1,13 @@
 """Bot の再起動後も、開始済みの実験のログと終了コードを確認できるようにする。"""
 
 import fcntl
+import os
+import signal
+import stat
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -14,7 +18,7 @@ def launch(folder: Path, work_dir: Path, argv: list[str], gpu_uuid: str | None, 
     folder = folder.absolute()
     if folder.resolve() != folder:
         raise ValueError("実験の保存先にリンクは使えません。")
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700, parents=True)
     figures = folder / "figures"
     allowed = ("HOME", "USER", "PATH", "LANG", "LC_ALL", "CODEX_HOME")
     child_env = {name: env[name] for name in allowed if name in env}
@@ -34,16 +38,34 @@ def launch(folder: Path, work_dir: Path, argv: list[str], gpu_uuid: str | None, 
     threading.Thread(target=runner.wait, daemon=True).start()
 
 
+@contextmanager
+def _record(path):
+    # 監視中にリンク先やパイプを読んで、他の実験の終了通知まで止めない。
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("実験の終了記録を確認できません。")
+        yield file
+
+
 def inspect_run(folder: Path) -> tuple[str, int | None]:
     """ロックが解放されて終了記録もなければ、成否は不明のままにする。"""
     try:
-        with (folder / "runner.lock").open("rb") as lock:
+        if folder.resolve() != folder.absolute():
+            return "unknown", None
+        with _record(folder / "runner.lock") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 return "running", None
-            return "finished", int((folder / "returncode").read_text())
-    except (OSError, ValueError):
+            with _record(folder / "returncode") as result:
+                raw = result.read(8)
+            code = int(raw)
+            if not -signal.NSIG < code <= 255 or raw != f"{code}\n".encode():
+                return "unknown", None
+            return "finished", code
+    except (OSError, ValueError, RuntimeError):
         return "unknown", None
 
 

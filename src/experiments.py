@@ -227,6 +227,9 @@ def _start(client, card):
         return profile, argv
 
     checked_args()
+    folder = _folder({"id": card["token"]})
+    if folder.exists():
+        raise ValueError("実験の保存先に以前の記録があります。")
     # 親投稿の直後に GPU が埋まった場合、次のクリックでも同じ実験スレッドを使う。
     reuse = "parent_ts" in run
     if not reuse:
@@ -257,12 +260,17 @@ def _start(client, card):
     run.update(id=card["token"], card=card["ts"], phase="starting", started=time.time(), command=run.pop("execution"))
     threadstate.update(key, experiment=run)
     try:
-        experiment_records.record(profile.work_dir, key, run, _folder(run))
+        experiment_records.record(profile.work_dir, key, run, folder)
     except Exception:
         log.exception("could not create experiment record")
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
         raise ValueError("実験ノートに記録できません。作業場を確認してください。") from None
-    experiment_runner.launch(_folder(run), profile.work_dir, argv, run["uuid"], config.CLI_ENV)
+    try:
+        experiment_runner.launch(folder, profile.work_dir, argv, run["uuid"], config.CLI_ENV)
+    except FileExistsError:
+        # 確認後に保存先が作られていても、別の実験の終了記録は監視しない。
+        threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
+        raise ValueError("実験の保存先に以前の記録があります。") from None
     with threadstate.edit(key) as thread:
         thread["experiment"]["phase"] = "running"
 
@@ -468,12 +476,28 @@ def _deliver(client, key, run, post_reply, groups=None):
     run["phase"] = "sent"
     if run.get("card"):
         run["result_card"] = {"ts": report["first_ts"]}
+    if report.get("followup"):
+        run["followup"] = report["followup"]
     threadstate.update(key, experiment=run)
-    if "result_card" in run:
+    _after_report(client, key, run, post_reply)
+
+
+def _after_report(client, key, run, post_reply):
+    if "result_card" in run and "retry_at" not in run["result_card"]:
         _update_result_card(client, key, run)
-    if followup := report.get("followup"):
+    if followup := run.pop("followup", None):
+        # カード更新中の中断では提案を復旧する。送信を始めた後は再送しない。
+        threadstate.update(key, experiment=run)
+        channel, thread = key.split(":", 1)
+        if channel != run["channel"]:
+            return
         choice = run.get("report_settings", run)
         if notice := offer(client, key, run["owner"], choice["model"], choice["effort"], run["scope"], followup):
+            try:
+                _profile(client, run)
+            except Exception as exc:
+                log.warning("experiment followup unavailable (%s)", type(exc).__name__)
+                return
             post_reply(client, channel, thread, notice)
 
 
@@ -488,7 +512,8 @@ def _finish(client, key, run, code, run_turn, post_reply):
             _retry(key, run, exc)
             return
         resumed = run.get("resumed_from")
-        if resumed and (channel != run["channel"] or experiment_runner.inspect_run(_folder(run)) != ("finished", code)):
+        if (channel != run["channel"]
+                or code is not None and experiment_runner.inspect_run(_folder(run)) != ("finished", code)):
             raise ValueError("実験の終了記録を照合できません。")
         points, tail = [], None
         if resumed != "reporting":
@@ -542,46 +567,57 @@ def _finish(client, key, run, code, run_turn, post_reply):
     _deliver(client, key, run, post_reply, groups)
 
 
+def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
+    if run["phase"] == "sent":
+        # 更新中の重複を避ける。再起動後は同じカードだけを再度更新できる。
+        pending = run.get("result_card", {})
+        due = pending.get("retry_at")
+        if due is not None and time.time() >= due:
+            del pending["retry_at"]
+            threadstate.update(key, experiment=run)
+        elif not (recover and (run.get("followup") or pending and due is None)):
+            return
+        submit(_after_report, slack_delivery.without_retries(client), key, run, post_reply)
+        return
+    retry = run["phase"] == "retry" and time.time() >= run["retry_at"]
+    if run.get("report") and (retry or (recover and run["phase"] == "sending")):
+        run["phase"] = "sending"
+        threadstate.update(key, experiment=run)
+        submit(_deliver, client, key, run, post_reply)
+        return
+    if recover and run["phase"] in ("recording", "reporting", "sending"):
+        # 添付を含む送信開始後は再送しない。送信前の分析に限り1回だけ再開する。
+        if run["phase"] == "sending" or run.get("resumed_from") or run.get("code") is None:
+            threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
+            return
+        run["resumed_from"] = run["phase"]
+    if (recover and run["phase"] in ("recording", "reporting")) or retry:
+        run["phase"] = "recording"
+        threadstate.update(key, experiment=run)
+        submit(_finish, client, key, run, run["code"], run_turn, post_reply)
+        return
+    if run["phase"] not in ("starting", "running"):
+        return
+    state, code = experiment_runner.inspect_run(_folder(run))
+    if state != "running":
+        ended = (_folder(run) / "returncode").stat().st_mtime if code is not None else time.time()
+        with threadstate.edit(key) as thread:
+            capture_report_settings(thread)
+            run = thread["experiment"]
+            run.update(phase="recording", code=code, ended=ended)
+        submit(_finish, client, key, run, code, run_turn, post_reply)
+
+
 def poll(client, run_turn, post_reply, submit, *, recover=False):
     """監視中のモデル呼び出しはゼロ。再起動時は実行記録を確認し、成否不明な配信を繰り返さない。"""
     if not _lock.acquire(blocking=recover):
         return
     try:
         for key, run in threadstate.experiments().items():
-            if run["phase"] == "sent" and (pending := run.get("result_card")):
-                # 更新中の重複を避ける。再起動後は同じカードだけを再度更新できる。
-                due = pending.get("retry_at")
-                if (recover and due is None) or (due is not None and time.time() >= due):
-                    pending.pop("retry_at", None)
-                    threadstate.update(key, experiment=run)
-                    submit(_update_result_card, client, key, run)
-                continue
-            retry = run["phase"] == "retry" and time.time() >= run["retry_at"]
-            if run.get("report") and (retry or (recover and run["phase"] == "sending")):
-                run["phase"] = "sending"
-                threadstate.update(key, experiment=run)
-                submit(_deliver, client, key, run, post_reply)
-                continue
-            if recover and run["phase"] in ("recording", "reporting", "sending"):
-                # 添付を含む送信開始後は再送しない。送信前の分析に限り1回だけ再開する。
-                if run["phase"] == "sending" or run.get("resumed_from") or run.get("code") is None:
-                    threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
-                    continue
-                run["resumed_from"] = run["phase"]
-            if (recover and run["phase"] in ("recording", "reporting")) or retry:
-                run["phase"] = "recording"
-                threadstate.update(key, experiment=run)
-                submit(_finish, client, key, run, run["code"], run_turn, post_reply)
-                continue
-            if run["phase"] not in ("starting", "running"):
-                continue
-            state, code = experiment_runner.inspect_run(_folder(run))
-            if state != "running":
-                ended = (_folder(run) / "returncode").stat().st_mtime if code is not None else time.time()
-                with threadstate.edit(key) as thread:
-                    capture_report_settings(thread)
-                    run = thread["experiment"]
-                    run.update(phase="recording", code=code, ended=ended)
-                submit(_finish, client, key, run, code, run_turn, post_reply)
+            try:
+                _poll_one(client, key, run, run_turn, post_reply, submit, recover)
+            except Exception:
+                # 1件の記録不備で復旧全体を繰り返すと、登録済みの報告も二重に処理される。
+                log.exception("experiment poll failed for %s", key)
     finally:
         _lock.release()

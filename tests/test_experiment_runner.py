@@ -51,6 +51,32 @@ sys.exit(7)
             launch(self.folder, self.work, [sys.executable, "-I", "-c", "pass"], None, {})
         self.assertFalse(list(self.work.iterdir()))
 
+    def test_partial_run_directory_is_never_reused(self):
+        self.folder.mkdir(parents=True)
+        (self.folder / "returncode").write_text("7\n")
+        with self.assertRaises(FileExistsError):
+            launch(self.folder, self.work, [sys.executable, "-I", "-c", "pass"], None, {})
+        self.assertFalse((self.folder / "runner.lock").exists())
+
+    def test_exit_records_must_be_local_and_complete(self):
+        self.folder.mkdir(parents=True)
+        lock = self.folder / "runner.lock"
+        code = self.folder / "returncode"
+        lock.touch()
+        for value in ("0", "0_0\n", "256\n", "-999\n", "0" * 500 + "\n"):
+            with self.subTest(value=value):
+                code.write_text(value)
+                self.assertEqual(inspect_run(self.folder), ("unknown", None))
+        code.write_text("-15\n")
+        self.assertEqual(inspect_run(self.folder), ("finished", -15))
+        for path in (lock, code, self.folder):
+            original = path.rename(path.with_suffix(".original"))
+            path.symlink_to(original)
+            with self.subTest(path=path):
+                self.assertEqual(inspect_run(self.folder), ("unknown", None))
+            path.unlink()
+            original.rename(path)
+
     def test_uuid_overrides_environment_without_accessing_hardware(self):
         command = "import os; print(os.environ['CUDA_VISIBLE_DEVICES'])"
         uuid = "GPU-00000000-0000-0000-0000-000000000001"

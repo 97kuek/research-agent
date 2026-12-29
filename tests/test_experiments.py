@@ -236,6 +236,43 @@ class ExperimentTest(unittest.TestCase):
         self.turn.assert_called_once()
         self.assertNotIn("result_card", threadstate.get(self.run_key)["experiment"])
 
+    def test_restart_during_result_card_update_retains_the_unsent_proposal(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+        proposal = {"title": "再測定", "command": "python sum.py 6", "gpu_index": -1}
+        self.client.chat_update.side_effect = KeyboardInterrupt
+        with mock.patch.object(request_tools, "read_requests", return_value=[
+            {"name": "propose_experiment", "arguments": proposal}
+        ]), self.assertRaises(KeyboardInterrupt):
+            self.poll()
+        self.client.chat_update.side_effect = lambda channel, ts, **kw: {"channel": channel, "ts": ts}
+        self.poll(recover=True)
+        self.poll(recover=True)
+        self.turn.assert_called_once()
+        self.post.assert_called_once()
+        self.assertEqual(self.client.chat_postMessage.call_count, 3)
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], proposal["title"])
+        self.assertNotIn("followup", threadstate.get(self.run_key)["experiment"])
+
+    def test_access_revoked_after_report_stops_followup_and_error_notice(self):
+        self.preview()
+        self.press()
+        self.wait_for_exit()
+
+        def revoke(*args, **kwargs):
+            config.ALLOWED_USER_IDS.remove("U1")
+            return "300.1"
+
+        self.post.side_effect = revoke
+        proposal = {"title": "再測定", "command": "python sum.py 6", "gpu_index": -1}
+        with mock.patch.object(request_tools, "read_requests", return_value=[
+            {"name": "propose_experiment", "arguments": proposal}
+        ]), self.assertLogs(experiments.log):
+            self.poll()
+        self.post.assert_called_once()
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+
     @mock.patch.object(config, "SCHEDULE_TIMEZONE", "UTC")
     def test_start_card_uses_actual_start_time_and_shows_the_next_date(self):
         start = datetime.fromisoformat("2028-12-31T23:55:00+00:00").timestamp()
@@ -662,6 +699,21 @@ class ExperimentTest(unittest.TestCase):
         self.assert_not_started()
         self.assertIn("実行ファイル", self.client.chat_update.call_args.kwargs["text"])
 
+    def test_existing_output_is_not_reported_as_a_new_experiment(self):
+        self.preview()
+        token = threadstate.get(self.key)["experiment_cards"]["U1"]["token"]
+        folder = self.root / "experiments" / token
+        folder.mkdir(parents=True)
+        (folder / "runner.lock").touch()
+        (folder / "returncode").write_text("0\n")
+        (folder / "output.log").write_text("previous run")
+        self.press()
+        self.poll(recover=True)
+        self.assertFalse((self.work / "started.txt").exists())
+        self.turn.assert_not_called()
+        self.post.assert_not_called()
+        self.assertIn("開始していません", self.client.chat_update.call_args.kwargs["text"])
+
     def test_script_replaced_during_slack_request_never_starts(self):
         def replace_script(**kwargs):
             if "thread_ts" not in kwargs:
@@ -939,6 +991,32 @@ class ExperimentTest(unittest.TestCase):
         self.turn.assert_not_called()
         self.post.assert_called_once()
         self.assertIn("確認できません", self.post.call_args.args[3])
+        self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+
+    def test_one_broken_record_does_not_interrupt_recovery_or_repeat_submissions(self):
+        report = {"text": "結果"}
+        for key in ("C1:1.1", "C1:2.2", "C1:3.3"):
+            run = {"phase": "sending", "report": report} if key != "C1:2.2" else {"phase": "retry"}
+            threadstate.update(key, experiment=run)
+        submit = mock.Mock()
+        with self.assertLogs(experiments.log, level="ERROR"):
+            experiments.poll(self.client, self.turn, self.post, submit, recover=True)
+            experiments.poll(self.client, self.turn, self.post, submit)
+        self.assertEqual([call.args[2] for call in submit.call_args_list], ["C1:1.1", "C1:3.3"])
+
+    def test_retry_before_recording_rechecks_the_exit_status(self):
+        self.preview()
+        self.press()
+        folder = self.wait_for_exit()
+        self.client.conversations_info.side_effect = TimeoutError
+        self.poll()
+        self.client.conversations_info.side_effect = None
+        (folder / "returncode").write_text("7\n")
+        with self.assertLogs(experiments.log, level="ERROR"):
+            self.retry_delivery()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+        self.turn.assert_not_called()
+        self.post.assert_not_called()
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
 
     def test_recover_a_temporary_slack_failure_before_writing_results(self):
