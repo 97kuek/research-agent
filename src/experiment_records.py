@@ -3,14 +3,17 @@
 import fcntl
 import hashlib
 import json
+import logging
 import math
 import os
 import sqlite3
 import stat
 from collections import deque
 from contextlib import closing, contextmanager
+from itertools import islice
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
 _APP_ID = int.from_bytes(b"RAEX")
 _SCHEMA = (
     """CREATE TABLE experiments (
@@ -224,6 +227,7 @@ def verified_output(work_dir: Path, key: str, run: dict, folder: Path, *, report
         with _database(work_dir, readonly=True) as db:
             experiment = _experiment(db, key, run, log)
             if (not experiment or not experiment["output_sha256"] or experiment["exit_code"] != code
+                    or experiment["ended_at"] != run.get("ended")
                     or experiment["status"] != ("succeeded" if code == 0 else "failed")):
                 raise ValueError(_MISMATCH)
             rows = db.execute("""
@@ -253,3 +257,66 @@ def verified_output(work_dir: Path, key: str, run: dict, folder: Path, *, report
 def figure_data(work_dir: Path, key: str, run: dict, folder: Path) -> list[tuple]:
     """確認済みの、正常終了した実験の全測定値のみを返す。"""
     return verified_output(work_dir, key, run, folder)[1]
+
+
+def nightly_evidence(work_dir: Path, channel: str, *, after: float, until: float, allowed, scope):
+    """前回以降に完了した同じ研究の実験と、次回の開始位置を返す。時刻は Unix 秒。"""
+    from . import controls, experiment_runner, figures, threadstate
+
+    if until <= after:
+        return [], after
+    stale_before = until - 86400
+    pending = []
+    for key, run in threadstate.experiments().items():
+        if not key.startswith(channel + ":") or not controls.readable_experiment(run, channel, allowed, scope):
+            continue
+        rid = run.get("id")
+        if not isinstance(rid, str) or not rid or rid == ".." or Path(rid).name != rid:
+            continue
+        folder = threadstate.THREADS_FILE.parent / "experiments" / rid
+        ended = run.get("ended")
+        # 監視が終了を検知する直前やノートに記録中の実験を飛び越えない。
+        phase = run.get("phase")
+        if phase in ("starting", "running"):
+            try:
+                ended = _output_log(folder, run).with_name("returncode").lstat().st_mtime
+            except (OSError, ValueError, RuntimeError):
+                continue
+        if ended is None or not after < ended <= until:
+            continue
+        if phase in ("starting", "running", "recording") or (phase == "retry" and not run.get("report")):
+            # 前夜も未確定だった実験だけを外し、後続の記録を毎晩止めない。
+            if ended <= stale_before:
+                logger.warning("終了から24時間以上未確定の実験を夜間の確認から除外しました。")
+                continue
+            until = math.nextafter(ended, -math.inf)
+        elif run.get("code") is not None:
+            pending.append((ended, key, folder, run))
+
+    # 同時刻の実験は同じ回にまとめ、残りは次回に回す。
+    pending.sort()
+    if len(pending) > 6:
+        until = min(until, pending[5][0])
+    evidence = []
+    for ended, key, folder, run in pending:
+        if ended > until:
+            break
+        try:
+            if experiment_runner.inspect_run(folder) != ("finished", run["code"]):
+                raise ValueError(_MISMATCH)
+            _, points = verified_output(work_dir, key, run, folder, report=True)
+        except ValueError:
+            logger.warning("夜間の照合に失敗した実験を除外しました。")
+            continue
+        item = dict(thread_key=key, title=run["title"], question=run.get("question", ""), ended_at=ended,
+                    status="succeeded" if run["code"] == 0 else "failed",
+                    device="CPU" if run["gpu_index"] < 0 else "GPU")
+        if len(points) <= 12:
+            item["metrics"] = [dict(line_no=line, name=name, value=value, unit=unit)
+                               for line, name, value, unit in points]
+        else:
+            groups = figures.series(points)
+            item["metric_count"] = len(groups)
+            item["metric_summary"] = list(figures.summary(dict(islice(groups.items(), 8))).values())
+        evidence.append(item)
+    return evidence, until

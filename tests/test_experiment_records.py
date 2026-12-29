@@ -9,7 +9,8 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from src.experiment_records import _metric, figure_data, record
+from bot_case import threadstate
+from src.experiment_records import _metric, figure_data, nightly_evidence, record
 
 KEY = "C1:200.2"
 METRIC = 'METRIC {"name": "accuracy", "value": 91.20, "unit": "%"}'
@@ -18,6 +19,7 @@ METRIC = 'METRIC {"name": "accuracy", "value": 91.20, "unit": "%"}'
 class ExperimentRecordsTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(threadstate, "THREADS_FILE", self.root / "runtime/threads.json"))
         self.work = self.root / "work"
         self.work.mkdir()
         self.db = self.work / "EXPERIMENTS.sqlite3"
@@ -129,3 +131,70 @@ class ExperimentRecordsTest(unittest.TestCase):
             record(self.work, KEY, self.run, self.folder, code=0, finished=True)
         self.assertEqual(self.rows("SELECT status FROM experiments"), [("running",)])
         self.assertEqual(target.read_text(), "unchanged")
+
+    def night(self, after=10, until=100):
+        return nightly_evidence(self.work, "C1", after=after, until=until, allowed={"U1"}, scope="here")
+
+    def finish(self, n, ended, *, code=0, rows=1, **settings):
+        key = f"C1:200.{n}"
+        run = dict(self.run, id=f"run{n}", channel="C1", owner="U1", scope="here", phase="sent",
+                   code=code, ended=ended, question="精度は90%以上か")
+        run.update(settings)
+        folder = self.folder.parent / run["id"]
+        folder.mkdir()
+        (folder / "runner.lock").touch()
+        (folder / "returncode").write_text(f"{code}\n")
+        (folder / "output.log").write_text("実行中の私的な情報\n" + (METRIC + "\n") * rows)
+        record(self.work, key, run, folder, code=code, finished=True)
+        threadstate.update(key, experiment=run)
+        return folder
+
+    def test_night_uses_only_authorized_and_verified_experiments(self):
+        self.finish(1, 20, owner="U2")
+        self.finish(2, 30, scope="other")
+        self.finish(3, 40, channel="C9")
+        self.finish(4, 50)
+        self.finish(5, 60, code=3)
+        (self.finish(6, 70) / "output.log").write_text("差し替えました")
+        (self.finish(7, 80) / "returncode").write_text("1\n")
+        self.finish(8, 90)
+        self.finish(9, 95)
+        with threadstate.edit("C1:200.9") as state:
+            state["experiment"]["id"] = "run4"
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE metrics SET value=99 WHERE thread_key='C1:200.8'")
+        with self.assertLogs("src.experiment_records", level="WARNING"):
+            records, until = self.night()
+        self.assertEqual([r["thread_key"] for r in records], ["C1:200.4", "C1:200.5"])
+        self.assertEqual(records[0]["metrics"], [dict(line_no=2, name="accuracy", value=91.2, unit="%")])
+        self.assertEqual((records[1]["status"], records[1]["metrics"]), ("failed", []))
+        for secret in (self.run["command"], self.run["summary"], "実行中の私的な情報", "U1"):
+            self.assertNotIn(secret, str(records))
+        self.assertEqual(until, 100)
+
+    def test_night_keeps_ties_and_unfinished_records_for_the_next_batch(self):
+        for n, ended in enumerate((11, 20, 30, 40, 50, 60, 60, 61), 1):
+            self.finish(n, ended, rows=13)
+        self.finish(9, 80, phase="recording")
+        first, boundary = self.night()
+        self.assertEqual((len(first), boundary), (7, 60))
+        summary = first[0]["metric_summary"][0]
+        self.assertEqual((summary["name"], summary["count"]), ("accuracy", 13))
+        self.assertEqual((summary["first_min_line"], summary["first_max_line"]), (2, 2))
+        second, boundary = self.night(boundary)
+        self.assertEqual([r["ended_at"] for r in second], [61])
+        self.assertLess(boundary, 80)
+        with threadstate.edit("C1:200.9") as state:
+            state["experiment"]["phase"] = "sent"
+        last, boundary = self.night(boundary, until=80)
+        self.assertEqual([r["ended_at"] for r in last], [80])
+        self.assertEqual(self.night(boundary), ([], 100))
+
+        # 新しい未確定分で期間を絞っても、24時間の判定には今回の実行時刻を使う。
+        self.finish(10, 130, phase="recording")
+        self.finish(11, 100, phase="retry")
+        self.finish(12, 120)
+        with self.assertLogs("src.experiment_records", level="WARNING"):
+            records, boundary = self.night(boundary, until=100 + 86400)
+        self.assertEqual([r["ended_at"] for r in records], [120])
+        self.assertLess(boundary, 130)
