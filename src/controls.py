@@ -28,6 +28,8 @@ def improvements():
 
 
 def improved(profile, channel):
+    if profile.external:
+        return profile
     instructions = improvements().instructions(channel)
     if not instructions:
         return profile
@@ -49,14 +51,14 @@ def scope(profile):
 
 
 def prepare(directory, owner, channel, thread, target, *, experiments=False, paper=False, mentions_only=False,
-            notion_access=None):
+            notion_access=None, external=False):
     """実行先や権限を決める情報は bot 側に残す。予定は本人の同じスレッド分だけ。"""
     rows = [row for row in store().list(owner, channel, thread) if row["scope"] == target]
     by_id = {row["id"]: row for row in rows}
     fields = ("task", "cron", "timezone", "lead_minutes", "model", "effort")
     context = {
         "mentions_only": mentions_only,
-        "improvements": bool(config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS),
+        "improvements": bool(not external and config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS),
         "experiments": experiments,
         "paper": paper,
         "jobs": [{k: row[k] for k in ("id", "active", *fields)} for row in rows],

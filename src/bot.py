@@ -660,7 +660,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             prepared = controls.prepare(directory, event["user"], channel, thread_ts, target,
                                         mentions_only=current.get("mentions_only", False),
                                         experiments=profile.name == "research" and profile.guard,
-                                        notion_access=bool(linked) if use_notion else None,
+                                        notion_access=bool(linked) if use_notion else None, external=profile.external,
                                         paper=experiments.can_publish(run, event["user"], channel, target))
             tool_context = prepared[0]
             if tool_context["experiments"] or use_notion:

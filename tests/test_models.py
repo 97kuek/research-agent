@@ -289,9 +289,12 @@ class ModelSelectionTest(BotTestCase):
             upload.assert_not_called()
             self.assertTrue((self.folder / "outbox/100.1/held/private.csv").exists())
         self.claude.side_effect = None
-        self.mention("100.2", "opus 続き")
+        with mock.patch.object(self.bot.controls, "improvements") as instructions:
+            self.mention("100.2", "opus 続き")
+            instructions.assert_not_called()
         self.assertIsNone(self.claude.call_args.args[1])
         self.assertNotIn("内部の回答", self.claude.call_args.args[0])
+        self.assertNotIn("propose_improvement", self.claude.call_args.args[3].prompt)
 
     def test_changed_workspace_does_not_resume_or_retrieve_previous_attachments(self):
         self.mention("100.1", "opus 質問", thread=None)
