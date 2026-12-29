@@ -14,7 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import config, controls, experiments, jobs, model_updates, notion, profiles, rating_review
-from . import request_tools, slack_delivery, workspace
+from . import request_tools, research_review, slack_delivery, workspace
 from .prompts import render
 from .usage import Usage
 
@@ -71,7 +71,10 @@ def _outbox(profile, run):
 
 def execute(client, store, run, run_turn):
     if run["id"] == jobs.REVIEW_JOB:
-        status = rating_review.execute(client, store, run, run_turn)
+        outcomes = {rating_review.execute(client, store, run, run_turn),
+                    research_review.execute(client, store, run, run_turn)}
+        status = next((s for s in ("unconfirmed", "failed", "access_changed", "sent", "reviewed")
+                       if s in outcomes), "skipped")
         store.finish(run["run_id"], status)
         return
     profile = _target(client, store, run)

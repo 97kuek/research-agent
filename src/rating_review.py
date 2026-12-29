@@ -37,20 +37,21 @@ def _proposal(text, samples):
     return dict(kind=data["kind"], reason=reason, instruction=instruction)
 
 
-def _analyze(client, run, run_turn, channel, profile, samples):
+def analyze(client, run, run_turn, channel, profile, samples, *, instructions, parse):
+    """評価と研究の棚卸しを別々の空の作業場で行い、出力の検査まで計測する。"""
     model, effort = model_updates.defaults_for(channel, profile)
     key = f"rating-review:{run['run_id']}"
     usage = Usage(key, model, effort, None, False, review=True)
     error = True
     try:
         with tempfile.TemporaryDirectory() as folder:
-            isolated = profiles.Profile("rating-review", render("rating_review"), '{"autoMemoryEnabled":false}',
+            isolated = profiles.Profile("rating-review", instructions, '{"autoMemoryEnabled":false}',
                                         work_dir=Path(folder), effort=effort)
             text, _, failed = run_turn(client, channel, None, json.dumps(samples, ensure_ascii=False), None,
                                        model, isolated, usage, {"AGENT_THREAD": key}, 0)
         if failed:
             raise RuntimeError("評価の分析に失敗しました。")
-        proposal = _proposal(text, samples)
+        proposal = parse(text, samples)
         error = False
         return proposal
     except Exception as exc:
@@ -61,13 +62,13 @@ def _analyze(client, run, run_turn, channel, profile, samples):
         usage.finish(error)
 
 
-def _current(store, run):
+def current(store, run):
     return (store.current(run["run_id"]) and run["owner"] in config.ADMIN_USER_IDS
             and run["channel"] == config.ADMIN_CHANNEL_ID)
 
 
 def _batch(client, store, run, run_turn, channel, batch):
-    if not _current(store, run):
+    if not current(store, run):
         return "access_changed"
     manager = controls.improvements()
     source = manager.proposal_source(client, channel)
@@ -88,14 +89,15 @@ def _batch(client, store, run, run_turn, channel, batch):
         votes.append(vote)
     if not votes or not set(votes).issubset(ratings.pending()):
         return "skipped"
-    proposal = _analyze(client, run, run_turn, channel, profile, samples)
+    proposal = analyze(client, run, run_turn, channel, profile, samples,
+                       instructions=render("rating_review"), parse=_proposal)
     if not proposal:
         ratings.mark_reviewed(votes, require_all=True)
         return "skipped"
 
     def claim_votes(current_source):
         # 投稿直前の公開範囲の確認が済んでから、分析に使った全票を一括で確定する。
-        if (not _current(store, run) or profiles.from_info(current_source) != profile
+        if (not current(store, run) or profiles.from_info(current_source) != profile
                 or any(v.user_id not in config.ALLOWED_USER_IDS for v in votes)):
             return "access_changed"
         if not ratings.mark_reviewed(votes, require_all=True):

@@ -133,3 +133,10 @@ def remember(key, scope, provider, user, request, reply, files, *, attachments_t
         context["files"] = list(known.items())[-20:]
         context["attachments_through"] = attachments_through
         thread["context"] = context
+
+
+def review_targets():
+    """チャンネルを最後に利用した本人と、研究フォルダの照合に必要な情報だけを返す。"""
+    with _lock:
+        state = _load()
+    return {key.split(":", 1)[1]: row for key, row in state.items() if key.startswith("_research_review:")}

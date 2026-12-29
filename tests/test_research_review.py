@@ -1,0 +1,113 @@
+"""0時の予定から研究の現在地まで。架空の実験、Slack とモデルを使う。"""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from bot_case import config
+from src import controls, experiment_records, profiles, registry, research_review, scheduler, threadstate
+
+MIDNIGHT = 1_800_025_200
+
+
+class ResearchReviewTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "threads.json"))
+        self.enterContext(patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, ADMIN_USER_IDS={"U1"},
+                                         ADMIN_CHANNEL_ID="C9", RUNTIME_DIR=root, RESEARCH_ROOT=root / "research"))
+        self.work = registry.create("C1", "lab")
+        self.paper = self.work / "RESEARCH.md"
+        self.agents = self.work / "AGENTS.md"
+        self.scope = controls.scope(profiles.load("research", dict(work_dir=self.work)))
+        self.client = Mock()
+        self.info = dict(id="C1", name="lab", is_member=True, is_private=False, is_ext_shared=False)
+        self.client.conversations_info.return_value = dict(channel=self.info)
+        self.store = controls.store()
+        self.store.sync_rating_review(owner="U1", channel="C9", timezone="Asia/Tokyo", now=MIDNIGHT - 1)
+        self.turn = Mock(return_value=(json.dumps(dict(evidence=["m1"], open="別の標本でも再現するか。",
+                                                      question="この問いをここで区切りますか？",
+                                                      lesson="評価時に標本数を示す。", reason="差の解釈に必要。")),
+                                       None, False))
+
+    def evidence(self, day=0):
+        key, rid = f"C1:9.{day}", f"run{day}"
+        folder = threadstate.THREADS_FILE.parent / "experiments" / rid
+        folder.mkdir(parents=True)
+        (folder / "runner.lock").touch()
+        (folder / "returncode").write_text("0\n")
+        (folder / "output.log").write_text('非公開の本文\nMETRIC {"name":"accuracy","value":91,"unit":"%"}\n')
+        ended = MIDNIGHT + 86400 * day - 60
+        run = dict(id=rid, title="正解率を確認", command="python train.py", digest="0" * 64, uuid=None,
+                   gpu_index=-1, channel="C1", owner="U1", scope=self.scope, phase="sent",
+                   started=ended - 10, code=0, ended=ended, question="正解率は90%以上か")
+        experiment_records.record(self.work, key, run, folder, code=0, finished=True)
+        threadstate.update(key, experiment=run)
+
+    def night(self, day=0):
+        run = self.store.claim(MIDNIGHT + 86400 * day)
+        scheduler.execute(self.client, self.store, run, self.turn)
+        self.assertFalse(self.store.current(run["run_id"]))
+        self.client.chat_postMessage.assert_not_called()
+        self.client.chat_postEphemeral.assert_not_called()
+        return threadstate.review_targets()["C1"]
+
+    def test_keeping_the_question_and_original_measurements_without_notifying_every_night(self):
+        research_review.track("C1", "U2", self.scope)
+        self.night()
+        self.turn.assert_not_called()
+        goal = "固定の標本で正解率が90%以上なら採用する。"
+        self.paper.write_text(goal)
+        self.paper.chmod(0o640)
+        agents = self.agents.read_text()
+        self.evidence(1)
+        state = self.night(1)
+        self.assertEqual(state["pending"]["owner"], "U1")
+        self.assertNotIn("非公開の本文", self.turn.call_args.args[3])
+        self.assertEqual(self.agents.read_text(), agents)
+        self.assertEqual(self.paper.stat().st_mode & 0o777, 0o640)
+        text = self.paper.read_text()
+        self.assertTrue(text.startswith(goal))
+        for part in ("未評価", "accuracy", "91", "C1:9.1", "ログ 2 行目", "別の標本"):
+            self.assertIn(part, text)
+        self.night(2)
+        self.turn.assert_called_once()
+        self.evidence(3)
+        self.night(3)
+        self.assertEqual(self.paper.read_text().count("未評価"), 1)
+        self.assertIn("C1:9.3", self.paper.read_text())
+        self.assertNotIn("C1:9.1", self.paper.read_text())
+
+    def test_existing_research_retries_unknown_sources_but_respects_manual_edits(self):
+        self.evidence()
+        original = self.paper.read_text()
+        with patch.object(self, "turn", return_value=('{"evidence":["invented"]}', None, False)):
+            with self.assertLogs(research_review.log, "WARNING"):
+                self.night()
+        self.assertEqual(self.paper.read_text(), original)
+        self.night(1)
+        self.assertIn("C1:9.0", self.paper.read_text())
+        edited = self.paper.read_text().replace("別の標本", "本人の追記")
+        self.paper.write_text(edited)
+        self.evidence(2)
+        state = self.night(2)
+        self.assertIn("pending", state)
+        self.assertEqual(edited, self.paper.read_text())
+        self.night(3)
+        self.assertEqual(self.turn.call_count, 2)
+
+    def test_changed_permissions_or_source_during_inference_discard_review(self):
+        self.evidence()
+
+        def update(*args):
+            self.paper.write_text("新しい問い")
+            return self.turn.return_value
+
+        self.turn.side_effect = update
+        self.assertNotIn("pending", self.night())
+        self.assertEqual(self.paper.read_text(), "新しい問い")
+        self.info["is_ext_shared"] = True
+        self.assertNotIn("pending", self.night(1))
+        self.turn.assert_called_once()

@@ -9,7 +9,7 @@ from pathlib import Path
 from slack_sdk.errors import SlackApiError
 
 from . import config, controls, model_updates, notion, profiles, ratings, registry, scheduler, sessions
-from . import slack_delivery, slack_reader, threadstate
+from . import research_review, slack_delivery, slack_reader, threadstate
 from .prompts import render
 from .slack_blocks import actions, plain, posted_ts
 from .usage import Usage
@@ -188,6 +188,8 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
             log.warning("welcome unconfirmed for %s (%s)", channel, type(exc).__name__)
             return
         _register(channel, ts, sent)
+        if not admin and (profile := profiles.from_info(info)) and profile.name == "research" and profile.guard:
+            research_review.track(channel, inviter, controls.scope(profile))
     # モデルや Slack を待っている間に、別のチャンネルの招待も受け付ける。
     try:
         _greet(client, info, ts, inviter, admin, run_turn)
@@ -275,7 +277,7 @@ def respond(client, body, *, run_turn=None):
     if not profile or profile.name != "research" or not profile.guard:
         return
     text = (f"研究フォルダ　{profile.work_dir}\n"
-            "RESEARCH.md　研究の問い、今の方針と理由\n"
-            "AGENTS.md　繰り返し守ると合意した原則\n"
+            "RESEARCH.md　研究の目的と問い、判断の目安、方針と理由、現在地\n"
+            "AGENTS.md　固有の前提、制約、合意した教訓\n"
             "実験ノート　条件と測定値は最初の実験から EXPERIMENTS.sqlite3 に自動記録")
     client.chat_postEphemeral(user=owner, channel=channel, text=text, blocks=[plain(text)])

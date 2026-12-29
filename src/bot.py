@@ -31,7 +31,8 @@ from slack_bolt.middleware.ignoring_self_events import IgnoringSelfEvents
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
-from . import notion, onboarding, profiles, ratings, request_tools, scheduler, sessions, slack_reader, threadstate, workspace
+from . import notion, onboarding, profiles, ratings, request_tools, research_review, review_card
+from . import scheduler, sessions, slack_reader, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -676,6 +677,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             prompt += history
             prompt += experiments.context(key, run, event.get("user"), ALLOWED_USER_IDS, target,
                                           paper=prepared and prepared[0]["paper"])
+            if prepared and prepared[0]["experiments"] and not profile.external:
+                prompt += experiments.research_context(profile.work_dir)
+                review_card.show(client, channel, thread_ts, owner, target)
             if prior and history:
                 prompt += "\n前の添付ファイル\n" + "\n".join(prior)
             files_for_cli = [*map(Path, prior), *files]
@@ -764,6 +768,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 # 配信後に添付が失敗しても、完了済みの CLI を再実行しない。
                 threadstate.end_turn(key, ts)
                 if not is_error and event.get("user") in ALLOWED_USER_IDS:
+                    if prepared and prepared[0]["experiments"] and not profile.external:
+                        research_review.track(channel, owner, target)
                     threadstate.remember(key, scope, provider, event["user"], request, result, files,
                                          attachments_through=ts if not resumed and complete else None)
                 post_approval_requests(client, channel, thread_ts, key)
@@ -914,6 +920,12 @@ def on_schedule(ack, body, client):
             controls.respond_notion(client, key, owner, message["ts"], action)
         else:
             controls.respond(client, key, owner, message["ts"], action)
+
+
+@app.action(re.compile(r"^research_review_(keep|share|skip)$"))
+def on_research_review(ack, body, client, respond):
+    ack()
+    review_card.respond(client, body, respond)
 
 
 @app.event("member_joined_channel")

@@ -325,7 +325,11 @@ class ControlsTest(BotTestCase):
         for ts, model, delivery in (("100.1", "astra", self.client.chat_postMessage),
                                     ("100.2", "opus", self.client.chat_update)):
             with self.subTest(model=model), mock.patch.object(self.bot.ratings, "register") as rate:
+                goal = "研究の問い " + ts
+                (self.folder / "RESEARCH.md").write_text(goal)
                 self.request("propose_experiment", args, ts, model)
+                self.assertIn(goal, self.runs[-1][0])
+                self.assertEqual(threadstate.review_targets()["C1"]["owner"], self.owner)
                 delivery.assert_called_once()
                 card = delivery.call_args.kwargs
                 self.assertEqual(card["text"], args["title"])
