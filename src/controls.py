@@ -267,13 +267,10 @@ def submit(client, key, owner, model, effort, target, requests, rows):
     notices = []
     for item in requests:
         args = item["arguments"]
-        if item["name"] in ("propose_experiment", "prepare_paper_figure"):
+        if item["name"] == "prepare_paper_figure":
             from . import experiments
             try:
-                if item["name"] == "prepare_paper_figure":
-                    notices.append(experiments.publish_figure(client, key, owner, target, args))
-                elif notice := experiments.offer(client, key, owner, model, effort, target, args):
-                    notices.append(notice)
+                notices.append(experiments.publish_figure(client, key, owner, target, args))
             except ValueError as exc:
                 notices.append(str(exc))
         elif item["name"] == "propose_improvement":

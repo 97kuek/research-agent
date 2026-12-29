@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,41 @@ class ExperimentCommandTest(unittest.TestCase):
             self.prepare("uv run python train.py")
         with self.assertRaisesRegex(ValueError, ".venv/bin/python"):
             self.prepare(".venv/bin/python train.py")
+
+    def test_recorded_script_and_module_can_be_proposed_again_without_importing_them(self):
+        package = self.work / "examples"
+        package.mkdir()
+        (package / "__init__.py").write_text("raise AssertionError('imported')")
+        (package / "demo.py").write_text("raise AssertionError('imported')")
+        python = self.work / ".venv/bin/python"
+        for venv in (False, True):
+            if venv:
+                python.parent.mkdir(parents=True)
+                python.symlink_to(Path(sys.executable).resolve())
+            for command in ("python train.py --label 'test 1'", "python -m examples.demo --device cuda:0"):
+                with self.subTest(venv=venv, command=command):
+                    argv, digest = self.prepare(command, gpu=2, model="astra")
+                    replay = shlex.join(argv)
+                    self.assertEqual(self.prepare(replay, gpu=2, model="opus"), (argv, digest))
+                    self.assertEqual(self.prepare(replay, gpu=2, model="astra"), (argv, digest))
+
+    def test_recorded_form_still_requires_the_same_interpreter_flags_and_guard(self):
+        python = self.work / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(Path(sys.executable).resolve())
+        other = self.base / "other"
+        other.symlink_to(python.resolve())
+        for command in (f"{other} -E -s train.py", f"{sys.executable} -E -s train.py",
+                        f"{python} train.py", f"{python} -E train.py", f"{python} -s -E train.py",
+                        f"{python} -E -s -E -s train.py", f"{python} -E -s -m http.server",
+                        f"{python} -E -s -c pass", f"{python} -E -s ../bad.py",
+                        f"{python} -E -s train.py --device cuda:1", f"{python} -E -s train.py; true"):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                self.prepare(command, gpu=0)
+        for pattern in ("^python train", "/bin/python -E -s"):
+            rules = [{"name": "example", "pattern": pattern, "action": "deny"}]
+            with patch.object(commands.guard, "load_rules", return_value=rules), self.assertRaisesRegex(ValueError, "ガード"):
+                self.prepare(f"{python} -E -s train.py")
 
     def test_workspace_interpreter_and_untrusted_replacements(self):
         exe = self.work / ".venv/bin/python"

@@ -218,6 +218,25 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(shlex.split(saved), expected)
         self.assertIn(saved, self.turn.call_args.args[3])
 
+    def test_recorded_command_only_runs_after_approval_and_checks_the_script_again(self):
+        python = self.work / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(Path(sys.executable).resolve())
+        command = shlex.join([str(python), "-E", "-s", "-m", "sum", "4"])
+        self.preview(command=command)
+        self.press(details=True)
+        self.assertIn(command, self.client.chat_postEphemeral.call_args.kwargs["text"])
+        self.assert_not_started()
+        self.script.write_text(self.script.read_text() + "\n# edited\n")
+        self.press()
+        self.assert_not_started()
+        self.assertIn("実行ファイルが変わりました", self.client.chat_update.call_args.kwargs["text"])
+        self.preview(command=command)
+        self.press()
+        self.wait_for_exit("C1:200.3")
+        self.assertEqual((self.work / "started.txt").read_text(), "4\n")
+        self.assertEqual(threadstate.get("C1:200.3")["experiment"]["command"], command)
+
     def test_new_interpreter_after_preview_requires_another_confirmation(self):
         self.preview()
         python = self.work / ".venv/bin/python"

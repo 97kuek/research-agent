@@ -364,6 +364,15 @@ class ControlsTest(BotTestCase):
         self.assertNotIn("experiment_cards", state)
         self.assertIn(notice, state["context"]["exchanges"][-1]["text"])
 
+    def test_invalid_command_does_not_send_a_premature_answer_or_create_a_card(self):
+        args = self.experiment_args()
+        self.request("propose_experiment", {**args, "command": "python -c pass", "include_answer": True})
+        self.client.chat_postMessage.assert_called_once()
+        notice = self.client.chat_postMessage.call_args.kwargs["text"]
+        self.assertIn("開始カードを作れませんでした", notice)
+        self.assertNotIn("応答", notice)
+        self.assertNotIn("experiment_cards", threadstate.get(self.KEY))
+
     def test_card_delivery_timeout_does_not_retry_or_report_success(self):
         args = self.experiment_args()
         self.client.chat_postMessage.side_effect = [TimeoutError("private"), {"ts": "200.2"}]

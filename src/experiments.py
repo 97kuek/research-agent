@@ -60,7 +60,7 @@ def _title(value):
     return name
 
 
-def preview(client, key, owner, model, effort, target, args):
+def preview(client, key, owner, model, effort, target, args, *, before_card=None):
     channel = key.split(":", 1)[0]
     run = dict(**args, owner=owner, channel=channel, source_thread=key,
                model=model, effort=effort, scope=target)
@@ -77,15 +77,18 @@ def preview(client, key, owner, model, effort, target, args):
         run["at"] = time.time()
         if device:
             run["gpu_preview"] = device.summary
+        # 条件を確認する前に、開始できると利用者に伝えない。
+        if before_card:
+            before_card()
         text = run["title"]
         choices = (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))
         controls.show_card(client, key, owner, "experiment", title=text, body=text, choices=choices, values=run)
 
 
-def offer(client, key, owner, model, effort, target, args):
+def offer(client, key, owner, model, effort, target, args, *, before_card=None):
     """送信結果が不明な場合もカードを再送せず、確認できた問題だけを返す。"""
     try:
-        preview(client, key, owner, model, effort, target, args)
+        preview(client, key, owner, model, effort, target, args, before_card=before_card)
     except ValueError as exc:
         return str(exc)
     except Exception as exc:

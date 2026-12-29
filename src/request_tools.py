@@ -363,7 +363,7 @@ def _call(directory, context, name, args, reader_key=None):
     if name == "propose_experiment":
         if context.get("report"):
             return _result("次の実験案を受け付けました。今回の実験結果を報告してください。")
-        return _result("開始カードは Bot が表示します。最終回答は質問への答えや実験結果だけを書き、提案だけなら実験名を返してください。")
+        return _result("候補を保存しました。起動条件はまだ未確認です。開始の案内は Bot に任せ、別の質問への答えや実験結果だけを書いてください。提案だけなら実験名を返してください。")
     if name in ("plot_metrics", "attach_figure"):
         return _result("終了報告に添える図の指定を受け付けました。")
     if name == "prepare_paper_figure":

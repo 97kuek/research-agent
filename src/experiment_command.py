@@ -12,7 +12,7 @@ from pathlib import Path
 from . import guard
 from .config import MODELS, PROFILES_DIR, ROOT_DIR
 
-_INVALID = "作業場の python スクリプト.py または python -m モジュールを1件だけ指定してください。"
+_INVALID = "実験の起動方法を確認できず、開始カードを作れませんでした。実験は始まっていません。"
 _UNSAFE = "作業場の外、隠しファイル、リンクは実験に指定できません。"
 
 
@@ -107,7 +107,7 @@ def prepare(profile, model: str, command: str, gpu_index: int) -> tuple[list[str
         raise ValueError(_INVALID) from None
     if parts[:2] == ["uv", "run"]:
         raise ValueError("実験の開始では uv run を使えません。環境を準備してから python で指定してください。")
-    if not parts or parts[0] not in ("python", "python3", ".venv/bin/python"):
+    if not parts:
         raise ValueError(_INVALID)
     if profile.name != "research" or not profile.guard:
         raise ValueError("実験には研究用のガードが必要です。")
@@ -120,23 +120,30 @@ def prepare(profile, model: str, command: str, gpu_index: int) -> tuple[list[str
             raise ValueError
     except (OSError, KeyError, AttributeError, TypeError, ValueError, re.error):
         raise ValueError("研究用のガードと Bash の実行権限を確認できませんでした。") from None
-    # GPU の承認だけを実験カードで扱う。同時に当たる他の規則も必ず調べる。
-    other = [r for r in rules if not (gpu_index >= 0 and r.get("name") == "gpu")]
-    if guard.match(command, other) or guard.match(" ".join(parts), other):
-        raise ValueError("ガードで禁止または個別の承認が必要な操作は、実験に含められません。")
     try:
         root = profile.work_dir.resolve(strict=True)
         if not root.is_dir() or root != profile.work_dir or ROOT_DIR.is_relative_to(root):
             raise ValueError(_UNSAFE)
+        python = _python(root)
+        prefix = [python, "-E", "-s"]
+        # 実験ノートに残した起動形を再利用できる。別の仮想環境の同じ実体へのリンクは認めない。
+        original = " ".join(parts)
+        if parts[:3] == prefix:
+            parts = ["python", *parts[3:]]
+        elif parts[0] not in ("python", "python3", ".venv/bin/python"):
+            raise ValueError(_INVALID)
+        if parts[0] == ".venv/bin/python" and python != str(root / parts[0]):
+            raise ValueError("指定された作業場の .venv/bin/python がありません。")
+        # GPU の承認だけを実験カードで扱う。入力と、起動形を戻した後の両方を調べる。
+        other = [r for r in rules if not (gpu_index >= 0 and r.get("name") == "gpu")]
+        if any(guard.match(text, other) for text in {command, original, " ".join(parts)}):
+            raise ValueError("ガードで禁止または個別の承認が必要な操作は、実験に含められません。")
         script, args = _script(root, parts)
         _arguments(root, args, gpu_index >= 0)
         if not script.is_file():
             raise ValueError("作業場にある実験用の Python ファイルを指定してください。")
         with script.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
-        python = _python(root)
-        if parts[0] == ".venv/bin/python" and python != str(root / parts[0]):
-            raise ValueError("指定された作業場の .venv/bin/python がありません。")
-        return [python, "-E", "-s", *parts[1:]], digest
+        return [*prefix, *parts[1:]], digest
     except (OSError, RuntimeError):
         raise ValueError("作業場の Python または実験ファイルを確認できませんでした。") from None

@@ -682,18 +682,25 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 sessions.save(key, session_id, provider, scope)
 
         try:
-            if result is None:
-                # 本文の代わりにカードを1枚送る。配信を始めた依頼を再起動時に再送しない。
+            def send_answer():
+                post_reply(client, channel, thread_ts, result, footer=footer, reply_id=usage.reply_id)
+
+            proposal = next((item for item in requests if item["name"] == "propose_experiment"), None)
+            if proposal:
+                # 開始条件の検査後にだけ付随する回答を送る。配信開始後は再送しない。
                 if event["user"] not in ALLOWED_USER_IDS:
                     return
                 threadstate.end_turn(key, ts)
-                proposal = requests.pop()["arguments"]
-                notice = experiments.offer(client, key, event["user"], model, profile.effort, target, proposal)
+                requests.remove(proposal)
+                args = proposal["arguments"]
+                notice = experiments.offer(client, key, event["user"], model, profile.effort, target, args,
+                                           before_card=send_answer if result is not None else None)
+                log.info("experiment card reply_id=%s outcome=%s", usage.reply_id, "not_confirmed" if notice else "sent")
                 if notice:
                     post_reply(client, channel, thread_ts, notice)
-                result = notice or proposal["title"]
+                result = notice or result or args["title"]
             else:
-                post_reply(client, channel, thread_ts, result, footer=footer, reply_id=usage.reply_id)
+                send_answer()
             if feedback_mode:
                 post_proposal(client, channel, thread_ts, is_error)
             else:
