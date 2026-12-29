@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bot_case import config
-from src import controls, experiment_records, profiles, ratings, registry, research_review, scheduler, threadstate
+from src import controls, experiment_records, profiles, ratings, registry, research_memory, research_review, scheduler, threadstate
 
 MIDNIGHT = 1_800_025_200
 
@@ -85,20 +85,39 @@ class ResearchReviewTest(unittest.TestCase):
     def test_existing_research_retries_unknown_sources_but_respects_manual_edits(self):
         self.evidence()
         original = self.paper.read_text()
-        with patch.object(self, "turn", return_value=('{"evidence":["invented"]}', None, False)):
+        bad = {"proposal": dict(kind="lesson", action="add", instruction=None, reason="確認用")}
+        with patch.object(self, "turn", side_effect=[('{"evidence":["invented"]}', None, False),
+                                                     (json.dumps(bad), None, False)]):
             with self.assertLogs(research_review.log, "WARNING"):
                 self.night()
+                self.assertNotIn("pending", self.night(1))
         self.assertEqual(self.paper.read_text(), original)
-        self.night(1)
+        self.night(2)
         self.assertIn("C1:9.0", self.paper.read_text())
         edited = self.paper.read_text().replace("別の標本", "本人の追記")
         self.paper.write_text(edited)
-        self.evidence(2)
-        state = self.night(2)
+        self.evidence(3)
+        state = self.night(3)
         self.assertIn("pending", state)
         self.assertEqual(edited, self.paper.read_text())
-        self.night(3)
+        self.night(4)
         self.assertEqual(self.turn.call_count, 2)
+
+    def test_first_night_retries_the_same_conversation_after_an_outage(self):
+        ts = f"{MIDNIGHT - 40}.1"
+        research_review.track("C1", "U1", self.scope, ts, ts)
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        self.client.conversations_replies.side_effect = [
+            TimeoutError(), {"messages": [dict(ts=ts, user="U1", text="基準は90%以上。")]}]
+        self.turn.return_value = ("{}", None, False)
+        with self.assertLogs(research_review.log, "WARNING"):
+            with patch.object(self.client, "conversations_info", side_effect=ConnectionRefusedError()):
+                self.night()
+            self.night(1)
+        self.night(2)
+        self.night(3)
+        self.turn.assert_called_once()
+        self.assertIn("基準は90%以上。", self.turn.call_args.args[3])
 
     def test_one_review_uses_experiment_conversation_rating_and_existing_lesson_together(self):
         self.agents.write_text("## 合意した教訓\n- 全例で評価する。\n")
@@ -129,6 +148,38 @@ class ResearchReviewTest(unittest.TestCase):
         self.assertEqual(ratings.pending(), [])
         self.night(1)
         self.turn.assert_called_once()
+
+    def test_unwritable_progress_does_not_repeat_the_same_analysis(self):
+        self.evidence()
+        original = "a" * research_memory.LIMIT
+        self.paper.write_text(original)
+        with self.assertLogs(level="WARNING"):
+            state = self.night()
+        self.night(1)
+        self.assertEqual(self.paper.read_text(), original)
+        self.assertEqual(state["through"], MIDNIGHT)
+        self.turn.assert_called_once()
+        self.assertIn("pending", state)
+        data, facts = research_review._materials({}, [
+            {"thread_key": "C1:9.0", "metrics": [{"name": "TOP5ACCURACY", "value": 91, "unit": "%"}]}])
+        self.assertEqual(facts, {})
+        self.assertEqual(data["実験"][0]["測定"], {})
+
+    def test_only_reviewed_ratings_replace_the_threads_conversation(self):
+        research_review.track("C1", "U1", self.scope, "7.1", str(MIDNIGHT - 20))
+        self.client.conversations_info.side_effect = lambda channel: {"channel": self.info | dict(id=channel)}
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        self.client.conversations_replies.return_value = {"messages": [
+            {"thread_ts": "7.1", "ts": str(MIDNIGHT - 20) + ".1", "user": "U1", "text": "翌週は条件を変更する。"}]}
+        self.turn.return_value = ("{}", None, False)
+        votes = [Mock(channel="C1", user_id="U1", thread_ts=f"{i}.1", action_ts=i, value="up") for i in range(1, 8)]
+        with (patch.object(ratings, "pending", return_value=votes),
+              patch.object(ratings, "mark_reviewed", return_value=True),
+              patch.object(research_review.slack_reader, "rating_context", return_value={})):
+            self.night()
+        data = json.loads(self.turn.call_args.args[3])
+        self.assertEqual(len(data["評価"]), 6)
+        self.assertEqual(data["会話"][0]["会話"][0]["本文"], "翌週は条件を変更する。")
 
     def test_changed_permissions_or_source_during_inference_discard_review(self):
         self.evidence()

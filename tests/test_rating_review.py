@@ -179,15 +179,16 @@ class ReviewTest(unittest.TestCase):
             self.assertEqual(self.night(), "failed")
         self.client.chat_postMessage.assert_not_called()
         self.assertEqual(len(ratings.pending()), 1)
-        self.client.chat_postMessage.side_effect = SlackApiError("limit", {"error": "ratelimited"})
-        with self.assertLogs("src.improvements", "WARNING"):
-            self.assertEqual(self.night(1), "failed")
-        self.assertEqual(len(ratings.pending()), 1)
+        for day, error in enumerate((SlackApiError("limit", {"error": "ratelimited"}), ConnectionRefusedError()), 1):
+            self.client.chat_postMessage.side_effect = error
+            with self.subTest(error=error), self.assertLogs("src.improvements", "WARNING"):
+                self.assertEqual(self.night(day), "failed")
+                self.assertEqual(len(ratings.pending()), 1)
         self.client.chat_postMessage.side_effect = TimeoutError()
         with self.assertLogs("src.improvements", "WARNING"):
-            self.assertEqual(self.night(2), "unconfirmed")
-        self.assertEqual(self.night(3), "skipped")
-        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+            self.assertEqual(self.night(3), "unconfirmed")
+        self.assertEqual(self.night(4), "skipped")
+        self.assertEqual(self.client.chat_postMessage.call_count, 3)
 
     def test_both_clis_run_without_research_tools_or_session_persistence(self):
         self.press()

@@ -3,6 +3,7 @@
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -96,6 +97,14 @@ def update_progress(work_dir, expected, note, previous):
     block = f"{START}\n**AI による整理（未評価）**\n\n{note}\n{END}"
 
     def change(text):
+        updated = merge(text)
+        if updated is not None and len(updated.encode()) > LIMIT:
+            # 進捗欄が入らなくても、同じ評価や改善案を翌晩に繰り返さない。
+            logging.getLogger(__name__).warning("研究メモの上限を超えるため、実測値の転記を見送りました。")
+            return None
+        return updated
+
+    def merge(text):
         if START not in text and END not in text:
             return text + "\n\n" + block + "\n"
         head, _, tail = text.partition(START)
@@ -128,10 +137,13 @@ def _standalone(lines, i):
 def _section(lines):
     """直下の単独の箇条書きだけを扱う。文面で一意に選べない項目は除く。"""
     heading = fence = None
-    active = False
+    active = comment = False
     entries = {}
     for i, raw in enumerate(lines):
         line = raw.rstrip("\r\n")
+        if comment:
+            comment = "-->" not in line
+            continue
         if fence:
             if fence.fullmatch(line):
                 fence = None
@@ -139,6 +151,15 @@ def _section(lines):
         if match := re.match(r" {0,3}(`{3,}|~{3,})", line):
             marker = match[1]
             fence = re.compile(r" {0,3}" + marker + marker[0] + r"*[ \t]*")
+            continue
+        # コメント内の例や下線式見出しの次の節まで、変更対象に含めない。
+        if "<!--" in line:
+            comment = line.rfind("<!--") > line.rfind("-->")
+            if line.lstrip().startswith("#"):
+                active = False
+            continue
+        if re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", line):
+            active = False
             continue
         if re.match(r" {0,3}#{1,6}(?:[ \t]|$)", line):
             active = line.rstrip() == _LESSONS
@@ -155,8 +176,8 @@ def _section(lines):
             entries[sentence] = None
         else:
             entries[sentence] = i
-    if fence:
-        raise ValueError("コードブロックの終わりを確認できません。")
+    if fence or comment:
+        raise ValueError("コードブロックかコメントの終わりを確認できません。")
     return heading, entries
 
 

@@ -41,6 +41,10 @@ def _materials(docs, evidence):
                                    line_no=metric[f"first_{bound}_line"], statistic=bound))
         item["測定"] = {}
         for point in points:
+            # モデルが選んだ後で転記に失敗し、同じ改善案を再送するのを防ぐ。
+            label = point["name"] + " " + point["unit"]
+            if slack_reader.contains_private_text(label) or any(c in label for c in "<>`"):
+                continue
             key = f"m{len(facts) + 1}"
             item["測定"][key] = point
             facts[key] = (item["thread_key"], point)
@@ -55,8 +59,6 @@ def _note(facts, selected, result):
     for key in selected:
         thread, point = facts[key]
         name, unit = point["name"], point["unit"]
-        if slack_reader.contains_private_text(name + " " + unit) or any(c in name + unit for c in "<>`"):
-            raise ValueError("転記できない測定名です。")
         label = {"min": "の最小値", "max": "の最大値"}.get(point.get("statistic"), "")
         display = "" if unit == "1" else " " + unit
         lines.append(f"- {name}{label}　{point['value']}{display}（実験ノート {thread}、ログ {point['line_no']} 行目）")
@@ -79,7 +81,8 @@ def _proposal(change, materials, ids):
     text = change.get("instruction", "")
     if (action == "delete") != (text == ""):
         raise ValueError("変更内容を確認できません。")
-    text = plain_instruction(text, 240) if text else ""
+    if action != "delete":
+        text = plain_instruction(text, 240)
     reason = plain_instruction(change["reason"], 120)
     if kind == "lesson":
         before = materials["教訓"][target] if target else ""
@@ -167,6 +170,17 @@ def _current(store, run):
 def _channel(client, store, run, run_turn, channel, state, votes):
     if not _current(store, run):
         return "access_changed"
+    key = "_research_review:" + channel
+    due = run["due_at"]
+    # 初回の Slack 照会から失敗しても、次の夜に未確認の会話や実験を読み直せるようにする。
+    if state:
+        with threadstate.edit(key) as latest:
+            if latest and latest.get("scope") != state["scope"]:
+                return "access_changed"
+            if not latest:
+                latest.update(owner=state["owner"], scope=state["scope"])
+            after = latest.setdefault("through", due - 86400)
+            chat_after = latest.setdefault("chat_through", due - 86400)
     manager = controls.improvements()
     can_share = bool(manager.proposal_source(client, channel))
     if votes and not can_share:
@@ -177,23 +191,16 @@ def _channel(client, store, run, run_turn, channel, state, votes):
     if not profile or profile.external or profile.name != "research" or not profile.guard:
         return "access_changed"
     target = controls.scope(profile)
-    key = "_research_review:" + channel
-    due = run["due_at"]
     owner = state.get("owner") or votes[0].user_id
     if owner not in config.ALLOWED_USER_IDS or state.get("scope", target) != target:
         return "access_changed"
 
     # 以前に評価だけ記録されたチャンネルでは、フォルダの照合が済むまで評価だけを扱う。
-    docs, evidence, recent = {}, [], []
+    samples, votes = _feedback(client, channel, votes)
+    docs, evidence, recent, chats = {}, [], [], []
     changed = False
     if state:
         docs = research_memory.documents(profile.work_dir)
-        with threadstate.edit(key) as latest:
-            if latest and latest.get("scope") != target:
-                return "access_changed"
-            if not latest:
-                latest.update(owner=owner, scope=target)
-            after = latest.setdefault("through", due - 86400)
         period = dict(after=after, until=due, allowed=config.ALLOWED_USER_IDS, scope=target)
         evidence, through = experiment_records.nightly_evidence(profile.work_dir, channel, **period)
         changed = state.get("fingerprint") != fingerprint(docs) and any(
@@ -205,10 +212,9 @@ def _channel(client, store, run, run_turn, channel, state, votes):
             owner = last["owner"]
         recent = [(thread, user) for thread, (ts, user) in state.get("recent", {}).items()
                   if ts <= due and user in config.ALLOWED_USER_IDS and not any(v.thread_ts == thread for v in votes)]
+        chats = slack_reader.nightly_conversations(client, channel, config.ALLOWED_USER_IDS, recent,
+                                                  after=chat_after, until=due)
 
-    samples, votes = _feedback(client, channel, votes)
-    chats = slack_reader.nightly_conversations(client, channel, config.ALLOWED_USER_IDS, recent,
-                                             after=state.get("chat_through", due - 86400), until=due)
     selected, result, admin = [], {}, None
     status = "skipped"
     if changed or evidence or chats or samples:

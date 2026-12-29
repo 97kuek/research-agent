@@ -37,10 +37,22 @@ class ReviewCardTest(unittest.TestCase):
     def show(self, owner="U1"):
         review_card.show(self.client, "C1", "1.1", owner, self.scope)
 
-    def press(self, choice, owner="U1", token="candidate"):
+    def press(self, choice, owner="U1", token="candidate", reply=None):
         body = {"channel": {"id": "C1"}, "user": {"id": owner},
                 "actions": [{"action_id": "research_review_" + choice, "value": token}]}
-        review_card.respond(self.client, body)
+        review_card.respond(self.client, body, reply)
+
+    def test_temporary_channel_check_failure_preserves_lesson_buttons(self):
+        self.show()
+        reply = Mock()
+        with (patch.object(self.client, "conversations_info", side_effect=TimeoutError()),
+              self.assertLogs("src", "WARNING")):
+            self.press("keep", reply=reply)
+        self.assertEqual(self.agents.read_text(), "既存の原則")
+        self.assertFalse(any(c.kwargs.get("replace_original") for c in reply.call_args_list))
+        self.press("keep", reply=reply)
+        self.assertIn(self.pending["lesson"], self.agents.read_text())
+        reply.assert_called_with(delete_original=True)
 
     def test_only_owner_can_request_an_anonymized_proposal_once(self):
         threadstate.update(self.key, pending=self.pending | dict(action="add", before="", shareable=True))
@@ -105,12 +117,13 @@ class ReviewCardTest(unittest.TestCase):
     def test_edit_only_unambiguous_single_lines_in_the_agreed_section(self):
         original = ("~~~~markdown\n## 合意した教訓\n- 例\n~~~\n- 例の続き\n~~~~\n"
                     "## 合意した教訓\n- 変更前\n```\n- コード例\n```\n- 補足あり\n追記\n"
-                    "- 親\n\n  - 子\n- 重複\n- 重複\n- 維持\n### 注記\n- 変更前\n- 対象外")
+                    "- 親\n\n  - 子\n- 重複\n- 重複\n<!--\n- 下書き\n- 例文\n-->\n- 維持\n\n"
+                    "別の原則\n---\n\n- 別の節\n### 注記\n- 変更前\n- 対象外")
         self.agents.write_text(original)
         docs = research_memory.documents(self.work)
         self.assertEqual(research_memory.lessons(docs), {"L1": "変更前", "L2": "維持"})
         expected = research_memory.fingerprint(docs)
-        for before in ("例", "例の続き", "コード例", "補足あり", "親", "子", "重複", "対象外", "変更"):
+        for before in ("例", "例の続き", "コード例", "補足あり", "親", "子", "重複", "下書き", "別の節", "対象外", "変更"):
             with self.assertRaises(ValueError):
                 research_memory.apply_lesson(self.work, expected, "delete", before, "")
         with self.assertRaises(ValueError):

@@ -91,7 +91,14 @@ def respond(client, body, reply=None):
             or action.get("value") != item["token"] or choice not in item["choices"]
             or choice == "share" and not _shareable(item)):
         return
-    profile = profiles.for_channel(client, channel)
+    try:
+        profile = profiles.current(client, channel)
+    except Exception as exc:
+        log.warning("教訓の反映先を確認できませんでした (%s)", type(exc).__name__)
+        if reply:
+            reply(text="研究フォルダを確認できませんでした。もう一度ボタンを押してください。",
+                  response_type="ephemeral", replace_original=False)
+        return
     if not _current(profile, item):
         if reply:
             reply(text="研究資料か権限が変わったため、この案は反映していません。", replace_original=True)
@@ -113,7 +120,7 @@ def respond(client, body, reply=None):
                 return "access_changed"
 
         status, message = controls.improvements().submit(
-            slack_delivery.without_retries(client), channel=channel, thread=item["shown"], owner=owner,
+            client, channel=channel, thread=item["shown"], owner=owner,
             reason=item["reason"], instruction=item["lesson"], kind="instruction", before_submit=check)
         if status not in ("sent", "duplicate"):
             retry = status != "unconfirmed"
