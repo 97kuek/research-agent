@@ -29,12 +29,10 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(path, self.root / name)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
         files = {p.name: p.read_text() for p in path.iterdir()}
-        self.assertEqual(set(files), {"AGENTS.md", "CLAUDE.md", "RESEARCH.md", "EXPERIMENTS.md"})
+        self.assertEqual(set(files), {"AGENTS.md", "CLAUDE.md", "RESEARCH.md"})
         self.assertNotIn(name, str(files))
         self.assertEqual(files["CLAUDE.md"].strip(), "@AGENTS.md")
         self.assertIn("方針", files["RESEARCH.md"])
-        self.assertIn("EXPERIMENTS.sqlite3", files["EXPERIMENTS.md"])
-        self.assertIn("実験ノート", files["EXPERIMENTS.md"])
         self.assertIn("C1", json.loads(self.state.read_text()))
         (path / "RESEARCH.md").write_text("合意した方針")
         self.assertEqual(registry.create("C1", "新しい名前"), path)

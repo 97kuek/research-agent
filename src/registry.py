@@ -13,8 +13,6 @@ _FILES = {
     "AGENTS.md": "# 合意した研究の原則\n",
     "CLAUDE.md": "@AGENTS.md\n",
     "RESEARCH.md": "# 研究の問い\n\n## 現在の方針と理由\n",
-    "EXPERIMENTS.md": ("# 実験ノート\n\n最初の実験が終わると、測定値は `EXPERIMENTS.sqlite3` に自動で保存されます。"
-                       "主観や推測は残しません。\n"),
 }
 _INVALID = "研究フォルダの登録先を確認できません。"
 
