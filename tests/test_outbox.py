@@ -24,17 +24,17 @@ class OwnRepositoryTest(unittest.TestCase):
         self.assertIn(self.RULE, json.loads(profile.settings)["permissions"]["deny"])
 
 
-class ScheduledUploadTest(BotTestCase):
+class DeliveryTest(BotTestCase):
     def test_excess_and_uncertain_files_stay_with_their_run(self):
-        outbox = workspace.outbox_dir(self.folder, "job-first")
+        outbox = workspace.outbox_dir(self.folder, "100.1")
         outbox.mkdir(parents=True)
         for i in range(12):
             (outbox / f"{i:02}.csv").write_text("result")
         client = mock.Mock()
         client.files_upload_v2.side_effect = [TimeoutError(), *[{"ok": True}] * 9]
         with mock.patch.object(self.bot, "post_reply") as post:
-            self.bot.upload_outbox(client, "C1", "100.1", outbox, scheduled=True)
-            self.bot.upload_outbox(client, "C1", "100.1", workspace.outbox_dir(self.folder, "job-next"), scheduled=True)
+            self.bot.upload_outbox(client, "C1", "100.1", outbox)
+            self.bot.upload_outbox(client, "C1", "100.1", outbox)
         self.assertEqual(client.files_upload_v2.call_count, 10)
         self.assertEqual(workspace.unsent(outbox), [])
         self.assertEqual(sorted(p.name for p in (outbox / "held").iterdir()), ["00.csv", "10.csv", "11.csv"])
@@ -44,6 +44,20 @@ class ScheduledUploadTest(BotTestCase):
             self.assertIn(name, text)
         self.assertNotIn("次の返信", text)
         self.assertNotIn("09.csv", text)
+
+    def test_access_lost_during_upload_holds_remaining_files_without_disclosing_names(self):
+        outbox = workspace.outbox_dir(self.folder, "job-1")
+        outbox.mkdir(parents=True)
+        for name in ("01.csv", "02.csv", "03.csv"):
+            (outbox / name).write_text("result")
+        client = mock.Mock()
+        client.files_upload_v2.return_value = {"ok": False}
+        with mock.patch.object(self.bot, "post_reply") as post:
+            self.bot.upload_outbox(client, "C1", "100.1", outbox, can_share=mock.Mock(side_effect=[True, False]))
+        client.files_upload_v2.assert_called_once()
+        post.assert_not_called()
+        self.assertEqual(workspace.unsent(outbox), [])
+        self.assertEqual(sorted(p.name for p in (outbox / "held").iterdir()), ["01.csv", "02.csv", "03.csv"])
 
 
 class UploadTest(unittest.TestCase):

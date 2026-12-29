@@ -76,10 +76,19 @@ class SchedulerTest(SchedulerCase):
         self.assertIsNone(profile.request_dir)
         outbox = workspace.outbox_dir(self.profile.work_dir, f"job-{run['run_id']}")
         self.assertEqual(profile.edit_dir, outbox)
+
+        def check_files(*args, can_share):
+            self.post.assert_called_once()
+            self.assertTrue(can_share())
+            self.info["is_ext_shared"] = True
+            self.assertFalse(can_share())
+
+        self.upload.side_effect = check_files
         self.deliver(self.store.take_ready(self.due))
+        self.info["is_ext_shared"] = False
         self.post.assert_called_once_with(self.client, "C1", "100.1", "集計結果", metadata=mock.ANY,
                                           footer=mock.ANY, reply_id=mock.ANY)
-        self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, scheduled=True)
+        self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, can_share=mock.ANY)
         self.assertEqual(sessions.get(key, "codex"), "manual-session")
         self.prepare(offset=86400)
         self.assertNotEqual(self.turn.call_args.args[6].edit_dir, outbox)

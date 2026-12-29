@@ -198,7 +198,7 @@ class NotResumedTest(RestartTestCase):
 
     def test_killed_after_the_reply_was_posted(self):
         # 返信後に添付を送るところで止まっても、届けた回答は生成し直さない。
-        with mock.patch.object(self.bot, "upload_outbox", side_effect=lambda *args: die()):
+        with mock.patch.object(self.bot, "upload_outbox", side_effect=lambda *args, **kwargs: die()):
             self.killed_in(self.request)
         self.assertEqual(self.posts()[0], REPLY)
         self.assert_nothing_resumed()

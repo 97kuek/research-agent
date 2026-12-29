@@ -467,35 +467,47 @@ def clear_approval_messages(client, channel, key, ids=None):
     threadstate.update(key, approval_messages=[request for request in requests if request not in answered])
 
 
-def upload_outbox(client, channel, thread_ts, outbox, *, scheduled=False):
-    """Slack で成功を確認できた添付だけを送信済みにする。成否不明の自動再送は避ける。"""
+def upload_outbox(client, channel, thread_ts, outbox, *, can_share=None):
+    """対話も定期実行も、送信を確認できない資料は保留し、次の返信に混ぜない。"""
+    def allowed():
+        try:
+            return can_share is None or can_share()
+        except Exception as exc:
+            log.warning("attachment destination unconfirmed (%s)", type(exc).__name__)
+            return False
+
     files = workspace.unsent(outbox)
     notices = []
+    blocked = False
     for index, path in enumerate(files):
         sent = False
         try:
-            if index >= MAX_UPLOADS:
-                if not scheduled:
-                    break
-                notices.append(f"{path.name} は今回の添付上限（{MAX_UPLOADS}件）を超えたため添付しませんでした。")
-            elif path.stat().st_size > MAX_ATTACHMENT_BYTES:
+            if blocked or index >= MAX_UPLOADS:
+                continue
+            if path.stat().st_size > MAX_ATTACHMENT_BYTES:
                 notices.append(f"{path.name} は容量の上限を超えたため添付しませんでした。")
+            elif not allowed():
+                blocked = True
             else:
-                response = client.files_upload_v2(channel=channel, thread_ts=thread_ts, file=str(path), filename=path.name, title=path.name)
+                response = client.files_upload_v2(channel=channel, thread_ts=thread_ts, file=str(path),
+                                                  filename=path.name, title=path.name)
                 sent = response.get("ok") is True
                 if not sent:
                     notices.append(f"{path.name} の添付を確認できませんでした。")
         except Exception:
             log.exception("failed to upload %s", path)
             notices.append(f"{path.name} の添付を確認できませんでした。")
-        try:
-            workspace.archive(path, sent=sent)
-        except (OSError, ValueError):
-            log.exception("failed to archive %s", path)
-            notices.append(f"{path.name} の送信状態を記録できませんでした。")
-    if not scheduled and len(files) > MAX_UPLOADS:
-        notices.append(f"添付は 1 回 {MAX_UPLOADS} 件までなので、残り {len(files) - MAX_UPLOADS} 件は次の返信で送ります。")
-    if notices:
+        finally:
+            try:
+                workspace.archive(path, sent=sent)
+            except (OSError, ValueError):
+                log.exception("failed to archive %s", path)
+                notices.append(f"{path.name} の送信状態を記録できませんでした。")
+    if extra := files[MAX_UPLOADS:]:
+        names = "、".join(path.name for path in extra[:3])
+        rest = f" ほか{len(extra) - 3}件" if len(extra) > 3 else ""
+        notices.append(f"添付上限（{MAX_UPLOADS}件）を超えたため保留しました。{names}{rest}")
+    if notices and not blocked and allowed():
         post_reply(client, channel, thread_ts, "\n".join(notices))
 
 
@@ -782,7 +794,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     threadstate.remember(key, scope, provider, event["user"], request, result, files,
                                          attachments_through=ts if not resumed and complete else None)
                 post_approval_requests(client, channel, thread_ts, key)
-                upload_outbox(client, channel, thread_ts, outbox)
+                upload_outbox(client, channel, thread_ts, outbox, can_share=can_share)
                 if requests and event["user"] in ALLOWED_USER_IDS:
                     notice = controls.submit(client, key, event["user"], model, profile.effort, target, requests, prepared[1])
                     if notice:

@@ -130,7 +130,8 @@ def deliver(client, store, run, post_reply, upload_outbox):
 
     # 本文を確定してから添付する。添付中の中断で本文やファイルを二重に送らない。
     if not payload["error"] and store.save_delivery(rid, None):
-        upload_outbox(client, run["channel"], run["thread"], _outbox(profile, run), scheduled=True)
+        upload_outbox(client, run["channel"], run["thread"], _outbox(profile, run),
+                      can_share=lambda: _target(client, store, run, delivering=True) is not None)
     store.finish(rid, "failed" if payload["error"] else "sent")
 
 
