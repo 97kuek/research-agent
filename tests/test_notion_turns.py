@@ -1,12 +1,13 @@
 """架空の Slack スレッドで、Notion の連携先と CLI の会話の引き継ぎを照合する。"""
 
 import json
+import os
 import subprocess
 import sys
 from unittest.mock import MagicMock, patch
 
 from test_turns import BotTestCase
-from src import config, notion, profiles, request_tools, sessions, threadstate
+from src import approvals, config, notion, profiles, request_tools, sessions, threadstate
 
 
 PARENT = "11111111-1111-4111-8111-111111111111"
@@ -166,10 +167,16 @@ class NotionTurnsTest(BotTestCase):
 
     def test_switching_cli_preserves_handoff_only_with_the_same_grant(self):
         self.turn("astra", reply="例の比較結果")
-        self.assertIn("例の比較結果", self.turn("opus", reply="例の補足")["prompt"])
-        peer = self.turn("astra", "U2")
+        owner = self.turn("opus", reply="例の補足")
+        self.assertIn("例の比較結果", owner["prompt"])
+        with patch.dict(os.environ, owner["env"]):
+            rid = approvals.request(self.KEY, "git push", "送信")
+        self.client.chat_postMessage.return_value = {"ts": "103.9"}
+        peer = self.turn("opus", "U2")
         self.assertNotIn("例の補足", peer["prompt"])
         self.assertIsNone(peer["resume"])
+        self.assertNotIn(rid, peer["prompt"])
+        self.assertIn(rid, self.turn("opus")["prompt"])
 
     def test_unbinding_invalidates_both_cli_sessions_and_handoff(self):
         self.turn("opus")

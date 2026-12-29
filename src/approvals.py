@@ -91,12 +91,12 @@ def consume(thread, command):
         return False
 
 
-def pending(thread, *, scope=None):
-    """現在の実行先を指定したときは、以前の作業場や権限での依頼を失効させる。"""
+def pending(thread, *, scope_for=None):
+    """各依頼者の現在の実行先を照合し、以前の作業場や権限での依頼を失効させる。"""
     with _state() as state:
         entry = _entry(state, thread)
-        if scope is not None:
-            entry["pending"] = [item for item in entry["pending"] if item.get("scope") == scope]
+        if scope_for is not None:
+            entry["pending"] = [item for item in entry["pending"] if item.get("scope") == scope_for(item["owner"])]
         return list(entry["pending"])
 
 

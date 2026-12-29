@@ -408,9 +408,9 @@ def approval_buttons(ids):
     }]
 
 
-def pending_commands(key, scope, owner):
+def pending_commands(key, scope_for, owner):
     """同じ作業場・権限・モデルで保留中の本人のコマンドだけを、今回の判断材料にする。"""
-    return {item["id"]: item["command"] for item in approvals.pending(key, scope=scope) if item["owner"] == owner}
+    return {item["id"]: item["command"] for item in approvals.pending(key, scope_for=scope_for) if item["owner"] == owner}
 
 
 def post_approval_requests(client, channel, thread_ts, key):
@@ -576,13 +576,15 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         return
     # CLI の履歴には以前許可されていた人の投稿や添付もある。利用者の範囲が変わったら再開しない。
     members = hashlib.sha256(json.dumps(sorted(ALLOWED_USER_IDS)).encode()).hexdigest()
-    scope = [str(profile.work_dir.resolve()), profile.name, profile.guard, members]
+    base_scope = [str(profile.work_dir.resolve()), profile.name, profile.guard, members]
     owner = event.get("user")
     use_notion = not feedback_mode and not profile.external and notion.supported(profile, channel)
     linked = notion.connection(owner) if use_notion else None
-    if linked:
-        # 保存先を見つけても会話は続け、鍵の変更や他の利用者には履歴を渡さない。
-        scope.append([owner, linked])
+
+    def session_scope(user, connection):
+        return [*base_scope, [user, connection]] if connection else base_scope
+
+    scope = session_scope(owner, linked)
     if saved_scope is not None and scope != saved_scope:
         post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
@@ -592,6 +594,14 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if not feedback_mode and ("model" not in selected or "effort" not in selected):
         threadstate.update(key, model=model, effort=effort)
     approval_scope = json.dumps([*scope, model])
+
+    def scope_for(user):
+        # 同じスレッドで別の人が質問しても、本人の接続に紐づく承認を取り消さない。
+        if user == owner:
+            return approval_scope
+        connection = notion.connection(user) if use_notion else None
+        return json.dumps([*session_scope(user, connection), model])
+
     if approved_scopes is not None and approved_scopes != {approval_scope}:
         post_reply(client, channel, thread_ts, "実行先かモデルが変わったため、承認した操作を再開しませんでした。")
         return
@@ -679,7 +689,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         else:
             files_for_cli = files
         profile = replace(profile, attachments=tuple(dict.fromkeys(files_for_cli)))
-        pending = {} if feedback_mode or approved_scopes else pending_commands(key, approval_scope, event.get("user"))
+        pending = {} if feedback_mode or approved_scopes else pending_commands(key, scope_for, owner)
         if pending:
             prompt += "\n\n" + render("pending_review", commands=json.dumps(pending, ensure_ascii=False))
         resume = feedback.session() if feedback_mode else sessions.get(key, provider, scope)
