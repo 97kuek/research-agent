@@ -19,9 +19,10 @@ SCOPE_LIMIT = 1200
 _LABELS = {"source": "提案元だけに適用", "all": "全チャンネルに適用", "reject": "却下", "undo": "適用を取り消す",
            "code": "修正案を作る"}
 _CHOICES = {"pending": ("source", "all", "reject"), "proposed": ("code", "reject"),
-            "source": ("undo",), "all": ("undo",)}
+            "source": ("undo",), "all": ("undo",), "deleted": ("undo",)}
 _STATUS = {"pending": "確認待ち", "proposed": "確認待ち", "code": "差分の作成を依頼済み",
            "source": "提案元だけに適用済み", "all": "全チャンネルに適用済み",
+           "deleted": "削除済み", "superseded": "変更済み", "stale": "対象の指示が変わったため無効",
            "reject": "却下済み", "undo": "取り消し済み", "duplicate": "同じ指示がすでに適用されています"}
 _UNSAFE_TEXT = re.compile(
     r"[<>`@$|\\{};=&]|(?i:slack\.com/)"
@@ -29,19 +30,35 @@ _UNSAFE_TEXT = re.compile(
 )
 
 
+def plain_instruction(value, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
+        raise ValueError(f"改善案は1行{limit}文字以内の平文で書いてください。")
+    if slack_reader.contains_private_text(value) or _UNSAFE_TEXT.search(value):
+        raise ValueError("認証情報、リンク、メンション、識別子、コードは改善案に含めないでください。")
+    return value.strip()
+
+
 def validate_improvement(reason, instruction) -> tuple[str, str]:
     """管理者に転送できるのは短い平文の2項目だけ。表示と反映に同じ文字列を使う。"""
-    for value, limit in ((reason, 160), (instruction, 240)):
-        if not isinstance(value, str) or not value.strip() or len(value) > limit or not value.isprintable():
-            raise ValueError(f"改善案は1行{limit}文字以内の平文で書いてください。")
-        if slack_reader.contains_private_text(value) or _UNSAFE_TEXT.search(value):
-            raise ValueError("認証情報、リンク、メンション、識別子、コードは改善案に含めないでください。")
-    return reason.strip(), instruction.strip()
+    return plain_instruction(reason, 160), plain_instruction(instruction, 240)
+
+
+def _choices(row):
+    if row["target_id"] and row["state"] == "pending":
+        return row["target_scope"], "reject"
+    return _CHOICES.get(row["state"], ())
 
 
 def _card(proposal, notice=""):
     state = proposal["state"]
-    if state in ("source", "all"):
+    if proposal["target_id"]:
+        change = "変更" if proposal["instruction"] else "削除"
+        scope = "全チャンネル" if proposal["target_scope"] == "all" else proposal["source"] + " のみ"
+        title = f"指示の{change}　{_STATUS[state]}"
+        text = (f"{title}\n適用範囲　{scope}\n変更前　{proposal['previous']}\n"
+                f"変更後　{proposal['instruction'] or '（削除）'}\n理由　{proposal['reason']}")
+        blocks = [plain(text + ("\n" + notice if notice else ""))]
+    elif state in ("source", "all"):
         title = f"✅ {_STATUS[state]}"
         source = f"　<#{proposal['source']}>" if state == "source" else ""
         # 書式を使うのは見出しだけ。承認した指示はそのまま表示する。
@@ -55,30 +72,54 @@ def _card(proposal, notice=""):
         text = (f"{title}\n提案元　{proposal['source']}\n理由　{proposal['reason']}\n"
                 f"変更内容　{proposal['instruction']}")
         blocks = [plain(text + ("\n" + notice if notice else ""))]
-    if choices := _CHOICES.get(state):
-        blocks.append(actions("improvement", proposal["id"], ((key, _LABELS[key]) for key in choices)))
+    if choices := _choices(proposal):
+        labels = _LABELS
+        if proposal["target_id"] and state == "pending":
+            labels = {**labels, proposal["target_scope"]: change + "を承認"}
+        blocks.append(actions("improvement", proposal["id"], ((key, labels[key]) for key in choices)))
     return {"text": title, "blocks": blocks}
 
 
 def _review(db, row, choice, reviewer):
     """提案内容と適用範囲は保存済みのカードから確定する。"""
-    if choice not in _CHOICES.get(row["state"], ()):
+    if choice not in _choices(row):
         return
+    target, scope = row["target_id"], row["target_scope"]
+    undo = choice == "undo"
+    if choice in ("source", "all") or (undo and target):
+        # 置き換える行を除き、取り消しで旧版に戻すときも上限と重複を確認する。
+        active = db.execute("""SELECT state, instruction FROM improvements
+            WHERE admin=? AND (state='all' OR (state='source' AND source=?)) AND id NOT IN (?,?)""",
+            (row["admin"], row["source"], row["id"], target or "")).fetchall()
+        text = row["previous"] if undo else row["instruction"]
+        used = sum(len(r["instruction"]) + 1 for r in active if r["state"] == (scope or choice))
+        if any(r["state"] in ("all", scope or choice) and r["instruction"] == text for r in active):
+            if undo:
+                return "元の指示がすでに適用されています。"
+            choice = "duplicate"
+        elif text and used + len(text) > SCOPE_LIMIT:
+            return "指示の上限に達しました。不要な指示を取り消してから再度お試しください。"
+        elif target:
+            # 承認した版は書き換えず、旧版と新版の有効状態だけを同じ取引で切り替える。
+            switched = db.execute("""UPDATE improvements SET state=? WHERE id=? AND admin=? AND state=?
+                AND instruction=? AND (?='all' OR source=?)""",
+                (scope if undo else "superseded", target, row["admin"], "superseded" if undo else scope,
+                 row["previous"], scope, row["source"]))
+            if not switched.rowcount:
+                if undo:
+                    return "元の指示を確認できません。"
+                choice = "stale"
+            elif not text:
+                choice = "deleted"
     if choice == "undo":
         db.execute("UPDATE improvements SET state='undo', undone_by=?, undone=unixepoch() WHERE id=?",
                    (reviewer, row["id"]))
-        return
-    if choice in ("source", "all"):
-        active = db.execute("""SELECT state, instruction FROM improvements
-            WHERE admin=? AND (state='all' OR (state='source' AND source=?))""",
-            (row["admin"], row["source"])).fetchall()
-        used = sum(len(r["instruction"]) + 1 for r in active if r["state"] == choice)
-        if any(r["state"] == "all" and r["instruction"] == row["instruction"] for r in active):
-            choice = "duplicate"
-        elif used + len(row["instruction"]) > SCOPE_LIMIT:
-            return "指示の上限に達しました。不要な指示を取り消してから再度お試しください。"
-    db.execute("UPDATE improvements SET state=?, reviewer=?, reviewed=unixepoch() WHERE id=?",
-               (choice, reviewer, row["id"]))
+    else:
+        db.execute("UPDATE improvements SET state=?, reviewer=?, reviewed=unixepoch() WHERE id=?",
+                   (choice, reviewer, row["id"]))
+    if choice == "undo" or (target and choice in ("source", "all", "deleted")):
+        replaced = row["id"] if undo else target
+        db.execute("UPDATE improvements SET state='stale' WHERE target_id=? AND state='pending'", (replaced,))
 
 
 class Improvements:
@@ -101,6 +142,10 @@ class Improvements:
             )""")
             if write:
                 db.execute("BEGIN IMMEDIATE")
+                # 保存済みの承認・カード ID を維持したまま初回だけ列を足す。
+                if not db.execute("SELECT 1 FROM pragma_table_info('improvements') WHERE name='target_id'").fetchone():
+                    for column in ("target_id", "target_scope", "previous"):
+                        db.execute(f"ALTER TABLE improvements ADD COLUMN {column} TEXT")
             yield db
 
     def proposal_source(self, client, channel):
@@ -122,16 +167,23 @@ class Improvements:
                                 instruction=instruction, kind=kind)
         return notice
 
-    def submit(self, client, *, channel, reason, instruction, kind, thread=None, owner=None, before_submit=None):
+    def submit(self, client, *, channel, reason, instruction, kind, thread=None, owner=None, before_submit=None,
+               target_id=None, action="add"):
         """対話と夜間の棚卸しで同じ検査・承認を行い、処理結果と対話用の案内を返す。"""
-        if kind not in ("instruction", "code"):
+        if (kind not in ("instruction", "code") or action not in ("add", "edit", "delete")
+                or (action == "add" and target_id is not None)
+                or (action != "add" and (kind != "instruction" or not isinstance(target_id, str) or not target_id))
+                or (action == "delete" and instruction != "")):
             return "failed", "改善方法を確認できませんでした。"
         if not self.admin_channel or not re.fullmatch(r"[CG][A-Z0-9]+", self.admin_channel) or not self.admins:
             return "failed", "改善案の送信先または管理者が設定されていません。"
         if not channel or not re.fullmatch(r"[CG][A-Z0-9]+", channel):
             return "failed", "改善案の提案元を確認できませんでした。"
         try:
-            reason, instruction = validate_improvement(reason, instruction)
+            if action == "delete":
+                reason = plain_instruction(reason, 160)
+            else:
+                reason, instruction = validate_improvement(reason, instruction)
         except ValueError as exc:
             return "failed", str(exc)
         if any(value and value in text for value in (thread, owner) for text in (reason, instruction)):
@@ -144,22 +196,32 @@ class Improvements:
         if not source:
             return "access_changed", "チャンネルの公開範囲または参加状況により、改善案を管理先へ共有できません。"
         proposal = dict(id=secrets.token_hex(16), admin=self.admin_channel, source=channel,
-                        reason=reason, instruction=instruction, state="proposed" if kind == "code" else "pending")
-        if before_submit and (status := before_submit(source)):
-            return status, ""
+                        reason=reason, instruction=instruction, state="proposed" if kind == "code" else "pending",
+                        target_id=target_id, target_scope=None, previous=None)
         try:
             with self._db(write=True) as db:
                 # 投稿中に停止した場合、メッセージと照合できない予約は次回の再提案を妨げない。
                 db.execute("DELETE FROM improvements WHERE message_ts IS NULL AND created < unixepoch() - 300")
+                if target_id:
+                    target = db.execute("""SELECT state, instruction FROM improvements
+                        WHERE id=:target_id AND admin=:admin AND (state='all' OR (state='source' AND source=:source))""",
+                        proposal).fetchone()
+                    if not target:
+                        return "access_changed", "変更できる指示を確認できませんでした。"
+                    proposal.update(target_scope=target["state"], previous=target["instruction"])
+                if before_submit and (status := before_submit(source)):
+                    return status, ""
                 existing = db.execute("""SELECT state FROM improvements WHERE admin=:admin AND instruction=:instruction
-                    AND (state=:state AND source=:source
+                    AND (state=:state AND target_id IS :target_id AND (source=:source OR :target_id IS NOT NULL)
                          OR (:state='pending' AND (state='all' OR (source=:source AND state='source'))))
                     ORDER BY state""", proposal).fetchone()
                 if existing:
                     return "duplicate", ("同じ改善案が確認待ちです。" if existing["state"] == proposal["state"]
                                          else "同じ指示は適用済みです。")
-                db.execute("""INSERT INTO improvements (id, admin, source, reason, instruction, state)
-                              VALUES (:id, :admin, :source, :reason, :instruction, :state)""", proposal)
+                db.execute("""INSERT INTO improvements
+                    (id, admin, source, reason, instruction, state, target_id, target_scope, previous)
+                    VALUES (:id, :admin, :source, :reason, :instruction, :state, :target_id, :target_scope, :previous)""",
+                    proposal)
         except (OSError, sqlite3.Error):
             # ここまでは Slack への送信前なので、夜間の評価も未処理に戻せる。
             log.warning("改善案の投稿を予約できませんでした")
@@ -186,14 +248,17 @@ class Improvements:
                 return "unconfirmed", "投稿に時間がかかり、改善案を登録できませんでした。"
         return "sent", ""
 
-    def instructions(self, channel) -> str:
+    def active(self, channel):
         if not self.admin_channel or not self.admins or not self.path.exists():
-            return ""
+            return {}
         with self._db() as db:
-            rows = db.execute("""SELECT instruction FROM improvements
+            rows = db.execute("""SELECT id, state, instruction FROM improvements
                 WHERE admin=? AND (state='all' OR (source=? AND state='source'))
                 ORDER BY state, rowid""", (self.admin_channel, channel))
-            return "\n".join(dict.fromkeys(row["instruction"] for row in rows))
+            return {row["id"]: dict(scope=row["state"], instruction=row["instruction"]) for row in rows}
+
+    def instructions(self, channel) -> str:
+        return "\n".join(dict.fromkeys(row["instruction"] for row in self.active(channel).values()))
 
     def respond(self, client, body, *, prepare_code=None) -> str | None:
         reviewer = body.get("user", {}).get("id")
@@ -219,6 +284,10 @@ class Improvements:
             current = db.execute("SELECT * FROM improvements WHERE id=?", (row["id"],)).fetchone()
 
         # 反映後に Slack の更新だけ失敗しても、再クリックで現在の状態を表示できる。
+        if current["state"] == "superseded":
+            # 新版を取り消した場合、旧版のカードが再び使えるようにボタンを残す。
+            client.chat_postEphemeral(channel=channel, user=reviewer, text="この指示は変更済みです。最新のカードから取り消してください。")
+            return
         create = row["state"] == "proposed" and current["state"] == "code"
         # Git の準備中は書き込みロックを持たない。編集を始められなければ元のボタンを残す。
         if create and (failure := prepare_code()):

@@ -120,3 +120,67 @@ class ImprovementTest(unittest.TestCase):
         self.assertIn((state, reviewer), [("source", "U1"), ("reject", "U2")])
         self.assertEqual(self.manager.instructions("C3"), RULE if state == "source" else "")
         self.assertEqual(self.client.chat_update.call_args_list[0], self.client.chat_update.call_args_list[1])
+
+    def test_local_edit_is_bound_to_one_revision_and_scope(self):
+        self.propose()
+        self.click("source")
+        original = self.manager.active("C3")
+        target, = original
+        self.assertEqual(original[target], {"scope": "source", "instruction": RULE})
+        reason = "結果を先に読みたい。"
+        new = "比較の結果を先に書き、続けて条件の差を書く。"
+
+        def submit(channel="C3", action="edit", instruction=new):
+            return self.manager.submit(self.client, channel=channel, kind="instruction", target_id=target,
+                                       action=action, reason=reason, instruction=instruction)[0]
+
+        self.assertEqual(self.manager.active("C4"), {})
+        self.assertEqual(submit("C4"), "access_changed")
+        self.assertEqual(submit(action="delete"), "failed")
+        self.assertEqual(submit(), "sent")
+        text, buttons = self.client.chat_postMessage.call_args.kwargs["blocks"]
+        for field in (RULE, new, reason):
+            self.assertIn(field, text["text"]["text"])
+        self.assertEqual([b["action_id"] for b in buttons["elements"]], ["improvement_source", "improvement_reject"])
+        self.assertEqual(submit(action="delete", instruction=""), "sent")
+        self.click("source", index=2, user="U42")
+        self.click("all", index=2)
+        self.assertEqual(self.manager.active("C3"), original)
+        self.click("source", index=2)
+        self.click("source", index=2)
+        self.click("undo", index=1)
+        self.assertEqual(self.manager.instructions("C3"), new)
+        self.assertEqual(self.manager.active("C4"), {})
+        self.click("undo", index=2)
+        self.click("source", index=3)
+        self.assertIn("無効", str(self.client.chat_update.call_args))
+        self.assertEqual(self.manager.active("C3"), original)
+        self.click("undo", index=1)
+        self.assertEqual(self.manager.active("C3"), {})
+
+    def test_global_delete_and_undo_survive_restart_without_exposing_original_source(self):
+        self.info["C3"]["is_private"] = self.info["C9"]["is_private"] = True
+        self.propose(reason="非公開の理由")
+        self.click("all")
+        original = self.manager.active("C4")
+        target, = original
+        self.assertEqual(original[target], {"scope": "all", "instruction": RULE})
+        for channel, status in (("C4", "sent"), ("C3", "duplicate")):
+            result, _ = self.manager.submit(self.client, channel=channel, kind="instruction", action="delete",
+                                            instruction="", target_id=target, reason="見直しにより不要。")
+            self.assertEqual(result, status)
+        card = str(self.client.chat_postMessage.call_args.kwargs["blocks"])
+        for field in (RULE, "（削除）", "全チャンネル", "見直しにより不要。", "improvement_all"):
+            self.assertIn(field, card)
+        for field in ("C3", "非公開の理由", "improvement_source"):
+            self.assertNotIn(field, card)
+        self.click("source", index=2)
+        self.assertEqual(self.manager.active("C4"), original)
+        self.click("all", index=2)
+        self.manager = Improvements(self.path, "C9", self.admins)
+        self.assertEqual(self.manager.active("C3"), {})
+        self.assertEqual(self.manager.active("C4"), {})
+        self.click("undo", index=2)
+        self.click("all", index=2)
+        self.assertEqual(self.manager.active("C3"), original)
+        self.assertEqual(self.manager.active("C4"), original)
