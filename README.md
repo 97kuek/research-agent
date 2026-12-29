@@ -8,9 +8,11 @@ Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り
 
 ## 呼び出し方
 
+初めて招待すると、[▶︎オンボーディング](docs/research-memory.md#招待して研究を始める) のスレッドで質問が届く。「検索精度を比べたい」「添付のメモの続きから」のように、そのまま返信する。**使い方を見る** で本人だけに操作例が出る。
+
 | 同じスレッドでの投稿例 | 動き |
 | --- | --- |
-| `@Research Agent` | 初期設定や記録の場所を本人だけに表示。研究チャンネルでは [Notion を接続](docs/notion.md)できる |
+| `@Research Agent` | 使い方や記録の場所を本人だけに表示。管理・研究チャンネルで [Notion を接続](docs/notion.md)できる |
 | `@Research Agent opus high 仮説を整理して` | Opus で開始 |
 | `@Research Agent astra medium この仮説を検証して` | 直近のやりとりを引き継いで Astra に切り替え |
 | `結果を図にして` | メンションなしで Astra を継続 |

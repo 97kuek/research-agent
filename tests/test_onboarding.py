@@ -59,10 +59,15 @@ class OnboardingTest(unittest.TestCase):
         self.join("C1", subtype="channel_join")
         self.assertEqual(config.ADMIN_CHANNEL_ID, "C1")
         self.assertIsNone(registry.lookup("C1"))
-        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
         welcome = self.client.chat_postMessage.call_args.kwargs
+        self.assertEqual(self.client.chat_postMessage.call_args_list[0].kwargs["text"], "▶︎オンボーディング")
         self.assertIn("管理チャンネル", welcome["text"])
-        self.assertEqual([b["action_id"] for b in welcome["blocks"][-1]["elements"]], ["setup_guide"])
+        self.assertEqual(welcome["thread_ts"], "100.1")
+        self.assertTrue(sessions.is_registered("C1:100.1"))
+        self.assertTrue(threadstate.get("C1:100.1")["admin_intro"])
+        root = self.client.chat_postMessage.call_args_list[0].kwargs
+        self.assertEqual([b["action_id"] for b in root["blocks"][-1]["elements"]], ["setup_guide"])
         review, = controls.store().list("U1", "C1", jobs.REVIEW_JOB)
         self.assertEqual((review["active"], review["cron"]), (1, "0 0 * * *"))
         config.ADMIN_CHANNEL_ID = ""
@@ -111,13 +116,17 @@ class OnboardingTest(unittest.TestCase):
         onboarding.restore()
         self.channels["C2"]["name"] = "renamed-study"
         self.join("C2", ts="20.1")
-        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
         welcome = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(welcome["channel"], "C2")
-        self.assertIsNone(welcome.get("thread_ts"))
+        root = self.client.chat_postMessage.call_args_list[0].kwargs
+        self.assertIsNone(root.get("thread_ts"))
+        self.assertEqual(root["text"], "▶︎オンボーディング")
+        self.assertEqual(welcome["thread_ts"], "100.1")
+        self.assertIn("<@U2>", welcome["text"])
         self.assertNotIn(str(self.root), welcome["text"])
-        self.assertEqual({b["action_id"] for b in welcome["blocks"][-1]["elements"]},
-                         {"setup_files", "setup_notion"})
+        self.assertEqual({b["action_id"] for b in root["blocks"][-1]["elements"]},
+                         {"setup_guide"})
         profile = profiles.from_info(self.channels["C2"])
         self.assertEqual((profile.name, profile.guard, profile.work_dir), ("research", True, folder))
         self.assertEqual((folder / "RESEARCH.md").read_text(), "次の比較条件")
@@ -128,7 +137,7 @@ class OnboardingTest(unittest.TestCase):
         config.ADMIN_CHANNEL_ID = "C1"
         self.join("G3", inviter="U2", subtype="group_join")
         self.join("G3", inviter="U2")
-        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.assertEqual(registry.lookup("G3"), self.research / "private-study")
         self.assertEqual(config.ADMIN_CHANNEL_ID, "C1")
 
@@ -138,7 +147,7 @@ class OnboardingTest(unittest.TestCase):
             invites = [workers.submit(self.join, "C2", subtype=subtype) for subtype in (None, "channel_join")]
             for invite in invites:
                 invite.result()
-        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.assertTrue(sessions.is_registered(sessions.thread_key("C2", "100.1")))
 
     def test_registered_folder_is_withheld_if_channel_sharing_changes(self):
@@ -179,7 +188,30 @@ class OnboardingTest(unittest.TestCase):
             click("setup_notion", channel="G3")
             click("setup_notion")
             menu.assert_called_once_with(self.client, "U2", "C2")
-        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+
+    def test_tutorial_is_private_and_available_for_both_roles(self):
+        for channel in ("C1", "C2"):
+            self.join(channel)
+            welcome = self.client.chat_postMessage.call_args_list[-2].kwargs
+            button = welcome["blocks"][-1]["elements"][0]
+            self.assertEqual(button["text"]["text"], "使い方を見る")
+            onboarding.respond(self.client, {"user": {"id": "U1"}, "channel": {"id": channel}, "actions": [button]})
+            shown = self.client.chat_postEphemeral.call_args.kwargs
+            self.assertEqual((shown["user"], shown["channel"]), ("U1", channel))
+            for text in ("メンション不要", "これから", "続きから", "開始", "毎週"):
+                self.assertIn(text, shown["text"])
+        self.assertEqual(self.client.chat_postMessage.call_count, 4)
+
+    def test_reply_timeout_leaves_tutorial_and_does_not_invent_a_delivered_question(self):
+        self.client.chat_postMessage.side_effect = [{"ts": "123.1", "ok": True, "channel": "C1"}, TimeoutError()]
+        with self.assertLogs(onboarding.log, "WARNING"):
+            self.join("C1")
+        self.join("C1")
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.assertIn("setup_guide", str(self.client.chat_postMessage.call_args_list[0]))
+        self.assertNotIn("opening", threadstate.get("C1:123.1"))
+        self.assertTrue(sessions.is_registered("C1:123.1"))
 
     def test_ambiguous_welcome_timeout_does_not_repost_or_register_a_guess(self):
         config.ADMIN_CHANNEL_ID = "C1"
@@ -190,6 +222,16 @@ class OnboardingTest(unittest.TestCase):
         self.client.chat_postMessage.assert_called_once()
         self.assertFalse(sessions.load())
         self.assertTrue(onboarding.help_menu(self.client, "C2", "U1"))
+        # Slack からの応答だけが欠けていた場合、実物のボタンを押せば会話を始められる。
+        post = self.client.chat_postMessage.call_args.kwargs
+        body = {"user": {"id": "U1"}, "channel": {"id": "C2"}, "actions": [post["blocks"][-1]["elements"][0]],
+                "message": {"text": post["text"], "ts": "101.2"}}
+        onboarding.respond(self.client, body)
+        body["message"]["ts"] = "102.3"
+        onboarding.respond(self.client, body)
+        self.assertEqual(sessions.load(), {"C2:101.2": None})
+        self.assertTrue(threadstate.get("C2:101.2")["research_intro"])
+        self.client.chat_postMessage.assert_called_once()
 
     def test_unregistered_existing_folder_cannot_fall_back_to_shared_workspace(self):
         config.ADMIN_CHANNEL_ID = "C1"

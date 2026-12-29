@@ -33,8 +33,9 @@ def environment(extra=None):
     return {name: value for name, value in values.items() if name not in _PRIVATE} | {"CUDA_VISIBLE_DEVICES": ""}
 
 
-def stream(cmd, prompt, cwd, env, receive):
+def stream(cmd, prompt, cwd, env, receive, *, timeout=None):
     """依頼を標準入力で渡す。引数、ログ、Slack のエラー文に依頼や標準エラーを含めない。"""
+    timeout = TIMEOUT_SEC if timeout is None else min(timeout, TIMEOUT_SEC)
     timed_out = threading.Event()
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as source:
         source.write(prompt)
@@ -53,7 +54,7 @@ def stream(cmd, prompt, cwd, env, receive):
                 timed_out.set()
                 stop()
 
-            timer = threading.Timer(TIMEOUT_SEC, expire)
+            timer = threading.Timer(timeout, expire)
             timer.start()
             try:
                 for line in proc.stdout:
@@ -70,7 +71,7 @@ def stream(cmd, prompt, cwd, env, receive):
             finally:
                 timer.cancel()
             if timed_out.is_set():
-                raise subprocess.TimeoutExpired(cmd[0], TIMEOUT_SEC)
+                raise subprocess.TimeoutExpired(cmd[0], timeout)
             return code
 
 

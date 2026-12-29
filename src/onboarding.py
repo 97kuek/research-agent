@@ -1,15 +1,25 @@
 """招待されたときだけ管理先か研究の作業場を設定し、同じチャンネルに案内を1回届ける。"""
 
+import json
 import logging
+import tempfile
 import threading
+from pathlib import Path
 
-from . import config, controls, notion, profiles, registry, scheduler, sessions, slack_delivery, slack_reader, threadstate
+from slack_sdk.errors import SlackApiError
+
+from . import config, controls, model_updates, notion, profiles, ratings, registry, scheduler, sessions
+from . import slack_delivery, slack_reader, threadstate
+from .prompts import render
 from .slack_blocks import actions, plain, posted_ts
+from .usage import Usage
 
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
 _KEY = "_onboarding"
 JOINS = ("channel_join", "group_join")
+TITLE = "▶︎オンボーディング"
+GUIDE = ("guide", "使い方を見る")
 
 
 def restore():
@@ -22,7 +32,7 @@ def _admin():
                    if config.ADMIN_USER_IDS else
                    "承認する人は未設定です。サーバーの ADMIN_USER_IDS に管理者の Slack メンバー ID を設定してください。")
     return ("ここが管理チャンネルです。\n" + permissions +
-            "\n次は、研究ごとのチャンネルに Research Agent を招待してください。"), (("guide", "研究の始め方"),)
+            "\n次は、研究ごとのチャンネルに Research Agent を招待してください。"), (GUIDE,)
 
 
 def _research(info):
@@ -38,19 +48,109 @@ def _research(info):
     if folder is None:
         reserved = [config.WORK_DIR, *(entry["work_dir"] for _, entry in profiles.entries() if "work_dir" in entry)]
         folder = registry.create(channel, info["name"], reserved=reserved)
-    return (f"研究フォルダ　{folder.name}\nこの研究で、何を確かめたいですか？\n"
-            "このスレッドに一文で返信してください。目的と、最初に試すことを一緒に整理します。"), (
-                ("files", "記録の場所"), ("notion", "Notion を接続"))
+    return folder
 
 
-def joined(client, event, bot_user_id):
+def _opening(client, info, key, admin, run_turn):
+    """初回は接続先や研究資料を開かず、チャンネルの情報だけで声をかける。"""
+    channel, ts = key.split(":", 1)
+    fallback = ("ここが管理チャンネルです。改善案はここに届きます。研究ごとのチャンネルにも招待してください。"
+                "\nまず、どんな仕事を手伝いましょうか？" if admin else
+                "この研究はすでに進めていますか？ これからなら、気になるテーマから一緒に考えましょう。")
+    usage = None
+    try:
+        profile = profiles.from_info(info)
+        if not profile or not run_turn:
+            return fallback, None, None
+        model, effort = model_updates.defaults_for(channel, profile)
+        details = {"用途": "管理" if admin else "研究", "チャンネル名": info["name"]}
+        if not admin:
+            details["既存の研究フォルダを指定済み"] = bool(profiles.configured(info))
+        purpose = info.get("purpose") or {}
+        if purpose.get("creator") in config.ALLOWED_USER_IDS and not slack_reader.contains_private_text(purpose.get("value", "")):
+            details["チャンネルの目的"] = purpose.get("value", "")[:240]
+        usage = Usage(key, model, effort, None, False)
+        with tempfile.TemporaryDirectory() as folder:
+            isolated = profiles.Profile("onboarding", render("welcome"), '{"autoMemoryEnabled":false}',
+                                        work_dir=Path(folder), effort=effort)
+            text, _, failed = run_turn(client, channel, ts, json.dumps(details, ensure_ascii=False), None, model,
+                                       isolated, usage, {"AGENT_THREAD": key}, 0)
+        text = text.strip()
+        if failed or not text or text == "(返答なし)" or len(text) > 240 or slack_reader.contains_private_text(text):
+            raise ValueError("初回の案内を確認できません。")
+        return text, usage.finish(False), usage.reply_id
+    except Exception as exc:
+        log.warning("welcome generation failed (%s)", type(exc).__name__)
+        if usage:
+            if not usage.failure:
+                usage.failed(exc)
+            usage.finish(True)
+        return fallback, None, None
+
+
+def _greet(client, info, ts, inviter, admin, run_turn):
+    channel = info["id"]
+    key = sessions.thread_key(channel, ts)
+    message, footer, reply_id = _opening(client, info, key, admin, run_turn)
+    latest = slack_reader.member_channel(client, channel)
+    if (not latest or latest.get("is_ext_shared") is not False or inviter not in config.ALLOWED_USER_IDS
+            or admin != (channel == config.ADMIN_CHANNEL_ID) or profiles.from_info(latest) != profiles.from_info(info)):
+        return
+    state = threadstate.get(key)
+    if state.get("turns") or state.get("context") or state.get("mentions_only"):
+        return
+    hello = f"こんにちは、<@{inviter}> さん！"
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": hello, "verbatim": True}}, plain(message)]
+    if footer:
+        blocks.extend([{"type": "context", "elements": [{"type": "plain_text", "text": footer}]}, ratings.buttons()])
+    client = slack_delivery.without_retries(client)
+    payload = dict(channel=channel, thread_ts=ts, text=hello + "\n" + message, mrkdwn=False,
+                   unfurl_links=False, unfurl_media=False)
+    try:
+        response = client.chat_postMessage(**payload, blocks=blocks)
+    except SlackApiError as exc:
+        if not footer or exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
+            raise
+        # 一部のワークスペースで評価用のブロックを使えなくても、質問を届ける。
+        response = client.chat_postMessage(**payload, blocks=ratings.plain_blocks(payload["text"] + "\n\n" + footer))
+    reply_ts = posted_ts(response, channel)
+    threadstate.update(key, opening=message)
+    if reply_id:
+        ratings.register(channel, ts, reply_ts, reply_id)
+
+
+def intro(state, channel, profile):
+    if state.get("admin_intro") and channel == config.ADMIN_CHANNEL_ID:
+        text = render("admin_intro")
+    elif state.get("research_intro") and profile.name == "research":
+        text = render("research_intro")
+    else:
+        return ""
+    if not state.get("context") and state.get("opening"):
+        text += "\n最初に送った案内（参考）　" + json.dumps(state["opening"], ensure_ascii=False)
+    return text
+
+
+def joined(client, event, bot_user_id, *, run_turn=None):
     channel, inviter = event.get("channel"), event.get("inviter")
     if not channel or not bot_user_id or event.get("user") != bot_user_id or inviter not in config.ALLOWED_USER_IDS:
         return
-    _start(client, channel, inviter)
+    _start(client, channel, inviter, run_turn=run_turn)
 
 
-def _start(client, channel, inviter, *, expected=None):
+def _register(channel, ts, sent):
+    """Slack が確認した親投稿だけを、メンションなしで返信できるスレッドにする。"""
+    key = sessions.thread_key(channel, ts)
+    if sent[channel] != ts:
+        sent[channel] = ts
+        threadstate.update(_KEY, welcome=sent)
+    if not sessions.is_registered(key):
+        admin = channel == config.ADMIN_CHANNEL_ID
+        threadstate.update(key, admin_intro=admin, research_intro=not admin)
+        sessions.register(key)
+
+
+def _start(client, channel, inviter, *, expected=None, run_turn=None):
     # 同じ招待の参加イベントと参加メッセージが別々のスレッドで届くことがある。
     with _lock:
         state = threadstate.get(_KEY)
@@ -72,7 +172,8 @@ def _start(client, channel, inviter, *, expected=None):
         if admin and config.ADMIN_USER_IDS and inviter not in config.ADMIN_USER_IDS:
             return
         try:
-            welcome = _admin() if admin else _research(info)
+            if not admin and _research(info) is None:
+                return
         except (OSError, ValueError) as exc:
             log.warning("workspace unavailable for %s (%s)", channel, type(exc).__name__)
             threadstate.update(channel + ":setup", blocked=True)
@@ -80,15 +181,13 @@ def _start(client, channel, inviter, *, expected=None):
                 "研究フォルダを作成できません。既存フォルダを使う場合は管理者が config/channels.local.toml に"
                 "接続先を設定してください。設定後に Research Agent をメンションしてください。"))
             return
-        if not welcome:
-            return
-        text, choices = welcome
         # 成否が分からない投稿の再送を避ける。案内はメンションだけで再表示できる。
         sent[channel] = None
         threadstate.update(_KEY, welcome=sent)
         try:
             response = slack_delivery.without_retries(client).chat_postMessage(
-                channel=channel, text=text, mrkdwn=False, blocks=[plain(text), actions("setup", channel, choices)])
+                channel=channel, text=TITLE, mrkdwn=False,
+                blocks=[plain(TITLE), actions("setup", channel, (GUIDE,))])
             ts = posted_ts(response, channel)
         except Exception as exc:
             if slack_delivery.not_sent(exc):
@@ -96,12 +195,12 @@ def _start(client, channel, inviter, *, expected=None):
                 threadstate.update(_KEY, welcome=sent)
             log.warning("welcome unconfirmed for %s (%s)", channel, type(exc).__name__)
             return
-        sent[channel] = ts
-        threadstate.update(_KEY, welcome=sent)
-        if not admin:
-            key = sessions.thread_key(channel, ts)
-            threadstate.update(key, research_intro=True)
-            sessions.register(key)
+        _register(channel, ts, sent)
+    # モデルや Slack を待っている間に、別のチャンネルの招待も受け付ける。
+    try:
+        _greet(client, info, ts, inviter, admin, run_turn)
+    except Exception as exc:
+        log.warning("welcome reply unconfirmed for %s (%s)", channel, type(exc).__name__)
 
 
 def help_menu(client, channel, owner):
@@ -118,7 +217,7 @@ def help_menu(client, channel, owner):
     profile = profiles.from_info(info)
     if profile and profile.name == "research" and profile.guard:
         text += ("\n" if text else "") + "研究の目的や、次に試したいことをメンションに続けて書いてください。"
-        choices += (("files", "記録の場所"),)
+        choices = (GUIDE, ("files", "記録の場所"))
     if notion.supported(profile, channel):
         label = "Notion の接続状況" if owner in config.notion_tokens() else "Notion を接続"
         choices += (("notion", label),)
@@ -138,23 +237,42 @@ def help_menu(client, channel, owner):
     return True
 
 
-def respond(client, body):
+def respond(client, body, *, run_turn=None):
     channel, owner = body["channel"]["id"], body["user"]["id"]
     action = body["actions"][0]
     if owner not in config.ALLOWED_USER_IDS or action.get("value") != channel:
         return
     if action["action_id"] in ("setup_research", "setup_admin"):
-        return _start(client, channel, owner, expected=action["action_id"].removeprefix("setup_"))
+        return _start(client, channel, owner, expected=action["action_id"].removeprefix("setup_"),
+                      run_turn=run_turn)
     if action["action_id"] == "setup_notion":
         notion.menu(client, owner, channel)
         return
     info = slack_reader.member_channel(client, channel)
     if not info or info.get("is_ext_shared") is not False:
         return
-    if action["action_id"] == "setup_guide" and channel == config.ADMIN_CHANNEL_ID:
-        text = ("1. 研究ごとに Slack チャンネルを作り、Research Agent を招待します。\n"
-                "2. 案内のスレッドに研究の目的を返信します。\n"
-                "3. 実験は提案の「開始」を押すと、専用スレッドで進みます。")
+    if action["action_id"] == "setup_guide":
+        if channel == config.ADMIN_CHANNEL_ID:
+            text = ("ここでは改善案や既定モデルの変更を確認できます。\n"
+                    "研究ごとにチャンネルを作り、Research Agent を招待してください。\n\n")
+        else:
+            profile = profiles.from_info(info)
+            if not profile or profile.name != "research" or not profile.guard:
+                return
+            text = ""
+        # 親投稿が届いた直後に停止した場合は、本人が開いた実物のカードからだけ復旧する。
+        message = body.get("message", {})
+        ts = message.get("ts")
+        if message.get("text") == TITLE and ts and message.get("thread_ts", ts) == ts:
+            with _lock:
+                sent = threadstate.get(_KEY).get("welcome", {})
+                if channel in sent and sent[channel] in (None, ts):
+                    _register(channel, ts, sent)
+        text += ("案内スレッドへの返信はメンション不要です。まずは一言で試せます。\n"
+                 "・これからなら「検索精度を比べたい。何から試せばいい？」\n"
+                 "・続きからなら「このメモを読んで次の実験を考えて」と資料を添付。\n\n"
+                 "実験は「開始」を押すと専用スレッドに結果が届きます。\n"
+                 "別の相談は @Research Agent に続けて書けます。定期実行も「毎週金曜に進捗をまとめて」のように頼めます。")
     elif action["action_id"] == "setup_files":
         profile = profiles.from_info(info)
         if not profile or profile.name != "research" or not profile.guard:

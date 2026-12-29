@@ -19,7 +19,7 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         "--output-format", "stream-json", "--verbose",
         "--settings", profile.settings,
     ]
-    if profile.name == "rating-review":
+    if profile.name in ("rating-review", "onboarding"):
         cmd += ["--setting-sources", "", "--strict-mcp-config", "--tools", "", "--no-session-persistence"]
     elif profile.name.endswith("+feedback") or profile.name == "experiment-report":
         cmd += ["--setting-sources", "user", "--strict-mcp-config"]
@@ -42,7 +42,9 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         instructions.write(profile.prompt)
         instructions.flush()
         cmd += ["--append-system-prompt-file", instructions.name]
-        code = stream(cmd, prompt, profile.work_dir, {"MCP_CONNECTION_NONBLOCKING": "0", **(env or {})}, receive)
+        options = {"timeout": 25} if profile.name == "onboarding" else {}
+        code = stream(cmd, prompt, profile.work_dir, {"MCP_CONNECTION_NONBLOCKING": "0", **(env or {})}, receive,
+                      **options)
     if result is None:
         return f"Claude Code が結果を返さずに終了しました (exit {code})。", session_id, True
     return result.get("result") or "(返答なし)", session_id, bool(code or result.get("is_error"))

@@ -69,9 +69,9 @@ def command(model_id, profile, session_id):
         "-c", f"model_reasoning_effort={_quote(profile.effort)}",
         "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "--disable", "computer_use",
     ]
-    if profile.name == "rating-review":
+    if profile.name in ("rating-review", "onboarding"):
         args += ["--ephemeral", "-c", 'web_search="disabled"']
-    if profile.guard or profile.name in ("experiment-report", "rating-review"):
+    if profile.guard or profile.name in ("experiment-report", "rating-review", "onboarding"):
         args += ["--disable", "shell_tool", "--disable", "unified_exec"]
     research = profile.guard and profile.name == "research"
     if research:
@@ -119,7 +119,8 @@ def run_codex(prompt, session_id, model, profile, on_event, env=None):
             failed = True
         on_event(event)
 
-    code = stream(cmd, text, profile.work_dir, env, receive)
+    options = {"timeout": 25} if profile.name == "onboarding" else {}
+    code = stream(cmd, text, profile.work_dir, env, receive, **options)
     if code or failed or not completed or not reply:
         log.warning("Codex turn incomplete (model=%s exit=%d completed=%s)", model, code, completed)
         return f"Codex から最終回答を受け取れませんでした。CLI のログインと {model} の利用可否を確認してください。", session_id, True

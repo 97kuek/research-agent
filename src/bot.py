@@ -666,8 +666,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if not feedback_mode:
             if profile.guard:
                 prompt += "\n\n" + thread_brief(client, channel, thread_ts, key)
-                if current.get("research_intro") and profile.name == "research":
-                    prompt += "\n\n" + render("research_intro")
+            if introduction := onboarding.intro(current, channel, profile):
+                prompt += "\n\n" + introduction
             history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
             # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。
             prompt += history
@@ -893,13 +893,13 @@ def on_schedule(ack, body, client):
 
 @app.event("member_joined_channel")
 def on_join(event, client, context):
-    onboarding.joined(client, event, context.bot_user_id)
+    onboarding.joined(client, event, context.bot_user_id, run_turn=run_turn)
 
 
 @app.action(re.compile(r"^setup_(guide|files|notion|admin|research)$"))
 def on_setup(ack, body, client):
     ack()
-    onboarding.respond(client, body)
+    onboarding.respond(client, body, run_turn=run_turn)
 
 
 @app.event("app_mention")
