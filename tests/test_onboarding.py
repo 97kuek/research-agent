@@ -50,6 +50,21 @@ class OnboardingTest(unittest.TestCase):
             event.update(type="message", subtype=subtype, ts=ts)
         onboarding.joined(self.client, event, "UBOT")
 
+    def guide(self, channel, owner):
+        self.assertTrue(onboarding.help_menu(self.client, channel, owner))
+        menu = self.client.chat_postEphemeral.call_args.kwargs
+        self.assertEqual((menu["user"], menu["channel"]), (owner, channel))
+        self.assertEqual(menu["text"].count("@Research Agent"), 1)
+        buttons = {b["action_id"]: b for b in menu["blocks"][-1]["elements"]}
+        self.assertNotIn("setup_guide", buttons)
+        root = self.client.chat_postMessage.call_args_list[0].kwargs
+        self.client.chat_postEphemeral.reset_mock()
+        onboarding.respond(self.client, {"user": {"id": owner}, "channel": {"id": channel},
+                                         "actions": root["blocks"][-1]["elements"],
+                                         "message": {"text": root["text"], "ts": "100.1"}})
+        self.client.chat_postEphemeral.assert_called_once_with(**menu)
+        return menu["text"], buttons
+
     def test_first_admin_invite_survives_restart_but_explicit_setting_wins(self):
         self.join("C1", inviter="U2")
         self.assertEqual(config.ADMIN_CHANNEL_ID, "")
@@ -66,6 +81,9 @@ class OnboardingTest(unittest.TestCase):
         self.assertTrue(threadstate.get("C1:100.1")["admin_intro"])
         root = self.client.chat_postMessage.call_args_list[0].kwargs
         self.assertEqual([b["action_id"] for b in root["blocks"][-1]["elements"]], ["setup_guide"])
+        text, buttons = self.guide("C1", "U1")
+        self.assertIn("改善案", text)
+        self.assertEqual(set(buttons), {"setup_notion"})
         review, = controls.store().list("U1", "C1", jobs.REVIEW_JOB)
         self.assertEqual((review["active"], review["cron"]), (1, "0 0 * * *"))
         config.ADMIN_CHANNEL_ID = ""
@@ -106,10 +124,8 @@ class OnboardingTest(unittest.TestCase):
         self.join("C2")
         self.assertFalse(onboarding.help_menu(self.client, "C2", "U3"))
         self.client.chat_postEphemeral.assert_not_called()
-        self.assertTrue(onboarding.help_menu(self.client, "C2", "U2"))
-        help_message = self.client.chat_postEphemeral.call_args.kwargs
-        self.assertEqual((help_message["user"], help_message["channel"]), ("U2", "C2"))
-        choices = {b["action_id"]: b for b in help_message["blocks"][-1]["elements"]}
+        text, choices = self.guide("C2", "U2")
+        self.assertIn("実験", text)
 
         def click(action, owner="U2", channel="C2"):
             onboarding.respond(self.client, {"user": {"id": owner}, "channel": {"id": channel},

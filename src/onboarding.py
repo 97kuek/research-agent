@@ -27,14 +27,6 @@ def restore():
         config.ADMIN_CHANNEL_ID = threadstate.get(_KEY).get("admin", "")
 
 
-def _admin():
-    permissions = ("改善案と既定モデルの変更は、ここで管理者が確認できます。"
-                   if config.ADMIN_USER_IDS else
-                   "承認する人は未設定です。サーバーの ADMIN_USER_IDS に管理者の Slack メンバー ID を設定してください。")
-    return ("ここが管理チャンネルです。\n" + permissions +
-            "\n次は、研究ごとのチャンネルに Research Agent を招待してください。"), (GUIDE,)
-
-
 def _research(info):
     channel = info["id"]
     entry = profiles.configured(info)
@@ -203,37 +195,63 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
         log.warning("welcome reply unconfirmed for %s (%s)", channel, type(exc).__name__)
 
 
-def help_menu(client, channel, owner):
-    """既存チャンネルでもメンションだけで本人用の案内を開ける。"""
+def _guide(admin):
+    if not admin:
+        return ("例　@Research Agent 検索精度を比べたい。最初に何を試せばいい？\n"
+                "実験案の「開始」を押すと、専用スレッドに結果が届きます。")
+    if not config.ADMIN_USER_IDS:
+        return ("ここが管理チャンネルです。承認する人は未設定です。\n"
+                "サーバーの ADMIN_USER_IDS に管理者の Slack メンバー ID を設定してください。\n"
+                "例　@Research Agent 研究チャンネルの作り方を教えて")
+    return ("ここで管理者が改善案や既定モデルの変更を確認できます。\n"
+            "例　@Research Agent 今後は実験結果を表にまとめてほしい\n"
+            "研究を始めるときは、そのチャンネルに Research Agent を招待してください。")
+
+
+def _recover_welcome(channel, message):
+    # 投稿直後に停止した場合は、本人が開いた実物の親投稿からだけ復旧する。
+    ts = message.get("ts")
+    if message.get("text") == TITLE and ts and message.get("thread_ts", ts) == ts:
+        with _lock:
+            sent = threadstate.get(_KEY).get("welcome", {})
+            if channel in sent and sent[channel] in (None, ts):
+                _register(channel, ts, sent)
+
+
+def help_menu(client, channel, owner, *, welcome=None):
+    """メンションだけの投稿と初回案内のボタンから、同じ本人用の案内を開く。"""
     if owner not in config.ALLOWED_USER_IDS:
         return False
     info = slack_reader.internal_channel(client, channel)
     if not info:
         return False
-    if channel == config.ADMIN_CHANNEL_ID:
-        text, choices = _admin()
-    else:
-        text, choices = "", ()
     profile = profiles.from_info(info)
-    if profile and profile.name == "research" and profile.guard:
-        text += ("\n" if text else "") + "研究の目的や、次に試したいことをメンションに続けて書いてください。"
-        choices = (GUIDE, ("files", "記録の場所"))
-    if notion.supported(profile, channel):
-        label = "Notion の接続状況" if owner in config.notion_tokens() else "Notion を接続"
-        choices += (("notion", label),)
-    if not choices:
-        if profiles.configured(info):
-            return False
-        if config.ADMIN_CHANNEL_ID:
-            text = "チャンネル名で研究フォルダを作り、この研究の記録を始めます。"
-            choices = (("research", "研究フォルダを作る"),)
-        elif not config.ADMIN_USER_IDS or owner in config.ADMIN_USER_IDS:
-            text = "最初のチャンネルで、改善案や既定モデルの変更を確認できます。"
-            choices = (("admin", "管理チャンネルにする"),)
-        else:
-            return False
-    client.chat_postEphemeral(user=owner, channel=channel, text=text,
-                              blocks=[plain(text), actions("setup", channel, choices)])
+    admin = channel == config.ADMIN_CHANNEL_ID
+    research = profile and profile.name == "research" and profile.guard
+    choices = []
+    if admin or research:
+        if welcome:
+            _recover_welcome(channel, welcome)
+        text = _guide(admin) + "\n初回案内のスレッドではメンションを省けます。"
+        if research:
+            choices.append(("files", "記録の場所"))
+        if notion.supported(profile, channel):
+            label = "Notion の接続状況" if owner in config.notion_tokens() else "Notion を接続"
+            choices.append(("notion", label))
+    elif welcome is not None or profiles.configured(info):
+        return False
+    elif config.ADMIN_CHANNEL_ID:
+        text = "チャンネル名で研究フォルダを作り、この研究の記録を始めます。"
+        choices.append(("research", "研究フォルダを作る"))
+    elif not config.ADMIN_USER_IDS or owner in config.ADMIN_USER_IDS:
+        text = "最初のチャンネルで、改善案や既定モデルの変更を確認できます。"
+        choices.append(("admin", "管理チャンネルにする"))
+    else:
+        return False
+    blocks = [plain(text)]
+    if choices:
+        blocks.append(actions("setup", channel, choices))
+    client.chat_postEphemeral(user=owner, channel=channel, text=text, blocks=blocks)
     return True
 
 
@@ -248,39 +266,16 @@ def respond(client, body, *, run_turn=None):
     if action["action_id"] == "setup_notion":
         notion.menu(client, owner, channel)
         return
-    info = slack_reader.internal_channel(client, channel)
-    if not info:
-        return
     if action["action_id"] == "setup_guide":
-        if channel == config.ADMIN_CHANNEL_ID:
-            text = ("ここでは改善案や既定モデルの変更を確認できます。\n"
-                    "研究ごとにチャンネルを作り、Research Agent を招待してください。\n\n")
-        else:
-            profile = profiles.from_info(info)
-            if not profile or profile.name != "research" or not profile.guard:
-                return
-            text = ""
-        # 親投稿が届いた直後に停止した場合は、本人が開いた実物のカードからだけ復旧する。
-        message = body.get("message", {})
-        ts = message.get("ts")
-        if message.get("text") == TITLE and ts and message.get("thread_ts", ts) == ts:
-            with _lock:
-                sent = threadstate.get(_KEY).get("welcome", {})
-                if channel in sent and sent[channel] in (None, ts):
-                    _register(channel, ts, sent)
-        text += ("案内スレッドへの返信はメンション不要です。まずは一言で試せます。\n"
-                 "・これからなら「検索精度を比べたい。何から試せばいい？」\n"
-                 "・続きからなら「このメモを読んで次の実験を考えて」と資料を添付。\n\n"
-                 "実験は「開始」を押すと専用スレッドに結果が届きます。\n"
-                 "別の相談は @Research Agent に続けて書けます。定期実行も「毎週金曜に進捗をまとめて」のように頼めます。")
-    elif action["action_id"] == "setup_files":
-        profile = profiles.from_info(info)
-        if not profile or profile.name != "research" or not profile.guard:
-            return
-        text = (f"研究フォルダ　{profile.work_dir}\n"
-                "RESEARCH.md　研究の問い、今の方針と理由\n"
-                "AGENTS.md　繰り返し守ると合意した原則\n"
-                "実験ノート　条件と測定値は最初の実験から EXPERIMENTS.sqlite3 に自動記録")
-    else:
+        return help_menu(client, channel, owner, welcome=body.get("message", {}))
+    if action["action_id"] != "setup_files":
         return
+    info = slack_reader.internal_channel(client, channel)
+    profile = profiles.from_info(info) if info else None
+    if not profile or profile.name != "research" or not profile.guard:
+        return
+    text = (f"研究フォルダ　{profile.work_dir}\n"
+            "RESEARCH.md　研究の問い、今の方針と理由\n"
+            "AGENTS.md　繰り返し守ると合意した原則\n"
+            "実験ノート　条件と測定値は最初の実験から EXPERIMENTS.sqlite3 に自動記録")
     client.chat_postEphemeral(user=owner, channel=channel, text=text, blocks=[plain(text)])
