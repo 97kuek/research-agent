@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import stat
 
@@ -109,17 +110,98 @@ def update_progress(work_dir, expected, note, previous):
     return docs, fingerprint(block) if block in docs.get("RESEARCH.md", "") else previous
 
 
-def append_lesson(work_dir, expected, lesson):
+_LESSONS = "## 合意した教訓"
+
+
+def _standalone(lines, i):
+    """空行を挟んだ子項目や補足も同じ箇条書きの一部として保護する。"""
+    j = i + 1
+    while j < len(lines) and not lines[j].strip():
+        j += 1
+    if j == len(lines):
+        return True
+    if j > i + 1:
+        return not lines[j].startswith((" ", "\t"))
+    return bool(re.match(r"(?:- |#{1,6} |`{3,}|~{3,})", lines[j]))
+
+
+def _section(lines):
+    """直下の単独の箇条書きだけを扱う。文面で一意に選べない項目は除く。"""
+    heading = fence = None
+    active = False
+    entries = {}
+    for i, raw in enumerate(lines):
+        line = raw.rstrip("\r\n")
+        if fence:
+            if fence.fullmatch(line):
+                fence = None
+            continue
+        if match := re.match(r" {0,3}(`{3,}|~{3,})", line):
+            marker = match[1]
+            fence = re.compile(r" {0,3}" + marker + marker[0] + r"*[ \t]*")
+            continue
+        if re.match(r" {0,3}#{1,6}(?:[ \t]|$)", line):
+            active = line.rstrip() == _LESSONS
+            if active:
+                if heading is not None:
+                    raise ValueError("教訓の見出しが複数あります。")
+                heading = i
+            continue
+        if not active or not line.startswith("- "):
+            continue
+        sentence = line[2:]
+        if (sentence in entries or not sentence or sentence.strip() != sentence
+                or not sentence.isprintable() or not _standalone(lines, i)):
+            entries[sentence] = None
+        else:
+            entries[sentence] = i
+    if fence:
+        raise ValueError("コードブロックの終わりを確認できません。")
+    return heading, entries
+
+
+def lessons(docs):
+    try:
+        _, entries = _section(docs.get("AGENTS.md", "").splitlines(keepends=True))
+    except ValueError:
+        return {}
+    unique = (text for text, i in entries.items() if i is not None)
+    return {f"L{i}": text for i, text in enumerate(unique, 1)}
+
+
+def apply_lesson(work_dir, expected, action, before, lesson):
+    if (action not in ("add", "edit", "delete") or not isinstance(before, str)
+            or not isinstance(lesson, str) or (action == "add") != (before == "")
+            or (action == "delete") != (lesson == "")):
+        raise ValueError("教訓の変更内容を確認できません。")
+    if lesson and (lesson != lesson.strip() or not lesson.isprintable() or lesson.startswith(("```", "~~~"))
+                   or slack_reader.contains_credential(lesson)):
+        raise ValueError("教訓は1行の平文で指定してください。")
+
     def change(text):
-        line = "- " + lesson
-        if line in text.splitlines():
-            return text
-        header = "## 合意した教訓"
-        if header not in text.splitlines():
-            return text.rstrip() + "\n\n" + header + "\n\n" + line + "\n"
         lines = text.splitlines(keepends=True)
-        start = next(i for i, title in enumerate(lines) if title.rstrip() == header)
-        lines.insert(start + 1, "\n" + line + "\n")
+        heading, entries = _section(lines)
+        if lesson and lesson in entries:
+            raise ValueError("同じ教訓があります。")
+        if action == "add":
+            nl = "\r\n" if "\r\n" in text else "\n"
+            line = "- " + lesson + nl
+            if heading is None:
+                return (text + nl * 2 if text else "") + _LESSONS + nl * 2 + line
+            pos = heading + 1
+            if pos < len(lines) and not lines[pos].strip() and lines[pos].endswith("\n"):
+                pos += 1
+            elif pos == len(lines):
+                line = (nl if lines[heading].endswith("\n") else nl * 2) + line
+            if pos < len(lines) and lines[pos].strip() and not lines[pos].startswith("- "):
+                line += nl
+            lines.insert(pos, line)
+        else:
+            i = entries.get(before)
+            if i is None:
+                raise ValueError("対象の教訓を特定できません。")
+            ending = lines[i][len("- " + before):]
+            lines[i] = "- " + lesson + ending if action == "edit" else ""
         return "".join(lines)
 
     return _replace(work_dir, expected, "AGENTS.md", change)

@@ -30,6 +30,11 @@ def _replace(key, old, new):
         return True
 
 
+def _shareable(item):
+    # 変更種別の導入前に発行済みの追加案は従来の選択肢を保つ。
+    return item.get("action", "add") == "add" and item.get("shareable", "action" not in item) is True
+
+
 def show(client, channel, thread, owner, target):
     key = "_research_review:" + channel
     item = threadstate.get(key).get("pending")
@@ -40,10 +45,18 @@ def show(client, channel, thread, owner, target):
             return
         lines = [item["question"]] if item.get("question") else []
         choices = []
-        if item.get("lesson"):
-            lines.extend([f"教訓案　{item['lesson']}", f"理由　{item['reason']}"])
-            choices.append(("keep", "この研究に残す"))
-            if (config.ADMIN_USER_IDS and config.ADMIN_CHANNEL_ID and config.ADMIN_CHANNEL_ID == item["admin"]
+        action = item.get("action", "add")
+        if item.get("lesson") or action == "delete":
+            label = {"add": "追加", "edit": "変更", "delete": "削除"}[action]
+            if action == "add":
+                lines.append(f"この研究に追加する教訓　{item['lesson']}")
+            else:
+                lines.extend([f"この研究の教訓を{label}する案", f"変更前　{item['before']}",
+                              f"変更後　{item['lesson'] or '（削除）'}"])
+            lines.append(f"理由　{item['reason']}")
+            choices.append(("keep", label + "する"))
+            if (_shareable(item) and config.ADMIN_USER_IDS and config.ADMIN_CHANNEL_ID
+                    and config.ADMIN_CHANNEL_ID == item["admin"]
                     and controls.improvements().proposal_source(client, channel)):
                 choices.append(("share", "管理者に提案"))
                 lines.append("提案すると、教訓と理由、提案元のチャンネル ID が管理チャンネルに届きます。")
@@ -75,7 +88,8 @@ def respond(client, body, reply=None):
     key = "_research_review:" + channel
     item = threadstate.get(key).get("pending")
     if (not item or not item.get("shown") or item["owner"] != owner or owner not in config.ALLOWED_USER_IDS
-            or action.get("value") != item["token"] or choice not in item["choices"]):
+            or action.get("value") != item["token"] or choice not in item["choices"]
+            or choice == "share" and not _shareable(item)):
         return
     profile = profiles.for_channel(client, channel)
     if not _current(profile, item):
@@ -88,7 +102,8 @@ def respond(client, body, reply=None):
     retry = False
     if choice == "keep":
         try:
-            research_memory.append_lesson(profile.work_dir, item["fingerprint"], item["lesson"])
+            research_memory.apply_lesson(profile.work_dir, item["fingerprint"], item.get("action", "add"),
+                                         item.get("before", ""), item["lesson"])
         except (OSError, ValueError):
             retry, notice = True, "研究の記録を確認できず、教訓を保存できませんでした。"
     elif choice == "share":

@@ -43,6 +43,7 @@ class ReviewCardTest(unittest.TestCase):
         review_card.respond(self.client, body)
 
     def test_only_owner_can_request_an_anonymized_proposal_once(self):
+        threadstate.update(self.key, pending=self.pending | dict(action="add", before="", shareable=True))
         self.show("U2")
         self.client.chat_postEphemeral.assert_not_called()
         self.show()
@@ -65,6 +66,7 @@ class ReviewCardTest(unittest.TestCase):
 
     def test_private_research_keeps_local_choice_when_access_changes(self):
         self.show()
+        self.assertIn("share", threadstate.get(self.key)["pending"]["choices"])  # 旧カード
         self.info["C1"]["is_private"] = True
         self.press("share")
         self.client.chat_postMessage.assert_not_called()
@@ -73,6 +75,50 @@ class ReviewCardTest(unittest.TestCase):
         self.assertEqual(self.agents.read_text().count(self.pending["lesson"]), 1)
         self.assertIn("既存の原則", self.agents.read_text())
         self.assertNotIn("pending", threadstate.get(self.key))
+
+    def test_local_add_edit_and_delete_need_the_owner_and_show_the_exact_change(self):
+        first = "標本数を書く。"
+        second = "群ごとの標本数を書く。"
+        self.agents.write_bytes("## 合意した教訓\r\n\r\n## その他\r\n- 手書き".encode())
+        for action, before, after, label in (("add", "", first, "追加"), ("edit", first, second, "変更"),
+                                             ("delete", second, "", "削除")):
+            docs = research_memory.documents(self.work)
+            proposal = self.pending | dict(action=action, before=before, lesson=after, token=action,
+                                           shareable=action != "add", fingerprint=research_memory.fingerprint(docs))
+            threadstate.update(self.key, pending=proposal)
+            self.show()
+            card = self.client.chat_postEphemeral.call_args.kwargs
+            for text in (label, before, after, proposal["reason"]):
+                self.assertIn(text, card["text"])
+            self.assertEqual(threadstate.get(self.key)["pending"]["choices"], ["keep", "skip"])
+            self.press("share", token=action)
+            self.press("keep", owner="U2", token=action)
+            self.press("skip", owner="U2", token=action)
+            self.assertEqual(research_memory.documents(self.work), docs)
+            self.press("keep", token=action)
+            current = research_memory.documents(self.work)
+            self.assertEqual(research_memory.lessons(current), {"L1": after} if after else {})
+            self.assertTrue(current["AGENTS.md"].endswith("\r\n## その他\r\n- 手書き"))
+            self.assertNotIn("\n", current["AGENTS.md"].replace("\r\n", ""))
+        self.client.chat_postMessage.assert_not_called()
+
+    def test_edit_only_unambiguous_single_lines_in_the_agreed_section(self):
+        original = ("~~~~markdown\n## 合意した教訓\n- 例\n~~~\n- 例の続き\n~~~~\n"
+                    "## 合意した教訓\n- 変更前\n```\n- コード例\n```\n- 補足あり\n追記\n"
+                    "- 親\n\n  - 子\n- 重複\n- 重複\n- 維持\n### 注記\n- 変更前\n- 対象外")
+        self.agents.write_text(original)
+        docs = research_memory.documents(self.work)
+        self.assertEqual(research_memory.lessons(docs), {"L1": "変更前", "L2": "維持"})
+        expected = research_memory.fingerprint(docs)
+        for before in ("例", "例の続き", "コード例", "補足あり", "親", "子", "重複", "対象外", "変更"):
+            with self.assertRaises(ValueError):
+                research_memory.apply_lesson(self.work, expected, "delete", before, "")
+        with self.assertRaises(ValueError):
+            research_memory.apply_lesson(self.work, expected, "edit", "変更前", "変更後\n- 別の教訓")
+        research_memory.apply_lesson(self.work, expected, "edit", "変更前", "変更後")
+        with self.assertRaises(ValueError):
+            research_memory.apply_lesson(self.work, expected, "delete", "維持", "")
+        self.assertEqual(self.agents.read_text(), original.replace("変更前", "変更後", 1))
 
     def test_question_only_retries_failed_display_and_never_edits_the_workspace(self):
         threadstate.update(self.key, pending=self.pending | dict(lesson=""))
