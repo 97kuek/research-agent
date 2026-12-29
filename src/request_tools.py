@@ -10,11 +10,12 @@ import socketserver
 import stat
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID
 
-from . import figures
+from . import figures, jobs
 from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
 from .model_catalog import EFFORTS
@@ -24,6 +25,8 @@ log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
 READERS = ("search_slack", "read_thread", "read_metrics", *NOTION_TOOLS)
 READER_KEY = "AGENT_READER_KEY"
+CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
+              "schedule_task": "schedule", "manage_task": "schedule"}
 FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propose_improvement",),
          "notion.json": ("propose_notion_change",),
          "model.json": ("propose_default_model",),
@@ -40,7 +43,10 @@ def _text(limit):
     return {"type": "string", "minLength": 1, "maxLength": limit}
 
 
-def _tool(name, description, properties, required):
+def _tool(name, description, properties, required, *, report=False):
+    if name in CARD_KINDS and not report:
+        properties["include_answer"] = {"type": "boolean", "description":
+            "提案だけなら確認カードが出る。質問への回答や実験結果も伝えるときだけ true。"}
     return {
         "name": name,
         "description": description,
@@ -97,7 +103,7 @@ def _notion_tools(context):
 
 
 def _tools(context):
-    listing = _tool("list_tasks", "本人の登録済みの予定と ID、実行・配信状態、確認待ちの案（pending）を見る。", {}, [])
+    listing = _tool("list_tasks", "このスレッドで本人が登録した予定と ID、次回予定、実行・配信状態、確認待ちの案（pending）を見る。", {}, [])
     if context is None:
         return [listing]
     tools = _notion_tools(context) if "notion" in context else []
@@ -112,21 +118,16 @@ def _tools(context):
         experiment = {"title": _text(50), "question": _text(180), "command": _text(1000),
                       "estimated_seconds": {"type": "integer", "minimum": 1, "maximum": 365 * 86400},
                       "gpu_index": {"type": "integer", "minimum": -1, "maximum": 999}}
-        reply = ""
-        if not context.get("report"):
-            experiment["include_answer"] = {"type": "boolean"}
-            reply = "提案だけならカードだけを表示。質問への回答や結果の説明も必要なときだけ include_answer を true にする。"
         tools.append(_tool(
             "propose_experiment",
             "実験の開始を本人に提案。開始ボタンには title だけが出る。何を比べるか短く平易に書く。先頭の▶︎はBotが付ける。"
-            f"{reply}"
             "比較したい条件や判断の基準があれば question に一文で残し、終了分析に引き継ぐ。"
             "過去の実測や処理件数と実測速度から所要時間を見積もれるときだけ estimated_seconds を秒で指定。"
             "同じ条件の実績は Bot が優先して使う。"
             "command は python ファイル.py または python -m モジュール と引数。uv run は使えない。"
             "Bot が作業場の .venv（なければ Bot）の Python に -E -s を付けて詳細に出す。"
             "GPU は物理番号を1つ、CPU は -1。Bot が空きを再確認して開始し、終了後に結果を届ける。",
-            experiment, ["title", "command", "gpu_index"],
+            experiment, ["title", "command", "gpu_index"], report=context.get("report"),
         ))
     if context.get("report"):
         tools.append(_tool(
@@ -201,8 +202,10 @@ def _tools(context):
         notion["notion"] = {**rule, "description": "Notion を使う予定のみ。read:保存先キー は閲覧、"
                             "add:保存先キー は閲覧と新規追加。キーは database の値。none は解除。"}
     edit = ("確認待ちの時刻変更は cron のみ。作業内容も直すなら revise_pending=true。"
-            "同じ作業を別に登録するなら job_id を省き revise_pending=false。" if pending else "")
-    return tools + [
+            "同じ作業を別に登録するなら revise_pending=false。" if pending else "")
+    has_jobs = bool(context.get("jobs"))
+    edit_existing = "登録済みの変更は job_id を指定。" if has_jobs else ""
+    tools.extend([
         _tool(
             "set_thread_watch",
             "今回の依頼でこのスレッドの自動返信を止めるなら enabled=false、再開するなら true。"
@@ -211,27 +214,30 @@ def _tools(context):
         ),
         _tool(
             "schedule_task",
-            f"定期実行を提案する。新規は task、登録済みの変更は job_id を指定。{edit}"
+            f"定期実行を提案する。新規は task を指定。{edit_existing}{edit}"
             "変更しない設定は省略。新規の model と effort は指定がなければ会話を引き継ぐ。"
             f"cron は分・時・日・月・曜日の数値5項目。新規の既定は {context['timezone']}、"
             "lead_minutes は開始時刻なら0、配信時刻なら10程度。",
             {
-                "task": _text(800), "cron": _text(100), "job_id": _text(64),
+                "task": _text(800), "cron": _text(100),
+                **({"job_id": _text(64)} if has_jobs else {}),
                 "timezone": _text(64),
                 "lead_minutes": {"type": "integer", "minimum": 0, "maximum": 1440},
                 "model": _text(128), "effort": _text(16),
                 **notion,
                 **({"revise_pending": {"type": "boolean"}} if pending else {}),
             },
-            ["cron"] if pending or context.get("jobs") else ["task", "cron"],
+            ["cron"] if pending or has_jobs else ["task", "cron"],
         ),
         listing,
-        _tool(
+    ])
+    if has_jobs:
+        tools.append(_tool(
             "manage_task", "一覧の ID を指定して定期実行の一時停止、再開、削除を提案する。",
             {"job_id": _text(64), "action": {"type": "string", "enum": ["pause", "resume", "delete"]}},
             ["job_id", "action"],
-        ),
-    ]
+        ))
+    return tools
 
 
 def _validate(name, args, context):
@@ -313,9 +319,7 @@ def _validate(name, args, context):
     if name == "prepare_paper_figure" and re.search(r"[<>`\\]|://|^\s*[.~]*/", args["venue"]):
         raise ValueError("投稿先の名前を平文で指定してください。")
     if name == "schedule_task":
-        fields = args["cron"].split()
-        if len(fields) != 5 or not all(re.fullmatch(r"[0-9*,/-]+", part) for part in fields):
-            raise ValueError("cron は分・時・日・月・曜日の数値5項目で指定してください。")
+        jobs.next_time(args["cron"], args["timezone"], args["lead_minutes"], time.time())
     return {"name": name, "arguments": args}
 
 
@@ -446,19 +450,15 @@ def _call(directory, context, name, args, reader_key=None):
         return _result("このスレッドの次の投稿から適用。返信の範囲だけ一言で伝えてください。")
     if name == "propose_improvement":
         return _result("改善案を用意しました。bot が確認を進め、管理者が採否を決めます。まだ反映されていません。")
-    if name == "propose_notion_change":
-        return _result("変更案を保存しました。本人の確認を待ちます。まだ書き込んでいません。")
-    if name == "propose_default_model":
-        return _result("候補を保存しました。まだ未送信です。確認・送信の結果は Bot が伝えます。別の質問があれば、その回答だけを書いてください。")
-    if name == "propose_experiment":
-        if context.get("report"):
-            return _result("次の実験案を受け付けました。今回の実験結果を報告してください。")
-        return _result("候補を保存しました。起動条件はまだ未確認です。開始の案内は Bot に任せ、別の質問への答えや実験結果だけを書いてください。提案だけなら実験名を返してください。")
+    if name == "propose_experiment" and context.get("report"):
+        return _result("次の実験案を受け付けました。今回の実験結果を報告してください。")
+    if name in CARD_KINDS or name == "propose_default_model":
+        return _result("候補を保存しました。確認と送信は Bot が行います。別の質問や結果があれば、その回答だけを書いてください。")
     if name in ("plot_metrics", "attach_figure"):
         return _result("終了報告に添える図の指定を受け付けました。")
     if name == "prepare_paper_figure":
         return _result("論文用の図の指定を受け付けました。")
-    return _result("定期実行の案を用意しました。bot が確認を求めます。まだ変更されていません。")
+    raise ValueError("提案の種類を確認してください。")
 
 
 def main():

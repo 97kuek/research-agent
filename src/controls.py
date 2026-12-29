@@ -67,6 +67,8 @@ def prepare(directory, owner, channel, thread, target, *, experiments=False, pap
         context["notion"] = {}
         context["notion_search"] = notion_access
     for job, row in zip(context["jobs"], rows):
+        if row["active"]:
+            job["next_due_at"] = _when(row["next_at"], row["timezone"])
         if row.get("notion"):
             job["notion"] = row["notion"]
         if "last_status" in row:
@@ -126,19 +128,37 @@ def _when(timestamp, timezone):
     return datetime.fromtimestamp(timestamp, ZoneInfo(timezone)).strftime("%Y/%m/%d %H:%M")
 
 
-def _description(values):
+def _schedule_lines(values, *, identify_target):
     timing = jobs.describe(values["cron"])
     lead = values["lead_minutes"]
     note = f"に配信予定、{lead}分前に開始" if lead else "に開始"
-    text = (f"{values['task']}\n{timing}{note}（{values['timezone']}）\n"
-            f"{config.MODELS[values['model']]['label']}（{values['effort']}）")
-    if values.get("notion"):
-        try:
-            binding, add = notion.grant(values["owner"], values["channel"], values["notion"])
-            text += f"\nNotion「{binding.name}」　" + ("閲覧・新規追加" if add else "閲覧のみ")
-        except ValueError:
-            text += "\nNotion の連携が解除されています。"
-    return text
+    yield values["task"]
+    yield f"{timing}{note}（{values['timezone']}）"
+    yield f"{config.MODELS[values['model']]['label']}（{values['effort']}）"
+    if not values.get("notion"):
+        yield ""
+        return
+    try:
+        binding, add = notion.grant(values["owner"], values["channel"], values["notion"])
+        identifier = f"（{binding.source_id[:8]}）" if identify_target else ""
+        yield f"Notion「{binding.name}」{identifier}　" + ("閲覧・新規追加" if add else "閲覧のみ")
+    except ValueError:
+        yield "Notion の連携が解除されています。"
+
+
+def _description(values, previous=None):
+    """変更時は違う行だけに変更前の値も添える。確認後に使う設定はすべて見せる。"""
+    # 同名の保存先もあるため、別の保存先への切り替えに限って ID を添える。
+    target = values.get("notion") or ""
+    prior = (previous or {}).get("notion") or ""
+    changed = target and prior and target.partition(":")[2] != prior.partition(":")[2]
+    lines = list(_schedule_lines(values, identify_target=changed))
+    if previous:
+        old = _schedule_lines(previous, identify_target=changed)
+        for i, before in enumerate(old):
+            if before != lines[i]:
+                lines[i] = f"{before or 'Notion なし'} → {lines[i] or 'Notion なし'}"
+    return "\n".join(filter(None, lines))
 
 
 class CardDeliveryError(ValueError):
@@ -155,13 +175,15 @@ def _cards(key, kind):
     return cards
 
 
-def show_card(client, key, owner, kind, *, title, body, choices, values, action=None):
+def show_card(client, key, owner, kind, *, title, body, choices, values, action=None, before_card=None):
     """呼び出し側で同じ種類の提案とボタン操作を直列化する。"""
     channel, thread = key.split(":", 1)
     cards = _cards(key, kind)
     ts = cards.get(owner, {}).get("ts")
     token = secrets.token_hex(16)
     blocks = [plain(body), actions(kind, token, choices)]
+    if before_card:
+        before_card()
     if ts:
         # Slack が更新した直後に通信が切れても、旧条件での実行は許可しない。
         cards[owner] = {"ts": ts}
@@ -173,6 +195,7 @@ def show_card(client, key, owner, kind, *, title, body, choices, values, action=
         raise CardDeliveryError("カードの表示を確認できませんでした。もう一度提案を依頼してください。") from None
     cards[owner] = dict(token=token, ts=ts, values=values, action=action)
     threadstate.update(key, **{f"{kind}_cards": cards})
+    return body
 
 
 def matching_card(key, owner, kind, ts, token, *, consume=True):
@@ -186,7 +209,7 @@ def matching_card(key, owner, kind, ts, token, *, consume=True):
     return card
 
 
-def preview(client, key, owner, model, effort, target, args, rows):
+def preview(client, key, owner, model, effort, target, args, rows, *, before_card=None):
     """確認カードには実行する内容を全文載せ、ボタンに操作や依頼本文を持たせない。"""
     channel, thread = key.split(":", 1)
     previous = rows.get(args.get("job_id"))
@@ -207,9 +230,7 @@ def preview(client, key, owner, model, effort, target, args, rows):
             values["notion"] = args["notion"]
         elif previous and previous.get("notion"):
             values["notion"] = ""
-        text = _description(values)
-        if previous:
-            text = f"変更前\n{_description(previous)}\n変更後\n{text}"
+        text = _description(values, previous)
         text += "\n" + ("一時停止中" if previous and not previous["active"] else f"次回予定　{_when(due, values['timezone'])}")
     else:
         text = _description(previous)
@@ -218,8 +239,8 @@ def preview(client, key, owner, model, effort, target, args, rows):
     label = _ACTIONS[action]
     title = f"定期実行の{label}を確認してください"
     choices = (("confirm", label + "する"), ("dismiss", "取り消す"))
-    show_card(client, key, owner, "schedule", title=title, body=title + "\n" + text,
-              choices=choices, values=values, action=action)
+    return show_card(client, key, owner, "schedule", title=title, body=title + "\n" + text,
+                     choices=choices, values=values, action=action, before_card=before_card)
 
 
 def respond(client, key, owner, message_ts, action):
@@ -283,15 +304,15 @@ def respond_notion(client, key, owner, message_ts, action):
 
 
 def prepare_reply(client, key, ts, directory, context, answer):
-    """本文と提案を分ける。実験の開始カードだけで答えられるときは本文を省く。"""
+    """確認カードだけで答えられるときは本文を省く。"""
     try:
         requests = {item["name"]: item for item in request_tools.read_requests(Path(directory), context)}
     except ValueError:
         return "提案の内容を読み取れなかったため、設定は変更していません。", []
-    if experiment := requests.get("propose_experiment"):
-        include_answer = experiment["arguments"].pop("include_answer", False)
-        if len(requests) == 1 and not include_answer:
-            return None, [experiment]
+    include = [item["arguments"].pop("include_answer", False) for name, item in requests.items()
+               if name in request_tools.CARD_KINDS]
+    if include and len(include) == len(requests) and not any(include):
+        return None, list(requests.values())
     if watch := requests.pop("set_thread_watch", None):
         if not threadstate.set_watch(key, ts, **watch["arguments"]):
             answer = "新しい依頼で指定した返信範囲を維持しています。"
@@ -312,7 +333,31 @@ def prepare_reply(client, key, ts, directory, context, answer):
     return status, remaining
 
 
-def submit(client, key, owner, model, effort, target, requests, rows):
+def offer_card(client, key, owner, model, effort, target, item, rows, *, before_card=None):
+    """検査が済んでから回答とカードを送り、引き継ぐ表示内容とエラーを区別する。"""
+    from . import experiments
+    args = item["arguments"]
+    kind = request_tools.CARD_KINDS[item["name"]]
+    try:
+        if kind == "experiment":
+            text = experiments.preview(client, key, owner, model, effort, target, args, before_card=before_card)
+        elif kind == "schedule":
+            text = preview(client, key, owner, model, effort, target, args, rows, before_card=before_card)
+        else:
+            body = notion.write_preview(owner, key.split(":", 1)[0], args)
+            show_card(client, key, owner, kind, title="Notion の変更を確認してください", body=body,
+                      choices=(("confirm", "更新する"), ("dismiss", "取り消す")),
+                      values={"scope": target, "args": args, "at": time.time()}, before_card=before_card)
+            text = body.splitlines()[0] + "（確認待ち）"
+        return text, ""
+    except ValueError as exc:
+        return "", str(exc)
+    except Exception as exc:
+        log.warning("%s card unconfirmed (%s)", kind, type(exc).__name__)
+        return "", "確認カードの送信を確認できませんでした。"
+
+
+def submit(client, key, owner, target, requests):
     """モデルは提案のみを作る。宛先、所有者、確認済みの版は Slack の依頼から確定する。"""
     channel, thread = key.split(":", 1)
     notices = []
@@ -324,22 +369,7 @@ def submit(client, key, owner, model, effort, target, requests, rows):
                 notices.append(experiments.publish_figure(client, key, owner, target, args))
             except ValueError as exc:
                 notices.append(str(exc))
-        elif item["name"] == "propose_notion_change":
-            try:
-                text = notion.write_preview(owner, channel, args)
-                show_card(client, key, owner, "notion", title="Notion の変更を確認してください", body=text,
-                          choices=(("confirm", "更新する"), ("dismiss", "取り消す")),
-                          values={"scope": target, "args": args, "at": time.time()})
-            except ValueError as exc:
-                notices.append(str(exc))
         elif item["name"] == "propose_improvement":
             if notice := improvements().propose(client, channel=channel, thread=thread, owner=owner, **args):
                 notices.append(notice)
-        elif item["name"] in ("schedule_task", "manage_task"):
-            try:
-                preview(client, key, owner, model, effort, target, args, rows)
-            except CardDeliveryError as exc:
-                notices.append(str(exc))
-            except ValueError:
-                notices.append("予定を作れませんでした。日時、タイムゾーン、モデル、エフォートを確認してください。")
     return "\n".join(notices)

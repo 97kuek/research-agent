@@ -74,23 +74,9 @@ def preview(client, key, owner, model, effort, target, args, *, before_card=None
         run["at"] = time.time()
         if device:
             run["gpu_preview"] = device.summary
-        # 条件を確認する前に、開始できると利用者に伝えない。
-        if before_card:
-            before_card()
         text = run["title"]
-        controls.show_card(client, key, owner, "experiment", title=text, body=text, choices=_CHOICES, values=run)
-
-
-def offer(client, key, owner, model, effort, target, args, *, before_card=None):
-    """送信結果が不明な場合もカードを再送せず、確認できた問題だけを返す。"""
-    try:
-        preview(client, key, owner, model, effort, target, args, before_card=before_card)
-    except ValueError as exc:
-        return str(exc)
-    except Exception as exc:
-        log.warning("experiment card unconfirmed (%s)", type(exc).__name__)
-        return "開始カードの送信を確認できませんでした。実験は開始していません。"
-    return ""
+        return controls.show_card(client, key, owner, "experiment", title=text, body=text, choices=_CHOICES,
+                                  values=run, before_card=before_card)
 
 
 def _show_details(client, run, thread):
@@ -518,7 +504,10 @@ def _after_report(client, key, run, post_reply):
         if channel != run["channel"]:
             return
         choice = run.get("report_settings", run)
-        if notice := offer(client, key, run["owner"], choice["model"], choice["effort"], run["scope"], followup):
+        item = {"name": "propose_experiment", "arguments": followup}
+        _, notice = controls.offer_card(client, key, run["owner"], choice["model"], choice["effort"],
+                                        run["scope"], item, {})
+        if notice:
             try:
                 _profile(client, run)
             except Exception as exc:

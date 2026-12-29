@@ -31,7 +31,7 @@ from slack_bolt.middleware.ignoring_self_events import IgnoringSelfEvents
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
-from . import notion, onboarding, profiles, ratings, scheduler, sessions, slack_reader, threadstate, workspace
+from . import notion, onboarding, profiles, ratings, request_tools, scheduler, sessions, slack_reader, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -734,26 +734,30 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 sessions.save(key, session_id, provider, scope)
 
         try:
+            shown = []
+
             def send_answer():
                 post_reply(client, channel, thread_ts, result, footer=footer, reply_id=usage.reply_id)
+                shown.append(result)
 
-            proposal = next((item for item in requests if item["name"] == "propose_experiment"), None)
-            if proposal:
-                # 開始条件の検査後にだけ付随する回答を送る。配信開始後は再送しない。
-                if event["user"] not in ALLOWED_USER_IDS:
-                    return
+            cards = [item for item in requests if item["name"] in request_tools.CARD_KINDS]
+            if cards:
+                # 送信し始めた提案を、再起動時にもう一度作らない。
                 threadstate.end_turn(key, ts)
-                requests.remove(proposal)
-                args = proposal["arguments"]
-                notice = experiments.offer(client, key, event["user"], model, profile.effort, target, args,
-                                           before_card=send_answer if result is not None else None)
-                log.info("experiment card reply_id=%s outcome=%s", usage.reply_id, "not_confirmed" if notice else "sent")
-                if notice:
-                    post_reply(client, channel, thread_ts, notice)
-                elif result is None and owner in current.get("experiment_cards", {}):
-                    # 既存のカードだけを更新すると、Slack に新しい返信は届かない。
-                    status.clear()
-                result = notice or result or args["title"]
+                for item in cards:
+                    requests.remove(item)
+                    before = send_answer if not shown and result is not None else None
+                    text, notice = controls.offer_card(client, key, owner, model, profile.effort, target, item,
+                                                       prepared[1], before_card=before)
+                    kind = request_tools.CARD_KINDS[item["name"]]
+                    log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id,
+                             "not_confirmed" if notice else "sent")
+                    if notice:
+                        post_reply(client, channel, thread_ts, notice)
+                    elif result is None and owner in current.get(f"{kind}_cards", {}):
+                        status.clear()
+                    shown.append(notice or text)
+                result = "\n".join(shown)
             else:
                 send_answer()
             if feedback_mode:
@@ -767,7 +771,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 post_approval_requests(client, channel, thread_ts, key)
                 upload_outbox(client, channel, thread_ts, outbox, can_share=can_share)
                 if requests and event["user"] in ALLOWED_USER_IDS:
-                    notice = controls.submit(client, key, event["user"], model, profile.effort, target, requests, prepared[1])
+                    notice = controls.submit(client, key, owner, target, requests)
                     if notice:
                         post_reply(client, channel, thread_ts, notice)
         except Exception:

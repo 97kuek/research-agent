@@ -72,6 +72,8 @@ class ControlsTest(BotTestCase):
             api = connect.return_value
             api.update.return_value = {"url": "https://www.notion.so/example"}
             self.request("propose_notion_change", args)
+            self.client.chat_postMessage.assert_called_once()
+            self.assertNotIn("応答", str(self.client.chat_postMessage.call_args))
             card = self.posted_card()
             self.assertIn("既読", str(card["blocks"]))
             for options in ({"owner": "U2"}, {"token": "invalid"}, {"channel": "C2"}):
@@ -155,6 +157,7 @@ class ControlsTest(BotTestCase):
 
     def test_only_owner_can_confirm_the_exact_card_once(self):
         self.request("schedule_task", self.schedule)
+        self.client.chat_postMessage.assert_called_once()
         self.assertIn("いつもの集計", self.runs[0][0])
         self.assertIn("月〜金曜 8:00", str(self.client.chat_postMessage.call_args))
         for kwargs in [{"owner": "U2"}, {"owner": "U9"}, {"thread": "101.1"}, {"channel": "C2"}, {"token": "wrong"}]:
@@ -191,18 +194,28 @@ class ControlsTest(BotTestCase):
         job = self.tasks()[0]["id"]
         self.request("schedule_task", {**self.schedule, "job_id": job, "cron": "0 10 * * 1"}, "100.2", "opus")
         self.assertNotEqual(self.posted_card()["ts"], original["ts"])
+        self.assertIn("next_due_at", self.runs[-1][2]["jobs"][0])
+        body = self.posted_card()["blocks"][0]["text"]["text"]
+        self.assertEqual(body.count(self.schedule["task"]), 1)
+        self.assertIn("8:00", body)
+        self.assertIn("10:00", body)
         self.assertEqual(self.tasks()[0]["cron"], self.schedule["cron"])
         self.press()
         self.assertEqual(self.tasks()[0]["model"], "astra")
         self.assertEqual(self.tasks()[0]["cron"], "0 10 * * 1")
         for i, action in enumerate(("pause", "resume", "delete"), 3):
             self.request("manage_task", {"job_id": job, "action": action}, f"100.{i}")
+            self.assertEqual(self.client.chat_postMessage.call_count, i)
+            self.assertEqual("next_due_at" in self.runs[-1][2]["jobs"][0], action != "resume")
             self.press()
             self.assertEqual([r["active"] for r in self.tasks()], [] if action == "delete" else [int(action == "resume")])
 
     def test_schedule_keeps_unspecified_settings_across_conversations(self):
         args = {**self.schedule, "timezone": "UTC", "effort": "high"}
-        self.request("schedule_task", args)
+        self.request("schedule_task", {**args, "include_answer": True})
+        answer, card = self.client.chat_postMessage.call_args_list
+        self.assertIn("応答", answer.kwargs["text"])
+        self.assertIn("登録", card.kwargs["text"])
         self.press()
         changes = {"job_id": self.tasks()[0]["id"], "task": args["task"], "cron": "0 10 * * 1"}
         self.request("schedule_task", changes, "100.2", "opus")
@@ -223,6 +236,11 @@ class ControlsTest(BotTestCase):
         self.request("schedule_task", {"task": args["task"], "cron": "0 9 * * 1-5"}, "100.2", "opus")
         revised = self.client.chat_update.call_args.kwargs
         self.assertEqual(revised["ts"], original["ts"])
+        self.client.chat_postMessage.assert_called_once()
+        self.bot.StatusReporter.return_value.clear.assert_called_once()
+        history = threadstate.get(self.KEY)["context"]["exchanges"][-1]["text"]
+        self.assertIn("9:00", history)
+        self.assertNotIn("応答", history)
         self.assertEqual(self.runs[-1][2]["pending_schedule"], {**args, "model": "astra"})
         self.press(original)
         self.assertFalse(self.tasks())
@@ -254,6 +272,7 @@ class ControlsTest(BotTestCase):
         old = self.posted_card()
         self.client.chat_update.side_effect = TimeoutError("private")
         self.request("schedule_task", {**self.schedule, "cron": "0 10 * * 1"}, "100.2")
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
         notice = self.client.chat_postMessage.call_args.kwargs["text"]
         self.assertIn("カードの表示を確認できませんでした", notice)
         self.assertNotIn("private", notice)
@@ -330,6 +349,7 @@ class ControlsTest(BotTestCase):
         notice = self.client.chat_postMessage.call_args.kwargs["text"]
         self.assertIn("開始カードを作れませんでした", notice)
         self.assertNotIn("応答", notice)
+        self.assertNotIn("応答", threadstate.get(self.KEY)["context"]["exchanges"][-1]["text"])
         self.assertNotIn("experiment_cards", threadstate.get(self.KEY))
 
     def test_card_delivery_timeout_does_not_retry_or_report_success(self):

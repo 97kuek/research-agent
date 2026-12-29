@@ -100,6 +100,13 @@ class RequestToolsTest(unittest.TestCase):
         self.assertEqual(read_requests(self.root, REPORT), [])
 
     def test_schedule_new_or_different_job_skips_pending_settings(self):
+        listing, denied = self.run_stdio(LIST, call("manage_task", action="pause", job_id="job1"),
+                                         context={**CONTEXT, "jobs": []})
+        tools = {tool["name"]: tool["inputSchema"]["properties"] for tool in listing["result"]["tools"]}
+        self.assertIn("list_tasks", tools)
+        self.assertNotIn("manage_task", tools)
+        self.assertNotIn("job_id", tools["schedule_task"])
+        self.assertIn("error", denied)
         pending = {**SCHEDULE, "timezone": "Europe/Paris", "lead_minutes": 15, "model": "opus", "effort": "high"}
         context = {**CONTEXT, "pending_schedule": pending}
         for change, timezone, lead in [
@@ -130,7 +137,8 @@ class RequestToolsTest(unittest.TestCase):
         ]
         for invalid in ({"task": ""}, {"task": "x" * 801}, {"task": "\0"}, {"cron": "0 9 * * MON"},
                         {"task": "実験\u202e表"}, {"task": "A\rB"}, {"cron": "0\n9 * * *"},
-                        {"cron": "0 9"}, {"cron": "1" * 101}, {"timezone": "a" * 65}, {"lead_minutes": False},
+                        {"cron": "0 9"}, {"cron": "0 25 * * *"}, {"timezone": "Moon/Base"},
+                        {"cron": "1" * 101}, {"timezone": "a" * 65}, {"lead_minutes": False},
                         {"lead_minutes": 1441}, {"lead_minutes": -1}, {"job_id": "other"}, {"channel": "elsewhere"}):
             requests.append(call("schedule_task", **{**SCHEDULE, **invalid}))
         for invalid in ({"reason": "x" * 161}, {"instruction": "x" * 241}, {"reason": "a\nb"},
