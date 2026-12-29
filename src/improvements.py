@@ -41,12 +41,20 @@ def validate_improvement(reason, instruction) -> tuple[str, str]:
 
 def _card(proposal, notice=""):
     state = proposal["state"]
-    title = f"{'Bot の修正案' if state in ('proposed','code') else '応答の改善案'}　{_STATUS[state]}"
-    text = (f"{title}\n提案元　{proposal['source']}\n理由　{proposal['reason']}\n"
-            f"変更内容　{proposal['instruction']}")
-    if notice:
-        text += "\n" + notice
-    blocks = [plain(text)]
+    if state in ("source", "all"):
+        title = f"✅ {_STATUS[state]}"
+        source = f"　<#{proposal['source']}>" if state == "source" else ""
+        # 書式を使うのは見出しだけ。承認した指示はそのまま表示する。
+        blocks = [
+            {"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*{source}", "verbatim": True}},
+            plain(proposal["instruction"]),
+        ]
+    else:
+        kind = "Bot の修正案" if state in ("proposed", "code") else "応答の改善案"
+        title = f"{kind}　{_STATUS[state]}"
+        text = (f"{title}\n提案元　{proposal['source']}\n理由　{proposal['reason']}\n"
+                f"変更内容　{proposal['instruction']}")
+        blocks = [plain(text + ("\n" + notice if notice else ""))]
     if choices := _CHOICES.get(state):
         blocks.append(actions("improvement", proposal["id"], ((key, _LABELS[key]) for key in choices)))
     return {"text": title, "blocks": blocks}

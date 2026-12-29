@@ -128,7 +128,7 @@ class ImprovementTest(unittest.TestCase):
         self.click("source")
         update = self.client.chat_update.call_args.kwargs
         self.assertEqual((update["channel"], update["ts"]), ("C9", "1"))
-        self.assertEqual(update["blocks"][1]["elements"][0]["action_id"], "improvement_undo")
+        self.assertEqual(update["blocks"][-1]["elements"][0]["action_id"], "improvement_undo")
         self.manager = Improvements(self.path, "C9", self.admins)
         self.click("all", user="U2")
         self.click("reject", user="U2")
@@ -140,6 +140,28 @@ class ImprovementTest(unittest.TestCase):
         self.assertEqual(len(self.client.chat_update.call_args.kwargs["blocks"]), 1)
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT reviewer, undone_by FROM improvements").fetchall(), [("U1", "U2")])
+
+    def test_applied_card_shows_scope_exact_instruction_and_only_undo_on_original_post(self):
+        for index, (choice, heading) in enumerate((
+            ("source", "*✅ 提案元だけに適用済み*　<#C3>"),
+            ("all", "*✅ 全チャンネルに適用済み*"),
+        ), start=1):
+            with self.subTest(choice=choice):
+                instruction = f"比較表の * は注記に使う。例 {index}"
+                self.propose(instruction=instruction)
+                original = self.client.chat_postMessage.call_args.kwargs
+                self.click(choice, index=index)
+                update = self.client.chat_update.call_args.kwargs
+                self.assertEqual((update["channel"], update["ts"]), ("C9", str(index)))
+                self.assertEqual(self.client.chat_postMessage.call_count, index)
+                header, body, controls = update["blocks"]
+                self.assertEqual(header["text"], {"type": "mrkdwn", "text": heading, "verbatim": True})
+                self.assertEqual(body["text"]["type"], "plain_text")
+                self.assertEqual(body["text"]["text"], instruction)
+                undo, = controls["elements"]
+                self.assertEqual(undo["action_id"], "improvement_undo")
+                self.assertEqual(undo["text"]["text"], "適用を取り消す")
+                self.assertEqual(undo["value"], original["blocks"][-1]["elements"][0]["value"])
 
     def test_shared_and_channel_specific_rules_including_admin(self):
         self.propose(channel="C9")
