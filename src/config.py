@@ -28,6 +28,9 @@ ALLOWED_USER_IDS = {u.strip() for u in os.environ["ALLOWED_USER_IDS"].split(",")
 ADMIN_USER_IDS = {u.strip() for u in os.getenv("ADMIN_USER_IDS", "").split(",") if u.strip()}
 ADMIN_CHANNEL_ID = os.getenv("ADMIN_CHANNEL_ID", "").strip()
 SCHEDULE_TIMEZONE = os.getenv("SCHEDULE_TIMEZONE", "Asia/Tokyo")
+# Slack の依頼者ごとに Notion の内部接続を割り当てる。どの CLI にも渡さない。
+NOTION_TOKENS = {name.removeprefix("NOTION_TOKEN_"): value.strip() for name, value in os.environ.items()
+                 if re.fullmatch(r"NOTION_TOKEN_[UW][A-Z0-9]+", name) and value.strip()}
 
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
@@ -37,8 +40,8 @@ WORK_DIR = ROOT_DIR / Path(os.environ.get("CLAUDE_WORK_DIR", "runtime/workspace"
 SETTINGS_FILE = Path(os.environ.get("CLAUDE_SETTINGS", AGENTS_DIR / "claude-settings.json")).expanduser()
 # Bot の開発文書だけを除き、各作業場の同名ファイルは読めるようにする。
 CLAUDE_MD_EXCLUDES = [str(ROOT_DIR / name) for name in ("CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md")]
-# サービスから直接渡された場合も、Slack と GitHub の認証情報は子プロセスに渡さない。
-_PRIVATE = set(dotenv_values(ENV_FILE)) | {
+# サービスから直接渡された場合も、Slack、GitHub、Notion の認証情報は子プロセスに渡さない。
+_PRIVATE = set(dotenv_values(ENV_FILE)) | {k for k in os.environ if k.startswith("NOTION_")} | {
     "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS", "ADMIN_USER_IDS", "ADMIN_CHANNEL_ID",
     "GITHUB_TOKEN", "GH_TOKEN",
 }
