@@ -45,7 +45,7 @@ def _tool(name, description, properties, required):
 
 
 def _tools(context):
-    listing = _tool("list_tasks", "この利用者の定期実行の一覧と ID、直近の実行・配信状態を確認する。", {}, [])
+    listing = _tool("list_tasks", "本人の登録済みの予定と ID、実行・配信状態、確認待ちの案（pending）を見る。", {}, [])
     if context is None:
         return [listing]
     tools = []
@@ -137,6 +137,9 @@ def _tools(context):
             {"reason": _text(160), "instruction": _text(240), "kind": {"type": "string", "enum": ["instruction", "code"]}},
             ["kind", "reason", "instruction"],
         ))
+    pending = context.get("pending_schedule")
+    edit = ("確認待ちの時刻変更は cron のみ。作業内容も直すなら revise_pending=true。"
+            "同じ作業を別に登録するなら job_id を省き revise_pending=false。" if pending else "")
     return tools + [
         _tool(
             "set_thread_watch",
@@ -146,16 +149,18 @@ def _tools(context):
         ),
         _tool(
             "schedule_task",
-            "定期実行を提案する。変更時は job_id を指定。model と effort は依頼者が指定したときだけ設定。"
-            "省略時は登録済みの設定、新規なら現在の会話の設定を使う。cron は分・時・日・月・曜日の数値5項目。"
-            f"既定は {context['timezone']}。指定時刻に結果が必要なら lead_minutes は10程度、開始なら0。",
+            f"定期実行を提案する。新規は task、登録済みの変更は job_id を指定。{edit}"
+            "変更しない設定は省略。新規の model と effort は指定がなければ会話を引き継ぐ。"
+            f"cron は分・時・日・月・曜日の数値5項目。新規の既定は {context['timezone']}、"
+            "lead_minutes は開始時刻なら0、配信時刻なら10程度。",
             {
                 "task": _text(800), "cron": _text(100), "job_id": _text(64),
-                "timezone": {**_text(64), "default": context["timezone"]},
-                "lead_minutes": {"type": "integer", "minimum": 0, "maximum": 1440, "default": 0},
+                "timezone": _text(64),
+                "lead_minutes": {"type": "integer", "minimum": 0, "maximum": 1440},
                 "model": _text(128), "effort": _text(16),
+                **({"revise_pending": {"type": "boolean"}} if pending else {}),
             },
-            ["task", "cron"],
+            ["cron"] if pending or context.get("jobs") else ["task", "cron"],
         ),
         listing,
         _tool(
@@ -173,11 +178,17 @@ def _validate(name, args, context):
     props = schema["properties"]
     if not set(schema["required"]) <= args.keys() <= props.keys():
         raise ValueError("指定された引数に過不足があります。")
-    defaults = {key: rule["default"] for key, rule in props.items() if "default" in rule}
-    if name == "schedule_task" and "job_id" in args:
-        previous = next((job for job in context["jobs"] if job["id"] == args["job_id"]), {})
-        defaults.update({k: previous[k] for k in defaults if k in previous})
-    args = {**defaults, **args}
+    if name == "schedule_task":
+        if pending := context.get("pending_schedule"):
+            same = (args["job_id"] == pending.get("job_id") if "job_id" in args
+                    else "task" not in args or args["task"] == pending["task"])
+            if args.get("revise_pending", same):
+                if "job_id" in args and args["job_id"] != pending.get("job_id"):
+                    raise ValueError("確認待ちの案と定期実行の ID が異なります。")
+                args = {**pending, **args}
+        previous = next((job for job in context.get("jobs", []) if job["id"] == args.get("job_id")), {})
+        args = {"task": previous.get("task"), "timezone": previous.get("timezone", context["timezone"]),
+                "lead_minutes": previous.get("lead_minutes", 0), **args}
     for key, value in args.items():
         rule = props[key]
         if rule["type"] == "boolean":
@@ -325,7 +336,10 @@ def _call(directory, context, name, args, reader_key=None):
     if name == "list_tasks":
         if context is None:
             return _result("定期実行の設定を確認できませんでした。", True)
-        return _result(json.dumps(context["jobs"], ensure_ascii=False))
+        tasks = list(context["jobs"])
+        if pending := context.get("pending_schedule"):
+            tasks.append({"pending": True, **pending})
+        return _result(json.dumps(tasks, ensure_ascii=False))
     filename = next(filename for filename, names in FILES.items() if name in names)
     try:
         fd = os.open(directory / filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

@@ -51,20 +51,33 @@ def scope(profile):
 def prepare(directory, owner, channel, thread, target, *, experiments=False, paper=False, mentions_only=False):
     """実行先や権限を決める情報は bot 側に残す。予定は本人の同じスレッド分だけ。"""
     rows = [row for row in store().list(owner, channel, thread) if row["scope"] == target]
-    fields = ("id", "task", "cron", "timezone", "lead_minutes", "active", "model", "effort")
+    by_id = {row["id"]: row for row in rows}
+    fields = ("task", "cron", "timezone", "lead_minutes", "model", "effort")
     context = {
         "mentions_only": mentions_only,
         "improvements": bool(config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS),
         "experiments": experiments,
         "paper": paper,
-        "jobs": [{k: row[k] for k in fields} for row in rows],
+        "jobs": [{k: row[k] for k in ("id", "active", *fields)} for row in rows],
         "timezone": config.SCHEDULE_TIMEZONE,
     }
     for job, row in zip(context["jobs"], rows):
         if "last_status" in row:
             job.update(last_status=row["last_status"], last_due_at=_when(row["last_due_at"], row["timezone"]))
+    card = _cards(f"{channel}:{thread}", "schedule").get(owner, {})
+    values = card.get("values", {})
+    previous = by_id.get(values.get("job_id"))
+    new = card.get("action") == "save" and "job_id" not in values
+    update = (card.get("action") == "update" and previous is not None
+              and values.get("revision") == previous["revision"])
+    if ((new or update) and card.get("ts") and card.get("token") and values.get("owner") == owner
+            and values.get("channel") == channel and values.get("thread") == thread
+            and values.get("scope") == target and all(k in values for k in fields)):
+        context["pending_schedule"] = {k: values[k] for k in fields}
+        if previous:
+            context["pending_schedule"]["job_id"] = previous["id"]
     (Path(directory) / "context.json").write_text(json.dumps(context, ensure_ascii=False))
-    return context, {row["id"]: row for row in rows}
+    return context, by_id
 
 
 def readable_experiment(run, channel, allowed, target):

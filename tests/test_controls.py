@@ -175,6 +175,56 @@ class ControlsTest(BotTestCase):
         job, = self.tasks()
         self.assertEqual((job["model"], job["effort"]), ("opus", "medium"))
 
+    def test_pending_schedule_time_change_keeps_settings_until_confirmation(self):
+        args = {**self.schedule, "timezone": "UTC", "effort": "high"}
+        self.request("schedule_task", args)
+        original = self.posted_card()
+        self.request("schedule_task", {"task": args["task"], "cron": "0 9 * * 1-5"}, "100.2", "opus")
+        revised = self.client.chat_update.call_args.kwargs
+        self.assertEqual(revised["ts"], original["ts"])
+        self.assertEqual(self.runs[-1][2]["pending_schedule"], {**args, "model": "astra"})
+        self.press(original)
+        self.assertFalse(self.tasks())
+        self.press(revised)
+        job, = self.tasks()
+        self.assertEqual((job["cron"], job["timezone"], job["lead_minutes"], job["model"], job["effort"]),
+                         ("0 9 * * 1-5", "UTC", 10, "astra", "high"))
+
+    def test_pending_update_keeps_registered_id_and_uses_the_latest_proposal(self):
+        self.request("schedule_task", self.schedule)
+        self.press()
+        job, = self.tasks()
+        update = {**self.schedule, "job_id": job["id"], "timezone": "UTC", "lead_minutes": 25, "model": "opus"}
+        self.request("schedule_task", update, "100.2")
+        old = self.posted_card()
+        self.request("schedule_task", {"cron": "0 11 * * 1"}, "100.3")
+        revised = self.client.chat_update.call_args.kwargs
+        self.press(old)
+        self.assertEqual(self.tasks(), [job])
+        self.press(revised)
+        changed, = self.tasks()
+        self.assertEqual((changed["id"], changed["revision"]), (job["id"], job["revision"] + 1))
+        self.assertEqual((changed["cron"], changed["timezone"], changed["lead_minutes"], changed["model"]),
+                         ("0 11 * * 1", "UTC", 25, "opus"))
+
+    def test_pending_schedule_requires_same_owner_scope_and_current_revision(self):
+        self.request("schedule_task", self.schedule)
+        self.press()
+        job, = self.tasks()
+        self.request("schedule_task", {**self.schedule, "job_id": job["id"], "model": "opus"}, "100.2")
+        old = self.posted_card()
+
+        def pending(owner="U1", target=job["scope"]):
+            return controls.prepare(self.folder, owner, "C1", "100.1", target)[0].get("pending_schedule")
+
+        self.assertEqual(pending()["job_id"], job["id"])
+        self.assertIsNone(pending("U2"))
+        self.assertIsNone(pending(target="changed"))
+        controls.store().change(job["id"], job["revision"], "U1", "C1", "100.1", "pause", now=0)
+        self.assertIsNone(pending())
+        self.press(old)
+        self.assertEqual(self.tasks()[0]["model"], "astra")
+
     def test_list_shows_latest_delivery_state_without_the_report_body(self):
         self.request("schedule_task", self.schedule)
         self.press()

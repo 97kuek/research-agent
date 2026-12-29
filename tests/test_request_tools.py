@@ -53,7 +53,9 @@ class RequestToolsTest(unittest.TestCase):
         self.assertEqual(set(schemas), set(NAMES) - {
             "plot_metrics", "read_metrics", "prepare_paper_figure", "view_figure", "attach_figure",
         })
-        self.assertEqual(schemas["schedule_task"]["properties"]["timezone"]["default"], CONTEXT["timezone"])
+        # 変更時にクライアントが新規登録用の既定値を補わないようにする。
+        for field in "timezone", "lead_minutes":
+            self.assertNotIn("default", schemas["schedule_task"]["properties"][field])
         self.assertIn("kind", schemas["propose_improvement"]["required"])
         for reply in jobs, after:
             self.assertEqual(json.loads(reply["result"]["content"][0]["text"]), [JOB])
@@ -242,6 +244,47 @@ class RequestToolsTest(unittest.TestCase):
         self.assertEqual(read_requests(self.root, CONTEXT), [update["params"]])
         with self.assertRaises(ValueError):
             read_requests(self.root, {**CONTEXT, "jobs": []})
+
+    def test_schedule_pending_is_listed_separately_and_can_be_edited(self):
+        pending = {**SCHEDULE, "timezone": "UTC", "lead_minutes": 15, "model": "opus", "effort": "high"}
+        context = {**CONTEXT, "pending_schedule": pending}
+        listing, result = self.run_stdio(call("list_tasks"), call("schedule_task", cron="0 7 * * *", lead_minutes=0),
+                                         context=context)
+        self.assertEqual(json.loads(listing["result"]["content"][0]["text"]), [JOB, {"pending": True, **pending}])
+        self.assertFalse(result["result"]["isError"])
+        self.assertEqual(read_requests(self.root, context)[0]["arguments"],
+                         {**pending, "cron": "0 7 * * *", "lead_minutes": 0})
+
+    def test_schedule_time_alone_requires_a_pending_proposal_or_job_id(self):
+        denied, = self.run_stdio(call("schedule_task", cron="0 7 * * *"))
+        self.assertEqual(denied["error"]["code"], -32602)
+        self.run_stdio(call("schedule_task", cron="0 7 * * *", job_id="job1"))
+        self.assertEqual(read_requests(self.root, CONTEXT)[0]["arguments"],
+                         {"job_id": "job1", "task": JOB["task"], "cron": "0 7 * * *",
+                          "timezone": "UTC", "lead_minutes": 10})
+
+    def test_schedule_rewording_the_pending_proposal_keeps_its_settings(self):
+        pending = {**SCHEDULE, "timezone": "UTC", "lead_minutes": 15, "model": "opus", "effort": "high"}
+        context = {**CONTEXT, "pending_schedule": pending}
+        args = {"revise_pending": True, "task": "論文を3本要約する", "cron": "0 7 * * *"}
+        self.run_stdio(call("schedule_task", **args), context=context)
+        self.assertEqual(read_requests(self.root, context)[0]["arguments"], {**pending, **args})
+
+    def test_schedule_new_or_different_job_skips_pending_settings(self):
+        pending = {**SCHEDULE, "timezone": "Europe/Paris", "lead_minutes": 15, "model": "opus", "effort": "high"}
+        context = {**CONTEXT, "pending_schedule": pending}
+        for change, timezone, lead in [
+            ({"task": "別の集計"}, "Asia/Tokyo", 0), ({"revise_pending": False}, "Asia/Tokyo", 0),
+            ({"job_id": "job1"}, "UTC", 10),
+        ]:
+            with self.subTest(change=change):
+                args = {**SCHEDULE, **change}
+                self.run_stdio(call("schedule_task", **args), context=context)
+                self.assertEqual(read_requests(self.root, context)[0]["arguments"],
+                                 {**args, "timezone": timezone, "lead_minutes": lead})
+                (self.root / "schedule.json").unlink()
+        denied, = self.run_stdio(call("schedule_task", **SCHEDULE, job_id="job1", revise_pending=True), context=context)
+        self.assertEqual(denied["error"]["code"], -32602)
 
     def test_disabled_improvements_are_hidden_and_rejected(self):
         disabled = {**CONTEXT, "improvements": False}
