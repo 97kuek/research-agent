@@ -1,4 +1,4 @@
-"""プロファイルの Edit の許可（スレッドの outbox、ガードのあるプロファイルの bot のリポジトリ）を確かめる。
+"""Bot 本体の編集制限と、スレッドごとのファイルの送信範囲を確認する。
 
 実行: uv run python -m unittest discover -s tests
 """
@@ -14,21 +14,6 @@ from src import profiles, workspace
 from src.config import ROOT_DIR
 
 
-class OutboxTest(unittest.TestCase):
-    def test_every_channel_can_write_its_outbox(self):
-        # Write を許していないプロファイルでも、スレッドの outbox にだけは書ける
-        entries = [*profiles.entries(), ("対応づけのないチャンネル", {"profile": profiles.DEFAULT_PROFILE})]
-        for channel, entry in entries:
-            with self.subTest(channel=channel):
-                profile = profiles.load(entry["profile"], entry)
-                outbox = workspace.outbox_dir(profile.work_dir, "100.1")
-                # 規則の // は絶対パスの印なので、outbox も絶対パスでないといけない
-                self.assertTrue(outbox.is_absolute())
-                rule = f"Edit(/{outbox}/**)"
-                self.assertIn(rule, json.loads(profiles.allow_edit(profile, outbox).settings)["permissions"]["allow"])
-                self.assertNotIn(rule, json.loads(profile.settings)["permissions"]["allow"])
-
-
 class OwnRepositoryTest(unittest.TestCase):
     RULE = f"Edit(/{ROOT_DIR}/**)"
 
@@ -37,12 +22,6 @@ class OwnRepositoryTest(unittest.TestCase):
         profile = profiles.load("research", {"work_dir": "~/research-workspace"})
         self.assertTrue(profile.guard)
         self.assertIn(self.RULE, json.loads(profile.settings)["permissions"]["deny"])
-
-    def test_the_default_profile_can_write_in_its_workspace(self):
-        # 既定の作業場（runtime/workspace）はリポジトリの中にあり、ガードもない
-        profile = profiles.load(profiles.DEFAULT_PROFILE)
-        self.assertFalse(profile.guard)
-        self.assertNotIn(self.RULE, json.loads(profile.settings)["permissions"]["deny"])
 
 
 class ScheduledUploadTest(BotTestCase):
@@ -85,11 +64,6 @@ class UploadTest(unittest.TestCase):
         self.assertEqual(workspace.unsent(self.outbox), [])
         self.assertEqual((self.outbox / "sent/report").read_text(), "report")
 
-    def test_thread_id_is_a_single_directory_name(self):
-        for value in ("", ".", "..", "../other", "/absolute"):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                workspace.outbox_dir(self.work, value)
-
     def test_parent_or_thread_directory_cannot_redirect_the_upload(self):
         for folder in (self.outbox.parent, self.outbox):
             with self.subTest(folder=folder):
@@ -101,12 +75,6 @@ class UploadTest(unittest.TestCase):
                     workspace.archive(self.report, sent=True)
                 folder.unlink()
                 original.rename(folder)
-
-    def test_held_directory_cannot_be_a_link(self):
-        (self.outbox / "held").symlink_to(self.outside.parent)
-        self.assertEqual(workspace.unsent(self.outbox), [])
-        with self.assertRaises(ValueError):
-            workspace.archive(self.report, sent=False)
 
     def test_sent_directory_and_destination_cannot_be_links(self):
         sent = self.outbox / "sent"

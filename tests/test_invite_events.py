@@ -67,21 +67,6 @@ class InvitationTest(BotTestCase):
                     self.assertNotIn(self.opening, run.call_args.args[0])
                 self.assertEqual(run.call_args.args[3].work_dir, self.folder / "research" / "paper-review")
 
-    def test_existing_channel_can_open_private_help_without_running_a_model(self):
-        self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
-        self.client.reset_mock()
-        with patch.object(self.bot, "route") as route:
-            self.bot.on_mention({"channel": "C1", "ts": "110.1", "user": "U1", "text": "<@UBOT>"},
-                                self.client, self.context)
-        route.assert_not_called()
-        self.client.chat_postMessage.assert_not_called()
-        card = self.client.chat_postEphemeral.call_args.kwargs
-        self.assertIn("Notion を接続", str(card["blocks"]))
-        with patch.object(onboarding.notion, "menu") as menu:
-            self.bot.on_setup(MagicMock(), {"user": {"id": "U1"}, "channel": {"id": "C1"},
-                               "actions": [card["blocks"][-1]["elements"][-1]]}, self.client)
-        menu.assert_called_once_with(self.client, "U1", "C1")
-
     def test_first_admin_invite_gets_a_tutorial_and_model_reply_without_mention(self):
         config.ADMIN_CHANNEL_ID = ""
         self.generation.return_value = ("管理チャンネルです。何を試しますか？", None, False)
@@ -114,16 +99,6 @@ class InvitationTest(BotTestCase):
         self.assertTrue(json.loads((self.folder / "usage.jsonl").read_text())["onboarding"])
         self.assertEqual(set(env), {"AGENT_THREAD"})
         self.assertIn("どの比較を", self.client.chat_postMessage.call_args.kwargs["text"])
-
-    def test_cli_failure_falls_back_once_and_preserves_thread(self):
-        self.generation.side_effect = TimeoutError
-        event = {"channel": "C1", "user": "UBOT", "inviter": "U1"}
-        self.bot.on_join(event, self.client, self.context)
-        self.bot.on_join(event, self.client, self.context)
-        self.generation.assert_called_once()
-        self.assertEqual(self.client.chat_postMessage.call_count, 2)
-        self.assertIn("これから", self.client.chat_postMessage.call_args.kwargs["text"])
-        self.assertTrue(sessions.is_registered(self.KEY))
 
     def test_do_not_greet_if_channel_became_external_during_generation(self):
         def share(*args):

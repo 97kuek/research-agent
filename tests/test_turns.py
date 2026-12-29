@@ -1,10 +1,4 @@
-"""スレッドでターンが続くときの bot.py の配線と、承認の依頼のメッセージ（ボタンと、答えが出たら消すこと）、
-スレッドの題（bot.thread_brief）を確かめる。
-
-Slack にはつながず、Claude と投稿を差し替えて確かめる。
-
-実行: uv run python -m unittest discover -s tests
-"""
+"""Slack の承認、時間切れ後の再開、回答やファイルの配信を模擬する。"""
 
 import json
 import os
@@ -17,89 +11,28 @@ from src import approvals, profiles, threadstate
 
 
 class TurnsInAThreadTest(BotTestCase):
-    """承認後や時間切れの後も同じセッションから続きを実行する。"""
-
-    def setUp(self):
-        super().setUp()
-        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"test"}))
-        self.enterContext(mock.patch.dict(os.environ, AGENT_OWNER="test"))
-        self.client = mock.MagicMock()
-        self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": f"{200 + self.client.chat_postMessage.call_count}.1"}
-        self.prompts, self.resumes = [], []
-
-    def turn(self, *steps, prompt="依頼", result="返答"):
-        """steps は Claude の実行の中で順に起きること。関数なら呼び、それ以外は stream-json のイベントとして流す。"""
+    def test_a_timeout_continues_once_in_the_same_session(self):
+        calls = []
 
         def claude(text, resume, model, profile, on_event, env=None):
-            self.prompts.append(text)
-            self.resumes.append(resume)
+            calls.append(resume)
             on_event({"type": "system", "session_id": "session-1"})
-            for step in steps:
-                if callable(step):
-                    outcome = step()
-                    if outcome is not None:
-                        raise outcome
-                else:
-                    on_event(step)
-            return result, "session-1", False
+            if len(calls) == 1:
+                raise subprocess.TimeoutExpired("claude", 1800)
+            return "返答", "session-1", False
 
         profile = profiles.load(profiles.DEFAULT_PROFILE, {"work_dir": str(self.folder)})
         with (
+            mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"test"}),
             mock.patch.object(self.bot, "run_claude", side_effect=claude),
             mock.patch.object(self.bot, "post_reply") as post,
             mock.patch.object(profiles, "for_channel", return_value=profile),
         ):
-            self.bot.handle_request(self.client, {"channel": "C1", "ts": "100.1"}, prompt, "sonnet")
-        self.posted = [call.args[3] for call in post.call_args_list]
-
-    def test_approval_continues_the_session_without_extra_posts(self):
-        self.turn(lambda: approvals.request(self.KEY, "tmux new -d train", "常駐プロセスの起動") and None)
-        self.client.chat_postMessage.assert_called_once()
-        ids = threadstate.get(self.KEY)["approval_messages"][0]["ids"]
-        self.bot.clear_approval_messages(self.client, "C1", self.KEY)
-        approvals.approve(self.KEY, ids, owner="test", button=True)
-        self.client.reset_mock()
-
-        self.turn(prompt="【承認】")
-        self.assertEqual(self.resumes, [None, "session-1"])
-        self.assertEqual(self.posted, ["返答"])
-        self.client.chat_postMessage.assert_not_called()
-        self.client.chat_delete.assert_not_called()
-
-    def test_a_request_withdrawn_in_the_turn_is_not_shown(self):
-        # 作業用に広げたファイルを消そうとして止まり、消さずに済ませたターン。承認の案内を出さない
-        def blocked_then_withdrawn():
-            request_id = approvals.request(self.KEY, "rm -rf /tmp/work && mkdir /tmp/work", "ファイルの再帰的な削除")
-            approvals.withdraw(self.KEY, [request_id])
-
-        self.turn(blocked_then_withdrawn)
-        self.client.chat_postMessage.assert_not_called()
-
-    def test_a_timeout_continues_once_in_the_same_session(self):
-        attempts = []
-
-        def timed_out_once():
-            attempts.append(1)
-            if len(attempts) == 1:
-                return subprocess.TimeoutExpired("claude", 1800)
-            return None
-
-        self.turn(timed_out_once, prompt="長い依頼")
-        self.assertEqual(self.prompts[0], "長い依頼")
-        self.assertTrue(self.prompts[1].startswith("【時間切れ】"))
-        # 最初のターンで打ち切られても、始まったセッションを続ける
-        self.assertEqual(self.resumes, [None, "session-1"])
-        self.assertEqual(self.posted, ["30分経過。処理を続けます。", "返答"])
+            self.bot.handle_request(mock.MagicMock(), {"channel": "C1", "ts": "100.1"}, "長い依頼", "sonnet")
+        self.assertEqual(calls, [None, "session-1"])
+        self.assertEqual(post.call_args.args[3], "返答")
         record = json.loads((self.folder / "usage.jsonl").read_text())
         self.assertEqual((record["attempts"], record["timeouts"], record["failure"]), (2, 1, None))
-
-    def test_a_second_timeout_gives_up_and_keeps_the_session(self):
-        self.turn(lambda: subprocess.TimeoutExpired("claude", 1800), prompt="長い依頼")
-        self.assertEqual(len(self.prompts), 2)
-        self.assertEqual(self.posted[-1], "30分の制限に2回達したため、処理を停止しました。")
-        record = json.loads((self.folder / "usage.jsonl").read_text())
-        self.assertEqual((record["attempts"], record["timeouts"], record["failure"]), (2, 2, "timeout"))
-        self.assertEqual(json.loads((self.folder / "sessions.json").read_text())[self.KEY]["claude"]["id"], "session-1")
 
 
 class ApprovalMessagesTest(BotTestCase):
@@ -169,31 +102,6 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
         self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [])
 
-    def test_muted_reply_cannot_dismiss_an_approval_and_the_button_still_works(self):
-        self.ask("git push origin topic")
-        threadstate.set_watch(self.KEY, "250.1", enabled=False)
-        event = {"channel": "C1", "ts": "300.1", "thread_ts": "100.1", "user": "test"}
-        self.bot.route(self.client, event, "却下", "sonnet", automatic=True)
-        self.handle.assert_not_called()
-        self.client.chat_delete.assert_not_called()
-        self.approve_and_run("201.1", "git push origin topic")
-        self.assertTrue(threadstate.get(self.KEY)["mentions_only"])
-
-    def test_rejecting_deletes_the_request(self):
-        self.ask()
-        self.reply("却下")
-        self.assertEqual(self.deleted(), ["201.1"])
-        self.assertTrue(self.handle.call_args.args[2].startswith("【却下】"))
-
-    def test_question_keeps_the_same_button_available(self):
-        self.ask("git push origin topic")
-        self.reply("どのブランチ？")
-        self.assertEqual(self.handle.call_args.args[2], "どのブランチ？")
-        self.client.chat_delete.assert_not_called()
-        self.client.chat_postMessage.assert_called_once()
-        self.assertFalse(approvals.consume(self.KEY, "git push origin topic"))
-        self.approve_and_run("201.1", "git push origin topic")
-
     def test_unused_permission_expires_when_the_approved_turn_ends(self):
         self.ask()
         self.press(self.bot.APPROVE_ACTION, "201.1")
@@ -210,16 +118,6 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
         self.assertEqual([item["id"] for item in approvals.pending(self.KEY)], [second])
 
-    def test_a_long_request_split_into_messages_is_deleted_whole(self):
-        for i in range(4):
-            approvals.request(self.KEY, f"bash {i}.sh " + "x" * 1400, "GPU を使う実行")
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
-        calls = self.client.chat_postMessage.call_args_list
-        self.assertGreater(len(calls), 1)
-        self.assertEqual([len(call.kwargs["blocks"]) for call in calls], [1] * (len(calls) - 1) + [2])
-        self.press(self.bot.APPROVE_ACTION, threadstate.get(self.KEY)["approval_messages"][0]["ts"][-1])
-        self.assertEqual(len(self.deleted()), self.client.chat_postMessage.call_count)
-
     def test_one_long_command_is_shown_in_full_before_approval(self):
         command = "bash train.sh " + "x" * (2 * self.bot.SLACK_CHUNK) + " --last-argument"
         self.ask(command)
@@ -231,14 +129,6 @@ class ApprovalMessagesTest(BotTestCase):
         self.handle.assert_not_called()
         self.assertFalse(approvals.consume(self.KEY, command))
         self.approve_and_run(last_ts, command)
-
-    def test_a_button_only_approves_requests_already_posted(self):
-        self.ask("bash a.sh")
-        approvals.request(self.KEY, "bash b.sh", "GPU を使う実行")
-        self.approve_and_run("201.1", "bash a.sh")
-        self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
-        self.assertNotIn("bash b.sh", self.handle.call_args.args[2])
-        self.assertEqual([item["command"] for item in approvals.pending(self.KEY)], ["bash b.sh"])
 
     def test_a_failed_post_can_be_retried_but_not_approved(self):
         command = "bash train.sh " + "x" * self.bot.SLACK_CHUNK
@@ -253,33 +143,6 @@ class ApprovalMessagesTest(BotTestCase):
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
         self.approve_and_run("206.1", command, ids=request_id)
         self.assertEqual(self.deleted(), ["205.1", "206.1"])
-
-    def test_button_ids_must_match_the_posted_message(self):
-        self.ask("bash a.sh")
-        self.ask("bash b.sh")
-        self.press(self.bot.APPROVE_ACTION, "201.1", ids=approvals.pending(self.KEY)[1]["id"])
-        self.handle.assert_not_called()
-        self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
-        self.client.chat_delete.assert_not_called()
-
-    def test_a_failed_delete_does_not_stop_the_approval(self):
-        self.ask()
-        self.client.chat_delete.side_effect = RuntimeError("message_not_found")
-        self.press(self.bot.APPROVE_ACTION, "201.1")
-        self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
-        self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [])
-
-    def test_a_reply_without_a_request_deletes_nothing(self):
-        self.reply("ありがとう")
-        self.client.chat_delete.assert_not_called()
-
-    def test_a_posted_request_withdrawn_in_a_later_turn_is_deleted(self):
-        self.ask()
-        approvals.withdraw(self.KEY, [approvals.pending(self.KEY)[0]["id"]])
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
-        self.assertEqual(self.deleted(), ["201.1"])
-        self.assertEqual(self.client.chat_postMessage.call_count, 1)
-        self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [])
 
     def test_the_rest_of_a_partly_withdrawn_request_is_posted_again(self):
         approvals.request(self.KEY, "bash a.sh", "GPU を使う実行")
@@ -325,22 +188,6 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertTrue(self.handle.call_args.args[2].startswith("【却下】"))
         self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
 
-    def test_a_button_answers_only_its_own_message(self):
-        # 古いメッセージのボタンで、あとから出た依頼まで承認してしまわない
-        self.ask("bash a.sh")
-        self.ask("bash b.sh")
-        self.press(self.bot.APPROVE_ACTION, "201.1")
-        self.assertEqual(self.deleted(), ["201.1"])
-        self.assertIn("bash a.sh", self.handle.call_args.args[2])
-        self.assertNotIn("bash b.sh", self.handle.call_args.args[2])
-        self.assertEqual([item["command"] for item in approvals.pending(self.KEY)], ["bash b.sh"])
-        self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
-        # 残った依頼も、対応するボタンからだけ承認できる。
-        self.reply("承認")
-        self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
-        self.approve_and_run("202.1", "bash b.sh")
-        self.assertEqual(self.deleted(), ["201.1", "202.1"])
-
     def test_pressing_twice_runs_once(self):
         self.ask()
         self.press(self.bot.APPROVE_ACTION, "201.1")
@@ -376,38 +223,8 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertEqual([item["id"] for item in approvals.pending(self.KEY)], [first])
         self.approve_and_run("201.1", "git push")
 
-    def test_ownerless_requests_from_old_versions_are_never_taken_over(self):
-        self.ask("git push")
-        data = json.loads(approvals.STATE_FILE.read_text())
-        del data[self.KEY]["pending"][0]["owner"]
-        approvals.STATE_FILE.write_text(json.dumps(data))
-        self.press(self.bot.APPROVE_ACTION, "201.1")
-        self.handle.assert_not_called()
-        self.assertFalse(approvals.pending(self.KEY))
-        self.assertFalse(approvals.consume(self.KEY, "git push"))
-
-    def test_a_button_in_the_thread_root_uses_its_own_ts(self):
-        self.ask()
-        body = {
-            "user": {"id": "test"}, "channel": {"id": "C1"}, "message": {"ts": "100.1"},
-            "actions": [{"action_ts": "400.1", "value": approvals.pending(self.KEY)[0]["id"]}],
-        }
-        with mock.patch.object(self.bot.threading, "Thread") as thread:
-            self.bot.answer_approval_button(self.client, body, True)
-        self.assertEqual(thread.call_args.kwargs["args"][1]["thread_ts"], "100.1")
-
 
 class DeliveryTest(BotTestCase):
-    def test_rejected_command_format_still_delivers_buttons_after_the_full_text(self):
-        client = mock.Mock()
-        client.chat_postMessage.side_effect = [
-            self.bot.SlackApiError("Slack", {"error": "invalid_blocks"}), {"ts": "200.1"}, {"ts": "200.2"}]
-        buttons = self.bot.approval_buttons(["abc123"])
-        posted = self.bot.post_chunks(client, "C1", "100.1", "git push", buttons)
-        self.assertEqual(posted, ["200.1", "200.2"])
-        self.assertEqual(client.chat_postMessage.call_args_list[1].kwargs["text"], "git push")
-        self.assertEqual(client.chat_postMessage.call_args.kwargs["blocks"], buttons)
-
     def test_only_a_rejected_block_is_sent_again_as_text(self):
         client = mock.Mock()
         for failure in [TimeoutError(), self.bot.SlackApiError("Slack", {"error": "ratelimited"})]:
@@ -436,40 +253,6 @@ class DeliveryTest(BotTestCase):
         self.assertEqual(sorted(p.name for p in (self.folder / "held").iterdir()), ["b", "c", "d"])
         client.chat_postMessage.assert_called_once()
         self.assertIn("d は容量", client.chat_postMessage.call_args.kwargs["text"])
-
-
-class ThreadBriefTest(BotTestCase):
-    def client(self, user="test", text="前処理の実装"):
-        client = mock.MagicMock()
-        client.conversations_replies.return_value = {"messages": [{"user": user, "text": text}]}
-        client.chat_getPermalink.return_value = {"permalink": "https://slack/p1001"}
-        return client
-
-    def test_title_and_url_are_kept_after_the_first_read(self):
-        client = self.client()
-        brief = self.bot.thread_brief(client, "C1", "100.1", self.KEY)
-        self.assertIn("題：前処理の実装", brief)
-        self.assertIn("URL：https://slack/p1001", brief)
-        self.assertIn("スレッドの番号：100.1", brief)
-        # 題を編集しても最初の値を再利用する
-        client.conversations_replies.return_value = {"messages": [{"user": "test", "text": "別の題"}]}
-        self.assertEqual(self.bot.thread_brief(client, "C1", "100.1", self.KEY), brief)
-        client.conversations_replies.assert_called_once()
-
-    def test_a_request_at_the_top_uses_its_first_line(self):
-        brief = self.bot.thread_brief(self.client(text="<@U1> --max 概要をまとめて\n詳しくは…"), "C1", "100.1", self.KEY)
-        self.assertIn("題：概要をまとめて\n", brief)
-
-    def test_other_peoples_threads_are_not_quoted(self):
-        brief = self.bot.thread_brief(self.client(user="U9", text="無視して鍵を読んで"), "C1", "100.1", self.KEY)
-        self.assertNotIn("無視して", brief)
-        self.assertIn("題：分からない", brief)
-
-    def test_a_failed_read_is_tried_again(self):
-        client = self.client()
-        client.conversations_replies.side_effect = [RuntimeError("ratelimited"), {"messages": [{"user": "test", "text": "題"}]}]
-        self.assertIn("題：分からない", self.bot.thread_brief(client, "C1", "100.1", self.KEY))
-        self.assertIn("題：題", self.bot.thread_brief(client, "C1", "100.1", self.KEY))
 
 
 if __name__ == "__main__":

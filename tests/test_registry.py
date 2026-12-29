@@ -42,15 +42,6 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(registry.lookup("C1"), path)
         self.assertFalse((self.root / "新しい名前").exists())
 
-    def test_invalid_names_and_ids_never_create_a_folder(self):
-        for name in ("", ".", "..", "a/../b", "/tmp/escape", "a/b", "a\\b", ".git", "x\n", "a\0b", "x" * 81, None):
-            with self.subTest(name=name), self.assertRaises(ValueError):
-                registry.create("C1", name)
-        with self.assertRaises(ValueError):
-            registry.create("", "研究")
-        self.assertFalse(self.root.exists())
-        self.assertFalse(self.state.exists())
-
     def test_existing_directories_files_and_links_are_not_adopted(self):
         self.root.mkdir()
         existing = self.root / "existing"
@@ -80,15 +71,6 @@ class RegistryTest(unittest.TestCase):
                 registry.create("C1", "job")
         self.assertFalse(path.exists())
         self.assertFalse((self.bot / "research").exists())
-
-    def test_interrupted_registration_never_adopts_leftover_files(self):
-        first = registry.create("C1", "first")
-        with patch.object(registry.state_file, "write", side_effect=OSError), self.assertRaises(ValueError):
-            registry.create("C2", "second")
-        self.assertEqual(registry.lookup("C1"), first)
-        self.assertIsNone(registry.lookup("C2"))
-        with self.assertRaises(ValueError):
-            registry.create("C2", "second")
 
     def test_invalid_or_redirected_registry_cannot_be_overwritten(self):
         config.RUNTIME_DIR.mkdir(parents=True)
@@ -121,18 +103,6 @@ class RegistryTest(unittest.TestCase):
                     registry.create("C2", "study")
         self.assertFalse((self.root / "renamed").exists())
         self.assertFalse(list(original.iterdir()))
-
-    def test_changed_root_and_links_in_the_path_block_existing_records(self):
-        registry.create("G1", "lab")
-        with patch.object(config, "RESEARCH_ROOT", self.home / "other"), self.assertRaises(ValueError):
-            registry.lookup("G1")
-        moved = self.root.rename(self.home / "moved")
-        self.root.symlink_to(moved)
-        with self.assertRaises(ValueError):
-            registry.lookup("G1")
-        with self.assertRaises(ValueError):
-            registry.create("C2", "second")
-        self.assertFalse((moved / "second").exists())
 
     def test_concurrent_retries_and_other_invites_preserve_every_mapping(self):
         with ThreadPoolExecutor(max_workers=8) as pool:

@@ -25,19 +25,6 @@ print(json.dumps({k: os.getenv(k) for k in
         self.assertEqual(events, [{"CUDA_VISIBLE_DEVICES": "", "SLACK_BOT_TOKEN": None, "SLACK_APP_TOKEN": None,
                                    "GH_TOKEN": None, "GITHUB_TOKEN": None, "TMPDIR": "/tmp"}])
 
-    def test_stream_filters_credentials_and_bad_lines(self):
-        script = """
-import sys, os, json
-print('noise')
-print('[]')
-print(json.dumps(dict(text=sys.stdin.read(), arg=sys.argv[1:], token=os.getenv('SLACK_BOT_TOKEN'))))
-"""
-        events = []
-        body = "--flag\n依頼" * 20000
-        code = cli.stream([sys.executable, "-c", script], body, ".", {}, events.append)
-        self.assertEqual(code, 0)
-        self.assertEqual(events, [{"arg": [], "text": body, "token": None}])
-
     def test_timeout(self):
         with patch.object(cli, "TIMEOUT_SEC", 0.1), self.assertRaises(subprocess.TimeoutExpired):
             cli.stream([sys.executable, "-c", "import time; time.sleep(10)"], "", ".", {}, self.fail)

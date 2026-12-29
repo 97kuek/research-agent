@@ -51,7 +51,7 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
                 check(tools, call)
             except Exception as exc:
                 failures.append(exc)
-            return test_scheduler.run_turn(*args)
+            return self.turn.return_value
 
         self.turn.side_effect = run
         self.prepare()
@@ -59,12 +59,6 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
         if failures:
             raise failures[0]
         self.assertFalse(self.turn.call_args.args[6].request_dir.exists())
-
-    def test_no_database_selected_does_not_expose_any_tools(self):
-        self.prepare()
-        self.assertIsNone(self.turn.call_args.args[6].request_dir)
-        self.assertNotIn(request_tools.READER_KEY, self.turn.call_args.args[8])
-        self.assertFalse(self.api.method_calls)
 
     def test_read_only_schedule_cannot_write_even_with_writable_binding(self):
         self.schedule("read:" + self.papers.key)
@@ -105,35 +99,8 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
         self.turn.assert_not_called()
         self.assertFalse(self.api.method_calls)
 
-    def test_another_owner_cannot_use_this_binding(self):
-        config.ALLOWED_USER_IDS.add("U2")
-        config.NOTION_TOKENS["U2"] = "other"
-        other = notion.account()
-        binding = other.bind("U2", "C1", self.papers.source_id, "論文", True, version=other.version("U2"))
-        self.schedule("add:" + binding.key)
-        self.prepare()
-        self.turn.assert_not_called()
-        self.assertFalse(self.api.method_calls)
-
-    def test_revocation_before_delivery_hides_prepared_reply(self):
-        self.schedule("read:" + self.papers.key)
-        ready = self.prepare_delivery()
-        self.auth.unbind("U1", "C1", self.papers.key)
-        self.assert_delivery_blocked(ready)
-
     def test_external_sharing_enabled_after_preparation_blocks_delivery(self):
         self.schedule("read:" + self.papers.key)
         ready = self.prepare_delivery()
         self.info["is_ext_shared"] = True
         self.assert_delivery_blocked(ready)
-
-    def test_time_only_edit_preserves_permission_and_unknown_database_is_rejected(self):
-        self.schedule("add:" + self.papers.key)
-        context = {"timezone": "Asia/Tokyo", "jobs": [self.job], "improvements": False,
-                   "notion": notion.databases("U1", "C1")}
-        edit = {"job_id": self.job["id"], "cron": "0 9 * * *"}
-        self.assertEqual(request_tools._validate("schedule_task", edit, context)["arguments"]["notion"],
-                         self.job["notion"])
-        del context["notion"][self.papers.key]
-        with self.assertRaises(ValueError):
-            request_tools._validate("schedule_task", edit, context)

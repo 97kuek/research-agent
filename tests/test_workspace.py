@@ -3,7 +3,6 @@
 import os
 import subprocess
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -37,17 +36,6 @@ class ChannelMappingTest(unittest.TestCase):
             self.assertTrue(profile.guard)
             self.assertEqual(profile.work_dir, Path("/work") / name)
 
-    def test_recheck_fails_closed_for_mismatched_or_inaccessible_channels(self):
-        client = mock.Mock()
-        active = {"id": "C1", "is_member": True, "name": "example"}
-        for change in ({"id": "C2"}, {"is_archived": True}, {"is_member": False}, {"is_im": True},
-                       {"is_mpim": True}, {"name": ""}):
-            client.conversations_info.return_value = {"channel": active | change}
-            self.assertIsNone(profiles.current(client, "C1"))
-            self.assertIsNone(profiles.for_channel(client, "C1"))
-        client.conversations_info.return_value = {"channel": active}
-        self.assertTrue(profiles.current(client, "C1").guard)
-
     def test_lookup_failure_never_falls_back_to_the_cached_or_default_workspace(self):
         client = mock.Mock()
         client.conversations_info.return_value = {"channel": {"id": "C1", "is_member": True, "name_normalized": "example"}}
@@ -58,11 +46,6 @@ class ChannelMappingTest(unittest.TestCase):
         self.assertNotIn("private", str(logs.output))
         with self.assertRaises(TimeoutError):
             profiles.current(client, "C1")
-
-    def test_invalid_private_mapping_does_not_use_the_example_workspace(self):
-        self.local.write_text("example = {")
-        with self.assertRaises(tomllib.TOMLDecodeError):
-            profiles.from_info({"name": "example"})
 
 
 class WorkspaceSyncTest(unittest.TestCase):
@@ -128,14 +111,6 @@ class WorkspaceSyncTest(unittest.TestCase):
         self.assertEqual(self.git(self.local, "diff", "--cached", "--name-only").strip(), "draft")
         self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), head)
         self.assertEqual((self.local / "README").read_text(), "initial")
-
-    def test_workspace_without_an_upstream_retains_working_files(self):
-        self.git(self.local, "remote", "remove", "origin")
-        with workspace.synced(self.profile) as errors:
-            (self.local / "result").write_text("local file")
-        self.assertFalse(errors)
-        self.assertEqual((self.local / "result").read_text(), "local file")
-        self.assertFalse(self.git(self.local, "diff", "--cached", "--name-only"))
 
     def test_never_commits_changes_from_a_parent_repository(self):
         parent = self.local

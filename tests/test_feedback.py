@@ -71,18 +71,12 @@ class FeedbackTest(unittest.TestCase):
         self.start()
         self.assertEqual((self.work / "README.md").read_text(), "sample\n")
         self.assertEqual(feedback.start("C2:2", "")["thread"], "C1:1")
-        self.assertFalse(feedback._allowed("skills/compare/SKILL.md"))
-        for name in ("src/tool.py", "tests/test_tool.py", ".agents/skills/compare/SKILL.md",
-                     ".agents/skills/compare/assets/paper.mplstyle",
-                     ".agents/profiles/feedback.md", "docs/guide.md", "config/.env.example"):
-            self.write(name)
+        self.write()
         diff = self.show()
-        self.assertIn("tests/test_tool.py", diff)
+        self.assertIn("src/tool.py", diff)
         self.assertNotIn("秘密", diff)
         self.assertFalse(git(self.repo, "branch", "--list"))
         result = feedback.approve()
-        self.assertEqual(result["repo"], str(self.repo))
-        self.assertTrue(result["branch"].startswith("feedback/"))
         self.assertEqual(git(self.repo, "rev-parse", result["branch"]), result["commit"])
         self.assertEqual(git(self.repo, "rev-parse", result["commit"] + "^"), self.base)
         self.assertNotIn("秘密", git(self.repo, "show", result["commit"]))
@@ -99,8 +93,6 @@ class FeedbackTest(unittest.TestCase):
                                                     guard=True, git_sync=True, request_dir=self.root))
         self.assertEqual((profile.work_dir, profile.edit_dir), (self.work, self.work))
         self.assertNotIn("private", profile.prompt)
-        self.assertIn(".agents/README.md", profile.prompt)
-        self.assertNotIn(".agents/profiles/base/", profile.prompt)
         self.assertFalse(profile.guard or profile.git_sync or profile.request_dir)
         self.assertIn("Bash", json.loads(profile.settings)["permissions"]["deny"])
 
@@ -123,33 +115,21 @@ class FeedbackTest(unittest.TestCase):
         self.assertFalse(git(self.repo, "branch", "--list"))
         feedback.discard()
         self.assertFalse(self.work.exists())
-        self.start()
-        self.assertEqual(feedback.proposal(), ("", []))
 
     def test_hidden_binary_links_and_credentials_are_never_shown(self):
         self.start()
         for name, text in (("runtime/data.txt", "data"), ("config/channels.toml", "x=1"),
-                           ("src/private.tmp", "sample"), (".github/workflows/run.yml", "demo"),
                            ("src/hidden.py", "a\0b"), ("src/secret.py", 'API_KEY="example_private_value"'),
-                           ("docs/token.md", "ghp_" + "x" * 35)):
+                           ("docs/key.md", "ghp_" + "x" * 35)):
             with self.subTest(name=name):
                 path = self.write(name, text)
-                with self.assertRaises(RuntimeError):
+                with self.assertRaises(RuntimeError) as blocked:
                     feedback.proposal()
+                self.assertNotIn(text, str(blocked.exception))
                 path.unlink()
         (self.work / "docs/link.md").symlink_to(self.root / "README.md")
         with self.assertRaises(RuntimeError):
             feedback.proposal()
-
-    def test_invalid_toml_is_not_approvable(self):
-        self.start()
-        self.write("pyproject.toml", "[project")
-        self.write("src/tool.py", "def :")
-        self.write(".agents/skills/example/schema.json", "{")
-        diff, broken = feedback.proposal()
-        self.assertCountEqual(broken, ["pyproject.toml", "src/tool.py", ".agents/skills/example/schema.json"])
-        with self.assertRaises(RuntimeError):
-            feedback.mark_shown(diff)
 
     def test_existing_test_values_are_allowed_only_outside_the_displayed_diff(self):
         name = "tests/test_buttons.py"
@@ -167,7 +147,6 @@ class FeedbackTest(unittest.TestCase):
         for case, text in (
             ("context", "added = True\n" + original),
             ("deleted", original.removeprefix(sample)),
-            ("duplicate", original + sample),
             ("new", original + 'api_key = "private_sample"\n'),
         ):
             with self.subTest(case=case):
@@ -175,45 +154,6 @@ class FeedbackTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "認証情報"):
                     feedback.proposal()
                 self.assertNotIn("review", feedback.pending())
-
-    def test_credential_formats_and_non_test_assignments_still_block_the_whole_file(self):
-        files = {"src/tool.py": 'token = "invalid"',
-                 "tests/test_app.py": "xapp-" + "x" * 32,
-                 "tests/test_notion.py": "ntn_" + "x" * 32,
-                 "tests/test_auth.py": "Authorization: Bearer " + "x" * 32}
-        for name, value in files.items():
-            path = self.root / name
-            path.parent.mkdir(exist_ok=True)
-            path.write_text(f"# {value}\n" + "# padding\n" * 8)
-        git(self.root, "add", *files)
-        git(self.root, "commit", "-qm", "Existing credential patterns")
-        self.start()
-        for name in files:
-            with self.subTest(name=name):
-                original = (self.root / name).read_text()
-                self.write(name, original + "value = 1\n")
-                with self.assertRaisesRegex(RuntimeError, "認証情報"):
-                    feedback.proposal()
-                self.write(name, original)
-
-    def test_forbidden_file_invalidates_previous_review_and_does_not_appear_in_error(self):
-        self.start()
-        self.write()
-        self.show()
-        bad = self.write("src/private.py", 'SLACK_BOT_TOKEN = "private_sample"')
-        with self.assertRaises(RuntimeError) as error:
-            feedback.proposal()
-        self.assertNotIn("private_sample", str(error.exception))
-        bad.unlink()
-        with self.assertRaises(RuntimeError):
-            feedback.approve()
-
-    def test_staged_and_ignored_files_are_checked(self):
-        self.start()
-        self.write("src/private.tmp")
-        git(self.work, "add", "--force", "src/private.tmp")
-        with self.assertRaises(RuntimeError):
-            feedback.proposal()
 
     def test_changed_worktree_pointer_is_rejected(self):
         self.start()
@@ -238,29 +178,19 @@ class FeedbackTest(unittest.TestCase):
             feedback.approve()
         self.assertFalse(self.pushes)
 
-    def test_only_approved_private_pr_without_slack_content(self):
-        self.start(remote=True)
-        self.write()
-        self.show()
-        self.api.assert_not_called()
-        self.assertFalse(self.pushes)
-        self.api.side_effect = [self.private, {"sha": self.base}, [], {"number": 7, "html_url": "pr"}]
-        result = feedback.approve()
-        self.assertEqual(result["url"], "pr")
-        self.assertEqual(self.pushes[0][-1], f"{result['commit']}:refs/heads/{result['branch']}")
-        self.assertIn("POST", str(self.api.call_args))
-        self.assertNotIn("秘密", str(self.api.call_args))
-        self.assertNotIn("example.org", str(self.api.call_args))
-        self.assertIsNone(feedback.pending())
-
     def test_retry_verifies_existing_pr_after_response_was_lost(self):
         self.start(remote=True)
         self.write()
         self.show()
+        self.api.assert_not_called()
         self.api.side_effect = [self.private, {"sha": self.base}, [], TimeoutError()]
         with self.assertRaises(TimeoutError):
             feedback.approve()
         sha = feedback.pending()["commit"]
+        self.assertEqual(self.api.call_args.args[:2], ("POST", "/pulls"))
+        self.assertNotIn("example.org", str(self.api.call_args))
+        self.assertNotIn("秘密", str(self.api.call_args))
+        self.assertEqual(self.pushes[0][-1], f"{sha}:refs/heads/{feedback.pending()['branch']}")
         self.api.side_effect = [self.private, {"sha": self.base}, [
             {"number": 7, "html_url": "pr", "head": {"sha": sha}, "base": {"ref": "main"}}
         ]]

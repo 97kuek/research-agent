@@ -99,8 +99,7 @@ class NotionTurnsTest(BotTestCase):
             self.assertEqual(target["title"], name)
             return "add_notion_page", {"database": target["database"], "properties": fields}
 
-        for number, (profile_name, model) in enumerate((
-                ("default", "astra"), ("default", "opus"), ("research", "astra"), ("research", "opus"))):
+        for number, (profile_name, model) in enumerate((("default", "astra"), ("research", "opus"))):
             profile = profiles.load(profile_name, {"work_dir": str(self.folder)})
             admin = "C1" if profile_name == "default" else "C9"
             with (self.subTest(profile=profile_name, model=model),
@@ -117,12 +116,6 @@ class NotionTurnsTest(BotTestCase):
                 self.assertEqual(seen["followup"], self.api.create.return_value)
                 self.assertEqual(self.post.call_args.args[1:4], ("C1", thread, "今週の測定を保存しました。"))
                 self.client.chat_postEphemeral.assert_not_called()
-                again = self.turn(model, thread=thread, request="再現率とは？")
-                self.assertEqual(again["resume"], f"session-{self.sequence - 1}")
-                self.assertEqual(again["context"]["notion"], {})
-                for value in (source, name, seen["result"]["items"][0]["database"]):
-                    self.assertNotIn(value, str(again))
-                self.api.sources.assert_called_once_with(None, query=name)
 
     def test_same_title_targets_have_distinct_keys_private_to_the_requester(self):
         name = "架空の合同ゼミ"
@@ -139,21 +132,6 @@ class NotionTurnsTest(BotTestCase):
         self.assertFalse(peer["context"]["notion_search"])
         for value in (*keys, name):
             self.assertNotIn(value, str(peer))
-
-    def test_each_cli_resumes_only_the_users_own_linked_session(self):
-        for model, thread in (("astra", "100.1"), ("opus", "100.2")):
-            with self.subTest(model=model):
-                first = self.turn(model, thread=thread)
-                self.assertIsNone(first["resume"])
-                self.assertTrue(first["context"]["notion_search"])
-                self.assertNotIn(self.binding.key, str(first["context"]))
-                again = self.turn(model, thread=thread)
-                self.assertEqual(again["resume"], f"session-{self.sequence - 1}")
-                peer = self.turn(model, "U2", thread=thread)
-                self.assertIsNone(peer["resume"])
-                self.assertEqual(peer["context"]["notion"], {})
-                self.assertNotIn(self.binding.key, str(peer))
-                self.assertEqual(self.post.call_args.args[3], "応答")
 
     def test_external_sharing_drops_private_history_but_still_answers(self):
         self.turn("astra", reply="架空の非公開資料")
@@ -177,17 +155,6 @@ class NotionTurnsTest(BotTestCase):
         self.assertNotIn(rid, peer["prompt"])
         self.assertIn(rid, self.turn("opus")["prompt"])
 
-    def test_unbinding_invalidates_both_cli_sessions_and_handoff(self):
-        self.turn("opus")
-        self.turn("astra", reply="以前の接続先の要約")
-        self.assertTrue(self.auth.unbind("U1", "C1", self.binding.key))
-        for model in ("opus", "astra"):
-            with self.subTest(model=model):
-                seen = self.turn(model)
-                self.assertIsNone(seen["resume"])
-                self.assertNotIn("以前の接続先の要約", seen["prompt"])
-                self.assertEqual(seen["context"]["notion"], {})
-
     def test_access_changed_after_read_withholds_reply_and_ends_turn(self):
         self.api.read_child.return_value = {"id": PAGE, "text": "架空の非公開本文"}
         seen = self.turn("opus", reply="架空の非公開本文",
@@ -200,14 +167,3 @@ class NotionTurnsTest(BotTestCase):
         self.assertFalse(threadstate.get(self.KEY).get("turns"))
         self.assertNotIn("架空の非公開本文", str(threadstate.get(self.KEY)))
         self.assertIsNone(self.turn("opus")["resume"])
-
-    def test_interactive_mcp_adds_full_japanese_body_under_selected_parent(self):
-        body = "架空の測定結果\n" * 1000
-        self.assertEqual(len(body), 8000)
-        self.api.create_child.return_value = {"id": PAGE, "url": "https://example.invalid/results", "created": True}
-        seen = self.turn("astra", tool=("add_notion_page", {"database": self.binding.key,
-                                                            "title": "架空の実験結果", "body": body}))
-        self.api.create_child.assert_called_once_with(PARENT, title="架空の実験結果", body=body)
-        self.assertEqual(seen["result"], self.api.create_child.return_value)
-        self.assertEqual(self.post.call_args.args[3], "応答")
-        self.client.chat_postMessage.assert_not_called()

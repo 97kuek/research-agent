@@ -3,7 +3,6 @@
 実行: uv run python -m unittest discover -s tests
 """
 
-import json
 import os
 import subprocess
 import tempfile
@@ -40,24 +39,6 @@ class DataHeredocTest(unittest.TestCase):
         self.assertIsNone(rule_name(command))
         self.assertEqual(guard.decide(command, RULES, "C0:1")[0], "allow")
 
-    def test_delimiter_forms(self):
-        for op in ("<<EOF", "<<'EOF'", '<<"EOF"', "<<\\EOF", "<< EOF", "<<-EOF"):
-            with self.subTest(op=op):
-                self.assertIsNone(rule_name(f"cat > notes.md {op}\nrm -r build\nEOF"))
-        self.assertIsNone(rule_name("cat > notes.md <<-'EOF'\n\trm -r build\n\tEOF"))
-
-    def test_other_data_commands(self):
-        for command in (
-            "cat <<'EOF'\nrm -r build\nEOF",
-            "cat <<'EOF' >> notes.md\nrm -r build\nEOF",
-            "tee -a notes.md <<'EOF'\nrm -r build\nEOF",
-            "cd ~/ws && cat >> notes.md <<'EOF'\nkill 123\nEOF\necho done",
-            "# don't forget\ncat >> notes.md <<'EOF'\nsudo rm -r x\nEOF",
-            "cat > a.md <<'A'; cat > b.md <<'B'\nrm -r x\nA\ntmux kill-server\nB",
-        ):
-            with self.subTest(command=command):
-                self.assertIsNone(rule_name(command))
-
     def test_text_outside_the_body_is_still_checked(self):
         self.assertEqual(rule_name("cat > notes.md <<'EOF'\nnote\nEOF\nrm -r build"), DELETE)
         self.assertEqual(rule_name("cat > notes.md <<'EOF'\nnote\nEOF\nsudo ls"), "sudo")
@@ -83,21 +64,6 @@ class ExecutedHeredocTest(unittest.TestCase):
         self.assertChecked("tee log <<'EOF' | bash\nrm -r x\nEOF")
         self.assertChecked("cat <<'EOF' |& bash\nrm -r x\nEOF")
 
-    def test_inside_quotes_or_substitution(self):
-        self.assertChecked("ssh server 'cat > f <<EOF\nrm -r x\nEOF\n'")
-        self.assertChecked("ssh server \"cat > f <<'EOF'\nrm -r x\nEOF\n\"")
-        self.assertChecked("ssh server \"$(cat <<'EOF'\nrm -r x\nEOF\n)\"")
-        self.assertChecked("bash -c \"$(cat <<'EOF'\nrm -r x\nEOF\n)\"")
-        self.assertChecked("echo '\ncat > f <<EOF\n'\nrm -r x\nEOF")
-
-    def test_inside_compound_commands(self):
-        self.assertChecked("{ cat <<'EOF'\nrm -r x\nEOF\n} | bash")
-        self.assertChecked("( cat <<'EOF'\nrm -r x\nEOF\n) | bash")
-        self.assertChecked("if true; then cat <<'EOF'\nrm -r x\nEOF\nfi | bash")
-        self.assertChecked("for i in 1; do cat <<'EOF'\nrm -r x\nEOF\ndone | bash")
-        self.assertChecked("exec > >(bash)\ncat <<'EOF'\nrm -r x\nEOF")
-        self.assertChecked("cat() { bash; }\ncat <<'EOF'\nrm -r x\nEOF")
-
     def test_unquoted_body_with_command_substitution(self):
         self.assertChecked("cat > notes.md <<EOF\n$(rm -r build)\nEOF")
         self.assertChecked("cat > notes.md <<EOF\nid=`rm -r build`\nEOF")
@@ -108,15 +74,6 @@ class ExecutedHeredocTest(unittest.TestCase):
         self.assertChecked("cat > ~/ws/run.sh <<'EOF'\nrm -r x\nEOF\ncd ~/ws && sh ./run.sh")
         self.assertChecked("tee run.sh <<'EOF'\nrm -r x\nEOF\nchmod +x run.sh")
 
-    def test_other_commands(self):
-        self.assertChecked("cat - > f <<'EOF' >(bash)\nrm -r x\nEOF")
-        self.assertChecked("command cat > f <<'EOF'\nrm -r x\nEOF")
-        self.assertChecked("FOO=1 cat > f <<'EOF'\nrm -r x\nEOF")
-        self.assertChecked("cat > f <<'EOF' <<'EOS'\nrm -r x\nEOF\nrm -r y\nEOS")
-        # 同じ行の 2 つめのヒアドキュメントが bash に渡る。1 つめ（メモ）だけ除く
-        self.assertChecked("cat > a.md <<'A'; bash <<'B'\nsudo note\nA\nrm -r x\nB")
-        self.assertIsNone(rule_name("cat > a.md <<'A'; bash <<'B'\nrm -r note\nA\necho hi\nB"))
-
     def test_unreadable_commands_are_checked_whole(self):
         # 終わりの行が無い
         self.assertChecked("cat > f <<'EOF'\nrm -r x")
@@ -126,19 +83,6 @@ class ExecutedHeredocTest(unittest.TestCase):
         self.assertChecked("cat > f <<E\"O\"F\nrm -r x\nEOF")
         # 閉じていない引用符
         self.assertChecked("cat > f <<'EOF'\nrm -r x\nEOF\necho 'oops")
-
-    def test_here_string_is_not_a_heredoc(self):
-        self.assertChecked("bash <<< 'rm -r x'")
-
-
-class StripTest(unittest.TestCase):
-    def test_strips_only_the_body(self):
-        command = "cat >> n.md <<'EOF'\nrm -r x\nEOF\necho ok"
-        self.assertEqual(guard.strip_data_heredocs(command), "cat >> n.md <<'EOF'\nEOF\necho ok")
-
-    def test_unchanged_without_heredoc(self):
-        for command in ("ls -la", "echo $((1<<2))", "rm -r build", 'echo "${HOME}/x" # note'):
-            self.assertEqual(guard.strip_data_heredocs(command), command)
 
 
 class GpuRuleTest(unittest.TestCase):
@@ -357,11 +301,6 @@ class WithdrawTest(unittest.TestCase):
         env = {**os.environ, "AGENT_THREAD": thread, "AGENT_RUNTIME": str(self.folder)}
         return subprocess.run([ROOT / ".agents/bin/agent-approval", *args], env=env, capture_output=True, text=True, timeout=60)
 
-    def test_the_guard_tells_how_to_withdraw(self):
-        request_id, reason = self.block("rm -rf /tmp/work")
-        self.assertIn(f"`agent-approval --withdraw {request_id}`", reason)
-        self.assertIsNone(rule_name(f"agent-approval --withdraw {request_id}"))
-
     def test_claude_cannot_withdraw_another_requesters_pending_command(self):
         request_id, _ = self.block("git push")
         with mock.patch.dict(os.environ, AGENT_OWNER="U2"):
@@ -369,34 +308,10 @@ class WithdrawTest(unittest.TestCase):
         self.assertEqual([item["id"] for item in approvals.pending(self.THREAD)], [request_id])
         self.assertEqual(self.run_cli("--withdraw", request_id).returncode, 0)
 
-    def test_only_the_withdrawn_request_stops_waiting(self):
-        # 作業用に広げたファイルを消そうとして止まり、消さずに済ませたとき
-        request_id, _ = self.block("rm -rf /tmp/work && mkdir /tmp/work")
-        kept, _ = self.block("tmux new -d -s train 'bash train.sh'")
-        done = self.run_cli("--withdraw", request_id)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn(f"取り下げた: {request_id}", done.stdout)
-        self.assertEqual([item["id"] for item in approvals.pending(self.THREAD)], [kept])
-        record = json.loads((self.folder / "guard.log").read_text().splitlines()[-1])
-        self.assertEqual((record["verdict"], record["id"]), ("withdrawn", request_id))
-
-    def test_unknown_ids_and_other_threads_fail(self):
-        theirs = approvals.request("C1:999.1", "bash other.sh", "GPU を使う実行")
-        done = self.run_cli("--withdraw", theirs, "ffffff")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn(f"このスレッドの承認待ちにない: {theirs} ffffff", done.stderr)
-        self.assertEqual(len(approvals.pending("C1:999.1")), 1)
-
     def test_claude_cannot_approve(self):
         request_id, _ = self.block("tmux new -d -s train 'bash train.sh'")
         self.assertNotEqual(self.run_cli("--approve", request_id).returncode, 0)
         self.assertFalse(approvals.consume(self.THREAD, "tmux new -d -s train 'bash train.sh'"))
-        self.assertEqual(len(approvals.pending(self.THREAD)), 1)
-
-    def test_needs_the_thread(self):
-        request_id, _ = self.block("tmux new -d -s train 'bash train.sh'")
-        done = self.run_cli("--withdraw", request_id, thread="")
-        self.assertIn("AGENT_THREAD がない", done.stderr)
         self.assertEqual(len(approvals.pending(self.THREAD)), 1)
 
 

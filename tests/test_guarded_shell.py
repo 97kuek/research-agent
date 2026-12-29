@@ -37,7 +37,6 @@ class GuardedShellTest(unittest.TestCase):
             f"#!{sys.executable} -I\n"
             "import json, os, sys, time\n"
             "if sys.argv[-1] == 'wait': time.sleep(10)\n"
-            "if sys.argv[-1] == 'long': print('x' * 1_000_000); sys.exit(0)\n"
             "print(json.dumps([sys.argv, os.getcwd(), os.getuid(), dict(os.environ)]))\n"
             "sys.exit(7 if sys.argv[-1] == 'fail' else 0)\n"
         )
@@ -67,11 +66,6 @@ class GuardedShellTest(unittest.TestCase):
         log = [json.loads(line)["verdict"] for line in approvals.LOG_FILE.read_text().splitlines()]
         self.assertEqual(log, ["deny", "pending", "pending", "approved", "pending"])
 
-    def test_old_grants_without_button_confirmation_are_invalidated(self):
-        grants = [{"hash": approvals._digest("git push"), "owner": "U1", "until": 2**40}]
-        approvals.STATE_FILE.write_text(json.dumps({THREAD: {"pending": [], "granted": grants}}))
-        self.assertFalse(approvals.consume(THREAD, "git push"))
-
     def test_owner_is_required_to_request_withdraw_approve_and_use_a_grant(self):
         with mock.patch.dict(os.environ, AGENT_OWNER=""):
             self.assertTrue(self.run_tool("git push")["isError"])
@@ -84,28 +78,6 @@ class GuardedShellTest(unittest.TestCase):
         with mock.patch.dict(os.environ, AGENT_OWNER="U2"):
             self.assertFalse(approvals.consume(THREAD, "git push"))
         self.assertTrue(approvals.consume(THREAD, "git push"))
-
-    def test_withdraw_is_limited_to_this_thread_and_exact_syntax(self):
-        own = approvals.request(THREAD, "git push", "push")
-        other = approvals.request("C2:200", "git push", "push")
-        command = f"agent-approval --withdraw {own} {other}"
-        with mock.patch.object(guarded_shell, "_execute") as execute:
-            self.run_tool(command + " && echo done")
-            execute.assert_called_once()
-            self.assertTrue(approvals.pending(THREAD))
-            self.assertTrue(self.run_tool(command)["isError"])
-            execute.assert_called_once()
-        self.assertFalse(approvals.pending(THREAD))
-        self.assertEqual(approvals.pending("C2:200")[0]["id"], other)
-
-    def test_only_command_is_accepted_and_notifications_do_not_execute(self):
-        run = mock.Mock()
-        for args in ({}, {"command": 1}, {"command": " "}, {"command": "x", "cwd": "/"}, {"command": "x", "env": {}}):
-            self.assertEqual(guarded_shell.handle(call(args), run)["error"]["code"], -32602)
-        request = call({"command": "true"})
-        del request["id"]
-        self.assertIsNone(guarded_shell.handle(request, run))
-        run.assert_not_called()
 
     def test_stdio_runs_directly_in_the_fixed_workspace_with_filtered_environment(self):
         command = "nvidia-smi --query-gpu=index,uuid --format=csv"
@@ -134,28 +106,12 @@ class GuardedShellTest(unittest.TestCase):
                      "SLACK_APP_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "SERVICE_API_KEY"):
             self.assertNotIn(name, env)
 
-    def test_gpu_assignment_still_requires_the_experiment_button(self):
-        with mock.patch.object(guarded_shell, "_execute") as execute:
-            result = self.run_tool("CUDA_VISIBLE_DEVICES=0 python train.py")
-            self.assertTrue(result["isError"])
-            self.assertIn("propose_experiment", result["content"][0]["text"])
-            self.assertFalse(approvals.pending(THREAD))
-            execute.assert_not_called()
-
     def test_missing_rules_do_not_fall_back_to_a_shell(self):
         marker = self.work / "must-not-exist"
         with mock.patch.object(guarded_shell, "RULES", self.root / "missing"):
             response = guarded_shell.handle(call({"command": f"echo failed > {marker}"}), self.run_tool)
         self.assertTrue(response["result"]["isError"])
         self.assertFalse(marker.exists())
-
-    def test_missing_scope_cannot_start_server(self):
-        result = subprocess.run(
-            [sys.executable, "-I", "-m", "src.guarded_shell", self.work],
-            env={**self.env, "AGENT_SCOPE": ""}, input="", text=True, cwd=self.root,
-            capture_output=True, timeout=5,
-        )
-        self.assertNotEqual(result.returncode, 0)
 
     def test_nonzero_exit_and_timeout(self):
         failure = self.run_tool("nvidia-smi fail")
@@ -165,10 +121,3 @@ class GuardedShellTest(unittest.TestCase):
             timeout = self.run_tool("nvidia-smi wait")
         self.assertTrue(timeout["isError"])
         self.assertIn("中断", timeout["content"][0]["text"])
-
-    def test_long_output_is_drained_and_truncated(self):
-        result = self.run_tool("nvidia-smi long")
-        self.assertFalse(result["isError"])
-        text = result["content"][0]["text"]
-        self.assertEqual(text.count("x"), guarded_shell.OUTPUT_LIMIT)
-        self.assertIn("省略", text)

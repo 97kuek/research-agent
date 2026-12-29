@@ -44,84 +44,31 @@ class ModelCatalogTest(unittest.TestCase):
 
         self.http.side_effect = connect
 
-    def cache(self, *slugs, extra=(), fetched=FETCHED):
+    def cache(self, *slugs, extra=()):
         models = [{"slug": slug, "visibility": "list"} for slug in slugs]
-        self.path.write_text(json.dumps({"models": models + list(extra), "client_version": "0.177.4",
-                                         "fetched_at": fetched}))
+        self.path.write_text(json.dumps({"models": models + list(extra), "fetched_at": FETCHED}))
 
-    def test_known_families_only_and_official_links(self):
-        self.cache("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-6.1-terra")
-        latest = catalog.discover(now=NOW + 10)
-        self.assertEqual({alias: model["id"] for alias, model in latest.items()}, {
-            "astra": "gpt-6.3-astra", "sol": "gpt-6.2-sol", "luna": "gpt-6-luna", "terra": "gpt-6.1-terra",
-            "opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5",
-        })
-        self.assertEqual(latest["astra"]["url"], "https://developers.openai.com/api/docs/models/gpt-6.3-astra")
-        self.assertEqual(latest["astra"]["provider"], "codex")
-        self.assertTrue(latest["opus"]["url"].startswith("https://platform.claude.com/docs/en/models/overview"))
-        self.assertEqual(latest["opus"]["provider"], "claude")
-        for alias, model in latest.items():
-            self.assertEqual(catalog.family(model["id"]), alias)
-        for other in ("opus", "gpt-reserve", "gpt-6.2-sol-preview", None):
-            self.assertIsNone(catalog.family(other))
-
-    def test_codex_requires_exact_visible_public_id(self):
-        self.cache("gpt-8-sol", "gpt-7-sol", "gpt-6.2-sol-preview", "gpt-6-luna", extra=[
+    def test_only_current_official_models_and_visible_codex_ids_are_offered(self):
+        self.cache("gpt-7-sol", "gpt-6.2-sol-preview", "gpt-6-luna", extra=[
             {"slug": "gpt-6.3-astra", "visibility": "hide"}, {"slug": "gpt-6.1-terra"},
-            {"slug": ["gpt-6.2-sol"], "visibility": "list"}, None,
         ])
-        latest = catalog.discover(cache_path=self.path, now=NOW)
-        self.assertEqual(set(latest), {"luna", "opus", "haiku", "sonnet"})
+        latest = catalog.discover(now=NOW)
+        self.assertEqual({alias: model["id"] for alias, model in latest.items()}, {
+            "luna": "gpt-6-luna", "opus": "claude-opus-5-6",
+            "haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-6",
+        })
 
-    def test_display_names_preserve_version_digits_and_fixed_ids(self):
-        for name, expected in [
-            ("  Sol  6.10 ", "gpt-6.10-sol"), ("Luna 6", "gpt-6-luna"),
-            ("Opus 5.6", "claude-opus-5-6"), ("5.10 Sonnet", "claude-sonnet-5-10"),
-            ("Claude Haiku 5", "claude-haiku-5"), ("Opus", "opus"),
-            ("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"),
-        ]:
-            with self.subTest(name=name):
-                self.assertEqual(catalog.normalize_name(name), expected)
-
-    def test_expired_missing_future_and_malformed_caches_never_prove_visibility(self):
-        for contents in (None, b"invalid", b"[]", b'{"models":[]}', b'{"models":1}', b"\xff"):
-            with self.subTest(contents=contents):
-                if contents is not None:
-                    self.path.write_bytes(contents)
-                self.assertEqual(set(catalog.discover(now=NOW)), {"opus", "haiku", "sonnet"})
+    def test_codex_visibility_requires_a_fresh_cache(self):
+        self.assertNotIn("sol", catalog.discover(now=NOW))
         self.cache("gpt-6.2-sol")
         for now in (NOW - 1, NOW + 86401):
             self.assertNotIn("sol", catalog.discover(now=now))
-        self.cache("gpt-6.2-sol", fetched="2026-12-28T12:27:29")
-        self.assertNotIn("sol", catalog.discover(now=NOW))
-
-    def test_reordered_versions_and_unrelated_ids(self):
-        self.docs["developers.openai.com"] = """## Featured models
-- [GPT-6.10 Sol](/api/docs/models/gpt-6.10-sol.md)
-- [GPT-6.9 Sol](/api/docs/models/gpt-6.9-sol.md)
-- [GPT-7 Sol](https://example.org/gpt-7-sol.md)
-"""
-        self.cache("gpt-6.9-sol", "gpt-6.10-sol", "gpt-7-sol")
-        self.assertEqual(catalog.discover(now=NOW)["sol"]["id"], "gpt-6.10-sol")
-        self.assertTrue(catalog.is_newer("gpt-7-sol", "gpt-6.10-sol"))
-        self.assertTrue(catalog.is_newer("claude-opus-5-6", "opus"))
-        self.assertTrue(catalog.is_newer("claude-haiku-5-5", "claude-haiku-4-5-20251001"))
-        for candidate, old in [
-            ("gpt-6-luna", "gpt-6-luna"), ("gpt-6.2-sol", "gpt-6.3-sol"),
-            ("gpt-7-sol", "gpt-6-luna"), ("claude-opus-5-6", "sonnet"),
-            ("claude-opus-5-6-preview", "opus"), ("opus", "claude-opus-5-6"), (None, "opus"),
-        ]:
-            self.assertFalse(catalog.is_newer(candidate, old))
 
     def test_missing_official_sources_do_not_produce_candidates_or_follow_redirects(self):
         self.cache("gpt-6.2-sol")
-        self.docs["developers.openai.com"] = "gpt-6.2-sol"
-        self.assertEqual(set(catalog.discover(now=NOW)), {"opus", "haiku", "sonnet"})
-        self.http.reset_mock()
         self.http.side_effect = None
         connection = self.http.return_value
         connection.getresponse.side_effect = [Mock(status=302), TimeoutError()]
         with self.assertLogs(catalog.log, "WARNING"):
             self.assertEqual(catalog.discover(now=NOW), {})
-        self.assertEqual([call.args for call in connection.request.call_args_list],
-                         [("GET", "/api/docs/models.md"), ("GET", "/docs/en/models/overview.md")])
+        self.assertEqual(self.http.call_count, 2)

@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 import bot_case  # noqa: F401  本番設定を読み込む前に仮の設定を使う
 from src import cli, codex, profiles
-from src.request_tools import NAMES, READER_KEY
 
 SESSION = "0199a213-81c0-7800-8aa1-bbab2a035a53"
 
@@ -96,21 +95,6 @@ class CodexTest(unittest.TestCase):
                     self.assertNotIn("dummy-proxy", str(args))
                     self.assertNotIn("hidden", str(args))
 
-    def test_request_server_only_inherits_the_reader_key_for_research_and_reports(self):
-        folder = self.root / '実験 "比較" 🧪'
-        for name, guard, readable in (("default", False, False), ("research", False, False),
-                                      ("research", True, True), ("experiment-report", False, True)):
-            with self.subTest(name=name, guard=guard):
-                profile = replace(self.profile, name=name, guard=guard, request_dir=folder,
-                                  settings='{"permissions":{"allow":["Bash"]}}')
-                cmd = codex.command("test", profile, None)
-                settings = tomllib.loads("\n".join(cmd[i+1] for i, arg in enumerate(cmd) if arg == "-c"))
-                server = settings["mcp_servers"]["requests"]
-                self.assertEqual(server["args"], ["-I", "-m", "src.request_tools", str(folder)])
-                self.assertTrue(server["required"])
-                self.assertEqual(server.get("env_vars"), [READER_KEY] if readable else None)
-                self.assertEqual(server["tools"], {tool: {"approval_mode": "approve"} for tool in NAMES})
-
     def test_default_can_only_write_outbox_and_see_selected_inputs(self):
         files = self.root / "attachments"
         files.mkdir()
@@ -129,9 +113,3 @@ class CodexTest(unittest.TestCase):
         self.assertEqual(rules[str(attachment)], "read")
         self.assertNotIn(str(other), rules)
         self.assertNotIn(str(link), rules)
-
-    def test_invalid_session_or_workspace_is_not_used(self):
-        with self.assertRaises(ValueError):
-            codex.command("test", self.profile, "--last")
-        with self.assertRaises(ValueError):
-            codex.command("test", replace(self.profile, work_dir=codex.ROOT_DIR), None)

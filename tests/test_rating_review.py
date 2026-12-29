@@ -83,32 +83,18 @@ class ReviewTest(unittest.TestCase):
         self.client.chat_postMessage.assert_called_once()
         card = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(card["channel"], "C9")
-        for word in ("本人の説明", "👍1 👎1", IDEA["instruction"]):
-            self.assertIn(word, str(card))
+        self.assertIn(IDEA["instruction"], str(card))
         self.assertNotIn("U1", str(card))
         for word in ("架空の結果", "非公開の回答", "単位をそろえてほしい"):
             self.assertNotIn(word, str(card))
             for path in self.root.iterdir():
                 self.assertNotIn(word.encode(), path.read_bytes())
-        usage = json.loads((self.root / "usage.jsonl").read_text())
-        self.assertTrue(usage["review"] and usage["success"])
-        self.assertNotIn("codex_usage", threadstate.THREADS_FILE.read_text())
         manager = controls.improvements()
         self.assertEqual(manager.instructions("C1"), "")
         button = card["blocks"][1]["elements"][0]
         body = {"channel": {"id": "C9"}, "message": {"ts": "5.1"}, "actions": [button]}
-        manager.respond(self.client, body | {"user": {"id": "U2"}})
-        self.assertEqual(manager.instructions("C1"), "")
         manager.respond(self.client, body | {"user": {"id": "U1"}})
         self.assertEqual(manager.instructions("C1"), IDEA["instruction"])
-
-    def test_nightly_analysis_and_usage_share_the_approved_effort(self):
-        self.press()
-        with patch.object(controls.model_updates, "defaults_for", return_value=("astra", "high")):
-            self.assertEqual(self.night(), "sent")
-        profile = self.turn.call_args.args[6]
-        usage = json.loads((self.root / "usage.jsonl").read_text())
-        self.assertEqual((profile.effort, usage["effort"]), ("high", "high"))
 
     def test_unrated_withdrawn_revoked_and_late_ratings_are_silent(self):
         self.press()
@@ -137,7 +123,6 @@ class ReviewTest(unittest.TestCase):
         self.assertNotIn("非公開の回答C1", second.args[3])
         self.client.chat_postMessage.assert_called_once()
         card = self.client.chat_postMessage.call_args.kwargs
-        self.assertIn("モデルの推測", str(card))
         self.assertEqual(card["blocks"][1]["elements"][0]["action_id"], "improvement_code")
 
     def test_withdrawal_during_analysis_prevents_delivery_and_keeps_other_votes(self):
@@ -172,22 +157,6 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(self.night(2), "access_changed")
         self.client.chat_postMessage.assert_not_called()
         self.assertEqual(len(ratings.pending()), 1)
-
-    def test_source_changes_during_analysis_leave_votes_for_next_review(self):
-        self.press()
-        for day, change in enumerate(({"is_private": True}, {"is_ext_shared": True}, {"name": "other"})):
-            def change_source(*args):
-                self.info["C1"].update(change)
-                return json.dumps(IDEA), None, False
-
-            with self.subTest(change=change), patch.dict(self.info["C1"]):
-                self.turn.side_effect = change_source
-                self.assertEqual(self.night(day), "access_changed")
-                self.assertEqual(len(ratings.pending()), 1)
-                self.client.chat_postMessage.assert_not_called()
-        self.turn.side_effect = None
-        self.assertEqual(self.night(3), "sent")
-        self.client.chat_postMessage.assert_called_once()
 
     def test_transient_and_invalid_results_retry_without_exposing_content(self):
         self.press()

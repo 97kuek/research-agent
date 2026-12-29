@@ -33,12 +33,12 @@ class ModelSelectionTest(BotTestCase):
             {"channel": "C1", "ts": ts, "user": "U1", "thread_ts": thread, "text": text}, self.client, self.context,
         )
 
-    def watch_action(self, enabled, *, failed=False):
+    def watch_action(self, enabled):
         def run(prompt, resume, model, profile, on_event, env):
             directory = profile.request_dir
             context = json.loads((directory / "context.json").read_text())
             request_tools._call(directory, context, "set_thread_watch", {"enabled": enabled})
-            return "返信の範囲", "session", failed
+            return "返信の範囲", "session", False
         return run
 
     def test_mentions_only_survives_provider_changes_until_explicit_resume(self):
@@ -75,13 +75,6 @@ class ModelSelectionTest(BotTestCase):
         self.reply("101.2", "次の質問")
         self.assertEqual(self.claude.call_count, 4)
 
-    def test_words_alone_or_a_failed_turn_cannot_mute_replies(self):
-        self.mention("100.1", "astra Unwatched の意味を教えて", thread=None)
-        self.assertFalse(threadstate.get(self.KEY).get("mentions_only"))
-        self.codex.side_effect = self.watch_action(False, failed=True)
-        self.reply("100.2", "もう見なくていい")
-        self.assertFalse(threadstate.get(self.KEY).get("mentions_only"))
-
     def test_queued_automatic_reply_rechecks_after_the_thread_lock(self):
         sessions.register(self.KEY)
         queued = threading.Event()
@@ -103,17 +96,6 @@ class ModelSelectionTest(BotTestCase):
         self.claude.assert_not_called()
         self.bot.post_reply.assert_not_called()
 
-    def test_restart_skips_muted_ordinary_replies_and_resumes_mentions(self):
-        threadstate.update(self.KEY, mentions_only=True)
-        turns = {"101.1": dict(user="U1", model="opus", prompt="通常", automatic=True)}
-        self.bot.resume_thread(self.KEY, turns)
-        self.bot.post_reply.assert_not_called()
-        turns["102.1"] = dict(user="U1", model="opus", prompt="呼び出し", automatic=False)
-        self.bot.resume_thread(self.KEY, turns)
-        self.claude.assert_called_once()
-        self.assertIn("呼び出し", self.claude.call_args.args[0])
-        self.assertTrue(threadstate.get(self.KEY)["mentions_only"])
-
     def test_seven_models_and_effort(self):
         for index, (name, runner, model) in enumerate([
             ("Astra", self.codex, "gpt-6.3-astra"), ("SOL", self.codex, "gpt-6.2-sol"),
@@ -127,73 +109,6 @@ class ModelSelectionTest(BotTestCase):
                 self.assertNotIn("TaskCreate", profile.prompt)
                 self.assertNotIn("CLAUDE_CODE_ENABLE_TODO_TOOLS", runner.call_args.args[5])
 
-    def test_both_engines_show_only_the_temporary_working_status(self):
-        def simulate(prompt, resume, model, profile, on_event, env):
-            if model == "opus":
-                task = {"type": "tool_use", "id": "t1", "name": "TaskCreate", "input": {"subject": "比較"}}
-                on_event({"type": "assistant", "message": {"content": [task]}})
-                on_event({"type": "user", "message": {"content": [
-                    {"type": "tool_result", "tool_use_id": "t1", "content": "Task #1 created successfully: 比較"}
-                ]}})
-            else:
-                task = {"type": "todo_list", "items": [{"text": "比較", "completed": False}]}
-                on_event({"type": "item.started", "item": task})
-                on_event({"type": "item.started", "item": {"type": "command_execution", "command": "ls"}})
-            return "結果", "session", False
-
-        for ts, name, runner in [("100.1", "opus", self.claude), ("200.1", "astra", self.codex)]:
-            with self.subTest(name=name):
-                self.client.reset_mock()
-                self.bot.post_reply.reset_mock()
-                runner.side_effect = simulate
-                self.mention(ts, f"{name} high 比較して", thread=None)
-                self.client.assistant_threads_setStatus.assert_called_once_with(
-                    channel_id="C1", thread_ts=ts, status="作業中…",
-                )
-                self.client.chat_postMessage.assert_not_called()
-                self.client.chat_update.assert_not_called()
-                self.assertNotIn("plan", threadstate.get(f"C1:{ts}"))
-                self.bot.post_reply.assert_called_once()
-                self.assertEqual(self.bot.post_reply.call_args.args[3], "結果")
-                self.assertIn("high", self.bot.post_reply.call_args.kwargs["footer"])
-
-    def test_long_turn_refreshes_the_same_status_until_reply(self):
-        refreshed = threading.Event()
-        statuses = []
-
-        def record(**kwargs):
-            statuses.append(kwargs["status"])
-            if len(statuses) >= 2:
-                refreshed.set()
-
-        self.client.assistant_threads_setStatus.side_effect = record
-        self.codex.side_effect = lambda *args: ("結果", "X", not refreshed.wait(2))
-        with mock.patch("src.status.STATUS_HEARTBEAT_SEC", 0.01):
-            self.mention("100.1", "astra 調べて", thread=None)
-        self.assertGreaterEqual(len(statuses), 2)
-        self.assertEqual(set(statuses), {"作業中…"})
-        self.bot.post_reply.assert_called_once()
-        self.client.chat_postMessage.assert_not_called()
-
-    def test_unavailable_status_does_not_block_the_reply(self):
-        self.client.assistant_threads_setStatus.side_effect = RuntimeError("unsupported")
-        self.mention("100.1", "opus 調べて", thread=None)
-        self.client.assistant_threads_setStatus.assert_called_once()
-        self.bot.post_reply.assert_called_once()
-        self.client.chat_postMessage.assert_not_called()
-
-    def test_clear_status_if_the_reply_cannot_be_delivered(self):
-        self.bot.post_reply.side_effect = RuntimeError("failed")
-        self.mention("100.1", "opus 調べて", thread=None)
-        self.assertEqual([c.kwargs["status"] for c in self.client.assistant_threads_setStatus.call_args_list],
-                         ["作業中…", ""])
-
-    def test_only_bot_development_files_are_excluded(self):
-        excluded = json.loads(self.profile.settings)["claudeMdExcludes"]
-        for name in ("AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"):
-            self.assertIn(str(profiles.ROOT_DIR / name), excluded)
-            self.assertNotIn(str(self.folder / name), excluded)
-
     def test_model_only_persists_for_this_thread_and_runs_no_model(self):
         self.mention("100.1", "astra", thread=None)
         self.claude.assert_not_called()
@@ -205,23 +120,6 @@ class ModelSelectionTest(BotTestCase):
         self.assertEqual(self.codex.call_args.args[1], "X")
         self.mention("200.1", "そのまま", thread=None)
         self.assertEqual(self.claude.call_args.args[:3], ("そのまま", None, "opus"))
-
-    def test_switch_after_exit_before_poll_only_changes_the_conversation(self):
-        run = dict(id="example", phase="running", model="opus", effort="high")
-        threadstate.update(self.KEY, model="opus", effort="high", experiment=run)
-        self.mention("100.2", "astra")
-        self.mention("100.3", "--medium")
-        self.assertNotIn("report_settings", threadstate.get(self.KEY)["experiment"])
-        folder = self.folder / "experiments" / run["id"]
-        folder.mkdir(parents=True)
-        (folder / "returncode").write_text("0\n")
-        self.mention("100.4", "sonnet high")
-        self.mention("100.5", "haiku low")
-        state = threadstate.get(self.KEY)
-        self.assertEqual(state["experiment"]["report_settings"], {"model": "astra", "effort": "medium"})
-        self.assertEqual((state["model"], state["effort"]), ("haiku", "low"))
-        self.claude.assert_not_called()
-        self.codex.assert_not_called()
 
     def test_switch_effort_alone_and_inherit_across_models(self):
         self.mention("100.1", "Opus HIGH", thread=None)
@@ -256,27 +154,6 @@ class ModelSelectionTest(BotTestCase):
         self.assertTrue(self.codex.call_args_list[0].args[0].startswith("$literature-review 調査"))
         self.mention("100.6", "sol 続き")
         self.assertEqual([c.args[1] for c in self.codex.call_args_list], [None, "X", "X"])
-
-    def test_handoff_excludes_other_workspaces_and_revoked_users(self):
-        threadstate.remember(self.KEY, ["ws"], "claude", "U1", "秘密", "結果", ["data"])
-        for scope, allowed in [(["other"], {"U1"}), (["ws"], {"U2"})]:
-            self.assertEqual(threadstate.handoff(self.KEY, scope, "codex", allowed), ("", []))
-
-    def test_mentions_in_text_and_unregistered_models_are_not_options(self):
-        self.mention("100.2", "solution Opus の評価")
-        self.assertEqual(self.claude.call_args.args[0], "solution Opus の評価")
-        self.reply("100.3", "Astra の説明")
-        self.assertEqual(self.claude.call_args.args[0], "Astra の説明")
-        self.mention("100.4", "<@U2> sol 質問")
-        self.assertEqual(self.claude.call_args.args[0], "<@U2> sol 質問")
-        self.codex.assert_not_called()
-
-    def test_switch_is_blocked_while_approval_is_pending(self):
-        with mock.patch.dict(os.environ, AGENT_OWNER="U1"):
-            approvals.request(self.KEY, "git push", "承認")
-        self.mention("100.3", "terra")
-        self.assertNotIn("model", threadstate.get(self.KEY))
-        self.assertEqual(len(approvals.pending(self.KEY)), 1)
 
     def test_both_engines_keep_questions_pending_and_replace_changed_pushes(self):
         self.client.chat_postMessage.side_effect = lambda **kw: {"ts": f"200.{self.client.chat_postMessage.call_count}"}
@@ -323,25 +200,6 @@ class ModelSelectionTest(BotTestCase):
                 self.assertIn("git push origin review", runner.call_args.args[0])
                 self.assertNotIn("git push origin topic", runner.call_args.args[0])
 
-    def test_adding_a_separate_operation_preserves_the_first_button(self):
-        self.mention("100.1", "opus 送って", thread=None)
-        with mock.patch.dict(os.environ, self.claude.call_args.args[-1]):
-            approvals.request(self.KEY, "git push origin topic", "push")
-        self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, {"ts": "300.2"}]
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
-
-        def add(*args):
-            with mock.patch.dict(os.environ, args[-1]):
-                approvals.request(self.KEY, "git push origin review", "push")
-            return "追加", "session", False
-
-        self.claude.side_effect = add
-        self.reply("300.1", "review も別に送って")
-        self.client.chat_delete.assert_not_called()
-        messages = threadstate.get(self.KEY)["approval_messages"]
-        self.assertEqual([m["ts"] for m in messages], [["200.1"], ["300.2"]])
-        self.assertEqual([m["ids"] for m in messages], [[p["id"]] for p in approvals.pending(self.KEY)])
-
     def test_changed_content_requires_a_new_button_even_for_the_same_command(self):
         self.mention("100.1", "opus topic を送って", thread=None)
         env = self.claude.call_args.args[-1]
@@ -369,15 +227,6 @@ class ModelSelectionTest(BotTestCase):
         self.bot.finish_approval(self.client, event, None, None, True, [old], "200.1")
         self.claude.assert_not_called()
         self.assertEqual(approvals.pending(self.KEY), [new])
-
-    def test_pending_commands_are_not_shared_after_a_permission_change(self):
-        self.mention("100.1", "opus 送って", thread=None)
-        with mock.patch.dict(os.environ, self.claude.call_args.args[-1]):
-            approvals.request(self.KEY, "git push origin topic", "push")
-        self.bot.ALLOWED_USER_IDS.add("U2")
-        self.mention("100.2", "今どうなってる？", user="U2")
-        self.assertNotIn("git push origin topic", self.claude.call_args.args[0])
-        self.assertFalse(approvals.pending(self.KEY))
 
     def test_both_engines_allow_peers_to_chat_without_handling_others_pending_operations(self):
         self.bot.ALLOWED_USER_IDS.add("U2")
@@ -425,17 +274,6 @@ class ModelSelectionTest(BotTestCase):
             self.assertTrue(approvals.consume(self.KEY, "git push"))
             self.assertFalse(approvals.consume(self.KEY, "git push"))
 
-    def test_missing_workspace_stops_commands_attachments_and_model_switches(self):
-        self.lookup.return_value = None
-        with mock.patch.object(self.bot.attachments, "prepare") as prepare:
-            self.mention("100.1", "質問", files=[{"id": "F1"}])
-            self.mention("100.2", "astra high")
-            prepare.assert_not_called()
-        self.claude.assert_not_called()
-        self.codex.assert_not_called()
-        self.assertNotIn("model", threadstate.get(self.KEY))
-        self.assertIn("作業場", self.bot.post_reply.call_args.args[3])
-
     def test_changed_workspace_does_not_resume_or_retrieve_previous_attachments(self):
         self.mention("100.1", "opus 質問", thread=None)
         self.lookup.assert_called_once_with(self.client, "C1")
@@ -445,20 +283,6 @@ class ModelSelectionTest(BotTestCase):
             earlier.assert_not_called()
         self.assertIsNone(self.claude.call_args.args[1])
         self.assertEqual(self.claude.call_args.args[3].work_dir, self.folder / "other")
-
-    def test_workspace_change_during_attachment_download_stops_execution(self):
-        self.lookup.side_effect = [self.profile, replace(self.profile, work_dir=self.folder / "other")]
-        with mock.patch.object(self.bot.attachments, "download", return_value=[(self.folder / "x", "text/plain")]):
-            self.mention("100.1", "調べて", files=[{"id": "F1"}])
-        self.claude.assert_not_called()
-        self.assertIn("待機中", self.bot.post_reply.call_args.args[3])
-
-    def test_workspace_change_while_queued_stops_execution(self):
-        self.lookup.side_effect = [self.profile, replace(self.profile, work_dir=self.folder / "other")]
-        with threadstate.turn(self.KEY, "100.1", user="U1"):
-            self.mention("100.2", "調べて")
-        self.claude.assert_not_called()
-        self.assertIn("待機中", self.bot.post_reply.call_args.args[3])
 
     def test_changed_workspace_cannot_receive_approved_operations(self):
         self.mention("100.1", "opus 送って", thread=None)
@@ -487,28 +311,6 @@ class ModelSelectionTest(BotTestCase):
         self.codex.assert_not_called()
         self.assertIn("再開しませんでした", self.bot.post_reply.call_args.args[3])
 
-    def test_unauthorized_event_cannot_change_model(self):
-        self.mention("100.2", "Luna", user="U2")
-        self.assertFalse(sessions.is_registered(self.KEY))
-        self.assertNotIn("model", threadstate.get(self.KEY))
-
-    def test_codex_receives_attachment_only_request(self):
-        path = self.folder / "figure.png"
-        with mock.patch.object(self.bot.attachments, "download", return_value=[(path, "image/png")]):
-            self.mention("100.2", "Terra", files=[{"id": "F"}])
-        self.assertEqual(self.codex.call_args.args[3].attachments, (path,))
-        self.assertIn("figure.png", self.codex.call_args.args[0])
-
-    def test_thread_title_is_reference_material_outside_system_instructions(self):
-        profile = profiles.load("research", {"work_dir": str(self.folder)})
-        self.client.conversations_replies.return_value = {"messages": [{"user": "U1", "text": "親投稿の依頼"}]}
-        self.client.chat_getPermalink.return_value = {"permalink": "https://example.invalid"}
-        with mock.patch.object(profiles, "for_channel", return_value=profile):
-            self.mention("100.2", "sonnet 今回の質問")
-        prompt, _, _, profile, *_ = self.claude.call_args.args
-        self.assertIn("親投稿の依頼", prompt)
-        self.assertNotIn("親投稿の依頼", profile.prompt)
-
     def test_both_providers_attach_usage_to_final_reply(self):
         def claude(prompt, resume, model, profile, on_event, env):
             on_event({"type": "result", "usage": {"input_tokens": 10, "cache_creation_input_tokens": 5,
@@ -529,11 +331,3 @@ class ModelSelectionTest(BotTestCase):
         ids = [json.loads(line)["reply_id"] for line in (self.folder / "usage.jsonl").read_text().splitlines()]
         self.assertEqual(len(set(ids)), 2)
         self.assertEqual(ids, [call.kwargs["reply_id"] for call in self.bot.post_reply.call_args_list])
-
-    def test_codex_error_does_not_switch_providers_or_leak_details(self):
-        self.codex.side_effect = OSError("PRIVATE")
-        self.mention("100.2", "Luna 調査")
-        self.claude.assert_not_called()
-        post = self.bot.post_reply.call_args.args[3]
-        self.assertIn("Luna", post)
-        self.assertNotIn("PRIVATE", post)

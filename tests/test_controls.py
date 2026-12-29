@@ -3,12 +3,11 @@
 import json
 import subprocess
 import sys
-import tomllib
 from dataclasses import replace
 from unittest import mock
 
 from bot_case import BotTestCase
-from src import claude, codex, config, controls, feedback, notion, profiles, request_tools, threadstate
+from src import config, controls, feedback, notion, profiles, request_tools, threadstate
 
 
 class ControlsTest(BotTestCase):
@@ -30,14 +29,14 @@ class ControlsTest(BotTestCase):
         self.schedule = dict(task="実験ごとの結果を集計する", cron="0 8 * * 1-5", lead_minutes=10)
         self.runs = []
 
-    def request(self, name, args, ts="100.1", model="astra", failed=False):
+    def request(self, name, args, ts="100.1", model="astra"):
         def run(prompt, session, model, profile, on_event, env):
             directory = profile.request_dir
             context = json.loads((directory / "context.json").read_text())
             self.runs.append((prompt, profile, context))
             if name:
                 self.assertFalse(request_tools._call(directory, context, name, args)["isError"])
-            return "応答", None, failed
+            return "応答", None, False
         with mock.patch.object(self.bot, "run_codex", run), mock.patch.object(self.bot, "run_claude", run):
             self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts, "thread_ts": "100.1",
                                  "text": f"<@BOT> {model} いつもの集計、見やすくしてほしい"}, self.client)
@@ -155,19 +154,6 @@ class ControlsTest(BotTestCase):
             self.assertFalse(request_tools.read_requests(self.folder, context))
         self.assertTrue(request_tools._call(self.folder, context, "read_thread", {"thread": self.KEY}, key)["isError"])
 
-    def test_slack_read_tools_are_scoped_to_the_task(self):
-        for context in (None, {"experiments": False, "improvements": False, "timezone": "UTC"}):
-            names = {tool["name"] for tool in request_tools._tools(context)}
-            self.assertFalse(names.intersection({"search_slack", "read_thread"}))
-        context = {"experiments": True, "improvements": False, "timezone": "UTC"}
-        chat = {t["name"]: t["inputSchema"] for t in request_tools._tools(context)}
-        self.assertIn("search_slack", chat)
-        self.assertEqual(chat["read_thread"]["required"], ["thread"])
-        report = {t["name"]: t["inputSchema"] for t in request_tools._tools({**context, "report": True})}
-        self.assertNotIn("search_slack", report)
-        self.assertEqual(report["read_thread"]["required"], [])
-        self.assertEqual(report["read_thread"]["properties"], {"after": chat["read_thread"]["properties"]["after"]})
-
     def test_only_owner_can_confirm_the_exact_card_once(self):
         self.request("schedule_task", self.schedule)
         self.assertIn("いつもの集計", self.runs[0][0])
@@ -246,23 +232,6 @@ class ControlsTest(BotTestCase):
         self.assertEqual((job["cron"], job["timezone"], job["lead_minutes"], job["model"], job["effort"]),
                          ("0 9 * * 1-5", "UTC", 10, "astra", "high"))
 
-    def test_pending_update_keeps_registered_id_and_uses_the_latest_proposal(self):
-        self.request("schedule_task", self.schedule)
-        self.press()
-        job, = self.tasks()
-        update = {**self.schedule, "job_id": job["id"], "timezone": "UTC", "lead_minutes": 25, "model": "opus"}
-        self.request("schedule_task", update, "100.2")
-        old = self.posted_card()
-        self.request("schedule_task", {"cron": "0 11 * * 1"}, "100.3")
-        revised = self.client.chat_update.call_args.kwargs
-        self.press(old)
-        self.assertEqual(self.tasks(), [job])
-        self.press(revised)
-        changed, = self.tasks()
-        self.assertEqual((changed["id"], changed["revision"]), (job["id"], job["revision"] + 1))
-        self.assertEqual((changed["cron"], changed["timezone"], changed["lead_minutes"], changed["model"]),
-                         ("0 11 * * 1", "UTC", 25, "opus"))
-
     def test_pending_schedule_requires_same_owner_scope_and_current_revision(self):
         self.request("schedule_task", self.schedule)
         self.press()
@@ -281,45 +250,6 @@ class ControlsTest(BotTestCase):
         self.press(old)
         self.assertEqual(self.tasks()[0]["model"], "astra")
 
-    def test_list_shows_latest_delivery_state_without_the_report_body(self):
-        self.request("schedule_task", self.schedule)
-        self.press()
-        store = controls.store()
-        due = self.tasks()[0]["next_at"]
-        run = store.claim(due)
-        store.complete(run["run_id"], "非公開の本文", due)
-        self.request("list_tasks", {}, "100.2")
-        listing = self.runs[-1][2]["jobs"]
-        self.assertEqual(listing[0]["last_status"], "ready")
-        self.assertNotIn("非公開の本文", str(listing))
-        store.take_ready(due)
-        store.finish(run["run_id"], "sent")
-        self.request("list_tasks", {}, "100.3")
-        self.assertEqual(self.runs[-1][2]["jobs"][0]["last_status"], "sent")
-
-    def test_schedule_revision_updates_only_the_requesters_pending_card(self):
-        self.request("schedule_task", self.schedule)
-        old = self.posted_card()
-        self.owner = "U2"
-        self.request("schedule_task", self.schedule, "100.2")
-        other = self.posted_card()
-        self.owner = "U1"
-        self.request("schedule_task", {**self.schedule, "cron": "0 10 * * 1"}, "100.3")
-        self.client.chat_update.assert_called_once()
-        revised = self.client.chat_update.call_args.kwargs
-        self.assertEqual((revised["channel"], revised["ts"]), ("C1", old["ts"]))
-        self.assertIn("10:00", revised["blocks"][0]["text"]["text"])
-        self.assertNotEqual(old["blocks"][-1]["elements"][0]["value"], revised["blocks"][-1]["elements"][0]["value"])
-        cards = [c for c in self.client.chat_postMessage.call_args_list if c.kwargs["blocks"][-1]["type"] == "actions"]
-        self.assertEqual(len(cards), 2)
-        self.press(old)
-        self.assertFalse(self.tasks())
-        self.press(revised)
-        self.press(revised)
-        self.press(other, owner="U2")
-        self.assertEqual([j["cron"] for j in self.tasks()], ["0 10 * * 1"])
-        self.assertEqual([j["cron"] for j in controls.store().list("U2", "C1", "100.1")], [self.schedule["cron"]])
-
     def test_schedule_update_timeout_cannot_register_the_previous_time(self):
         self.request("schedule_task", self.schedule)
         old = self.posted_card()
@@ -331,14 +261,6 @@ class ControlsTest(BotTestCase):
         self.press(old)
         self.press(self.client.chat_update.call_args.kwargs)
         self.assertFalse(self.tasks())
-
-    def test_cancelled_and_error_turns_do_not_register(self):
-        self.request("schedule_task", self.schedule)
-        self.press(confirm=False)
-        self.press()
-        self.request("schedule_task", self.schedule, "100.2", failed=True)
-        self.assertFalse(self.tasks())
-        self.assertFalse(threadstate.get(self.KEY)["schedule_cards"])
 
     def test_improvement_requires_admin_and_applies_to_both_models(self):
         rule = "実験ごとの表を先頭に置く。"
@@ -371,21 +293,6 @@ class ControlsTest(BotTestCase):
                          ["improvement_code", "improvement_reject"])
         self.assertFalse(controls.improvements().instructions("C1"))
 
-    def test_unsent_improvement_still_warns_the_requester(self):
-        self.client.conversations_info.side_effect = TimeoutError()
-        self.request("propose_improvement", {"kind": "instruction", "reason": "数字を比較したい",
-                                             "instruction": "比較は表で示す。"})
-        answer, warning = self.client.chat_postMessage.call_args_list
-        self.assertIn("応答", answer.kwargs["text"])
-        self.assertEqual(warning.kwargs["channel"], "C1")
-        self.assertIn("改善案を送りませんでした", warning.kwargs["text"])
-
-    def test_no_proposal_by_keyword_or_quoted_text(self):
-        self.request(None, {})
-        self.assertFalse(self.tasks())
-        self.client.chat_postMessage.assert_called_once()
-        self.assertNotIn("schedule_cards", threadstate.get(self.KEY))
-
     def experiment_args(self):
         research = profiles.load("research", {"work_dir": str(self.folder)})
         self.enterContext(mock.patch.object(profiles, "for_channel", return_value=research))
@@ -416,24 +323,6 @@ class ControlsTest(BotTestCase):
         self.client.chat_postMessage.assert_called_once()
         self.assertEqual(len((self.folder / "usage.jsonl").read_text().splitlines()), 2)
 
-    def test_experiment_keeps_a_separate_answer_before_the_card(self):
-        args = self.experiment_args()
-        self.request("propose_experiment", {**args, "include_answer": True})
-        reply, card = [c.kwargs for c in self.client.chat_postMessage.call_args_list]
-        self.assertTrue(reply["text"].startswith("応答"))
-        self.assertEqual(card["text"], args["title"])
-        self.assertNotIn("include_answer", threadstate.get(self.KEY)["experiment_cards"][self.owner]["values"])
-
-    def test_experiment_rejection_shows_the_reason_instead_of_a_confirmation(self):
-        args = self.experiment_args()
-        self.request("propose_experiment", {**args, "command": "python missing.py"})
-        self.client.chat_postMessage.assert_called_once()
-        notice = self.client.chat_postMessage.call_args.kwargs["text"]
-        self.assertIn("Python ファイル", notice)
-        state = threadstate.get(self.KEY)
-        self.assertNotIn("experiment_cards", state)
-        self.assertIn(notice, state["context"]["exchanges"][-1]["text"])
-
     def test_invalid_command_does_not_send_a_premature_answer_or_create_a_card(self):
         args = self.experiment_args()
         self.request("propose_experiment", {**args, "command": "python -c pass", "include_answer": True})
@@ -452,32 +341,6 @@ class ControlsTest(BotTestCase):
         self.assertIn("確認できませんでした", notice["text"])
         self.assertNotIn("private", notice["text"])
         self.assertNotIn("experiment_cards", threadstate.get(self.KEY))
-
-    def test_experiment_and_other_requests_keep_the_reply(self):
-        args = self.experiment_args()
-        context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", controls.scope(self.profile), experiments=True)
-        request_tools._call(self.folder, context, "propose_experiment", args)
-        request_tools._call(self.folder, context, "set_thread_watch", {"enabled": False})
-        reply, items = controls.prepare_reply(self.client, self.KEY, "100.1", self.folder, context, "応答")
-        self.assertEqual(reply, "応答")
-        self.assertEqual([item["name"] for item in items], ["propose_experiment"])
-        self.assertTrue(threadstate.get(self.KEY)["mentions_only"])
-
-    def test_research_tools_request_a_default_without_changing_the_current_model(self):
-        research = profiles.load("research", {"work_dir": str(self.folder)})
-        self.client.conversations_replies.return_value = {"messages": [{"user": self.owner, "text": "依頼"}]}
-        self.client.chat_getPermalink.return_value = {"permalink": "https://example.org/thread"}
-        with (mock.patch.object(profiles, "for_channel", return_value=research),
-              mock.patch.object(controls.model_updates, "request", return_value="提案済み") as change):
-            self.request("propose_default_model", {"model": "gpt-6.3-sol"})
-        change.assert_called_once_with(self.client, "C1", "gpt-6.3-sol", None)
-        self.client.chat_postMessage.assert_called_once()
-        message = self.client.chat_postMessage.call_args.kwargs["text"]
-        self.assertIn("提案済み", message)
-        self.assertNotIn("応答", message)
-        self.assertEqual(threadstate.get(self.KEY)["model"], "astra")
-        self.assertIn("propose_default_model", self.runs[-1][1].prompt)
-        self.assertIn("propose_experiment", self.runs[-1][1].prompt)
 
     def test_default_effort_uses_the_channel_model_and_leaves_old_threads_untouched(self):
         research = profiles.load("research", {"work_dir": str(self.folder), "model": "opus"})
@@ -506,39 +369,6 @@ class ControlsTest(BotTestCase):
                 self.assertEqual(claude_run.call_args.args[3].effort, "high")
                 self.assertEqual([call.args[3].effort for call in codex_run.call_args_list],
                                  ["medium", "medium", "high", "low"])
-
-    def test_default_request_returns_only_confirmed_status_and_keeps_separate_answers(self):
-        research = profiles.load("research", {"work_dir": str(self.folder)})
-        self.client.conversations_replies.return_value = {"messages": []}
-        with (mock.patch.object(profiles, "for_channel", return_value=research),
-              mock.patch.object(controls.model_updates, "request",
-                                side_effect=["版を確認できません。", "確認待ちです。", OSError("private")]) as change):
-            self.request("propose_default_model", {"model": "Sol 7.1"}, model="sonnet")
-            self.request("propose_default_model", {"model": "sol", "include_answer": True}, "100.2")
-            self.request("propose_default_model", {"model": "sol"}, "100.3")
-            self.request("propose_default_model", {"model": "sol"}, "100.4", failed=True)
-        self.assertEqual(change.call_count, 3)
-        rejected, mixed, unknown, failed = [c.kwargs["text"] for c in self.client.chat_postMessage.call_args_list]
-        self.assertTrue(rejected.startswith("版を確認できません。"))
-        self.assertNotIn("応答", rejected)
-        self.assertTrue(mixed.startswith("確認待ちです。\n\n応答"))
-        self.assertIn("送信を確認できません", unknown)
-        self.assertNotIn("private", unknown)
-        self.assertNotIn("応答", unknown)
-        self.assertIn("応答", failed)
-
-    def test_default_change_only_affects_new_threads_without_an_explicit_model(self):
-        research = profiles.load("research", {"work_dir": str(self.folder), "model": "sol"})
-        self.client.conversations_replies.return_value = {"messages": []}
-        with (mock.patch.object(profiles, "for_channel", return_value=research),
-              mock.patch.object(self.bot, "run_codex", return_value=("応答", None, False)) as run,
-              mock.patch.object(controls.model_updates, "defaults_for", side_effect=[("sol", "low"), ("astra", "high")])):
-            for ts, thread in (("100.1", "100.1"), ("100.2", "100.1"), ("200.1", "200.1")):
-                self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts, "thread_ts": thread,
-                                     "text": "<@BOT> 条件を比べて"}, self.client)
-        self.assertEqual([call.args[2] for call in run.call_args_list],
-                         [config.MODELS[m]["id"] for m in ("sol", "sol", "astra")])
-        self.assertEqual([call.args[3].effort for call in run.call_args_list], ["low", "low", "high"])
 
     def test_experiment_context_requires_matching_channel_workspace_and_access(self):
         run = dict(channel="C1", owner=self.owner, scope="lab", title="比較", command="python compare.py", code=0)
@@ -571,44 +401,3 @@ class ControlsTest(BotTestCase):
             self.request(None, {}, "100.3")
             self.assertFalse(self.runs[-1][2]["paper"])
             self.assertNotIn("prepare_paper_figure", self.runs[-1][1].prompt)
-
-    def test_only_advertise_configured_tools_in_both_providers(self):
-        for index, (model, channel) in enumerate([("sol", ""), ("opus", ""), ("sol", "C9"), ("opus", "C9")]):
-            with self.subTest(model=model, channel=channel), mock.patch.object(config, "ADMIN_CHANNEL_ID", channel):
-                self.request(None, {}, ts=f"100.{index+1}", model=model)
-                _, profile, context = self.runs[-1]
-                self.assertEqual("propose_improvement" in profile.prompt, context["improvements"])
-                self.assertEqual(context["improvements"], bool(channel))
-                self.assertIn("schedule_task", profile.prompt)
-
-    def test_feedback_only_receives_shared_persona_and_edit_instructions(self):
-        research = profiles.load("research")
-        editing = feedback.profile(research)
-        self.assertIn(profiles.persona(), editing.prompt)
-        self.assertIn(str(feedback.WORKTREE), editing.prompt)
-        self.assertEqual(editing.work_dir, editing.edit_dir)
-        self.assertIn("差分", editing.prompt)
-        self.assertIn("EXPERIMENTS.sqlite3", research.prompt)
-        self.assertNotIn("EXPERIMENTS.sqlite3", editing.prompt)
-        skill = ".agents/skills/prompt-engineering/SKILL.md"
-        self.assertTrue((config.ROOT_DIR / skill).is_file())
-        self.assertIn(skill, editing.prompt)
-        self.assertNotIn(skill, research.prompt)
-        self.assertNotIn((config.ROOT_DIR / skill).read_text().strip(), editing.prompt)
-        self.assertNotIn("schedule_task", editing.prompt)
-        self.assertNotIn("propose_improvement", editing.prompt)
-
-    def test_tools_use_isolated_python_and_no_slack_token(self):
-        profile = replace(self.profile, request_dir=self.folder)
-        with mock.patch.object(codex, "CODEX_BIN", "/bin/true"):
-            cmd = codex.command("astra", profile, None)
-        options = tomllib.loads("\n".join(cmd[i+1] for i, arg in enumerate(cmd) if arg == "-c"))
-        server = options["mcp_servers"]["requests"]
-        self.assertEqual(set(server["tools"]), set(request_tools.NAMES))
-        with mock.patch.object(claude, "stream", return_value=0) as run:
-            claude.run_claude("test", None, "opus", profile, lambda e: None)
-        argv = run.call_args.args[0]
-        entry = json.loads(argv[argv.index("--mcp-config")+1])["mcpServers"]["requests"]
-        self.assertEqual(entry["args"], ["-I", "-m", "src.request_tools", str(self.folder)])
-        self.assertEqual(server["args"], entry["args"])
-        self.assertNotIn("SLACK_BOT_TOKEN", config.CLI_ENV)

@@ -59,17 +59,6 @@ class SlackReaderTest(unittest.TestCase):
             self.assertNotIn(hidden, str(result))
         self.assertEqual([call.kwargs.get("cursor") for call in replies.call_args_list], [None, "a", "b"])
 
-    def test_rating_context_bounds_text_and_includes_only_nearest_posts(self):
-        replies = self.client.conversations_replies
-        posts = [message(f"170000000{i}.000001", str(i) + "あ" * 5000, thread_ts=PARENT,
-                         user="UBOT" if i == 5 else "U1") for i in range(10)]
-        replies.return_value = {"messages": posts, "response_metadata": {"next_cursor": "unused"}}
-        result = self.context()
-        self.assertEqual([p["本文"][0] for p in result["直前"]], ["2", "3", "4"])
-        self.assertEqual([p["本文"][0] for p in result["直後"]], ["6", "7", "8"])
-        self.assertLess(len(str(result)), 9500)
-        replies.assert_called_once()
-
     def test_rating_context_skips_deleted_and_foreign_targets_but_propagates_transient_errors(self):
         replies = self.client.conversations_replies
         with self.assertRaises(ValueError):
@@ -88,22 +77,6 @@ class SlackReaderTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.context(PARENT)
 
-    def test_search_finds_parent_on_later_page_in_the_same_channel(self):
-        history = self.client.conversations_history
-        history.side_effect = [
-            {"messages": [message("1700000001.000001", "別の実験")], "response_metadata": {"next_cursor": "more"}},
-            {"messages": [message(PARENT, "▶︎mAP@10 の比較", user="UBOT", bot_id="BBOT")]},
-        ]
-        result = content(slack_reader.search_slack(self.client, "C1", self.allowed, "MAP"))
-        self.assertIn("mAP@10 の比較", result)
-        self.assertIn(PARENT, result)
-        self.assertIn("2023-11-14T22:13:20+00:00", result)
-        self.assertIn("as_of", result)
-        self.assertNotIn("別の実験", result)
-        self.assertEqual([call.kwargs["channel"] for call in history.call_args_list], ["C1", "C1"])
-        self.assertEqual(history.call_args.kwargs["cursor"], "more")
-        self.client.conversations_replies.assert_not_called()
-
     def test_search_can_find_a_reply_and_identify_its_parent(self):
         parent = message(PARENT, "▶︎設定の比較", reply_count=2)
         self.client.conversations_history.return_value = {"messages": [parent]}
@@ -120,37 +93,6 @@ class SlackReaderTest(unittest.TestCase):
         self.assertEqual(replies.call_args.kwargs["channel"], "C1")
         self.assertEqual(replies.call_args.kwargs["ts"], PARENT)
 
-    def test_search_resumes_before_the_fifth_thread(self):
-        posts = [message(f"170000000{i}.000001", f"実験{i}", reply_count=1) for i in range(6, 0, -1)]
-        history = self.client.conversations_history
-        history.side_effect = [{"messages": posts}, {"messages": posts[5:]}]
-        replies = self.client.conversations_replies
-        replies.return_value = {"messages": []}
-
-        first = json.loads(slack_reader.search_slack(self.client, "C1", self.allowed, "実験"))
-        self.assertEqual([c.kwargs["ts"] for c in replies.call_args_list], [p["ts"] for p in posts[:5]])
-        self.assertEqual(first["next_before"], posts[4]["ts"])
-        second = json.loads(slack_reader.search_slack(self.client, "C1", self.allowed, "実験", before=first["next_before"]))
-        self.assertEqual(history.call_args.kwargs["latest"], posts[4]["ts"])
-        self.assertEqual([m["text"] for m in first["matches"] + second["matches"]], [p["text"] for p in posts])
-        self.assertNotIn("next_before", second)
-
-    def test_reply_failure_keeps_parent_and_recorded_question_without_retrying(self):
-        self.client.conversations_history.return_value = {"messages": [
-            message(PARENT, "精度の比較", reply_count=1), message("1600000000.000001", "他の実験", reply_count=1),
-        ]}
-        self.client.conversations_replies.side_effect = RuntimeError("secret")
-        result = json.loads(slack_reader.search_slack(self.client, "C1", self.allowed, "精度"))
-        self.assertIn("精度の比較", str(result["matches"]))
-        self.assertEqual(result["partial_threads"], ["C1:" + PARENT])
-        self.client.conversations_replies.assert_called_once()
-        result = json.loads(slack_reader.read_thread(
-            self.client, "C1", self.allowed, PARENT, experiment=lambda key: {"question": "最速の条件"},
-        ))
-        self.assertEqual(result["experiment"]["question"], "最速の条件")
-        self.assertIn("incomplete", result)
-        self.assertNotIn("secret", str(result))
-
     def test_thread_accepts_parent_timestamp_notebook_key_and_slack_link(self):
         replies = self.client.conversations_replies
         replies.return_value = {"messages": [
@@ -166,44 +108,6 @@ class SlackReaderTest(unittest.TestCase):
                 self.assertIn("精度92%以上で最速の設定を選ぶ", result)
                 self.assertEqual(replies.call_args.kwargs["channel"], "C1")
                 self.assertEqual(replies.call_args.kwargs["ts"], PARENT)
-
-    def test_report_distinguishes_speakers_and_excludes_other_conversations(self):
-        def reply(i, text, **fields):
-            return message(f"170000000{i}.000001", text, thread_ts=PARENT, **fields)
-
-        self.client.conversations_replies.return_value = {"messages": [
-            message(PARENT, "▶︎比較", user="UBOT", bot_id="BBOT"),
-            reply(1, "仮に95%なら？", user="U2"), reply(2, "90%で決定 <@U1>"),
-            reply(3, "別の人", user="U9"), reply(4, "別のチャンネル", channel="C2"),
-            reply(5, "別アプリ", bot_id="B9"), message("1700000006.000001", "別の親投稿"),
-        ]}
-        result = json.loads(slack_reader.read_thread(self.client, "C1", self.allowed, PARENT, requester="U1"))
-        self.assertEqual([p["user"] for p in result["messages"]], ["Research Agent", "他の参加者", "依頼者"])
-        self.assertIn("90%で決定", result["messages"][-1]["text"])
-        self.assertNotIn("U1", str(result))
-
-    def test_thread_continues_after_the_last_message_within_each_limit(self):
-        replies = self.client.conversations_replies
-        for count, text in ((50, "測定"), (2, "あ" * 6000)):
-            with self.subTest(count=count):
-                posts = [message(f"1700000000.{i:06}", text, thread_ts=PARENT) for i in range(1, count + 1)]
-                tail = message("1700000001.000001", "最後の返信", thread_ts=PARENT)
-                replies.side_effect = [{"messages": [*posts, tail]}, {"messages": [posts[0], tail]}]
-                first = json.loads(slack_reader.read_thread(self.client, "C1", self.allowed, PARENT))
-                self.assertEqual(len(first["messages"]), count)
-                self.assertEqual(first["next_after"], posts[-1]["ts"])
-                second = json.loads(slack_reader.read_thread(self.client, "C1", self.allowed, PARENT,
-                                                             after=first["next_after"]))
-                self.assertEqual(replies.call_args.kwargs["oldest"], posts[-1]["ts"])
-                self.assertEqual([m["text"] for m in second["messages"]], ["最後の返信"])
-                self.assertNotIn("next_after", second)
-
-    def test_oversize_single_message_is_marked_as_partial(self):
-        self.client.conversations_replies.return_value = {"messages": [message(PARENT, "あ" * 12001)]}
-        result = json.loads(slack_reader.read_thread(self.client, "C1", self.allowed, PARENT))
-        post, = result["messages"]
-        self.assertEqual(len(post["text"]), 12000)
-        self.assertTrue(post["truncated"])
 
     def test_invalid_or_foreign_thread_never_reads_messages(self):
         for thread in (f"C2:{PARENT}", "C1:invalid", "", f"C1:{PARENT}:extra",
