@@ -113,8 +113,9 @@ def _tools(context):
         if context.get("experiments"):
             tools.append(_tool(
                 "propose_default_model",
-                "この研究チャンネルの既定モデルの変更を管理者に提案。版の指定があれば完全な公式 ID、なければ sol などの呼び名。",
-                {"model": _text(64)}, ["model"],
+                "この研究チャンネルの既定モデルの変更を依頼する。呼び名、版を含む表示名、公式 ID を受け付ける。"
+                "版の指定があれば省略しない。別の質問にも答えるときだけ include_answer を true にする。",
+                {"model": _text(64), "include_answer": {"type": "boolean"}}, ["model"],
             ))
         tools.append(_tool(
             "propose_improvement",
@@ -159,7 +160,10 @@ def _validate(name, args, context):
     args = {**defaults, **args}
     for key, value in args.items():
         rule = props[key]
-        if rule["type"] in ("integer", "number"):
+        if rule["type"] == "boolean":
+            if type(value) is not bool:
+                raise ValueError(f"{key} の型が不正です。")
+        elif rule["type"] in ("integer", "number"):
             types = (int,) if rule["type"] == "integer" else (int, float)
             if type(value) not in types or not rule["minimum"] <= value <= rule["maximum"]:
                 raise ValueError(f"{key} の範囲または型が不正です。")
@@ -314,7 +318,7 @@ def _call(directory, context, name, args, reader_key=None):
     if name == "propose_improvement":
         return _result("改善案を用意しました。bot が確認を進め、管理者が採否を決めます。まだ反映されていません。")
     if name == "propose_default_model":
-        return _result("既定モデルの候補を受け付けました。利用可否を確認し、管理者が採否を決めます。")
+        return _result("候補を保存しました。まだ未送信です。確認・送信の結果は Bot が伝えます。別の質問があれば、その回答だけを書いてください。")
     if name == "propose_experiment":
         return _result("実験案を受け付けました。まだ開始していません。起動と終了検知は Bot が担当します。")
     if name in ("plot_metrics", "attach_figure"):

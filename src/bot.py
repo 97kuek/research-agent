@@ -641,6 +641,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
 
         status = StatusReporter(client, channel, thread_ts)
         status.start()
+        requests = []
         try:
             with reader:
                 result, session_id, is_error = execute(resume)
@@ -648,6 +649,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     # 作業場を変えたチャンネルでは、前の作業場で始めたセッションを再開できないので、新しく始める
                     log.warning("session unavailable, starting a new one reply_id=%s", usage.reply_id)
                     result, session_id, is_error = execute(None)
+            if not is_error and prepared and event.get("user") in ALLOWED_USER_IDS:
+                result, requests = controls.prepare_reply(client, key, ts, directory, prepared[0], result)
         except Exception as e:
             usage.failed(e)
             log.error("execution failed reply_id=%s (%s)", usage.reply_id, type(e).__name__)
@@ -673,8 +676,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                                          attachments_through=ts if not resumed and not notices else None)
                 post_approval_requests(client, channel, thread_ts, key)
                 upload_outbox(client, channel, thread_ts, outbox)
-                if not is_error and prepared and event["user"] in ALLOWED_USER_IDS:
-                    notice = controls.submit(client, key, event["user"], model, profile.effort, target, directory, prepared)
+                if requests and event["user"] in ALLOWED_USER_IDS:
+                    notice = controls.submit(client, key, event["user"], model, profile.effort, target, requests, prepared[1])
                     if notice:
                         post_reply(client, channel, thread_ts, notice)
         except Exception:

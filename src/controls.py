@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import secrets
 import time
 from dataclasses import replace
@@ -12,6 +13,7 @@ from zoneinfo import ZoneInfo
 from . import config, jobs, model_updates, profiles, request_tools, slack_reader, threadstate
 from .improvements import Improvements
 
+log = logging.getLogger(__name__)
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
 
 
@@ -166,15 +168,33 @@ def respond(client, key, owner, message_ts, action):
                        blocks=[{"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}])
 
 
-def submit(client, key, owner, model, effort, target, directory, prepared):
-    """モデルは提案のみを作る。宛先、所有者、確認済みの版は Slack の依頼から確定する。"""
-    context, rows = prepared
-    channel, thread = key.split(":", 1)
-    notices = []
+def prepare_reply(client, key, ts, directory, context, answer):
+    """既定モデルの提案は、Bot が確認した結果を一度だけ依頼者に届ける。"""
     try:
         requests = request_tools.read_requests(Path(directory), context)
     except ValueError:
-        return "提案の内容を読み取れなかったため、設定は変更していません。"
+        return "提案の内容を読み取れなかったため、設定は変更していません。", []
+    change = next((item for item in requests if item["name"] == "propose_default_model"), None)
+    if not change:
+        return answer, requests
+    requests.remove(change)
+    args = change["arguments"]
+    # 管理先への送信開始後に中断しても、同じ依頼を自動で再実行しない。
+    threadstate.end_turn(key, ts)
+    try:
+        status = model_updates.request(client, key.split(":", 1)[0], args["model"])
+    except Exception as exc:
+        log.warning("default model proposal unconfirmed (%s)", type(exc).__name__)
+        status = "管理チャンネルへの送信を確認できませんでした。既定は変えていません。"
+    if args.get("include_answer") or requests:
+        status += "\n\n" + answer
+    return status, requests
+
+
+def submit(client, key, owner, model, effort, target, requests, rows):
+    """モデルは提案のみを作る。宛先、所有者、確認済みの版は Slack の依頼から確定する。"""
+    channel, thread = key.split(":", 1)
+    notices = []
     for item in requests:
         args = item["arguments"]
         if item["name"] in ("propose_experiment", "prepare_paper_figure"):
@@ -188,9 +208,7 @@ def submit(client, key, owner, model, effort, target, directory, prepared):
                 notices.append(str(exc))
         elif item["name"] == "propose_improvement":
             notices.append(improvements().propose(client, channel=channel, thread=thread, owner=owner, **args))
-        elif item["name"] == "propose_default_model":
-            notices.append(model_updates.request(client, channel, args["model"]))
-        else:
+        elif item["name"] in ("schedule_task", "manage_task"):
             try:
                 preview(client, key, owner, model, effort, target, args, rows)
             except ValueError:

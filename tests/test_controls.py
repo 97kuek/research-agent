@@ -208,9 +208,33 @@ class ControlsTest(BotTestCase):
               mock.patch.object(controls.model_updates, "request", return_value="提案済み") as change):
             self.request("propose_default_model", {"model": "gpt-6.3-sol"})
         change.assert_called_once_with(self.client, "C1", "gpt-6.3-sol")
+        self.client.chat_postMessage.assert_called_once()
+        message = self.client.chat_postMessage.call_args.kwargs["text"]
+        self.assertIn("提案済み", message)
+        self.assertNotIn("応答", message)
         self.assertEqual(threadstate.get(self.KEY)["model"], "astra")
         self.assertIn("propose_default_model", self.runs[-1][1].prompt)
         self.assertIn("propose_experiment", self.runs[-1][1].prompt)
+
+    def test_default_request_returns_only_confirmed_status_and_keeps_separate_answers(self):
+        research = profiles.load("research", {"work_dir": str(self.folder)})
+        self.client.conversations_replies.return_value = {"messages": []}
+        with (mock.patch.object(profiles, "for_channel", return_value=research),
+              mock.patch.object(controls.model_updates, "request",
+                                side_effect=["版を確認できません。", "確認待ちです。", OSError("private")]) as change):
+            self.request("propose_default_model", {"model": "Sol 7.1"}, model="sonnet")
+            self.request("propose_default_model", {"model": "sol", "include_answer": True}, "100.2")
+            self.request("propose_default_model", {"model": "sol"}, "100.3")
+            self.request("propose_default_model", {"model": "sol"}, "100.4", failed=True)
+        self.assertEqual(change.call_count, 3)
+        rejected, mixed, unknown, failed = [c.kwargs["text"] for c in self.client.chat_postMessage.call_args_list]
+        self.assertTrue(rejected.startswith("版を確認できません。"))
+        self.assertNotIn("応答", rejected)
+        self.assertTrue(mixed.startswith("確認待ちです。\n\n応答"))
+        self.assertIn("送信を確認できません", unknown)
+        self.assertNotIn("private", unknown)
+        self.assertNotIn("応答", unknown)
+        self.assertIn("応答", failed)
 
     def test_default_change_only_affects_new_threads_without_an_explicit_model(self):
         research = profiles.load("research", {"work_dir": str(self.folder), "model": "sol"})
