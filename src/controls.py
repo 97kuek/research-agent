@@ -252,7 +252,7 @@ def prepare_reply(client, key, ts, directory, context, answer):
     # 管理先への送信開始後に中断しても、同じ依頼を自動で再実行しない。
     threadstate.end_turn(key, ts)
     try:
-        status = model_updates.request(client, key.split(":", 1)[0], args["model"])
+        status = model_updates.request(client, key.split(":", 1)[0], args.get("model"), args.get("effort"))
     except Exception as exc:
         log.warning("default model proposal unconfirmed (%s)", type(exc).__name__)
         status = "管理チャンネルへの送信を確認できませんでした。既定は変えていません。"

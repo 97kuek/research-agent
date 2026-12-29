@@ -61,7 +61,95 @@ class ModelUpdateTest(unittest.TestCase):
         })
 
     def default(self, channel="C1"):
-        return updates.default_for(channel, self.profile)
+        return updates.defaults_for(channel, self.profile)[0]
+
+    def test_effort_only_preserves_claude_alias_and_checks_the_actual_family(self):
+        self.profile = replace(self.profile, model="sonnet", effort="medium")
+        self.profile_for.return_value = self.profile
+        for name in ("claude-opus-5-5", "claude-sonnet-5-5"):
+            self.run.return_value = Mock(returncode=0, stdout=json.dumps({"result": "OK", "modelUsage": {name: {}}}))
+            reply = updates.request(self.client, "C1", effort="high")
+            if "opus" in name:
+                self.client.chat_postMessage.assert_not_called()
+        self.assertIn("sonnet　medium → high", reply)
+        self.assertIn("sonnet　medium → high", self.client.chat_postMessage.call_args.kwargs["text"])
+        self.assertIn("提案済み", updates.request(self.client, "C1", effort="high"))
+        self.press(user="U1")
+        self.assertEqual(updates.defaults_for("C1", self.profile), ("sonnet", "medium"))
+        self.clock.time.return_value += updates.DAY + 1
+        self.press()
+        self.discover.assert_not_called()
+        self.assertEqual(self.run.call_count, 3)
+        argv = self.run.call_args.args[0]
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("sonnet", "high"))
+        updates.restore()
+        self.assertEqual(updates.defaults_for("C1", self.profile), ("sonnet", "high"))
+        self.assertEqual(updates.defaults_for("C2", self.profile), ("sonnet", "medium"))
+        self.assertEqual(updates.defaults_for("C1", replace(self.profile, effort="low")), ("sonnet", "low"))
+        self.assertIn("使用中", updates.request(self.client, "C1", effort="high"))
+        self.client.chat_postMessage.assert_called_once()
+
+    def test_effort_card_and_version_card_cannot_overwrite_each_other(self):
+        for ch in ("C1", "C2"):
+            self.default(ch)
+        updates.scan(self.client)
+        updates.request(self.client, "C1", effort="low")
+        updates.request(self.client, "C2", effort="medium")
+        latest = self.client.chat_update.call_args.kwargs
+        self.assertEqual(latest["ts"], "200.2")
+        self.press(number=2)
+        self.assertEqual(updates.defaults_for("C1", self.profile), ("sol", "high"))
+        self.press(number=2, posted=latest, select=["C1"])
+        self.press(select=["C1", "C2"])
+        self.assertEqual(updates.defaults_for("C1", self.profile), ("sol", "low"))
+        self.assertEqual(updates.defaults_for("C2", self.profile), ("sol", "high"))
+        self.press(select=["C2"])
+        self.assertEqual(updates.defaults_for("C2", self.profile), (SOL["id"], "high"))
+        self.clock.time.return_value += updates.DAY + 1
+        updates.scan(self.client)
+        self.assertIn('model_reasoning_effort="low"', self.run.call_args.args[0])
+        self.press(number=3)
+        self.assertEqual(updates.defaults_for("C1", self.profile), (SOL["id"], "low"))
+
+    def test_effort_cannot_retarget_after_model_update_or_during_revalidation(self):
+        updates.request(self.client, "C1", "sol")
+        updates.request(self.client, "C1", effort="low")
+        self.clock.time.return_value += updates.DAY + 1
+
+        def accept_model(candidate, effort):
+            if effort == "low":
+                self.press(number=1)
+            return True
+
+        with patch.object(updates, "_available", side_effect=accept_model):
+            self.press(number=2)
+        self.press(number=2)
+        self.assertEqual(updates.defaults_for("C1", self.profile), (SOL["id"], "high"))
+        self.client.chat_update.assert_called_once()
+
+    def test_joint_request_stays_pending_during_scan_and_needs_explicit_approval(self):
+        self.assertIn("確認", updates.request(self.client, "C1", effort="invalid"))
+        self.run.assert_not_called()
+        updates.request(self.client, "C1", "Sol 6.3", "low")
+        self.assertIn('model_reasoning_effort="low"', self.run.call_args.args[0])
+        updates.scan(self.client)
+        self.client.chat_update.assert_not_called()
+        self.assertEqual(updates.defaults_for("C1", self.profile), ("sol", "high"))
+        self.press()
+        self.assertEqual(updates.defaults_for("C1", self.profile), (SOL["id"], "low"))
+
+    def test_outdated_joint_request_does_not_block_future_scans(self):
+        updates.request(self.client, "C1", "Sol 6.3", "low")
+        updates.request(self.client, "C1", effort="medium")
+        self.press(number=2)
+        updates.scan(self.client)
+        refreshed = self.client.chat_update.call_args.kwargs
+        self.assertEqual(refreshed["ts"], "200.1")
+        self.assertIn("medium", refreshed["text"])
+        self.press(number=1)
+        self.assertEqual(updates.defaults_for("C1", self.profile), ("sol", "medium"))
+        self.press(posted=refreshed)
+        self.assertEqual(updates.defaults_for("C1", self.profile), (SOL["id"], "medium"))
 
     def test_daily_scan_batches_checks_and_does_not_repeat_pending_or_dismissed_offers(self):
         self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
@@ -262,8 +350,8 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual(config.MODELS[SOL["id"]]["provider"], "codex")
         self.assertEqual(config.MODELS["sol"]["id"], "gpt-6.2-sol")
         self.assertEqual(threadstate.get("C1:100.1")["model"], "opus")
-        self.assertEqual(updates.default_for("C1", replace(self.profile, name="default")), "sol")
-        self.assertEqual(updates.default_for("C1", replace(self.profile, model="opus")), "opus")
+        self.assertEqual(updates.defaults_for("C1", replace(self.profile, name="default")), ("sol", "high"))
+        self.assertEqual(updates.defaults_for("C1", replace(self.profile, model="opus")), ("opus", "high"))
 
     def test_display_names_and_ids_share_the_same_verified_proposal(self):
         for name in ("Sol 6.3", "GPT-6.3 Sol", "6.3 Sol", "Sol GPT-6.3", SOL["id"], "sol"):

@@ -40,14 +40,14 @@ def _proposal(text, samples):
 
 
 def _analyze(client, run, run_turn, channel, profile, samples):
-    model = model_updates.default_for(channel, profile)
+    model, effort = model_updates.defaults_for(channel, profile)
     key = f"rating-review:{run['run_id']}"
-    usage = Usage(key, model, profile.effort, None, False, review=True)
+    usage = Usage(key, model, effort, None, False, review=True)
     error = True
     try:
         with tempfile.TemporaryDirectory() as folder:
             isolated = profiles.Profile("rating-review", render("rating_review"), '{"autoMemoryEnabled":false}',
-                                        work_dir=Path(folder), effort=profile.effort)
+                                        work_dir=Path(folder), effort=effort)
             text, _, failed = run_turn(client, channel, None, json.dumps(samples, ensure_ascii=False), None,
                                        model, isolated, usage, {"AGENT_THREAD": key}, 0)
         if failed:

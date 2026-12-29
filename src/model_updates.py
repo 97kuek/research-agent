@@ -1,4 +1,4 @@
-"""チャンネルの既定モデルを管理者が選ぶ。対話中のモデルや登録済みの予定は変えない。"""
+"""管理者が新しいスレッドの既定モデルとエフォートを選ぶ。"""
 
 import json
 import logging
@@ -28,10 +28,10 @@ def restore():
             config.MODELS[model] = {"provider": config.MODELS[family]["provider"], "id": model, "label": model}
 
 
-def default_for(channel, profile):
+def defaults_for(channel, profile):
     base = profile.model or config.DEFAULT_MODEL
     if profile.name != "research":
-        return base
+        return base, profile.effort
     with _lock:
         data = threadstate.get(KEY)
         channels = data.get("channels", {})
@@ -40,8 +40,9 @@ def default_for(channel, profile):
             threadstate.update(KEY, channels=channels)
         choice = channels.get(channel, {})
         if choice.get("base") == base and choice.get("id") in config.MODELS:
-            return choice["id"]
-    return base
+            effort = choice.get("effort") if choice.get("base_effort") == profile.effort else None
+            return choice["id"], effort if effort in config.EFFORTS else profile.effort
+    return base, profile.effort
 
 
 def _profile(client, channel):
@@ -70,8 +71,10 @@ def _available(candidate, effort):
         if candidate["provider"] == "claude":
             reply = json.loads(check.stdout)
             usage.on_event({"type": "result", "usage": reply.get("usage")})
-            available = (not check.returncode and not reply.get("is_error")
-                         and model in reply.get("modelUsage", {}) and bool(reply.get("result")))
+            # 既定が sonnet などの呼び名なら、CLI が返した実際の版と系統を照合する。
+            matches = any(actual == model or model_catalog.family(actual) == model
+                          for actual in reply.get("modelUsage", {}))
+            available = not check.returncode and not reply.get("is_error") and matches and bool(reply.get("result"))
         else:
             events = [json.loads(line) for line in check.stdout.splitlines() if line]
             for event in events:
@@ -88,22 +91,36 @@ def _available(candidate, effort):
     return available
 
 
+def _description(info):
+    current = config.MODELS[info["old"]]["id"]
+    effort = info["effort"]
+    if current == info["model"] and "old_effort" in info:
+        return f"{current}　{info['old_effort']} → {effort}"
+    if "old_effort" in info:
+        return f"{current}（{info['old_effort']}）→ {info['model']}（{effort}）"
+    return f"{current} → {info['model']}（{effort}）"
+
+
+def _matches_source(info, workspace, settings):
+    return (info["workspace"] == workspace
+            and (info["old"], info.get("old_effort", info["effort"])) == settings)
+
+
 def _message(candidate, group, token):
     """選択肢とボタンを同じ投稿に置き、適用を押したときの選択だけを使う。"""
     model = candidate["id"]
-    link = f"<{candidate['url']}|公式モデル情報>"
+    link = f" <{candidate['url']}|公式モデル情報>" if "url" in candidate else ""
     blocks = []
     if len(group) == 1:
         card = next(iter(group.values()))
         card.pop("block", None)
         info = card["details"]
-        current = config.MODELS[info["old"]]["id"]
-        text = (f"<#{info['channel']}> の既定モデルを変更しますか？\n{current} → {model}（{info['effort']}）\n"
-                f"CLI で応答を確認済み。新しいスレッドから使います。 {link}")
+        text = (f"<#{info['channel']}> の既定を変更しますか？\n{_description(info)}\n"
+                f"CLI で応答を確認済み。新しいスレッドから使います。{link}")
         labels = ("既定にする", "見送る")
     else:
-        text = (f"*{model}* を新しいスレッドの既定にするチャンネルを選んでください。\n"
-                f"CLI で応答を確認済み。未選択のチャンネルは今回見送ります。 {link}")
+        text = (f"*{model}* の設定を適用するチャンネルを選んでください。\n"
+                f"CLI で応答を確認済み。未選択のチャンネルは今回見送ります。{link}")
         labels = ("選択先に適用", "すべて見送る")
         # Slack のチェックボックスは1組10件まで。投稿を更新するたびに block_id も替える。
         for index, batch in enumerate(batched(sorted(group), 10)):
@@ -113,7 +130,10 @@ def _message(candidate, group, token):
                 group[channel]["block"] = block_id
                 info = group[channel]["details"]
                 current = config.MODELS[info["old"]]["id"]
-                options.append({"text": {"type": "mrkdwn", "text": f"<#{channel}>　{current}（{info['effort']}）"},
+                change = info["effort"]
+                if "old_effort" in info:
+                    change = f"{info['old_effort']} → {change}"
+                options.append({"text": {"type": "mrkdwn", "text": f"<#{channel}>　{current}（{change}）"},
                                 "value": channel})
             blocks.append({"type": "actions", "block_id": block_id, "elements": [
                 {"type": "checkboxes", "action_id": "model_targets", "options": options},
@@ -123,40 +143,51 @@ def _message(candidate, group, token):
                                      *blocks, buttons]}
 
 
-def _offer(client, targets, candidate, *, automatic):
+def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=False):
     """同じ固定版の確認待ちの投稿には、後から届いた変更希望もまとめる。"""
-    admin, model = config.ADMIN_CHANNEL_ID, candidate["id"]
-    prior = threadstate.get(KEY).get("cards", {})
+    # エフォートだけの依頼は、確認待ちの新版と独立して現在のモデルで試す。
+    admin = config.ADMIN_CHANNEL_ID
+    card_key = "effort_cards" if effort_only else "cards"
+    model = candidate["id"]
+    prior = threadstate.get(KEY).get(card_key, {})
     verified, additions = {}, {}
     for channel, profile in targets.items():
-        old = default_for(channel, profile)
+        old, old_effort = defaults_for(channel, profile)
+        requested = effort or old_effort
         current = config.MODELS[old]["id"]
-        if current == model or automatic and not model_catalog.is_newer(model, current):
+        if effort_only and current != model:
+            return "既定モデルが変わりました。現在の設定を確認して再度依頼してください。"
+        if (current == model and requested == old_effort) or (automatic and not model_catalog.is_newer(model, current)):
             if not automatic:
-                return "このチャンネルは指定のモデルを使用中です。"
+                return "このチャンネルは指定のモデルとエフォートを使用中です。"
             continue
-        details = dict(channel=channel, admin=admin, old=old, model=model, effort=profile.effort,
+        details = dict(channel=channel, admin=admin, old=old, model=model, effort=requested,
                        workspace=str(profile.work_dir.resolve()))
+        if requested != old_effort:
+            details["old_effort"] = old_effort
         previous = prior.get(channel, {})
         if previous.get("details") == details and (automatic or previous.get("status") == "pending"):
             if not automatic:
                 return "管理チャンネルでこの変更を提案済みです。"
             continue
-        if previous.get("status") == "pending" and previous["details"]["admin"] == admin:
+        if (previous.get("status") == "pending" and previous["details"]["admin"] == admin
+                and _matches_source(previous["details"], details["workspace"], (old, old_effort))):
+            if automatic and "old_effort" in previous["details"]:
+                continue
             pending = previous["details"]["model"]
             if pending != model and not model_catalog.is_newer(model, pending):
                 if not automatic:
                     return "別のモデルへの変更が管理チャンネルで確認待ちです。"
                 continue
-        if profile.effort not in verified:
-            verified[profile.effort] = _available(candidate, profile.effort)
-        if verified[profile.effort]:
+        if requested not in verified:
+            verified[requested] = _available(candidate, requested)
+        if verified[requested]:
             additions[channel] = dict(details=details, status="pending", at=time.time())
     if not additions:
         return "この環境で指定のモデルとエフォートを確認できませんでした。既定は変えていません。"
 
     with _lock:
-        cards = threadstate.get(KEY).get("cards", {})
+        cards = threadstate.get(KEY).get(card_key, {})
         additions = {ch: card for ch, card in additions.items() if cards.get(ch) == prior.get(ch)}
         if not additions:
             return "新しい提案を管理チャンネルで確認してください。"
@@ -183,15 +214,24 @@ def _offer(client, targets, candidate, *, automatic):
         for card in group.values():
             card.update(ts=posted["ts"], token=token)
         cards.update(group)
-        threadstate.update(KEY, cards=cards)
-    return f"管理チャンネルで既定モデルを {model} に変更する提案を出しました。承認後、新しいスレッドから適用されます。"
+        threadstate.update(KEY, **{card_key: cards})
+    if not automatic:
+        return f"管理チャンネルで {_description(details)} を提案しました。承認後、新しいスレッドから適用されます。"
 
 
-def request(client, channel, model):
+def request(client, channel, model=None, effort=None):
     """会話で指定した版を別の版に読み替えない。送信先と対象は Bot が決める。"""
     profile = _profile(client, channel)
     if not profile or not config.ADMIN_CHANNEL_ID or not config.ADMIN_USER_IDS:
         return "管理チャンネルと研究の作業場を確認してください。"
+    if effort is not None and effort not in config.EFFORTS:
+        return "エフォートを確認してください。"
+    if not model:
+        if not effort:
+            return "変更するモデルかエフォートを指定してください。"
+        current, _ = defaults_for(channel, profile)
+        return _offer(client, {channel: profile}, config.MODELS[current], automatic=False,
+                      effort=effort, effort_only=True)
     model = model_catalog.normalize_name(model)
     family = model_catalog.family(model) or model
     if family not in config.MODELS:
@@ -199,7 +239,7 @@ def request(client, channel, model):
     candidate = model_catalog.discover().get(family)
     if not candidate or model not in (family, candidate["id"]):
         return "その版を公式情報と CLI で確認できません。既定は変えていません。"
-    return _offer(client, {channel: profile}, candidate, automatic=False)
+    return _offer(client, {channel: profile}, candidate, automatic=False, effort=effort)
 
 
 def _selection(body, group):
@@ -223,21 +263,27 @@ def _selection(body, group):
     return selected
 
 
-def _validated(client, model, group, selected):
+def _validated(client, model, group, selected, effort_only):
     """選んだ全チャンネルで条件が一致する場合だけ、まとめて保存する。"""
     changes, expired = {}, set()
+    candidate = None
     for channel in selected:
         card = group[channel]
         info = card["details"]
         profile = _profile(client, channel)
-        if (not profile or profile.effort != info["effort"] or default_for(channel, profile) != info["old"]
-                or str(profile.work_dir.resolve()) != info["workspace"]):
+        old = info["old"]
+        if (not profile or not _matches_source(info, str(profile.work_dir.resolve()), defaults_for(channel, profile))
+                or (effort_only and config.MODELS[old]["id"] != model)):
             return None
-        changes[channel] = dict(id=model, base=profile.model or config.DEFAULT_MODEL)
+        changes[channel] = dict(id=old if effort_only else model, base=profile.model or config.DEFAULT_MODEL,
+                                effort=info["effort"], base_effort=profile.effort)
         if time.time() - card["at"] > DAY:
-            expired.add(profile.effort)
+            expired.add(info["effort"])
+            if effort_only:
+                candidate = config.MODELS[old]
     if expired:
-        candidate = model_catalog.discover().get(model_catalog.family(model))
+        if not effort_only:
+            candidate = model_catalog.discover().get(model_catalog.family(model))
         if (not candidate or candidate["id"] != model
                 or not all(_available(candidate, effort) for effort in expired)):
             return None
@@ -251,11 +297,16 @@ def respond(client, body):
     action, ts = body["actions"][0], body["message"]["ts"]
     if action["action_id"] not in ("model_apply", "model_dismiss"):
         return
-    cards = threadstate.get(KEY).get("cards", {})
-    group = {ch: card for ch, card in cards.items() if card["ts"] == ts and card["token"] == action.get("value")
-             and card["status"] == "pending" and card["details"]["admin"] == admin}
-    if not group:
+    before = threadstate.get(KEY)
+    for card_key in ("cards", "effort_cards"):
+        group = {ch: card for ch, card in before.get(card_key, {}).items()
+                 if card["ts"] == ts and card["token"] == action.get("value")
+                 and card["status"] == "pending" and card["details"]["admin"] == admin}
+        if group:
+            break
+    else:
         return
+    effort_only = card_key == "effort_cards"
     model = next(iter(group.values()))["details"]["model"]
     changes = {}
     if action["action_id"] == "model_apply":
@@ -264,7 +315,7 @@ def respond(client, body):
             client.chat_postEphemeral(channel=admin, user=user, text="適用するチャンネルを選んでください。")
             return
         try:
-            changes = _validated(client, model, group, selected)
+            changes = _validated(client, model, group, selected, effort_only)
         except Exception:
             log.exception("model update validation failed")
             changes = None
@@ -276,22 +327,24 @@ def respond(client, body):
     # CLI の確認中に別の管理者が回答したり、新版の提案に替わったりすることがある。
     with _lock:
         data = threadstate.get(KEY)
-        cards = data["cards"]
-        if any(cards.get(ch) != card for ch, card in group.items()):
+        cards = data.get(card_key, {})
+        if (any(cards.get(ch) != card for ch, card in group.items())
+                or any(data["channels"].get(ch) != before["channels"].get(ch) for ch in changes)):
             return
         for channel in group:
             cards[channel]["status"] = "applied" if channel in changes else "dismissed"
         if changes:
             data["channels"].update(changes)
-            data["versions"] = sorted({model, *data.get("versions", [])})
+            if not effort_only:
+                data["versions"] = sorted({model, *data.get("versions", [])})
         threadstate.update(KEY, **data)
-        if changes:
+        if changes and not effort_only:
             restore()
     if changes:
-        names = "、".join(f"<#{ch}>" for ch in sorted(changes))
-        text = f"{names} の新しいスレッドでは {model} を使います。"
+        names = "、".join(f"<#{ch}>（{changes[ch]['effort']}）" for ch in sorted(changes))
+        text = f"新しいスレッドで {model} を使います。\n{names}"
     else:
-        text = f"{model} への変更は見送りました。"
+        text = f"{model} の設定変更を見送りました。"
     client.chat_update(channel=admin, ts=ts, text=text, blocks=[])
 
 
@@ -309,7 +362,7 @@ def scan(client):
     for channel in data["channels"]:
         try:
             if profile := _profile(client, channel):
-                model = default_for(channel, profile)
+                model, _ = defaults_for(channel, profile)
                 family = model_catalog.family(model) or model
                 if family in catalog:
                     groups.setdefault(family, {})[channel] = profile

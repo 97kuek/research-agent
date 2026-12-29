@@ -530,6 +530,14 @@ def _request_profile(client, channel, thread_ts):
     return profile
 
 
+def _thread_settings(channel, profile, selected):
+    """既存の会話は開始時の設定を使う。以前の記録で省略された effort は設定ファイルの値。"""
+    if selected.get("model"):
+        return selected["model"], selected.get("effort") or profile.effort
+    model, effort = model_updates.defaults_for(channel, profile)
+    return model, selected.get("effort") or effort
+
+
 def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False,
                    saved_scope=None, saved_files=(), approved_scopes=None, *, automatic=False, profile=None):
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
@@ -558,18 +566,17 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if saved_scope is not None and scope != saved_scope:
         post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
-    default = model_updates.default_for(channel, profile)
-    model = model or selected.get("model") or default
-    if "model" not in selected and not feedback_mode:
-        threadstate.update(key, model=model)
+    default_model, default_effort = _thread_settings(channel, profile, selected)
+    model = model or default_model
+    effort = effort or default_effort
+    if not feedback_mode and ("model" not in selected or "effort" not in selected):
+        threadstate.update(key, model=model, effort=effort)
     approval_scope = json.dumps([*scope, model])
     if approved_scopes is not None and approved_scopes != {approval_scope}:
         post_reply(client, channel, thread_ts, "実行先かモデルが変わったため、承認した操作を再開しませんでした。")
         return
-    effort = effort or selected.get("effort")
     provider = MODELS[model]["provider"]
-    if effort:
-        profile = replace(profile, effort=effort)
+    profile = replace(profile, effort=effort)
     request = prompt
     prompt, files, complete = attachments.prepare(
         client, event, prompt, state=selected, scope=scope, saved_files=saved_files,
@@ -846,23 +853,23 @@ def on_mention(event, client, context=None):
             if defaults is None:
                 return
             selected = threadstate.get(key)
+            current_model, current_effort = _thread_settings(channel, defaults, selected)
             changing = approvals.pending(key) and (
                 (model and model != selected.get("model"))
-                or (effort and effort != (selected.get("effort") or defaults.effort))
+                or (effort and effort != current_effort)
             )
             if changing or (feedback.pending() or {}).get("thread") == key:
                 post_reply(client, channel, thread_ts, "先にこのスレッドの承認待ちか修正案に回答してください。")
                 return
-            choices = {"model": model, "effort": effort}
             with threadstate.edit(key) as thread:
                 experiments.capture_report_settings(thread)
-                thread.update({k: v for k, v in choices.items() if v})
+                thread.update(model=model or current_model, effort=effort or current_effort)
     if not prompt and not event.get("files"):
         if model or effort:
             sessions.register(key)
             selected = threadstate.get(key)
-            label = MODELS[selected.get("model") or model_updates.default_for(channel, defaults)]["label"]
-            text = f"このスレッドでは {label} ({selected.get('effort', defaults.effort)}) を使います。"
+            label = MODELS[selected["model"]]["label"]
+            text = f"このスレッドでは {label} ({selected['effort']}) を使います。"
         else:
             text = "何をしましょう？"
         client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text)

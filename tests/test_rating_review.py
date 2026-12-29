@@ -104,6 +104,14 @@ class ReviewTest(unittest.TestCase):
         manager.respond(self.client, body | {"user": {"id": "U1"}})
         self.assertEqual(manager.instructions("C1"), IDEA["instruction"])
 
+    def test_nightly_analysis_and_usage_share_the_approved_effort(self):
+        self.press()
+        with patch.object(controls.model_updates, "defaults_for", return_value=("astra", "high")):
+            self.assertEqual(self.night(), "sent")
+        profile = self.turn.call_args.args[6]
+        usage = json.loads((self.root / "usage.jsonl").read_text())
+        self.assertEqual((profile.effort, usage["effort"]), ("high", "high"))
+
     def test_unrated_withdrawn_revoked_and_late_ratings_are_silent(self):
         self.press()
         self.press(at="10.2")

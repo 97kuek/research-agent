@@ -312,6 +312,19 @@ class RequestToolsTest(unittest.TestCase):
         self.run_stdio(proposal)
         self.assertEqual(read_requests(self.root, CONTEXT), [proposal["params"]])
 
+    def test_default_effort_can_be_proposed_without_a_model(self):
+        proposal = call("propose_default_model", effort="high")
+        for disabled in ("experiments", "improvements"):
+            response, = self.run_stdio(proposal, context={**CONTEXT, disabled: False})
+            self.assertIn("error", response)
+        *denied, accepted = self.run_stdio(
+            call("propose_default_model"), call("propose_default_model", include_answer=True),
+            call("propose_default_model", effort="bogus"), call("propose_default_model", channel="C2", effort="low"),
+            proposal)
+        self.assertTrue(all("error" in row for row in denied))
+        self.assertFalse(accepted["result"]["isError"])
+        self.assertEqual(read_requests(self.root, CONTEXT), [proposal["params"]])
+
     def test_rejects_invalid_and_private_arguments(self):
         requests = [
             call("run_command", command="true"), call("list_tasks", job_id="job1"),

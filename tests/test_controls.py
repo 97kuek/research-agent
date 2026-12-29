@@ -391,7 +391,7 @@ class ControlsTest(BotTestCase):
         with (mock.patch.object(profiles, "for_channel", return_value=research),
               mock.patch.object(controls.model_updates, "request", return_value="提案済み") as change):
             self.request("propose_default_model", {"model": "gpt-6.3-sol"})
-        change.assert_called_once_with(self.client, "C1", "gpt-6.3-sol")
+        change.assert_called_once_with(self.client, "C1", "gpt-6.3-sol", None)
         self.client.chat_postMessage.assert_called_once()
         message = self.client.chat_postMessage.call_args.kwargs["text"]
         self.assertIn("提案済み", message)
@@ -399,6 +399,34 @@ class ControlsTest(BotTestCase):
         self.assertEqual(threadstate.get(self.KEY)["model"], "astra")
         self.assertIn("propose_default_model", self.runs[-1][1].prompt)
         self.assertIn("propose_experiment", self.runs[-1][1].prompt)
+
+    def test_default_effort_uses_the_channel_model_and_leaves_old_threads_untouched(self):
+        research = profiles.load("research", {"work_dir": str(self.folder), "model": "opus"})
+        self.client.conversations_replies.return_value = {"messages": []}
+        threadstate.update("C1:150.1", model="sol")
+        with (mock.patch.object(profiles, "for_channel", return_value=research),
+              mock.patch.object(profiles, "current", return_value=research),
+              mock.patch.object(controls.model_updates, "_available", return_value=True) as check):
+            self.request("propose_default_model", {"effort": "high"})
+            check.assert_called_once_with(config.MODELS["opus"], "high")
+            card, reply = [post.kwargs for post in self.client.chat_postMessage.call_args_list]
+            self.assertEqual((card["channel"], reply["channel"]), ("C9", "C1"))
+            self.assertNotIn("応答", reply["text"])
+            controls.model_updates.respond(self.client, {
+                "user": {"id": "U9"}, "channel": {"id": "C9"}, "message": {"ts": "200.1"},
+                "actions": [card["blocks"][-1]["elements"][0]],
+            })
+            with (mock.patch.object(self.bot, "run_claude", return_value=("応答", None, False)) as claude_run,
+                  mock.patch.object(self.bot, "run_codex", return_value=("応答", None, False)) as codex_run):
+                for thread, prompt in (("100.1", "続き"), ("150.1", "続き"), ("200.1", "新しい依頼"),
+                                       ("300.1", "sol 新しい依頼"), ("400.1", "sol low 新しい依頼")):
+                    self.bot.on_mention({"user": self.owner, "channel": "C1", "thread_ts": thread,
+                                         "ts": thread + "5", "text": f"<@BOT> {prompt}"}, self.client)
+                claude_run.assert_called_once()
+                self.assertEqual(claude_run.call_args.args[2], "opus")
+                self.assertEqual(claude_run.call_args.args[3].effort, "high")
+                self.assertEqual([call.args[3].effort for call in codex_run.call_args_list],
+                                 ["medium", "medium", "high", "low"])
 
     def test_default_request_returns_only_confirmed_status_and_keeps_separate_answers(self):
         research = profiles.load("research", {"work_dir": str(self.folder)})
@@ -425,12 +453,13 @@ class ControlsTest(BotTestCase):
         self.client.conversations_replies.return_value = {"messages": []}
         with (mock.patch.object(profiles, "for_channel", return_value=research),
               mock.patch.object(self.bot, "run_codex", return_value=("応答", None, False)) as run,
-              mock.patch.object(controls.model_updates, "default_for", side_effect=["sol", "astra", "astra"])):
+              mock.patch.object(controls.model_updates, "defaults_for", side_effect=[("sol", "low"), ("astra", "high")])):
             for ts, thread in (("100.1", "100.1"), ("100.2", "100.1"), ("200.1", "200.1")):
                 self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts, "thread_ts": thread,
                                      "text": "<@BOT> 条件を比べて"}, self.client)
         self.assertEqual([call.args[2] for call in run.call_args_list],
                          [config.MODELS[m]["id"] for m in ("sol", "sol", "astra")])
+        self.assertEqual([call.args[3].effort for call in run.call_args_list], ["low", "low", "high"])
 
     def test_experiment_context_requires_matching_channel_workspace_and_access(self):
         run = dict(channel="C1", owner=self.owner, scope="lab", title="比較", command="python compare.py", code=0)

@@ -16,6 +16,7 @@ from pathlib import Path
 from . import figures
 from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
+from .model_catalog import EFFORTS
 
 log = logging.getLogger(__name__)
 READERS = ("search_slack", "read_thread", "read_metrics")
@@ -127,9 +128,11 @@ def _tools(context):
         if context.get("experiments"):
             tools.append(_tool(
                 "propose_default_model",
-                "この研究チャンネルの既定モデルの変更を依頼する。呼び名、版を含む表示名、公式 ID を受け付ける。"
-                "版の指定があれば省略しない。別の質問にも答えるときだけ include_answer を true にする。",
-                {"model": _text(64), "include_answer": {"type": "boolean"}}, ["model"],
+                "このチャンネルで今後使う既定のモデルやエフォートを管理者に提案する。"
+                "指定された項目だけ渡す。model は呼び名、版付きの表示名、公式 ID に対応。"
+                "別の質問にも答えるときだけ include_answer を true にする。",
+                {"model": _text(64), "effort": {"type": "string", "enum": list(EFFORTS)},
+                 "include_answer": {"type": "boolean"}}, [],
             ))
         tools.append(_tool(
             "propose_improvement",
@@ -212,6 +215,8 @@ def _validate(name, args, context):
             raise ValueError(f"{key} に表示できない文字が含まれています。")
     if "job_id" in args and not any(job["id"] == args["job_id"] for job in context["jobs"]):
         raise ValueError("一覧にある定期実行の ID を指定してください。")
+    if name == "propose_default_model" and not ("model" in args or "effort" in args):
+        raise ValueError("変更するモデルかエフォートを指定してください。")
     if name == "propose_improvement":
         args["reason"], args["instruction"] = validate_improvement(args["reason"], args["instruction"])
     if name == "plot_metrics":

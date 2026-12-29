@@ -7,6 +7,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values, load_dotenv
 
+from .model_catalog import EFFORTS
 from .prompts import AGENTS_DIR, PROFILES_DIR
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -96,7 +97,6 @@ MODELS = {
     "terra": {"label": "Codex · Terra", "provider": "codex", "id": "gpt-6.1-terra"},
 }
 DEFAULT_MODEL = "sonnet"
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_EFFORT = "medium"
 # 単語として置いた "--max" などでエフォートを選ぶ（"--maxで" も拾う）。iPhone は -- を — に変えるので、ダッシュも受ける
 EFFORT_PATTERN = re.compile(rf"(?<!\S)(?:--|－－|[—–])({'|'.join(EFFORTS)})(?![A-Za-z0-9_-])", re.IGNORECASE)

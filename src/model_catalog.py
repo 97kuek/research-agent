@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 OPENAI = "https://developers.openai.com/api/docs/models"
 CLAUDE = "https://platform.claude.com/docs/en/models/overview"
 CACHE_TTL = 24 * 60 * 60
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 def _version(model_id):
