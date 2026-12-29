@@ -5,6 +5,7 @@ import logging
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -14,6 +15,16 @@ from .config import CLAUDE_BIN, CLI_ENV, CODEX_BIN, STOP_WAIT_SEC, TIMEOUT_SEC, 
 
 log = logging.getLogger(__name__)
 PROC_DIR = Path("/proc")
+
+
+def python_server(module, directory):
+    """MCP は Bot と同じ Python で起動し、作業場のモジュールを読み込まない。"""
+    return {"command": sys.executable, "args": ["-I", "-m", module, str(directory)]}
+
+
+def request_server(directory):
+    from .request_tools import NAMES
+    return python_server("src.request_tools", directory), NAMES
 
 
 def environment(extra=None):

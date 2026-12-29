@@ -12,6 +12,7 @@ for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
 from src import codex, profiles
+from src.request_tools import NAMES, READER_KEY
 
 SESSION = "0199a213-81c0-7800-8aa1-bbab2a035a53"
 
@@ -73,10 +74,26 @@ class CodexTest(unittest.TestCase):
         server = settings["mcp_servers"]["research"]
         self.assertIn("src.guarded_shell", server["args"])
         self.assertTrue(server["required"])
+        self.assertEqual(server["tool_timeout_sec"], 150)
         self.assertIn("AGENT_SCOPE", server["env_vars"])
         self.assertEqual(settings["project_root_markers"], [])
         self.assertEqual(server["tools"]["run_command"]["approval_mode"], "approve")
         self.assertFalse(settings["permissions"]["slack"]["network"]["enabled"])
+
+    def test_request_server_only_inherits_the_reader_key_for_research_and_reports(self):
+        folder = self.root / '実験 "比較" 🧪'
+        for name, guard, readable in (("default", False, False), ("research", False, False),
+                                      ("research", True, True), ("experiment-report", False, True)):
+            with self.subTest(name=name, guard=guard):
+                profile = replace(self.profile, name=name, guard=guard, request_dir=folder,
+                                  settings='{"permissions":{"allow":["Bash"]}}')
+                cmd = codex.command("test", profile, None)
+                settings = tomllib.loads("\n".join(cmd[i+1] for i, arg in enumerate(cmd) if arg == "-c"))
+                server = settings["mcp_servers"]["requests"]
+                self.assertEqual(server["args"], ["-I", "-m", "src.request_tools", str(folder)])
+                self.assertTrue(server["required"])
+                self.assertEqual(server.get("env_vars"), [READER_KEY] if readable else None)
+                self.assertEqual(server["tools"], {tool: {"approval_mode": "approve"} for tool in NAMES})
 
     def test_default_can_only_write_outbox_and_see_selected_inputs(self):
         files = self.root / "attachments"

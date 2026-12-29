@@ -3,11 +3,10 @@
 import json
 import logging
 import shutil
-import sys
 from pathlib import Path
 from uuid import UUID
 
-from .cli import environment, stream
+from .cli import environment, python_server, request_server, stream
 from .config import ATTACHMENTS_DIR, CODEX_BIN, PROFILES_DIR, ROOT_DIR
 from .guarded_shell import shell_environment
 
@@ -16,6 +15,13 @@ log = logging.getLogger(__name__)
 
 def _quote(value):
     return json.dumps(str(value), ensure_ascii=False)
+
+
+def _mcp_config(name, server, tools):
+    options = [f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in server.items()]
+    options.append("required=true")
+    options.extend(f'tools.{tool}.approval_mode="approve"' for tool in tools)
+    return f"mcp_servers.{name}={{" + ",".join(options) + "}"
 
 
 def _filesystem(binary, profile):
@@ -67,23 +73,21 @@ def command(model_id, profile, session_id):
         args += ["--ephemeral", "-c", 'web_search="disabled"']
     if profile.guard or profile.name in ("experiment-report", "rating-review"):
         args += ["--disable", "shell_tool", "--disable", "unified_exec"]
-    if profile.guard and profile.name == "research":
+    research = profile.guard and profile.name == "research"
+    if research:
         # 研究用コマンドだけ、ガードを通した後で Claude と同じ作業場から実行する。
         # 値を CLI の引数に記録しないよう、引き継ぐ環境変数の名前だけを指定する。
-        argv = ["-I", "-m", "src.guarded_shell", str(profile.work_dir.resolve())]
-        names = sorted(shell_environment(environment()).keys() | {"AGENT_THREAD", "AGENT_SCOPE", "AGENT_OWNER"})
-        server = (
-            f'mcp_servers.research={{command={_quote(sys.executable)},args={json.dumps(argv, ensure_ascii=False)},'
-            f'env_vars={json.dumps(names)},required=true,tool_timeout_sec=150,tools.run_command.approval_mode="approve"}}'
-        )
-        args += ["-c", server]
+        server = python_server("src.guarded_shell", profile.work_dir.resolve())
+        names = shell_environment(environment()).keys() | {"AGENT_THREAD", "AGENT_SCOPE", "AGENT_OWNER"}
+        server["env_vars"] = sorted(names)
+        server["tool_timeout_sec"] = 150
+        args += ["-c", _mcp_config("research", server, ["run_command"])]
     if profile.request_dir:
-        from .request_tools import NAMES, READER_KEY
-        argv = ["-I", "-m", "src.request_tools", str(profile.request_dir)]
-        tools = ",".join(f'tools.{name}.approval_mode="approve"' for name in NAMES)
-        readable = profile.name == "experiment-report" or (profile.name == "research" and profile.guard)
-        reader = f'env_vars=["{READER_KEY}"],' if readable else ""
-        args += ["-c", f'mcp_servers.requests={{command={_quote(sys.executable)},args={json.dumps(argv)},{reader}required=true,{tools}}}']
+        server, tools = request_server(profile.request_dir)
+        if research or profile.name == "experiment-report":
+            from .request_tools import READER_KEY
+            server["env_vars"] = [READER_KEY]
+        args += ["-c", _mcp_config("requests", server, tools)]
     if session_id:
         args += ["resume", str(UUID(session_id))]
     return [*args, "-"]
