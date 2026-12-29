@@ -31,7 +31,7 @@ def _load():
 
 
 @contextmanager
-def _edit(key):
+def edit(key):
     """同じスレッドへの更新が重なっても、先の変更を上書きしない。"""
     with _lock:
         state = _load()
@@ -56,7 +56,7 @@ def accepts_reply(state, ts):
 
 def set_watch(key, ts, *, enabled):
     """遅延や再送があっても、新しい指示を優先する。"""
-    with _edit(key) as thread:
+    with edit(key) as thread:
         if not _after_watch_change(thread, ts):
             return False
         thread.update(mentions_only=not enabled, watch_since=ts)
@@ -69,7 +69,7 @@ def experiments():
 
 
 def update(key, **fields):
-    with _edit(key) as thread:
+    with edit(key) as thread:
         thread.update(fields)
 
 
@@ -79,7 +79,7 @@ def turn(key, ts, **record):
 
     例外で抜けても消す。bot のプロセスが死んだときだけ、記録が残る（シグナルで死ぬと finally は走らない）。
     """
-    with _edit(key) as thread:
+    with edit(key) as thread:
         thread.setdefault("turns", {})[ts] = record
     try:
         yield
@@ -126,7 +126,7 @@ def handoff(key, scope, provider, allowed):
 
 def remember(key, scope, provider, user, request, reply, files, *, attachments_through=None):
     """Slack に返した会話だけを短く保持する。引き継ぎ文自体や CLI の内部イベントは残さない。"""
-    with _edit(key) as thread:
+    with edit(key) as thread:
         context = thread.get("context", {})
         if context.get("scope") != scope:
             context = {"scope": scope}

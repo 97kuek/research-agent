@@ -825,7 +825,9 @@ def on_mention(event, client, context=None):
                 post_reply(client, channel, thread_ts, "先にこのスレッドの承認待ちか修正案に回答してください。")
                 return
             choices = {"model": model, "effort": effort}
-            threadstate.update(key, **{k: v for k, v in choices.items() if v})
+            with threadstate.edit(key) as thread:
+                experiments.capture_report_settings(thread)
+                thread.update({k: v for k, v in choices.items() if v})
     if not prompt and not event.get("files"):
         if model or effort:
             sessions.register(key)

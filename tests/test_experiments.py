@@ -629,6 +629,43 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual((self.work / "started.txt").read_text(), "5\n6\n")
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["id"], folder.name)
 
+    def test_report_usage_and_next_proposal_follow_the_experiment_thread_at_exit(self):
+        self.script.write_text(
+            "import time\nfrom pathlib import Path\n"
+            "for _ in range(500):\n"
+            "    if Path('finish').exists(): break\n"
+            "    time.sleep(0.01)\n"
+        )
+        self.preview()
+        self.press()
+        try:
+            threadstate.update(self.key, model="haiku", effort="low")
+            threadstate.update(self.run_key, model="astra", effort="medium")
+        finally:
+            (self.work / "finish").touch()
+        self.wait_for_exit()
+        queue = []
+        experiments.poll(self.client, self.turn, self.post, lambda fn, *args: queue.append((fn, args)))
+        threadstate.update(self.run_key, model="sonnet", effort="high")
+        proposal = {"title": "再測定", "command": "python sum.py 6", "gpu_index": -1}
+        with mock.patch.object(request_tools, "read_requests", return_value=[
+            {"name": "propose_experiment", "arguments": proposal}
+        ]):
+            (finish, args), = queue
+            finish(*args)
+        self.turn.assert_called_once()
+        model, profile = self.turn.call_args.args[5:7]
+        self.assertEqual((model, profile.effort), ("astra", "medium"))
+        usage = json.loads((self.root / "usage.jsonl").read_text())
+        self.assertEqual((usage["model"], usage["effort"]), (config.MODELS["astra"]["id"], "medium"))
+        self.assertIn("Astra", self.post.call_args.kwargs["footer"])
+        state = threadstate.get(self.run_key)
+        self.assertEqual((state["model"], state["effort"]), ("sonnet", "high"))
+        original = state["experiment"]
+        self.assertEqual((original["model"], original["effort"]), ("opus", "high"))
+        next_run = state["experiment_cards"]["U1"]["values"]
+        self.assertEqual((next_run["model"], next_run["effort"]), ("astra", "medium"))
+
     def test_failed_analysis_keeps_its_usage_and_reply_id_without_rerunning_the_experiment(self):
         self.turn.side_effect = FileNotFoundError("private")
         self.preview()
@@ -696,16 +733,19 @@ class ExperimentTest(unittest.TestCase):
     def test_recover_a_temporary_slack_failure_before_writing_results(self):
         self.preview()
         self.press()
+        threadstate.update(self.run_key, effort="medium")
         self.wait_for_exit()
         self.client.conversations_info.side_effect = TimeoutError
         self.poll()
         run = threadstate.get(self.run_key)["experiment"]
         self.assertEqual(run["phase"], "retry")
+        threadstate.update(self.run_key, model="sol", effort="high")
         self.client.conversations_info.side_effect = None
         with mock.patch.object(experiments.time, "time", return_value=run["retry_at"] + 1):
             self.poll()
         self.post.assert_called_once()
         self.turn.assert_called_once()
+        self.assertEqual((self.turn.call_args.args[5], self.turn.call_args.args[6].effort), ("opus", "medium"))
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
 
     def test_replaced_log_is_never_given_to_the_model(self):
@@ -761,12 +801,14 @@ class ExperimentTest(unittest.TestCase):
 
     def test_interrupted_analysis_rereads_verified_measurements_and_delivers_once(self):
         self.interrupt_analysis()
+        threadstate.update(self.run_key, model="astra", effort="medium")
         ledger = self.work / "EXPERIMENTS.sqlite3"
         before = ledger.read_bytes()
         self.poll(recover=True)
         self.poll(recover=True)
         self.turn.assert_called_once()
         prompt = self.turn.call_args.args[3]
+        self.assertEqual((self.turn.call_args.args[5], self.turn.call_args.args[6].effort), ("opus", "high"))
         self.assertIn("sum = 10", prompt)
         self.assertIn('"first_max_line": 2', prompt)
         self.assertEqual(before, ledger.read_bytes())

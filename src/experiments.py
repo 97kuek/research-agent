@@ -29,6 +29,14 @@ def _folder(run):
     return threadstate.THREADS_FILE.parent / "experiments" / run["id"]
 
 
+def capture_report_settings(thread):
+    """終了記録ができた後は、監視処理より先にモデル変更が来ても終了時の選択を保つ。"""
+    run = thread.get("experiment")
+    if (run and run["phase"] in ("starting", "running") and "report_settings" not in run
+            and (_folder(run) / "returncode").is_file()):
+        run["report_settings"] = {name: thread.get(name) or run[name] for name in ("model", "effort")}
+
+
 def _profile(client, run):
     if run["owner"] not in config.ALLOWED_USER_IDS:
         raise ValueError("依頼者の権限を確認できません。")
@@ -219,13 +227,14 @@ def _start(client, run):
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
         raise ValueError("実験ノートに記録できません。作業場を確認してください。") from None
     experiment_runner.launch(_folder(run), profile.work_dir, argv, run["uuid"], config.CLI_ENV)
-    run["phase"] = "running"
-    threadstate.update(key, experiment=run)
+    with threadstate.edit(key) as thread:
+        thread["experiment"]["phase"] = "running"
 
 
 def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates):
     """終了記録を資料として渡す。対話のセッションや承認、予定の変更権限は引き継がない。"""
     channel, thread = key.split(":", 1)
+    choice = run.get("report_settings", run)
     ctx = {"experiments": True, "report": True}
     profile = controls.improved(profile, channel)
     if code == 0 and (groups or candidates):
@@ -244,7 +253,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
         settings["permissions"]["allow"] = []
         settings["permissions"]["deny"].extend(["Bash", "Edit", "Write", "WebFetch", "WebSearch", "Agent"])
         review = replace(profile, name="experiment-report", guard=False,
-                         settings=json.dumps(settings), effort=run["effort"], request_dir=root, git_sync=False)
+                         settings=json.dumps(settings), effort=choice["effort"], request_dir=root, git_sync=False)
 
         def read(name, args):
             if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, controls.scope(profile)):
@@ -257,10 +266,10 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
             raise ValueError("この実験の会話か測定値を指定してください。")
 
         env = {"AGENT_THREAD": "experiment:" + run["id"], request_tools.READER_KEY: secrets.token_hex(32)}
-        usage = Usage(key, run["model"], run["effort"], None, False, experiment=True)
+        usage = Usage(key, choice["model"], review.effort, None, False, experiment=True)
         try:
             with request_tools.serve_reader(root, ctx, env[request_tools.READER_KEY], read):
-                result, _, failed = run_turn(client, channel, thread, prompt, None, run["model"], review, usage, env, 0)
+                result, _, failed = run_turn(client, channel, thread, prompt, None, choice["model"], review, usage, env, 0)
         except Exception as exc:
             usage.failed(exc)
             log.error("experiment analysis failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)
@@ -401,7 +410,8 @@ def _finish(client, key, run, code, run_turn, post_reply):
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
         return
     if followup := proposals.get("propose_experiment"):
-        if notice := offer(client, key, run["owner"], run["model"], run["effort"], run["scope"], followup):
+        choice = run.get("report_settings", run)
+        if notice := offer(client, key, run["owner"], choice["model"], choice["effort"], run["scope"], followup):
             post_reply(client, channel, thread, notice)
 
 
@@ -427,10 +437,11 @@ def poll(client, run_turn, post_reply, submit, *, recover=False):
                 continue
             state, code = experiment_runner.inspect_run(_folder(run))
             if state != "running":
-                run.update(phase="recording", code=code, ended=time.time())
-                if code is not None:
-                    run["ended"] = (_folder(run) / "returncode").stat().st_mtime
-                threadstate.update(key, experiment=run)
+                ended = (_folder(run) / "returncode").stat().st_mtime if code is not None else time.time()
+                with threadstate.edit(key) as thread:
+                    capture_report_settings(thread)
+                    run = thread["experiment"]
+                    run.update(phase="recording", code=code, ended=ended)
                 submit(_finish, client, key, run, code, run_turn, post_reply)
     finally:
         _lock.release()

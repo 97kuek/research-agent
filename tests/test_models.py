@@ -231,6 +231,23 @@ class ModelSelectionTest(BotTestCase):
         self.mention("200.1", "そのまま", thread=None)
         self.assertEqual(self.claude.call_args.args[:3], ("そのまま", None, "opus"))
 
+    def test_switch_after_exit_before_poll_only_changes_the_conversation(self):
+        run = dict(id="example", phase="running", model="opus", effort="high")
+        threadstate.update(self.KEY, model="opus", effort="high", experiment=run)
+        self.mention("100.2", "astra")
+        self.mention("100.3", "--medium")
+        self.assertNotIn("report_settings", threadstate.get(self.KEY)["experiment"])
+        folder = self.folder / "experiments" / run["id"]
+        folder.mkdir(parents=True)
+        (folder / "returncode").write_text("0\n")
+        self.mention("100.4", "sonnet high")
+        self.mention("100.5", "haiku low")
+        state = threadstate.get(self.KEY)
+        self.assertEqual(state["experiment"]["report_settings"], {"model": "astra", "effort": "medium"})
+        self.assertEqual((state["model"], state["effort"]), ("haiku", "low"))
+        self.claude.assert_not_called()
+        self.codex.assert_not_called()
+
     def test_switch_effort_alone_and_inherit_across_models(self):
         self.mention("100.1", "Opus HIGH", thread=None)
         self.assertIn("Opus (high)", self.client.chat_postMessage.call_args.kwargs["text"])
