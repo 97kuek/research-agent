@@ -273,7 +273,8 @@ def _start(client, card):
     # 再試行用のカードには親投稿と元の依頼を残し、実験ノートには実行コマンドを残す。
     run = run.copy()
     run.pop("parent_ts")
-    run.update(id=card["token"], card=card["ts"], phase="starting", started=time.time(), command=run.pop("execution"))
+    run.update(id=card["token"], card=card["ts"], phase="starting", started=time.time(),
+               command=run.pop("execution"), output_variables=list(experiment_runner.OUTPUT_DIRS))
     threadstate.update(key, experiment=run)
     try:
         experiment_records.record(profile.work_dir, key, run, folder)

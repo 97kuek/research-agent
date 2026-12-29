@@ -29,6 +29,8 @@ def experiment_result(run, code, tail, context, *, research=None):
         record["確かめたいこと"] = run["question"]
     if code == 0 and "started" in run and "ended" in run and run["ended"] > run["started"]:
         record["実測所要時間（秒）"] = round(run["ended"] - run["started"], 3)
+    if code != 0 and run.get("output_variables"):
+        record["起動時に設定した出力先の環境変数"] = run["output_variables"]
     if context.get("metrics"):
         record["測定値の要約"] = context["metrics"]
     templates = _templates()
@@ -37,7 +39,10 @@ def experiment_result(run, code, tail, context, *, research=None):
         record["図の候補"] = context["candidates"]
         hint = "\n" + templates["figure_candidates"]
     record["出力の末尾"] = tail
-    return templates["experiment_result"].format(figure_hint=hint, record=json.dumps(record, ensure_ascii=False))
+    return templates["experiment_result"].format(
+        figure_hint=hint, failure_hint="\n" + templates["experiment_failure"] if code != 0 else "",
+        record=json.dumps(record, ensure_ascii=False),
+    )
 
 
 def interactive(context):

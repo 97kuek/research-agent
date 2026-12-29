@@ -636,6 +636,20 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual((self.work / "started.txt").read_text(), "5\n6\n")
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["id"], folder.name)
 
+    def test_module_writes_run_specific_results_before_reporting_metrics(self):
+        self.script.write_text(
+            "import os\nfrom pathlib import Path\n"
+            "out = Path(os.environ['AGENT_EXPERIMENT_DIR'])\n"
+            "(out / 'metrics.json').write_text('42')\n"
+            """print('METRIC {"name":"count","value":42,"unit":"1"}')\n"""
+        )
+        folder = self.run_to_exit(command="python -m sum")
+        self.assertEqual((folder / "outputs/metrics.json").read_text(), "42")
+        self.poll()
+        with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT name, value FROM metrics").fetchall(), [("count", 42)])
+        self.client.files_upload_v2.assert_not_called()
+
     def test_running_process_is_not_analyzed_or_replaced(self):
         with self.running_experiment(code=7):
             # 不正なリンク先を読まず、実験の失敗自体は報告できる。
@@ -649,7 +663,10 @@ class ExperimentTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.preview(key=self.run_key)
         self.poll()
-        self.assertNotIn("他の研究の記録", self.turn.call_args.args[3])
+        prompt = self.turn.call_args.args[3]
+        self.assertNotIn("他の研究の記録", prompt)
+        record = json.loads(prompt.rsplit("\n", 1)[1])
+        self.assertEqual(set(record["起動時に設定した出力先の環境変数"]), {"AGENT_EXPERIMENT_DIR", "RESEARCH_FIGURE_DIR"})
         self.assertEqual(self.post.call_args.args[3], "実験に失敗しました。\n分析結果")
         with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT exit_code FROM experiments").fetchone(), (7,))
