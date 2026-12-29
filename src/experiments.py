@@ -209,24 +209,28 @@ def respond(client, body):
 
 def _start(client, card):
     run = card["values"]
+    command, execution = run["command"], run.get("execution")
 
-    def checked_args():
+    def checked_command(profile):
+        argv, digest = experiment_command.prepare(profile, run["model"], command, run["gpu_index"])
+        if digest != run["digest"]:
+            raise ValueError("実行ファイルが変わりました。変更を確認してください。")
+        if shlex.join(argv) != execution:
+            raise ValueError("Python または引数を再確認するため、実験を改めて依頼してください。")
+        return argv
+
+    def checked_resources():
         if time.time() - run["at"] > CARD_TTL:
             raise ValueError("確認から1時間を過ぎました。再度依頼してください。")
         profile = _profile(client, run)
-        argv, digest = experiment_command.prepare(profile, run["model"], run["command"], run["gpu_index"])
-        if digest != run["digest"]:
-            raise ValueError("実行ファイルが変わりました。変更を確認してください。")
-        if shlex.join(argv) != run.get("execution"):
-            raise ValueError("Python または引数を再確認するため、実験を改めて依頼してください。")
         if run["uuid"] and gpu.idle_gpu(run["gpu_index"]).uuid != run["uuid"]:
             raise ValueError("対象の GPU が変わりました。再度確認してください。")
         if run["uuid"] and any(other["uuid"] == run["uuid"] and other["phase"] in ("starting", "running")
                                for other in threadstate.experiments().values()):
             raise gpu.Busy(run["uuid"], "この GPU は別の実験が使用中です。")
-        return profile, argv
+        return profile
 
-    checked_args()
+    checked_command(checked_resources())
     folder = _folder({"id": card["token"]})
     if folder.exists():
         raise ValueError("実験の保存先に以前の記録があります。")
@@ -249,7 +253,7 @@ def _start(client, card):
             raise ValueError("実験スレッドを確認できません。改めて依頼してください。") from None
         log.warning("could not get permalink for %s", key)
     try:
-        profile, argv = checked_args()
+        profile = checked_resources()
     except gpu.Busy:
         raise
     except ValueError as exc:
@@ -266,11 +270,18 @@ def _start(client, card):
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
         raise ValueError("実験ノートに記録できません。作業場を確認してください。") from None
     try:
+        # ノートのロック待ちや書き込み中に主ファイルや Python が変わる場合がある。
+        argv = checked_command(profile)
         experiment_runner.launch(folder, profile.work_dir, argv, run["uuid"], config.CLI_ENV)
-    except FileExistsError:
-        # 確認後に保存先が作られていても、別の実験の終了記録は監視しない。
+    except (ValueError, FileExistsError) as exc:
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
-        raise ValueError("実験の保存先に以前の記録があります。") from None
+        try:
+            experiment_records.cancel_start(profile.work_dir, key, run)
+        except Exception:
+            log.exception("could not close cancelled experiment record")
+        if isinstance(exc, FileExistsError):
+            raise ValueError("実験の保存先に以前の記録があります。") from None
+        raise
     with threadstate.edit(key) as thread:
         thread["experiment"]["phase"] = "running"
 
@@ -383,9 +394,8 @@ def _retry(key, run, exc=None):
 
 def _deliver_figure(client, key, run, profile, groups):
     report = run["report"]
-    image = report.pop("image")
-    text = report["text"]
-    report["text"] += "\n図の添付を確認できませんでした。"
+    image = report["image"]
+    failure = "\n図の添付を確認できませんでした。"
     try:
         if "name" in image:
             png = figure_candidates.collect(_folder(run))[image["name"]]
@@ -398,8 +408,20 @@ def _deliver_figure(client, key, run, profile, groups):
             png, digest = figures.draw(groups, image)
             labels = [[groups[mid]["name"], groups[mid]["unit"]] for mid in image["metrics"]]
             field, info = "figure", {**image, "digest": digest, "labels": labels}
-        # 添付開始後に中断したら、図を二重に送らず本文から再開する。
+    except Exception as exc:
+        log.error("experiment figure preparation failed (%s)", type(exc).__name__)
+        del report["image"]
+        report["text"] += failure
         threadstate.update(key, experiment=run)
+        return
+    # 作図中の権限変更も検知する。照会の一時障害なら画像を残したまま再試行する。
+    _profile(client, run)
+    del report["image"]
+    text = report["text"]
+    report["text"] += failure
+    # 添付開始後に中断したら、図を二重に送らず本文から再開する。
+    threadstate.update(key, experiment=run)
+    try:
         _send_figure(client, key, run, png)
     except Exception as exc:
         if slack_delivery.not_sent(exc):

@@ -19,7 +19,8 @@ from PIL import Image
 from slack_sdk.errors import SlackApiError
 
 from bot_case import config
-from src import controls, experiment_runner, experiments, figures, gpu, profiles, request_tools, sessions, threadstate
+from src import controls, experiment_records, experiment_runner, experiments, figures, gpu
+from src import profiles, request_tools, sessions, threadstate
 
 
 class ExperimentTest(unittest.TestCase):
@@ -42,7 +43,7 @@ class ExperimentTest(unittest.TestCase):
         self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.root / "threads.json"))
         self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.root / "sessions.json"))
         self.enterContext(mock.patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, CLI_ENV={"LANG": "C.UTF-8"}))
-        self.info = {"id": "C1", "name": "lab", "is_member": True}
+        self.info = {"id": "C1", "name": "lab", "is_member": True, "is_ext_shared": False}
         self.scope = controls.scope(profiles.from_info(self.info))
         self.client = mock.Mock(spec=["chat_postMessage", "chat_postEphemeral", "chat_update", "chat_getPermalink",
                                       "conversations_info", "conversations_replies", "auth_test", "files_upload_v2"])
@@ -372,6 +373,17 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn("図の添付を確認できませんでした", self.post.call_args.args[3])
         self.assertNotIn("figure", threadstate.get(self.run_key)["experiment"])
 
+    def test_access_revoked_while_drawing_stops_the_figure_too(self):
+        def revoke(*args):
+            config.ALLOWED_USER_IDS.remove("U1")
+            return b"image", "digest"
+
+        with mock.patch.object(figures, "draw", side_effect=revoke), self.assertLogs(experiments.log, "ERROR"):
+            self.finish_with_plot(render=True)
+        self.client.files_upload_v2.assert_not_called()
+        self.post.assert_not_called()
+        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+
     def test_revised_card_uses_new_details_and_only_launches_the_new_command_once(self):
         self.preview(question="元の条件")
         self.preview(title="条件を変更", question="新しい条件", command="python sum.py 6")
@@ -416,17 +428,20 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_not_called()
         self.assertIn("開始していません", self.client.chat_update.call_args.kwargs["text"])
 
-    def test_script_replaced_during_slack_request_never_starts(self):
-        def replace_script(**kwargs):
-            if "thread_ts" not in kwargs:
-                self.script.write_text("print('changed')\n")
-            return {"ts": f"200.{self.client.chat_postMessage.call_count}"}
+    def test_script_replaced_while_recording_never_starts(self):
+        record = experiment_records.record
+
+        def replace_script(*args):
+            record(*args)
+            self.script.write_text("print('changed')\n")
 
         self.preview()
-        self.client.chat_postMessage.side_effect = replace_script
-        self.press()
+        with mock.patch.object(experiment_records, "record", side_effect=replace_script):
+            self.press()
         self.assertIn("changed", self.script.read_text())
         self.assertFalse((self.root / "experiments").exists())
+        with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT status FROM experiments").fetchone(), ("not_started",))
         self.assertIn("実行ファイル", self.client.chat_update.call_args.kwargs["text"])
 
     def test_gpu_taken_during_parent_post_requires_a_fresh_click_and_reuses_the_thread(self):
@@ -496,10 +511,13 @@ class ExperimentTest(unittest.TestCase):
 
         sessions.save(self.key, "manual-session")
         self.turn.side_effect = analyze
-        folder = self.run_to_exit()
+        folder = self.run_to_exit(estimated_seconds=120)
+        self.assertIn("終了見込み", self.client.chat_update.call_args.kwargs["text"])
         self.poll(recover=True)
         self.poll()
         self.turn.assert_called_once()
+        self.assertIn("結果を見る", self.client.chat_update.call_args.kwargs["text"])
+        self.assertNotIn("終了見込み", self.client.chat_update.call_args.kwargs["text"])
         profile = self.turn.call_args.args[6]
         self.assertTrue({"Bash", "Edit", "Write"}.issubset(json.loads(profile.settings)["permissions"]["deny"]))
         self.assertEqual(sessions.get(self.key), "manual-session")
@@ -520,6 +538,7 @@ class ExperimentTest(unittest.TestCase):
 
     def test_running_process_is_not_analyzed_or_replaced(self):
         with self.running_experiment(code=7):
+            threadstate.update(self.run_key, model="astra", effort="medium")
             self.poll(recover=True)
             self.turn.assert_not_called()
             self.post.assert_not_called()
@@ -529,6 +548,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(self.post.call_args.args[3], "実験に失敗しました。\n分析結果")
         with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT exit_code FROM experiments").fetchone(), (7,))
+        self.assertEqual((self.turn.call_args.args[5], self.turn.call_args.args[6].effort), ("astra", "medium"))
 
     def test_lost_exit_record_is_reported_without_rerunning(self):
         folder = self.run_to_exit()

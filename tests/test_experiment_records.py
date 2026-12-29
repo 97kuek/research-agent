@@ -51,6 +51,8 @@ class ExperimentRecordsTest(unittest.TestCase):
         raw = f'progress 85%\n{METRIC}\r\nMETRIC {{"name":"件数","value":0,"unit":"件"}}'
         self.log.write_bytes(raw.encode())
         end = {**self.run, "ended": 99.75, "permalink": "https://example.org/test"}
+        with self.assertRaises(ValueError):
+            record(self.work, KEY, {**end, "command": "python other.py"}, self.folder, code=0, finished=True)
         self.assertEqual(record(self.work, KEY, end, self.folder, code=0, finished=True), raw)
         self.log.write_text("later change")
         self.assertIsNone(record(self.work, KEY, end, self.folder, code=0, finished=True))

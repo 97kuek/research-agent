@@ -130,6 +130,27 @@ def _measurements(log, collect):
     return digest.hexdigest(), invalid, bytes(tail).decode("utf-8", errors="replace")
 
 
+def _experiment(db, key, run, log):
+    """同じスレッドでも、開始時の条件や記録先が変わったら別の結果を結び付けない。"""
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    row = cursor.execute("SELECT * FROM experiments WHERE thread_key=?", (key,)).fetchone()
+    if row is not None:
+        expected = dict(run_id=run["id"], title=run["title"], command=run["command"], script_sha256=run["digest"],
+                        gpu_index=run["gpu_index"], gpu_uuid=run["uuid"], started_at=run["started"],
+                        output_log=str(log), returncode_path=str(log.with_name("returncode")))
+        if any(row[name] != value for name, value in expected.items()):
+            raise ValueError(_MISMATCH)
+    return row
+
+
+def cancel_start(work_dir, key, run):
+    """起動前に中止した仮記録を閉じる。保存先に既にあるログは読まない。"""
+    with _database(work_dir) as db:
+        db.execute("UPDATE experiments SET status='not_started' WHERE thread_key=? AND run_id=? AND status='running'",
+                   (key, run["id"]))
+
+
 def record(work_dir: Path, key: str, run: dict, folder: Path, *,
            code: int | None = None, finished: bool = False, points: list | None = None) -> str | None:
     """終了を記録したらログ末尾を返す。開始時、ログ欠落、確定済みの場合は None。"""
@@ -138,10 +159,8 @@ def record(work_dir: Path, key: str, run: dict, folder: Path, *,
     if finished:
         status = "unknown" if code is None else "succeeded" if code == 0 else "failed"
     with _database(work_dir) as db:
-        row = db.execute("SELECT run_id, status FROM experiments WHERE thread_key=?", (key,)).fetchone()
-        if row and row[0] != run["id"]:
-            raise ValueError("このスレッドには別の実験が記録されています。")
-        if row and (not finished or row[1] in ("succeeded", "failed")):
+        row = _experiment(db, key, run, log)
+        if row and (not finished or row["status"] in ("succeeded", "failed", "not_started")):
             return
         db.execute("""
             INSERT INTO experiments (thread_key, run_id, permalink, title, command, script_sha256,
@@ -174,18 +193,16 @@ def read_metrics(work_dir: Path, key: str, run: dict, folder: Path, *,
     """終了分析中の1実験だけを、作図用の点数上限と独立に元ログの行番号順で返す。"""
     log = _output_log(folder, run)
     with _database(work_dir, readonly=True) as db:
-        record = db.execute("""
-            SELECT invalid_metrics FROM experiments
-            WHERE thread_key=? AND run_id=? AND output_log=? AND exit_code=? AND output_sha256 IS NOT NULL
-        """, (key, run["id"], str(log), run["code"])).fetchone()
-        if not record:
+        record = _experiment(db, key, run, log)
+        if (not record or run["code"] is None or record["exit_code"] != run["code"]
+                or not record["output_sha256"]):
             raise ValueError("終了した実験の測定値を確認できません。")
         rows = db.execute("""
             SELECT line_no, name, value, unit FROM metrics
             WHERE thread_key=? AND line_no>? AND (? IS NULL OR name=?) AND (? IS NULL OR unit=?)
             ORDER BY line_no LIMIT ?
         """, (key, after_line, metric, metric, unit, unit, limit + 1)).fetchall()
-    result = {"invalid_metrics": record[0], "rows": [
+    result = {"invalid_metrics": record["invalid_metrics"], "rows": [
         {"line_no": line, "name": name, "value": value, "unit": label}
         for line, name, value, label in rows[:limit]
     ]}
@@ -200,14 +217,9 @@ def verified_output(work_dir: Path, key: str, run: dict, folder: Path, *, report
     try:
         log = _output_log(folder, run)
         with _database(work_dir, readonly=True) as db:
-            experiment = db.execute("""
-                SELECT output_sha256, invalid_metrics, command, script_sha256 FROM experiments
-                WHERE thread_key=? AND run_id=? AND output_log=?
-                  AND status=? AND exit_code=?
-            """, (key, run["id"], str(log), "succeeded" if code == 0 else "failed", code)).fetchone()
-            if not experiment or not experiment[0]:
-                raise ValueError(_MISMATCH)
-            if report and experiment[2:] != (run["command"], run["digest"]):
+            experiment = _experiment(db, key, run, log)
+            if (not experiment or not experiment["output_sha256"] or experiment["exit_code"] != code
+                    or experiment["status"] != ("succeeded" if code == 0 else "failed")):
                 raise ValueError(_MISMATCH)
             rows = db.execute("""
                 SELECT line_no, name, value, unit, raw_line FROM metrics WHERE thread_key=? ORDER BY line_no
@@ -221,7 +233,8 @@ def verified_output(work_dir: Path, key: str, run: dict, folder: Path, *, report
                     points.append(row[:4])
 
             digest, invalid, tail = _measurements(log, verify)
-            if (digest, invalid) != experiment[:2] or next(rows, None) is not None:
+            if ((digest, invalid) != (experiment["output_sha256"], experiment["invalid_metrics"])
+                    or next(rows, None) is not None):
                 raise ValueError(_MISMATCH)
             if invalid or len(points) > MAX_FIGURE_POINTS:
                 if not report:
