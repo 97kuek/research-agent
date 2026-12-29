@@ -36,9 +36,9 @@ class ScheduleTest(unittest.TestCase):
     def test_review_cannot_use_the_previous_admin_channel(self):
         store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db")
         midnight = at("2026-01-10T00:00:00+09:00")
-        store.sync_rating_review(owner="U1", channel="C1", timezone="Asia/Tokyo", now=midnight - 60)
+        store.sync_review(owner="U1", channel="C1", timezone="Asia/Tokyo", now=midnight - 60)
         run = store.claim(midnight)
-        store.sync_rating_review(owner="U1", channel="C2", timezone="Asia/Tokyo", now=midnight + 1)
+        store.sync_review(owner="U1", channel="C2", timezone="Asia/Tokyo", now=midnight + 1)
         self.assertFalse(store.current(run["run_id"]))
         store.finish(run["run_id"], "access_changed")
         self.assertEqual(store.claim(midnight + 86400)["channel"], "C2")

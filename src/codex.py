@@ -69,9 +69,9 @@ def command(model_id, profile, session_id):
         "-c", f"model_reasoning_effort={_quote(profile.effort)}",
         "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "--disable", "computer_use",
     ]
-    if profile.name in ("rating-review", "onboarding"):
+    if profile.name in ("nightly-review", "onboarding"):
         args += ["--ephemeral", "-c", 'web_search="disabled"']
-    if profile.guard or profile.name in ("experiment-report", "rating-review", "onboarding"):
+    if profile.guard or profile.name in ("experiment-report", "nightly-review", "onboarding"):
         args += ["--disable", "shell_tool", "--disable", "unified_exec"]
     research = profile.guard and profile.name == "research"
     if research:

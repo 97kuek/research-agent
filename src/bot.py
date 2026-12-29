@@ -769,7 +769,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 threadstate.end_turn(key, ts)
                 if not is_error and event.get("user") in ALLOWED_USER_IDS:
                     if prepared and prepared[0]["experiments"] and not profile.external:
-                        research_review.track(channel, owner, target)
+                        research_review.track(channel, owner, target, thread_ts)
                     threadstate.remember(key, scope, provider, event["user"], request, result, files,
                                          attachments_through=ts if not resumed and complete else None)
                 post_approval_requests(client, channel, thread_ts, key)

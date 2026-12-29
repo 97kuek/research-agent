@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
 
-TASKS = {"probe": "モデル確認", "review": "評価分析", "feedback": "改善", "scheduled": "定期実行",
+TASKS = {"probe": "モデル確認", "review": "夜間の棚卸し", "feedback": "改善", "scheduled": "定期実行",
          "experiment": "実験分析", "onboarding": "初回案内"}
 FAILURES = {"timeout": "時間切れ", "unavailable": "CLI なし", "execution": "実行例外", "cli": "CLI エラー"}
 TOKENS = ("input_tokens", "output_tokens", "cache_tokens", "total_tokens")

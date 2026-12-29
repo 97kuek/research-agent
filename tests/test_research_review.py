@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bot_case import config
-from src import controls, experiment_records, profiles, registry, research_review, scheduler, threadstate
+from src import controls, experiment_records, profiles, ratings, registry, research_review, scheduler, threadstate
 
 MIDNIGHT = 1_800_025_200
 
@@ -26,10 +26,12 @@ class ResearchReviewTest(unittest.TestCase):
         self.info = dict(id="C1", name="lab", is_member=True, is_private=False, is_ext_shared=False)
         self.client.conversations_info.return_value = dict(channel=self.info)
         self.store = controls.store()
-        self.store.sync_rating_review(owner="U1", channel="C9", timezone="Asia/Tokyo", now=MIDNIGHT - 1)
+        self.store.sync_review(owner="U1", channel="C9", timezone="Asia/Tokyo", now=MIDNIGHT - 1)
         self.turn = Mock(return_value=(json.dumps(dict(evidence=["m1"], open="別の標本でも再現するか。",
                                                       question="この問いをここで区切りますか？",
-                                                      lesson="評価時に標本数を示す。", reason="差の解釈に必要。")),
+                                                      proposal=dict(kind="lesson", action="add",
+                                                                    instruction="評価時に標本数を示す。",
+                                                                    reason="差の解釈に必要。"))),
                                        None, False))
 
     def evidence(self, day=0):
@@ -97,6 +99,36 @@ class ResearchReviewTest(unittest.TestCase):
         self.assertEqual(edited, self.paper.read_text())
         self.night(3)
         self.assertEqual(self.turn.call_count, 2)
+
+    def test_one_review_uses_experiment_conversation_rating_and_existing_lesson_together(self):
+        self.agents.write_text("## 合意した教訓\n- 全例で評価する。\n")
+        self.evidence()
+        research_review.track("C1", "U1", self.scope, "3.1", str(MIDNIGHT - 40))
+        self.client.conversations_info.side_effect = lambda channel: {"channel": self.info | dict(id=channel)}
+        self.client.auth_test.return_value = {"bot_id": "B1", "user_id": "UB"}
+        self.client.conversations_replies.side_effect = lambda channel, ts, **kw: {"messages": [
+            {"thread_ts":ts, "ts":str(MIDNIGHT - 40) + ".1", "user":"U1", "text":"本比較のみ全例で。"},
+            {"thread_ts":ts, "ts":"2.2", "bot_id":"B1", "text":"評価を確認します。"}]}
+        ratings.register("C1", "2.1", "2.2")
+        ratings.record(dict(type="block_actions", user=dict(id="U1"), channel=dict(id="C1"),
+                            container=dict(channel_id="C1", message_ts="2.2"),
+                            message=dict(bot_id="B1", thread_ts="2.1", ts="2.2"),
+                            actions=[dict(action_id="rate_reply", value="down", action_ts="10.1")]),
+                       "B1", config.ALLOWED_USER_IDS)
+        self.turn.return_value = (json.dumps(dict(evidence=["m1"], proposal=dict(
+            kind="lesson", action="edit", target="L1", reason="試作を早めるため。",
+            instruction="本比較のみ全例で評価する。"))), None, False)
+        item = self.night()["pending"]
+        data = json.loads(self.turn.call_args.args[3])
+        self.assertEqual(data["評価"][0]["評価"], "👎")
+        self.assertIn("本比較のみ", data["会話"][0]["会話"][0]["本文"])
+        self.assertEqual(data["教訓"]["L1"], item["before"])
+        self.assertEqual(item["action"], "edit")
+        self.assertIn("C1:9.0", self.paper.read_text())
+        self.assertNotIn("本比較のみ", self.agents.read_text())
+        self.assertEqual(ratings.pending(), [])
+        self.night(1)
+        self.turn.assert_called_once()
 
     def test_changed_permissions_or_source_during_inference_discard_review(self):
         self.evidence()

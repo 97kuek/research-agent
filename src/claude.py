@@ -19,7 +19,7 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         "--output-format", "stream-json", "--verbose",
         "--settings", profile.settings,
     ]
-    if profile.name in ("rating-review", "onboarding"):
+    if profile.name in ("nightly-review", "onboarding"):
         cmd += ["--setting-sources", "", "--strict-mcp-config", "--tools", "", "--no-session-persistence"]
     elif profile.name.endswith("+feedback") or profile.name == "experiment-report":
         cmd += ["--setting-sources", "user", "--strict-mcp-config"]

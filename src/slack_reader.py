@@ -121,6 +121,43 @@ def _excerpt(text, limit):
     return text if len(text) <= limit else text[:limit] + "…"
 
 
+def _context_page(client, channel, thread, **options):
+    try:
+        return client.conversations_replies(channel=channel, ts=thread, limit=100, **options)
+    except SlackApiError as exc:
+        if exc.response.get("error") == "thread_not_found":
+            return None
+        raise
+
+
+def nightly_conversations(client, channel, allowed, threads, *, after, until):
+    """新しい順に指定された最大6スレッドで、対象期間の本人と当 Bot の発言だけを抜粋する。"""
+    targets = [(ts, owner) for ts, owner in threads[:6] if owner in allowed]
+    if not targets or until <= after or not internal_channel(client, channel):
+        return []
+    bot = client.auth_test()
+    samples = []
+    for thread, owner in targets:
+        page = _context_page(client, channel, _timestamp(thread), oldest=f"{after:.6f}",
+                             latest=f"{until:.6f}", inclusive=True)
+        if page is None:
+            continue
+        posts = deque(maxlen=6)
+        for message in page["messages"]:
+            ts = message["ts"]
+            if (message.get("channel", channel) != channel or (message.get("thread_ts") or ts) != thread
+                    or not after < float(_timestamp(ts)) <= until
+                    or float((message.get("edited") or {}).get("ts", ts)) > until):
+                continue
+            post = _post(message, {owner}, bot)
+            if post:
+                author = "依頼者" if post["user"] == owner else "Research Agent"
+                posts.append({"発言者": author, "本文": _excerpt(post["text"], 400)})
+        if posts:
+            samples.append({"会話": list(posts)})
+    return samples
+
+
 def rating_context(client, channel, allowed, thread, message_ts, user_id):
     """評価した人と他の参加者を区別し、対象の回答と前後各3件だけを分析に渡す。"""
     if user_id not in allowed:
@@ -130,12 +167,9 @@ def rating_context(client, channel, allowed, thread, message_ts, user_id):
     before, after, answer = deque(maxlen=3), [], None
     cursors, options = set(), {}
     while True:
-        try:
-            page = client.conversations_replies(channel=channel, ts=thread, limit=100, **options)
-        except SlackApiError as exc:
-            if exc.response.get("error") == "thread_not_found":
-                return None
-            raise
+        page = _context_page(client, channel, thread, **options)
+        if page is None:
+            return None
         for message in page["messages"]:
             ts = message["ts"]
             if (message.get("channel", channel) != channel or (message.get("thread_ts") or ts) != thread

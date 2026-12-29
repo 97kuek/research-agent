@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter
 
-REVIEW_JOB = "rating-review"
+REVIEW_JOB = "rating-review"  # 登録済みの予定と停止中の実行を引き継ぐ固定 ID
 _PART = re.compile(r"(?:\*|[0-9]{1,2}(?:-[0-9]{1,2})?)(?:/[0-9]{1,2})?")
 _CURRENT = """
     FROM runs r JOIN jobs j ON r.job_id=j.id AND r.revision=j.revision
@@ -111,8 +111,8 @@ class Store:
                 db.execute("BEGIN IMMEDIATE")
             yield db
 
-    def sync_rating_review(self, *, owner, channel, timezone, now):
-        """管理者設定に合わせて評価の棚卸しを1件だけ保つ。同じ設定なら停止中の予定も引き継ぐ。"""
+    def sync_review(self, *, owner, channel, timezone, now):
+        """管理者設定に合わせて研究の棚卸しを1件だけ保つ。同じ設定なら停止中の予定も引き継ぐ。"""
         with self._db(write=True) as db:
             if not owner or not channel:
                 db.execute("UPDATE jobs SET active=0, revision=revision+1 WHERE id=? AND active=1", (REVIEW_JOB,))
@@ -121,7 +121,7 @@ class Store:
             due = next_time(cron, timezone, 0, now)
             # Slack のスレッドに属さない。モデルとエフォートは分析時に研究ごとに選ぶ。
             db.execute("""
-                INSERT INTO jobs VALUES (?,1,1,?,?,?,'評価の棚卸し',?,?,0,NULL,NULL,?,?,'')
+                INSERT INTO jobs VALUES (?,1,1,?,?,?,'研究の棚卸し',?,?,0,NULL,NULL,?,?,'')
                 ON CONFLICT(id) DO UPDATE SET revision=jobs.revision+1, active=1,
                     owner=excluded.owner, channel=excluded.channel, timezone=excluded.timezone, next_at=excluded.next_at
                 WHERE jobs.active=0 OR jobs.owner!=excluded.owner OR jobs.channel!=excluded.channel

@@ -1,25 +1,32 @@
-"""毎晩、同じ研究で変わった資料と照合済みの実験から現在地を見直す。"""
+"""0時の予定で、研究ごとに新しい根拠・会話・評価を一度だけ見直す。"""
 
 import json
 import logging
 import secrets
+import tempfile
+import time
+from collections import defaultdict
+from pathlib import Path
 
-from . import config, controls, experiment_records, profiles, rating_review, registry, research_memory, slack_reader, threadstate
-from .improvements import validate_improvement
+from . import config, controls, experiment_records, model_updates, profiles, ratings
+from . import registry, research_memory, slack_reader, threadstate
+from .improvements import plain_instruction
 from .research_memory import fingerprint
+from .usage import Usage
 
 log = logging.getLogger(__name__)
 
 
-def track(channel, owner, target):
-    key = "_research_review:" + channel
-    state = threadstate.get(key)
-    if state.get("scope") == target and state.get("owner") == owner:
-        return
-    with threadstate.edit(key) as state:
+def track(channel, owner, target, thread=None, ts=None):
+    """Slack の本文は保存せず、Bot とやりとりしたスレッドを次の棚卸しで読み直す。"""
+    with threadstate.edit("_research_review:" + channel) as state:
         if state.get("scope") != target:
             state.clear()
         state.update(owner=owner, scope=target)
+        if thread:
+            recent = state.setdefault("recent", {})
+            recent[thread] = [time.time() if ts is None else float(ts), owner]
+            state["recent"] = dict(sorted(recent.items(), key=lambda x: x[1], reverse=True)[:12])
 
 
 def _materials(docs, evidence):
@@ -43,24 +50,6 @@ def _materials(docs, evidence):
     return {"研究の資料": docs, "実験": experiments}, facts
 
 
-def _parse(text, materials):
-    text = text.strip().removeprefix("```json").removesuffix("```").strip()
-    data = json.loads(text)
-    if not isinstance(data, dict) or data.keys() - {"evidence", "open", "question", "lesson", "reason"}:
-        raise ValueError("棚卸しの形式を確認できません。")
-    ids = data.pop("evidence", [])
-    known = {key for row in materials["実験"] for key in row["測定"]}
-    if not isinstance(ids, list) or len(ids) > 3 or not set(ids) <= known:
-        raise ValueError("実験の出典が一致しません。")
-    for line in data.values():
-        if (not isinstance(line, str) or len(line) > 120 or not line.isprintable()
-                or slack_reader.contains_private_text(line) or any(ch in line for ch in "<>`")):
-            raise ValueError("棚卸しの内容を確認できません。")
-    if data.get("lesson") or data.get("reason"):
-        data["reason"], data["lesson"] = validate_improvement(data.get("reason"), data.get("lesson"))
-    return data, list(dict.fromkeys(ids))
-
-
 def _note(facts, selected, result):
     lines = []
     for key in selected:
@@ -76,82 +65,227 @@ def _note(facts, selected, result):
     return "\n".join(lines)
 
 
-def _channel(client, store, run, run_turn, channel, state):
-    target = state["scope"]
-    owner = state["owner"]
-    key = "_research_review:" + channel
+def _proposal(change, materials, ids):
+    """変更前の原文と承認先は、モデルが選んだ候補の ID から引き直す。"""
+    if not isinstance(change, dict) or change.keys() - {
+        "kind", "action", "target", "instruction", "reason", "basis", "shareable"
+    }:
+        raise ValueError("変更案の形式を確認できません。")
+    kind, action = change["kind"], change["action"]
+    target = change.get("target")
+    if (kind not in ("lesson", "instruction", "code") or action not in ("add", "edit", "delete")
+            or (action == "add") != (target is None) or (kind == "code" and action != "add")):
+        raise ValueError("変更の種類と対象が一致しません。")
+    text = change.get("instruction", "")
+    if (action == "delete") != (text == ""):
+        raise ValueError("変更内容を確認できません。")
+    text = plain_instruction(text, 240) if text else ""
+    reason = plain_instruction(change["reason"], 120)
+    if kind == "lesson":
+        before = materials["教訓"][target] if target else ""
+        if not (before or action == "add") or text in materials["教訓"].values():
+            raise ValueError("教訓が重複しているか、対象が不明です。")
+        return dict(action=action, before=before, lesson=text, reason=reason,
+                    shareable=action == "add" and change.get("shareable") is True), None
 
-    def current():
-        if not rating_review.current(store, run) or owner not in config.ALLOWED_USER_IDS:
-            return None
-        profile = profiles.current(client, channel)
-        if (profile and not profile.external and profile.name == "research" and profile.guard
-                and controls.scope(profile) == target):
-            return profile
+    # 研究資料の文を管理先に直接引用しない。対象の指示は管理先で既に承認済み。
+    source = json.dumps({k: v for k, v in materials.items() if k != "管理者の指示"}, ensure_ascii=False)
+    for field in (reason, text):
+        if any(field[i:i + 16] in source for i in range(len(field) - 15)):
+            raise ValueError("資料の転記を含む改善案です。")
+    basis = {"explicit": "本人の説明", "inferred": "モデルの推測"}[change["basis"]]
+    samples = materials["評価"]
+    up = sum(row["評価"] == "👍" for row in samples)
+    counts = f" 👍{up} 👎{len(samples) - up}" if samples else ""
+    return {}, dict(kind=kind, action=action, target_id=ids[target] if target is not None else None,
+                    instruction=text, reason=f"夜間の棚卸し{counts}（{basis}）{reason}")
 
-    profile = current()
-    if not profile:
+
+def _parse(text, materials, ids):
+    data = json.loads(text.strip().removeprefix("```json").removesuffix("```").strip())
+    if not isinstance(data, dict) or data.keys() - {"evidence", "open", "question", "proposal"}:
+        raise ValueError("棚卸しの形式を確認できません。")
+    selected = data.pop("evidence", [])
+    known = {key for row in materials["実験"] for key in row["測定"]}
+    if not isinstance(selected, list) or len(selected) > 3 or not set(selected) <= known:
+        raise ValueError("実験の出典が一致しません。")
+    local, admin = {}, None
+    if "proposal" in data:
+        local, admin = _proposal(data.pop("proposal"), materials, ids)
+    for line in data.values():
+        if (not isinstance(line, str) or len(line) > 120 or not line.isprintable()
+                or slack_reader.contains_private_text(line) or any(ch in line for ch in "<>`")):
+            raise ValueError("棚卸しの内容を確認できません。")
+    return list(dict.fromkeys(selected)), data | local, admin
+
+
+def _analyze(client, run, run_turn, channel, profile, materials, active):
+    ids = {f"G{i}": key for i, key in enumerate(active, 1)}
+    materials["管理者の指示"] = {label: active[key] for label, key in ids.items()}
+    model, effort = model_updates.defaults_for(channel, profile)
+    key = f"nightly-review:{run['run_id']}"
+    usage = Usage(key, model, effort, None, False, review=True)
+    error = True
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            prompt = (config.PROFILES_DIR / "research/nightly.md").read_text()
+            isolated = profiles.Profile("nightly-review", prompt, '{"autoMemoryEnabled":false}',
+                                        work_dir=Path(folder), effort=effort)
+            text, _, failed = run_turn(client, channel, None, json.dumps(materials, ensure_ascii=False), None,
+                                       model, isolated, usage, {"AGENT_THREAD": key}, 0)
+        if failed:
+            raise RuntimeError("棚卸しに失敗しました。")
+        result = _parse(text, materials, ids)
+        error = False
+        return result
+    except Exception as exc:
+        if not usage.failure:
+            usage.failed(exc)
+        raise
+    finally:
+        usage.finish(error)
+
+
+def _feedback(client, channel, votes):
+    samples, used = [], []
+    for vote in votes[:6]:
+        context = slack_reader.rating_context(client, channel, config.ALLOWED_USER_IDS, vote.thread_ts,
+                                              vote.message_ts, vote.user_id)
+        if context is None:
+            ratings.mark_reviewed([vote])
+            continue
+        samples.append({"評価": "👍" if vote.value == "up" else "👎", **context})
+        used.append(vote)
+    return samples, used
+
+
+def _current(store, run):
+    return (store.current(run["run_id"]) and run["owner"] in config.ADMIN_USER_IDS
+            and run["channel"] == config.ADMIN_CHANNEL_ID)
+
+
+def _channel(client, store, run, run_turn, channel, state, votes):
+    if not _current(store, run):
         return "access_changed"
-    docs = research_memory.documents(profile.work_dir)
-    before = fingerprint(docs)
-    # 初回に分析が失敗しても、次の0時に同じ未確認の実験から再開する。
-    with threadstate.edit(key) as latest:
-        if latest and latest.get("scope") != target:
+    manager = controls.improvements()
+    can_share = bool(manager.proposal_source(client, channel))
+    if votes and not can_share:
+        if not state:
             return "access_changed"
-        if not latest:
-            latest.update(owner=owner, scope=target)
-        after = latest.setdefault("through", run["due_at"] - 86400)
-    period = dict(after=after, until=run["due_at"], allowed=config.ALLOWED_USER_IDS, scope=target)
-    evidence, through = experiment_records.nightly_evidence(profile.work_dir, channel, **period)
-    # 空の雛形の作成や自分が整理した欄だけではモデルを呼ばない。
-    changed = before != state.get("fingerprint") and any(
-        text.strip() and text != (registry.TEMPLATES / name).read_text() for name, text in docs.items())
-    result, selected = {}, []
-    if changed or evidence:
+        votes = []  # 管理先に共有できない評価は保留。研究内の整理は続ける。
+    profile = profiles.current(client, channel)
+    if not profile or profile.external or profile.name != "research" or not profile.guard:
+        return "access_changed"
+    target = controls.scope(profile)
+    key = "_research_review:" + channel
+    due = run["due_at"]
+    owner = state.get("owner") or votes[0].user_id
+    if owner not in config.ALLOWED_USER_IDS or state.get("scope", target) != target:
+        return "access_changed"
+
+    # 以前に評価だけ記録されたチャンネルでは、フォルダの照合が済むまで評価だけを扱う。
+    docs, evidence, recent = {}, [], []
+    changed = False
+    if state:
+        docs = research_memory.documents(profile.work_dir)
+        with threadstate.edit(key) as latest:
+            if latest and latest.get("scope") != target:
+                return "access_changed"
+            if not latest:
+                latest.update(owner=owner, scope=target)
+            after = latest.setdefault("through", due - 86400)
+        period = dict(after=after, until=due, allowed=config.ALLOWED_USER_IDS, scope=target)
+        evidence, through = experiment_records.nightly_evidence(profile.work_dir, channel, **period)
+        changed = state.get("fingerprint") != fingerprint(docs) and any(
+            text.strip() and text != (registry.TEMPLATES / name).read_text() for name, text in docs.items())
+        if evidence:
+            last = threadstate.get(evidence[-1]["thread_key"]).get("experiment", {})
+            if not controls.readable_experiment(last, channel, config.ALLOWED_USER_IDS, target):
+                return "access_changed"
+            owner = last["owner"]
+        recent = [(thread, user) for thread, (ts, user) in state.get("recent", {}).items()
+                  if ts <= due and user in config.ALLOWED_USER_IDS and not any(v.thread_ts == thread for v in votes)]
+
+    samples, votes = _feedback(client, channel, votes)
+    chats = slack_reader.nightly_conversations(client, channel, config.ALLOWED_USER_IDS, recent,
+                                             after=state.get("chat_through", due - 86400), until=due)
+    selected, result, admin = [], {}, None
+    status = "skipped"
+    if changed or evidence or chats or samples:
+        if votes and not set(votes).issubset(ratings.pending()):
+            return "skipped"
         materials, facts = _materials(docs, evidence)
-        result, selected = rating_review.analyze(
-            client, run, run_turn, channel, profile, materials,
-            instructions=(config.PROFILES_DIR / "research/nightly.md").read_text(), parse=_parse)
-        if (not current() or research_memory.documents(profile.work_dir) != docs
-                or experiment_records.nightly_evidence(profile.work_dir, channel, **period) != (evidence, through)):
+        materials.update(教訓=research_memory.lessons(docs), 会話=chats, 評価=samples,
+                         管理者に提案可能=can_share, 研究に保存可能=bool(state))
+        active = manager.active(channel)
+        selected, result, admin = _analyze(client, run, run_turn, channel, profile, materials, active)
+        if not state and (result.get("action") or result.get("question")):
             return "access_changed"
-    if evidence:
-        last = threadstate.get(evidence[-1]["thread_key"]).get("experiment", {})
-        if not controls.readable_experiment(last, channel, config.ALLOWED_USER_IDS, target):
+        if (not _current(store, run) or profiles.current(client, channel) != profile
+                or owner not in config.ALLOWED_USER_IDS or manager.active(channel) != active
+                or any(user not in config.ALLOWED_USER_IDS for _, user in recent)
+                or state and (research_memory.documents(profile.work_dir) != docs
+                              or experiment_records.nightly_evidence(profile.work_dir, channel, **period)
+                              != (evidence, through))):
             return "access_changed"
-        owner = last["owner"]
+
+        def claim_votes(source=None):
+            if (not _current(store, run) or any(v.user_id not in config.ALLOWED_USER_IDS for v in votes)
+                    or source is not None and profiles.from_info(source) != profile):
+                return "access_changed"
+            if votes and not ratings.mark_reviewed(votes, require_all=True):
+                return "skipped"
+
+        if admin and can_share:
+            status, _ = manager.submit(client, channel=channel, before_submit=claim_votes, **admin)
+            if status == "failed" and votes:
+                ratings.retry_review(votes)
+            if status not in ("sent", "duplicate", "unconfirmed"):
+                return status
+        elif stopped := claim_votes():
+            return stopped
+        elif state:
+            status = "reviewed"
+    if not state:
+        return status
+
     with threadstate.edit(key) as latest:
         if latest.get("scope") != target or latest.get("through") != after:
             return "access_changed"
-        progress = state.get("progress")
         if selected:
             note = _note(facts, selected, result)
-            docs, progress = research_memory.update_progress(profile.work_dir, before, note, progress)
+            docs, latest["progress"] = research_memory.update_progress(
+                profile.work_dir, fingerprint(docs), note, latest.get("progress"))
         signature = fingerprint(docs)
-        latest.update(through=through, fingerprint=signature, progress=progress)
-        if result.get("question") or result.get("lesson"):
+        latest.update(through=through, chat_through=due, fingerprint=signature)
+        for thread, pair in state.get("recent", {}).items():
+            if pair[0] <= due and latest.get("recent", {}).get(thread) == pair:
+                latest["recent"].pop(thread)
+        if result.get("question") or result.get("action"):
+            result.pop("open", None)
             latest["pending"] = dict(owner=owner, scope=target, token=secrets.token_hex(16),
-                                     admin=run["channel"], fingerprint=signature,
-                                     question=result.get("question", ""), lesson=result.get("lesson", ""),
-                                     reason=result.get("reason", ""))
+                                     admin=run["channel"], fingerprint=signature, **result)
         elif latest.get("pending", {}).get("fingerprint") != signature:
             latest.pop("pending", None)
-    return "reviewed" if changed or evidence else "skipped"
+    return status
 
 
 def execute(client, store, run, run_turn):
-    results = set()
+    groups = defaultdict(list)
+    for vote in ratings.pending():
+        if vote.user_id in config.ALLOWED_USER_IDS and vote.action_ts <= run["due_at"] * 1_000_000:
+            groups[vote.channel].append(vote)
     targets = threadstate.review_targets()
-    # 導入前から稼働している研究は、直近の実験の本人と作業場を改めて照合する。
     runs = sorted(threadstate.experiments().values(), key=lambda r: r.get("started") or 0, reverse=True)
     for previous in runs:
         channel, target = previous.get("channel"), previous.get("scope")
         if channel and target and previous.get("owner") in config.ALLOWED_USER_IDS:
             targets.setdefault(channel, dict(scope=target, owner=previous["owner"]))
-    for channel, state in targets.items():
+    results = set()
+    for channel in dict.fromkeys([*targets, *groups]):
         try:
-            results.add(_channel(client, store, run, run_turn, channel, state))
+            results.add(_channel(client, store, run, run_turn, channel, targets.get(channel, {}), groups[channel]))
         except Exception as exc:
-            log.warning("research review failed (%s)", type(exc).__name__)
+            log.warning("nightly review failed (%s)", type(exc).__name__)
             results.add("failed")
-    return next((s for s in ("failed", "access_changed", "reviewed") if s in results), "skipped")
+    return next((s for s in ("unconfirmed", "failed", "access_changed", "sent", "reviewed") if s in results), "skipped")

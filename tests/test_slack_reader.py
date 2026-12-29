@@ -33,6 +33,51 @@ class SlackReaderTest(unittest.TestCase):
     def context(self, ts="1700000005.000001", user="U1"):
         return slack_reader.rating_context(self.client, "C1", self.allowed, PARENT, ts, user)
 
+    def test_nightly_conversations_limit_period_participants_and_private_text(self):
+        self.client.conversations_info.return_value["channel"]["is_ext_shared"] = False
+        replies = self.client.conversations_replies
+
+        def reply(i, text, **fields):
+            return message(f"170000000{i}.000001", text, thread_ts=PARENT, **fields)
+
+        replies.side_effect = [
+            SlackApiError("deleted", {"error": "thread_not_found"}),
+            {"messages": [message(PARENT, "対象期間より前"), reply(1, "前回まで"),
+                          reply(2, "非公開", user="U2"), reply(3, "他のアプリ", bot_id="B9"),
+                          reply(4, "別の投稿") | {"thread_ts": "123.1"}, reply(5, "別の場所", channel="C2"),
+                          reply(6, "未確定", edited={"ts": "1700000009.1"}),
+                          reply(7, "比較 <@U9> https://example.test", files=[{"title": "添付"}]),
+                          reply(8, "精度 API_KEY=hidden", user="UBOT", bot_id="BBOT"), reply(9, "翌日")]},
+        ]
+        result = slack_reader.nightly_conversations(
+            self.client, "C1", self.allowed, [("1.2", "U9"), ("2.2", "U1"), (PARENT, "U1")],
+            after=1700000001.000001, until=1700000008.000001)
+        self.assertEqual(result, [{"会話": [{"発言者": "依頼者", "本文": "比較 ［省略］ ［省略］"},
+                                        {"発言者": "Research Agent", "本文": "精度 ［省略］"}]}])
+        self.assertEqual([call.kwargs["ts"] for call in replies.call_args_list], ["2.2", PARENT])
+        self.client.conversations_history.assert_not_called()
+
+    def test_nightly_conversations_only_read_bounded_samples_in_internal_channels(self):
+        threads = [(f"{i}.1", "U1") for i in range(1, 9)]
+        replies = self.client.conversations_replies
+
+        def sample():
+            return slack_reader.nightly_conversations(self.client, "C1", self.allowed, threads, after=0, until=99)
+
+        info = self.client.conversations_info.return_value["channel"]
+        for flag in (None, True):
+            info["is_ext_shared"] = flag
+            self.assertEqual(sample(), [])
+        replies.assert_not_called()
+        info["is_ext_shared"] = False
+        replies.side_effect = lambda ts, **kw: {"messages": [
+            message(f"10.{i}", str(i) * 900, thread_ts=ts) for i in range(1, 9)]}
+        result = sample()
+        self.assertEqual(len(result), 6)
+        self.assertEqual(replies.call_count, 6)
+        for thread in result:
+            self.assertEqual([item["本文"] for item in thread["会話"]], [str(i) * 400 + "…" for i in range(3, 9)])
+
     def test_rating_context_follows_pages_around_own_reply_and_hides_identifiers(self):
         def reply(i, text, **fields):
             return message(f"170000000{i}.000001", text, thread_ts=PARENT, **fields)

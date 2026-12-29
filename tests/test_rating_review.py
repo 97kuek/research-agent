@@ -13,7 +13,7 @@ from slack_sdk.errors import SlackApiError
 from bot_case import config
 from src import claude, codex, controls, profiles, ratings, scheduler, threadstate
 
-IDEA = dict(kind="instruction", basis="explicit", reason="条件をそろえると差を読み取れた。",
+IDEA = dict(kind="instruction", action="add", basis="explicit", reason="条件をそろえると差を読み取れた。",
             instruction="比較表では条件と単位をそろえる。")
 MIDNIGHT = 1_800_025_200  # UTC の15時は日本の0時
 
@@ -25,7 +25,7 @@ class ReviewTest(unittest.TestCase):
         self.enterContext(patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, ADMIN_USER_IDS={"U1"},
                                          ADMIN_CHANNEL_ID="C9"))
         self.store = controls.store()
-        self.store.sync_rating_review(owner="U1", channel="C9", timezone="Asia/Tokyo", now=MIDNIGHT - 1)
+        self.store.sync_review(owner="U1", channel="C9", timezone="Asia/Tokyo", now=MIDNIGHT - 1)
         self.due = self.store.list("U1", "C9", "rating-review")[0]["next_at"]
         self.client = Mock()
         self.client.auth_test.return_value = {"bot_id": "B1", "user_id": "UB"}
@@ -37,7 +37,7 @@ class ReviewTest(unittest.TestCase):
         self.enterContext(patch.object(profiles, "entries", return_value=[
             ("C1", {"profile": "research", "model": "astra"}), ("C9", {"profile": "research", "model": "opus"}),
         ]))
-        self.turn = Mock(return_value=(json.dumps(IDEA), "unused", False))
+        self.turn = Mock(return_value=(json.dumps({"proposal": IDEA}), "unused", False))
 
     @staticmethod
     def messages(channel, ts, **kw):
@@ -72,14 +72,14 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(self.night(1), "skipped")
         self.turn.assert_called_once()
         _, channel, _, body, resume, model, profile, _, _, continues = self.turn.call_args.args
-        self.assertEqual((channel, resume, model, profile.name, continues), ("C1", None, "astra", "rating-review", 0))
+        self.assertEqual((channel, resume, model, profile.name, continues), ("C1", None, "astra", "nightly-review", 0))
         self.assertFalse(profile.work_dir.exists())
         self.assertIsNone(profile.request_dir)
         self.assertIn("架空の結果", body)
         self.assertIn("非公開の回答C1", body)
         self.assertIn("単位をそろえてほしい", body)
         self.assertNotIn("U1", body)
-        self.assertCountEqual([v["評価"] for v in json.loads(body)], ["👍", "👎"])
+        self.assertCountEqual([v["評価"] for v in json.loads(body)["評価"]], ["👍", "👎"])
         self.client.chat_postMessage.assert_called_once()
         card = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(card["channel"], "C9")
@@ -105,7 +105,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(self.night(), "skipped")
         self.assertFalse(self.client.mock_calls)
         self.turn.assert_not_called()
-        self.turn.return_value = ('{"kind":"skip"}', None, False)
+        self.turn.return_value = ('{}', None, False)
         self.assertEqual(self.night(1), "skipped")
         self.assertEqual(self.night(2), "skipped")
         self.turn.assert_called_once()
@@ -114,8 +114,8 @@ class ReviewTest(unittest.TestCase):
     def test_review_does_not_mix_channels_and_routes_code_to_existing_review(self):
         self.press()
         self.press("C9", value="up")
-        self.turn.side_effect = [('{"kind":"skip"}', None, False),
-                                 (json.dumps(IDEA | dict(kind="code", basis="inferred")), None, False)]
+        self.turn.side_effect = [('{}', None, False),
+                                 (json.dumps({"proposal": IDEA | dict(kind="code", basis="inferred")}), None, False)]
         self.assertEqual(self.night(), "sent")
         first, second = self.turn.call_args_list
         self.assertEqual((first.args[5], second.args[5]), ("astra", "opus"))
@@ -131,7 +131,7 @@ class ReviewTest(unittest.TestCase):
 
         def withdraw(*args):
             self.press(at="10.2")
-            return json.dumps(IDEA), None, False
+            return json.dumps({"proposal": IDEA}), None, False
 
         self.turn.side_effect = withdraw
         self.assertEqual(self.night(), "skipped")
@@ -151,7 +151,7 @@ class ReviewTest(unittest.TestCase):
 
         def revoke(*args):
             self.info["C9"]["is_member"] = False
-            return json.dumps(IDEA), None, False
+            return json.dumps({"proposal": IDEA}), None, False
 
         self.turn.side_effect = revoke
         self.assertEqual(self.night(2), "access_changed")
@@ -161,11 +161,11 @@ class ReviewTest(unittest.TestCase):
     def test_transient_and_invalid_results_retry_without_exposing_content(self):
         self.press()
         self.client.conversations_replies.side_effect = SlackApiError("secret", {"error": "ratelimited"})
-        with self.assertLogs("src.rating_review", "WARNING") as logs:
+        with self.assertLogs("src.research_review", "WARNING") as logs:
             self.assertEqual(self.night(), "failed")
             self.client.conversations_replies.side_effect = self.messages
             for day, bad in enumerate(("secret", "https://example.test", "架空の結果を比較するための依頼です"), 1):
-                text = bad if day == 1 else json.dumps(IDEA | dict(instruction=bad))
+                text = bad if day == 1 else json.dumps({"proposal": IDEA | dict(instruction=bad)})
                 self.turn.return_value = text, None, False
                 self.assertEqual(self.night(day), "failed")
         self.assertNotIn("secret", str(logs.output))

@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, controls, experiments, jobs, model_updates, notion, profiles, rating_review
+from . import config, controls, experiments, jobs, model_updates, notion, profiles
 from . import request_tools, research_review, slack_delivery, workspace
 from .prompts import render
 from .usage import Usage
@@ -71,11 +71,7 @@ def _outbox(profile, run):
 
 def execute(client, store, run, run_turn):
     if run["id"] == jobs.REVIEW_JOB:
-        outcomes = {rating_review.execute(client, store, run, run_turn),
-                    research_review.execute(client, store, run, run_turn)}
-        status = next((s for s in ("unconfirmed", "failed", "access_changed", "sent", "reviewed")
-                       if s in outcomes), "skipped")
-        store.finish(run["run_id"], status)
+        store.finish(run["run_id"], research_review.execute(client, store, run, run_turn))
         return
     profile = _target(client, store, run)
     rid = run["run_id"]
@@ -139,7 +135,7 @@ def deliver(client, store, run, post_reply, upload_outbox):
 
 
 def sync_review(store):
-    store.sync_rating_review(owner=min(config.ADMIN_USER_IDS, default=""), channel=config.ADMIN_CHANNEL_ID,
+    store.sync_review(owner=min(config.ADMIN_USER_IDS, default=""), channel=config.ADMIN_CHANNEL_ID,
                              timezone=config.SCHEDULE_TIMEZONE, now=time.time())
 
 
