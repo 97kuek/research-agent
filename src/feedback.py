@@ -230,7 +230,7 @@ def approve():
             p["commit"] = _git(REPOSITORY, "commit-tree", tree, "-p", p["base"], "-m", "Update Research Agent")
             _save(state)
         _git(REPOSITORY, "update-ref", f"refs/heads/{p['branch']}", p["commit"])
-        result = {"branch": p["branch"], "commit": p["commit"], "repo": str(REPOSITORY)}
+        result = {"branch": p["branch"], "commit": p["commit"]}
         if enabled():
             result.update(_publish(p))
         _save({})

@@ -6,7 +6,6 @@
 guard.toml があるプロファイルでは、それを規則にしたガード（guard.py）を Claude の PreToolUse または Codex の run_command から使う。
 channels.toml では、チャンネルごとに作業場（work_dir）と、既定のモデル（model）とエフォート（effort）も決められる。
 招待時に作成した作業場はチャンネル ID で探し、手動設定の研究はチャンネル名で探す。
-channels.toml の [feedback] report には、フィードバックの PR を報告するチャンネルを書く。
 ファイルは依頼のたびに読み直すので、編集は再起動なしで反映される。
 """
 
@@ -37,8 +36,6 @@ from .config import (
 log = logging.getLogger(__name__)
 
 DEFAULT_PROFILE = "default"
-
-_channel_ids = {}
 
 
 @dataclass
@@ -83,7 +80,6 @@ def entries():
         # "チャンネル" = "プロファイル" と、"チャンネル" = { profile = …, work_dir = … } の 2 通りの書き方がある
         if isinstance(entry, str):
             entry = {"profile": entry}
-        # [feedback] のような、チャンネルの対応づけではない表は飛ばす
         if "profile" in entry:
             yield channel, entry
 
@@ -130,32 +126,6 @@ def from_info(info):
     if info.get("id") and threadstate.get(info["id"] + ":setup").get("blocked"):
         return None
     return load(DEFAULT_PROFILE)
-
-
-def report_channel(client):
-    """フィードバックの PR を報告するチャンネルの ID を返す（未設定、または見つからなければ None）。"""
-    name = _mapping().get("feedback", {}).get("report")
-    return find_channel(client, name) if name else None
-
-
-def find_channel(client, name):
-    """チャンネル名から ID を返す（見つからなければ None）。"""
-    if name not in _channel_ids:
-        target, cursor = _normalize(name), None
-        while True:
-            res = client.conversations_list(
-                types="public_channel,private_channel", exclude_archived=True, limit=1000, cursor=cursor
-            )
-            for info in res["channels"]:
-                if target in {_normalize(info[k]) for k in ("name", "name_normalized") if info.get(k)}:
-                    _channel_ids[name] = info["id"]
-            cursor = res.get("response_metadata", {}).get("next_cursor")
-            if name in _channel_ids or not cursor:
-                break
-        if name not in _channel_ids:
-            log.warning("channel %s not found; is the bot invited?", name)
-            return None
-    return _channel_ids[name]
 
 
 def base_settings():

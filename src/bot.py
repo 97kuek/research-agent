@@ -63,7 +63,7 @@ from .config import (
     WORK_DIR,
 )
 from .prompts import interactive, render
-from .slack_blocks import actions, plain
+from .slack_blocks import actions, plain, posted_ts, publish_card
 from .status import StatusReporter
 from .usage import Usage
 
@@ -200,15 +200,6 @@ def permalink(client, channel, ts):
         return ""
 
 
-def report(client, text):
-    """フィードバック反映の報告チャンネルに投稿する（channels.toml で設定していなければ何もしない）。"""
-    try:
-        if (channel := profiles.report_channel(client)) and slack_reader.internal_channel(client, channel):
-            post_reply(client, channel, None, text)
-    except Exception:
-        log.exception("failed to post report")
-
-
 def route(client, event, prompt, model, effort=None, *, automatic=False, profile=None):
     """確認中の修正案や操作への回答を処理し、新しい依頼は会話中のモデルに渡す。"""
     channel = event["channel"]
@@ -245,24 +236,6 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
         handle_request(client, event, prompt, model, effort, automatic=automatic, profile=profile)
 
 
-def request_feedback(client, event, request):
-    channel, thread_ts = event["channel"], event["thread_ts"]
-    key = sessions.thread_key(channel, thread_ts)
-    with thread_locks[key]:
-        try:
-            busy = feedback.start(key, permalink(client, channel, thread_ts))
-        except Exception:
-            log.exception("failed to start feedback")
-            post_reply(client, channel, thread_ts, "修正用の作業場を準備できませんでした。")
-            return
-        if busy:
-            link = f"[確認待ちの修正案]({busy['permalink']})" if busy.get("permalink") else "確認待ちの修正案"
-            post_reply(client, channel, thread_ts, f"{link}があります。そちらを閉じてから改めて依頼してください。")
-            return
-        sessions.register(key)
-        handle_request(client, event, f"【Bot の修正依頼】{request}", None, feedback_mode=True)
-
-
 def post_proposal(client, channel, thread_ts, is_error):
     """全文を提示した版だけを承認対象にする。編集や配信に失敗した案は再編集できる。"""
     key = sessions.thread_key(channel, thread_ts)
@@ -285,8 +258,7 @@ def post_proposal(client, channel, thread_ts, is_error):
         else:
             shown = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text="変更内容の全文",
                                             blocks=[plain(diff)])
-            if not shown.get("ts") or not shown.get("ok", True) or shown.get("channel", channel) != channel:
-                raise RuntimeError("差分の表示を確認できませんでした。")
+            posted_ts(shown, channel)
         if broken or is_error:
             problem = "構文エラー　" + "、".join(broken) if broken else "編集が途中で止まりました。"
             post_reply(client, channel, thread_ts, problem + " 修正内容を返信するか「やめる」で閉じてください。")
@@ -300,9 +272,7 @@ def post_proposal(client, channel, thread_ts, is_error):
         buttons = actions("feedback", token, (("approve", label), ("reject", "却下")))
         posted = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text,
                                          blocks=[plain(text), buttons])
-        if not posted.get("ts") or not posted.get("ok", True) or posted.get("channel", channel) != channel:
-            raise RuntimeError("承認ボタンの表示を確認できませんでした。")
-        threadstate.update(key, feedback_card=dict(ts=posted["ts"], token=token, branch=pending["branch"],
+        threadstate.update(key, feedback_card=dict(ts=posted_ts(posted, channel), token=token, branch=pending["branch"],
                                                    digest=feedback.pending()["review"]["digest"]))
     except Exception:
         log.exception("failed to post proposal")
@@ -311,22 +281,23 @@ def post_proposal(client, channel, thread_ts, is_error):
 
 def finish_feedback(client, key, approve):
     channel, thread_ts = key.split(":", 1)
+    card = threadstate.get(key).get("feedback_card")
     try:
         if approve:
             saved = feedback.approve()
             if saved.get("url"):
-                text = f"PR を作成しました。{saved['url']}\n本番への反映は管理者が行ってください。"
-                report(client, f"PR #{saved['number']}　{saved['url']}")
+                text = f"<{saved['url']}|PR #{saved['number']}> 作成済み　反映は管理者が行います。"
             else:
-                text = f"修正用ブランチに保存しました。\n`{saved['repo']}`　`{saved['branch']}`\n本番は変更していません。"
+                text = f"ローカルに保存済み　`{saved['branch']}`"
         else:
             feedback.discard()
             text = "修正案を破棄しました。"
         threadstate.update(key, feedback_card=None)
     except Exception:
         log.exception("failed to finish feedback")
-        text = "処理の完了を確認できません。保存先と差分を確認してください。"
-    post_reply(client, channel, thread_ts, text)
+        post_reply(client, channel, thread_ts, "処理の完了を確認できません。保存先と差分を確認してください。")
+        return
+    publish_card(client, channel, thread_ts, card["ts"] if card else None, text=text, blocks=[])
 
 
 @app.action(re.compile(r"^feedback_(approve|reject)$"))
@@ -897,13 +868,27 @@ def on_default_model(ack, body, client):
 @app.action(re.compile(r"^improvement_(source|all|code|reject|undo)$"))
 def on_improvement(ack, body, client):
     ack()
-    user = body["user"]["id"]
+    user, channel, ts = body["user"]["id"], body["channel"]["id"], body["message"]["ts"]
     if body["actions"][0]["action_id"] == "improvement_code" and user not in ALLOWED_USER_IDS:
         return
-    if request := controls.improvements().respond(client, body):
-        ts = body["message"]["ts"]
-        event = {"channel": body["channel"]["id"], "thread_ts": ts, "ts": ts, "user": user}
-        request_feedback(client, event, request)
+    key = sessions.thread_key(channel, ts)
+
+    def prepare_code():
+        try:
+            busy = feedback.start(key, permalink(client, channel, ts))
+        except Exception:
+            log.exception("failed to start feedback")
+            return "修正用の作業場を準備できませんでした。もう一度「修正案を作る」を押してください。"
+        if busy:
+            url = busy.get("permalink") if busy.get("thread", "").startswith(channel + ":") else None
+            link = f"<{url}|確認待ちの修正案>" if url else "確認待ちの修正案"
+            return f"{link}を閉じてから、もう一度「修正案を作る」を押してください。"
+
+    with thread_locks[key]:
+        if request := controls.improvements().respond(client, body, prepare_code=prepare_code):
+            event = {"channel": channel, "thread_ts": ts, "ts": ts, "user": user}
+            sessions.register(key)
+            handle_request(client, event, f"【Bot の修正依頼】{request}", None, feedback_mode=True)
 
 
 @app.action("notion_check")

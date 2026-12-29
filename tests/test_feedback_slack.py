@@ -24,11 +24,11 @@ class FeedbackSlackTest(BotTestCase):
             "channel": {"id": channel, "is_member": True, "is_private": False, "is_ext_shared": False}}
         self.client.chat_postMessage.side_effect = lambda **kw: {"ok": True, "ts": f"200.{self.client.chat_postMessage.call_count}"}
         self.client.chat_getPermalink.return_value = {"permalink": "https://example.org/card"}
+        self.client.chat_update.side_effect = lambda **kw: {"ok": True, "channel": kw["channel"], "ts": kw["ts"]}
         self.handle = self.enterContext(mock.patch.object(self.bot, "handle_request"))
-        self.report = self.enterContext(mock.patch.object(self.bot, "report"))
         self.start = self.enterContext(mock.patch.object(feedback, "start", side_effect=self.begin))
         self.save = self.enterContext(mock.patch.object(feedback, "approve", return_value={
-            "repo": "local.git", "branch": "feedback/test", "commit": "abc",
+            "branch": "feedback/test", "commit": "abc",
         }))
         self.diff = "diff --git a/README.md b/README.md\n+表示例 <@U1> ```"
         self.snapshot = self.enterContext(mock.patch.object(feedback, "_snapshot", return_value=("tree", self.diff, [])))
@@ -59,9 +59,23 @@ class FeedbackSlackTest(BotTestCase):
             self.click(action, **fake)
         self.click({**action, "value": "forged"})
         self.start.assert_not_called()
+        # 準備前に失敗したときだけ同じカードから再試行できる。
+        self.start.side_effect = [{"thread": "C9:1.2", "permalink": "https://example.org/other"}, RuntimeError("private")]
+        for busy in (True, False):
+            self.click(action)
+            self.handle.assert_not_called()
+            self.client.chat_update.assert_not_called()
+            notice = self.client.chat_postEphemeral.call_args.kwargs
+            self.assertEqual((notice["channel"], notice["user"]), ("C9", "U9"))
+            self.assertIn("もう一度", notice["text"])
+            self.assertEqual("https://example.org/other" in notice["text"], busy)
+            self.assertNotIn("private", notice["text"])
+        self.start.reset_mock()
+        self.start.side_effect = self.begin
         self.click(action)
         self.click(action)
         self.start.assert_called_once_with(self.KEY, "https://example.org/card")
+        self.client.chat_postMessage.assert_called_once()
         self.handle.assert_called_once()
         _, event, prompt, *_ = self.handle.call_args.args
         self.assertEqual((event["user"], event["channel"], event["thread_ts"]), ("U9", "C9", "200.1"))
@@ -106,7 +120,10 @@ class FeedbackSlackTest(BotTestCase):
         self.click(action, ts=ts)
         self.save.assert_called_once()
         self.assertIsNone(self.card())
-        self.report.assert_not_called()
+        self.client.chat_update.assert_called_once()
+        updated = self.client.chat_update.call_args.kwargs
+        self.assertEqual((updated["channel"], updated["ts"], updated["blocks"]), ("C9", ts, []))
+        self.assertIn("feedback/test", updated["text"])
 
     def test_no_button_for_unconfirmed_inline_diff(self):
         for failed in (TimeoutError(), {"ts": "202.1", "channel": "C1"}):
@@ -143,9 +160,14 @@ class FeedbackSlackTest(BotTestCase):
         action = posted["blocks"][-1]["elements"][0]
         self.save.assert_not_called()
         self.save.return_value = {"url": "https://example.org/pr/7", "number": 7}
-        self.click(action, ts=self.card()["ts"])
+        ts = self.card()["ts"]
+        self.click(action, ts=ts)
         self.save.assert_called_once()
-        self.report.assert_called_once()
+        self.client.chat_postMessage.assert_called_once()
+        self.client.chat_update.assert_called_once()
+        updated = self.client.chat_update.call_args.kwargs
+        self.assertEqual((updated["channel"], updated["ts"], updated["blocks"]), ("C9", ts, []))
+        self.assertIn("https://example.org/pr/7", updated["text"])
 
     def test_missing_or_failed_upload_never_enables_approval(self):
         self.snapshot.return_value = ("tree", "x" * (self.bot.DIFF_MAX_LEN + 1), [])

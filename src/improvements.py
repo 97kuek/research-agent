@@ -10,7 +10,7 @@ from pathlib import Path
 from slack_sdk.errors import SlackApiError
 
 from . import slack_reader
-from .slack_blocks import actions, plain
+from .slack_blocks import actions, plain, posted_ts
 
 log = logging.getLogger(__name__)
 
@@ -168,8 +168,7 @@ class Improvements:
         # 通信中は SQLite の書き込みロックを解放する。送信先は管理者設定に固定。
         try:
             posted = client.chat_postMessage(channel=proposal["admin"], **_card(proposal))
-            if not posted.get("ts") or posted.get("channel", proposal["admin"]) != proposal["admin"]:
-                raise ValueError("投稿先またはメッセージが不明です。")
+            ts = posted_ts(posted, proposal["admin"])
         except Exception as exc:
             log.warning("改善案の管理者向け投稿に失敗しました")
             try:
@@ -183,7 +182,7 @@ class Improvements:
                 return "failed", "改善案を管理者に送れませんでした。"
             return "unconfirmed", "改善案を管理者に送れませんでした。"
         with self._db(write=True) as db:
-            if not db.execute("UPDATE improvements SET message_ts=? WHERE id=?", (posted["ts"], proposal["id"])).rowcount:
+            if not db.execute("UPDATE improvements SET message_ts=? WHERE id=?", (ts, proposal["id"])).rowcount:
                 return "unconfirmed", "投稿に時間がかかり、改善案を登録できませんでした。"
         return "sent", ""
 
@@ -196,7 +195,7 @@ class Improvements:
                 ORDER BY state, rowid""", (self.admin_channel, channel))
             return "\n".join(dict.fromkeys(row["instruction"] for row in rows))
 
-    def respond(self, client, body) -> str | None:
+    def respond(self, client, body, *, prepare_code=None) -> str | None:
         reviewer = body.get("user", {}).get("id")
         channel = body.get("channel", {}).get("id")
         timestamp = body.get("message", {}).get("ts")
@@ -207,7 +206,7 @@ class Improvements:
             return
         action = actions[0]
         choice = next((name for name in _LABELS if action.get("action_id") == f"improvement_{name}"), None)
-        if not choice or not isinstance(action.get("value"), str):
+        if not choice or (choice == "code" and not prepare_code) or not isinstance(action.get("value"), str):
             return
         if not slack_reader.internal_channel(client, channel):
             return
@@ -221,6 +220,13 @@ class Improvements:
 
         # 反映後に Slack の更新だけ失敗しても、再クリックで現在の状態を表示できる。
         create = row["state"] == "proposed" and current["state"] == "code"
+        # Git の準備中は書き込みロックを持たない。編集を始められなければ元のボタンを残す。
+        if create and (failure := prepare_code()):
+            with self._db(write=True) as db:
+                db.execute("""UPDATE improvements SET state='proposed', reviewer=NULL, reviewed=NULL
+                              WHERE id=? AND state='code'""", (row["id"],))
+            client.chat_postEphemeral(channel=channel, user=reviewer, text=failure)
+            return
         try:
             client.chat_update(channel=channel, ts=timestamp, **_card(current, notice))
         except Exception:
