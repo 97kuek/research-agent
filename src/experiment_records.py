@@ -144,11 +144,16 @@ def _experiment(db, key, run, log):
     return row
 
 
-def cancel_start(work_dir, key, run):
-    """起動前に中止した仮記録を閉じる。保存先に既にあるログは読まない。"""
+def cancel_start(work_dir, key, run, folder, *, retry):
+    """今回の未起動の仮記録を閉じる。GPU の空き待ちなら再試行できるよう取り消す。"""
     with _database(work_dir) as db:
-        db.execute("UPDATE experiments SET status='not_started' WHERE thread_key=? AND run_id=? AND status='running'",
-                   (key, run["id"]))
+        row = _experiment(db, key, run, _output_log(folder, run))
+        if not row or row["status"] != "running" or row["output_sha256"] is not None:
+            raise ValueError(_MISMATCH)
+        if retry:
+            db.execute("DELETE FROM experiments WHERE thread_key=?", (key,))
+        else:
+            db.execute("UPDATE experiments SET status='not_started' WHERE thread_key=?", (key,))
 
 
 def record(work_dir: Path, key: str, run: dict, folder: Path, *,

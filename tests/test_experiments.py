@@ -444,13 +444,20 @@ class ExperimentTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status FROM experiments").fetchone(), ("not_started",))
         self.assertIn("実行ファイル", self.client.chat_update.call_args.kwargs["text"])
 
-    def test_gpu_taken_during_parent_post_requires_a_fresh_click_and_reuses_the_thread(self):
+    def test_gpu_taken_during_recording_requires_a_fresh_click_and_reuses_the_thread(self):
         self.preview(2)
-        device = self.idle.return_value
-        self.idle.side_effect = [device, gpu.Busy(device.uuid, "使用中")]
-        self.press(action_ts="201.1")
+        record = experiment_records.record
+
+        def take_gpu(*args):
+            record(*args)
+            self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+
+        with mock.patch.object(experiment_records, "record", side_effect=take_gpu):
+            self.press(action_ts="201.1")
         self.assert_not_started()
         self.assert_parent(2, "▶︎合計を確認")
+        with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM experiments").fetchone(), (0,))
         self.idle.side_effect = None
         self.poll(recover=True)
         self.press(action_ts="201.1")

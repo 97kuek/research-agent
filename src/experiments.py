@@ -177,7 +177,7 @@ def respond(client, body):
         notice = "実験の開始を取り消しました。"
         if action["action_id"] == "experiment_start":
             try:
-                _start(client, card)
+                run = _start(client, card)
                 notice = None
             except gpu.Busy as exc:
                 if "phase" in run:
@@ -222,15 +222,21 @@ def _start(client, card):
     def checked_resources():
         if time.time() - run["at"] > CARD_TTL:
             raise ValueError("確認から1時間を過ぎました。再度依頼してください。")
-        profile = _profile(client, run)
+        try:
+            profile = _profile(client, run)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError("実験の権限を確認できませんでした。") from exc
         if run["uuid"] and gpu.idle_gpu(run["gpu_index"]).uuid != run["uuid"]:
             raise ValueError("対象の GPU が変わりました。再度確認してください。")
-        if run["uuid"] and any(other["uuid"] == run["uuid"] and other["phase"] in ("starting", "running")
-                               for other in threadstate.experiments().values()):
-            raise gpu.Busy(run["uuid"], "この GPU は別の実験が使用中です。")
         return profile
 
     checked_command(checked_resources())
+    # 開始操作は直列に処理する。自分の仮記録を作る前に他の実験の予約だけを調べる。
+    if run["uuid"] and any(other["uuid"] == run["uuid"] and other["phase"] in ("starting", "running")
+                           for other in threadstate.experiments().values()):
+        raise gpu.Busy(run["uuid"], "この GPU は別の実験が使用中です。")
     folder = _folder({"id": card["token"]})
     if folder.exists():
         raise ValueError("実験の保存先に以前の記録があります。")
@@ -252,14 +258,9 @@ def _start(client, card):
         if reuse:
             raise ValueError("実験スレッドを確認できません。改めて依頼してください。") from None
         log.warning("could not get permalink for %s", key)
-    try:
-        profile = checked_resources()
-    except gpu.Busy:
-        raise
-    except ValueError as exc:
-        client.chat_postMessage(channel=run["channel"], thread_ts=run["parent_ts"], text=f"開始していません。{exc}")
-        raise
-    # 以降の記録と会話には、本人が確認した実際の起動コマンドを残す。
+    profile = _profile(client, run)
+    # 再試行用のカードには親投稿と元の依頼を残し、実験ノートには実行コマンドを残す。
+    run = run.copy()
     run.pop("parent_ts")
     run.update(id=card["token"], card=card["ts"], phase="starting", started=time.time(), command=run.pop("execution"))
     threadstate.update(key, experiment=run)
@@ -270,20 +271,23 @@ def _start(client, card):
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
         raise ValueError("実験ノートに記録できません。作業場を確認してください。") from None
     try:
-        # ノートのロック待ちや書き込み中に主ファイルや Python が変わる場合がある。
-        argv = checked_command(profile)
+        # ノートの保存待ちに共有範囲、GPU の空き、実行ファイルが変わる場合がある。
+        argv = checked_command(checked_resources())
         experiment_runner.launch(folder, profile.work_dir, argv, run["uuid"], config.CLI_ENV)
     except (ValueError, FileExistsError) as exc:
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
-        try:
-            experiment_records.cancel_start(profile.work_dir, key, run)
-        except Exception:
-            log.exception("could not close cancelled experiment record")
+        # 空き待ちに戻すのは、起動前の仮記録を取り消せたときだけ。
+        retry = isinstance(exc, gpu.Busy) and exc.uuid == run["uuid"]
+        experiment_records.cancel_start(profile.work_dir, key, run, folder, retry=retry)
+        if retry:
+            with threadstate.edit(key) as thread:
+                del thread["experiment"]
         if isinstance(exc, FileExistsError):
             raise ValueError("実験の保存先に以前の記録があります。") from None
         raise
     with threadstate.edit(key) as thread:
         thread["experiment"]["phase"] = "running"
+    return run
 
 
 def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates):
