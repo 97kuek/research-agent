@@ -95,7 +95,7 @@ def run_codex(prompt, session_id, model, profile, on_event, env=None):
     instructions = profile.prompt
     if profile.guard and profile.name == "research":
         instructions += "\n" + (PROFILES_DIR / "codex.md").read_text()
-    text = f"{instructions}\n\n## Slack の依頼\n\n{prompt}"
+    text = f"{instructions}\n\n## 今回の入力\n\n{prompt}"
     reply = None
     completed = failed = False
 

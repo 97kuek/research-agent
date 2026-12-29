@@ -313,6 +313,8 @@ class ExperimentTest(unittest.TestCase):
             self.assertIn(json.dumps(ctx["candidates"], ensure_ascii=False), prompt)
             self.assertIn("view_figure", prompt)
             self.assertIn("attach_figure", prompt)
+            self.assertIn(figures.instructions(), profile.prompt)
+            self.assertEqual(json.loads(prompt.rsplit("\n", 1)[1])["図の候補"], ctx["candidates"])
             self.assertNotIn("metrics", ctx)
             with self.assertRaises(ValueError):
                 request_tools._call(folder, ctx, "attach_figure", {"id": "../other.png"})
@@ -426,6 +428,8 @@ class ExperimentTest(unittest.TestCase):
         self.turn.assert_called_once()
         _, _, _, prompt, resume, model, profile, _, env, continues = self.turn.call_args.args
         self.assertIn("sum = 10", prompt)
+        self.assertNotIn(figures.instructions(), profile.prompt)
+        self.assertNotIn("attach_figure", prompt)
         self.assertEqual((resume, model, profile.effort, continues), (None, "opus", "high", 0))
         self.assertEqual(env["AGENT_THREAD"], f"experiment:{folder.name}")
         self.assertTrue({"Bash", "Edit", "Write"}.issubset(json.loads(profile.settings)["permissions"]["deny"]))

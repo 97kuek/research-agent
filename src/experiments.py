@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
 from . import figure_candidates, figures, profiles, request_tools, sessions, threadstate
-from .prompts import render
+from .prompts import experiment_result
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -166,21 +166,17 @@ def _start(client, run):
 
 def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates):
     """終了記録を資料として渡す。対話のセッションや承認、予定の変更権限は引き継がない。"""
-    question = f"\n確かめたいこと　{run['question']}" if run.get("question") else ""
-    prompt = render("experiment_result", title=run["title"], question=question, command=run["command"], code=code, log=tail)
     channel, thread = key.split(":", 1)
     ctx = {"experiments": True, "report": True}
     profile = controls.improved(profile, channel)
-    prompt += "\n\n推移やピークの確認には read_metrics で実験ノートの測定値と元ログの行番号を参照できる。"
-    if code == 0:
+    if code == 0 and (groups or candidates):
         profile = replace(profile, prompt=profile.prompt + "\n\n" + figures.instructions())
     if groups:
         ctx["metrics"] = figures.summary(groups)
-        prompt += "\n実験ノートの測定値（資料）\n" + json.dumps(ctx["metrics"], ensure_ascii=False)
     if candidates:
         ctx["candidates"] = {mid: name for mid, (name, _) in candidates.items()}
         ctx["previews"] = {mid: figures.thumbnail(data) for mid, (_, data) in candidates.items()}
-        prompt += "\n" + render("figure_candidates", candidates=json.dumps(ctx["candidates"], ensure_ascii=False))
+    prompt = experiment_result(run, code, tail, ctx)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         (root / "context.json").write_text(json.dumps(ctx))

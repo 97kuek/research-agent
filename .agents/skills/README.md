@@ -12,7 +12,7 @@
 
 | 役割 | 使うもの |
 | --- | --- |
-| 文・表・図を選ぶ | [SKILL.md](scientific-figures/SKILL.md) を実験成功時に渡す。通常の会話では `read_figure_guide` の「目的から選ぶ」で読む。 |
+| 文・表・図を選ぶ | 正常終了し、作図できる測定値か候補の図があるときに [SKILL.md](scientific-figures/SKILL.md) を渡す。それ以外でも必要なら `read_figure_guide` の「目的から選ぶ」で読む。 |
 | 比較の方法や投稿先に合わせる | [references/](scientific-figures/references/) の4資料から、必要なものを同じツールで読む。 |
 | 測定値から描く | [render.py](scientific-figures/scripts/render.py) も同じ [論文図の設定](scientific-figures/assets/DESIGN.md) を使う。掲載寸法で描き、PNG と PDF で軸名・配色・文字サイズをそろえる。 |
 | 独自の図を描く | [作図と検査](scientific-figures/assets/DESIGN.md) と [描画ライブラリ](scientific-figures/assets/paper/) を使う。終了報告ではシェルを使えないため、候補 PNG は実験中に用意する。 |

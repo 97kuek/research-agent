@@ -1,5 +1,6 @@
 """Bot と CLI のフックが共用する指示。フック側では Bot の環境設定を読み込まない。"""
 
+import json
 import tomllib
 from pathlib import Path
 
@@ -17,6 +18,22 @@ def _templates():
 def render(name, **values):
     """依頼者の文や操作内容をそのまま差し込む。"""
     return _templates()[name].format(**values)
+
+
+def experiment_result(run, code, tail, context):
+    """ログやファイル名に改行があっても、資料は指示の後の一つの JSON に収める。"""
+    record = {"実験名": run["title"], "コマンド": run["command"], "終了コード": code}
+    if run.get("question"):
+        record["確かめたいこと"] = run["question"]
+    if context.get("metrics"):
+        record["測定値の要約"] = context["metrics"]
+    templates = _templates()
+    hint = ""
+    if context.get("candidates"):
+        record["図の候補"] = context["candidates"]
+        hint = "\n" + templates["figure_candidates"]
+    record["出力の末尾"] = tail
+    return templates["experiment_result"].format(figure_hint=hint, record=json.dumps(record, ensure_ascii=False))
 
 
 def interactive(context):
