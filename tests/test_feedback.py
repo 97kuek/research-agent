@@ -98,6 +98,9 @@ class FeedbackTest(unittest.TestCase):
 
     def test_no_approval_without_showing_exact_diff(self):
         self.start()
+        self.write(text="return 42\n")
+        self.assertEqual(feedback.proposal()[1], ["src/tool.py"])
+        self.assertNotIn("review", feedback.pending())
         self.write()
         diff, _ = feedback.proposal()
         with self.assertRaises(RuntimeError):

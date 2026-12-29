@@ -5,11 +5,12 @@ import re
 import secrets
 import sqlite3
 from contextlib import closing, contextmanager
+from copy import deepcopy
 from pathlib import Path
 
 from slack_sdk.errors import SlackApiError
 
-from . import slack_reader
+from . import slack_delivery, slack_reader
 from .slack_blocks import actions, plain, posted_ts
 
 log = logging.getLogger(__name__)
@@ -78,6 +79,38 @@ def _card(proposal, notice=""):
             labels = {**labels, proposal["target_scope"]: change + "を承認"}
         blocks.append(actions("improvement", proposal["id"], ((key, labels[key]) for key in choices)))
     return {"text": title, "blocks": blocks}
+
+
+def _posted_card(client, proposal):
+    """送信結果が曖昧なときだけ、管理先の直近の親投稿から同一のカードを照合する。"""
+    channel = proposal["admin"]
+    expected = _card(proposal)
+    matches = []
+    try:
+        bot_id = client.auth_test().get("bot_id")
+        if not isinstance(bot_id, str) or not bot_id or not slack_reader.internal_channel(client, channel):
+            return
+        for message in client.conversations_history(channel=channel, limit=15)["messages"]:
+            ts = message.get("ts")
+            if (message.get("bot_id") != bot_id or message.get("channel", channel) != channel
+                    or message.get("hidden") or (message.get("thread_ts") or ts) != ts
+                    or message.get("text") != expected["text"] or not isinstance(ts, str) or not ts):
+                continue
+            # Slack が補うブロック ID とボタンの絵文字設定だけを除き、本文・ボタン・提案 ID を照合する。
+            blocks = deepcopy(message.get("blocks", []))
+            for block in blocks:
+                block.pop("block_id", None)
+                for button in block.get("elements", []):
+                    label = button.get("text", {})
+                    if isinstance(label, dict) and label.get("emoji") is True:
+                        del label["emoji"]
+            if blocks == expected["blocks"]:
+                matches.append(ts)
+    except Exception as exc:
+        log.warning("改善案の投稿を照合できませんでした (%s)", type(exc).__name__)
+    else:
+        if len(matches) == 1:
+            return matches[0]
 
 
 def _review(db, row, choice, reviewer):
@@ -229,20 +262,24 @@ class Improvements:
 
         # 通信中は SQLite の書き込みロックを解放する。送信先は管理者設定に固定。
         try:
-            posted = client.chat_postMessage(channel=proposal["admin"], **_card(proposal))
+            sender = slack_delivery.without_retries(client)
+            posted = sender.chat_postMessage(channel=proposal["admin"], **_card(proposal))
             ts = posted_ts(posted, proposal["admin"])
         except Exception as exc:
-            log.warning("改善案の管理者向け投稿に失敗しました")
-            try:
-                with self._db(write=True) as db:
-                    db.execute("DELETE FROM improvements WHERE id=?", (proposal["id"],))
-            except (OSError, sqlite3.Error):
-                log.warning("改善案の投稿予約を解除できませんでした")
-            if isinstance(exc, SlackApiError) and exc.response.get("error") in {
-                "ratelimited", "rate_limited", "not_in_channel", "channel_not_found", "missing_scope", "is_archived"
-            }:
-                return "failed", "改善案を管理者に送れませんでした。"
-            return "unconfirmed", "改善案を管理者に送れませんでした。"
+            log.warning("改善案の管理者向け投稿を確認できませんでした")
+            failed = slack_delivery.not_sent(exc) or (isinstance(exc, SlackApiError) and exc.response.get("error") in {
+                "not_in_channel", "channel_not_found", "missing_scope", "is_archived"
+            })
+            ts = _posted_card(client, proposal) if not failed and slack_delivery.temporary(exc) else None
+            if not ts:
+                try:
+                    with self._db(write=True) as db:
+                        db.execute("DELETE FROM improvements WHERE id=?", (proposal["id"],))
+                except (OSError, sqlite3.Error):
+                    log.warning("改善案の投稿予約を解除できませんでした")
+                if failed:
+                    return "failed", "改善案を管理者に送れませんでした。"
+                return "unconfirmed", "改善案の送信を確認できませんでした。"
         with self._db(write=True) as db:
             if not db.execute("UPDATE improvements SET message_ts=? WHERE id=?", (ts, proposal["id"])).rowcount:
                 return "unconfirmed", "投稿に時間がかかり、改善案を登録できませんでした。"
@@ -278,10 +315,13 @@ class Improvements:
         with self._db(write=True) as db:
             row = db.execute("SELECT * FROM improvements WHERE id=? AND admin=? AND message_ts=?",
                              (action.get("value"), channel, timestamp)).fetchone()
-            if row is None:
-                return
-            notice = _review(db, row, choice, reviewer)
-            current = db.execute("SELECT * FROM improvements WHERE id=?", (row["id"],)).fetchone()
+            if row is not None:
+                notice = _review(db, row, choice, reviewer)
+                current = db.execute("SELECT * FROM improvements WHERE id=?", (row["id"],)).fetchone()
+        if row is None:
+            client.chat_postEphemeral(channel=channel, user=reviewer,
+                                      text="この改善案の登録を確認できません。改めて提案を依頼してください。")
+            return
 
         # 反映後に Slack の更新だけ失敗しても、再クリックで現在の状態を表示できる。
         if current["state"] == "superseded":

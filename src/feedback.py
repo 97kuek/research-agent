@@ -4,7 +4,6 @@ Slack に提示したツリーだけを承認後に専用ブランチへ記録�
 GitHub への送信は非公開リポジトリを設定した場合だけ。マージ・本番への反映は行わない。
 """
 
-import ast
 import base64
 import hashlib
 import http.client
@@ -173,7 +172,7 @@ def _snapshot(p):
             if name.endswith(".toml"):
                 tomllib.loads(text)
             if name.endswith(".py"):
-                ast.parse(text)
+                compile(text, name, "exec")
         except (json.JSONDecodeError, tomllib.TOMLDecodeError, SyntaxError):
             broken.append(name)
     if paths:

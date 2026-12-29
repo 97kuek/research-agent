@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -80,6 +81,47 @@ class ImprovementTest(unittest.TestCase):
         self.click("source", user="U2")
         self.assertEqual(self.manager.instructions("C3"), RULE)
         self.assertEqual(self.manager.instructions("C4"), "")
+
+    def test_timeout_binds_only_to_the_unique_matching_card_posted_by_this_bot(self):
+        self.client.chat_postMessage.side_effect = TimeoutError
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+
+        def history(channel, limit):
+            posted = deepcopy(self.client.chat_postMessage.call_args.kwargs)
+            posted.update(bot_id="B1", ts="100.1")
+            posted["blocks"][0]["block_id"] = "generated"
+            posted["blocks"][1]["elements"][0]["text"]["emoji"] = True
+            changed = deepcopy(posted)
+            changed["blocks"][0]["text"]["text"] = "別の内容"
+            wrong = deepcopy(posted)
+            wrong["blocks"][1]["elements"][0]["value"] = "other"
+            return {"messages": [changed, wrong, posted | {"bot_id": "B2"}, posted | {"channel": "C1"},
+                                 posted | {"thread_ts": "99.1"}, posted]}
+
+        self.client.conversations_history.side_effect = history
+        with self.assertLogs("src.improvements", "WARNING"):
+            self.assertEqual(self.propose(), "")
+        self.client.conversations_history.assert_called_once_with(channel="C9", limit=15)
+        self.client.chat_postMessage.assert_called_once()
+        self.click("all", ts="100.2")
+        self.click("all", ts="100.1", user="U3")
+        self.assertFalse(self.manager.active("C3"))
+        self.click("source", ts="100.1")
+        self.assertEqual(self.manager.instructions("C3"), RULE)
+        self.assertFalse(self.manager.active("C4"))
+
+        # 同じカードが複数見つかった場合は、ボタンから登録先を決めず本人だけに知らせる。
+        def ambiguous(**kwargs):
+            posted = history(**kwargs)["messages"][-1]
+            return {"messages": [posted | {"ts": ts} for ts in ("101.1", "101.2")]}
+
+        self.client.conversations_history.side_effect = ambiguous
+        with self.assertLogs("src.improvements", "WARNING"):
+            self.assertIn("確認できません", self.propose(instruction="別の提案"))
+        self.click("all", index=2, ts="101.1")
+        self.assertFalse(self.manager.active("C4"))
+        self.assertEqual(self.client.chat_postEphemeral.call_args.kwargs["user"], "U1")
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
 
     def test_durable_review_undo_and_replay(self):
         self.propose()

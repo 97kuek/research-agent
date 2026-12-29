@@ -9,7 +9,7 @@ from copy import copy
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
-from . import config, ratings, slack_reader
+from . import slack_reader
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +58,9 @@ def temporary(exc):
 
 def send_chunk(client, channel, thread, report, post_reply, save):
     """1件確認ごとに残りの本文を保存する。最後まで届いたら True を返す。"""
+    # モデル用ツールも送信失敗の判定を使う。Bot の設定は実際の配信時だけ読み込む。
+    from . import config, ratings
+
     chunk, rest = report["text"][:config.SLACK_CHUNK], report["text"][config.SLACK_CHUNK:]
     check = bool(report.get("receipt"))
     if not check:
