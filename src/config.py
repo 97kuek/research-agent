@@ -53,6 +53,7 @@ ALLOWED_USER_IDS = {u.strip() for u in os.environ["ALLOWED_USER_IDS"].split(",")
 ADMIN_USER_IDS = {u.strip() for u in os.getenv("ADMIN_USER_IDS", "").split(",") if u.strip()}
 ADMIN_CHANNEL_ID = os.getenv("ADMIN_CHANNEL_ID", "").strip()
 SCHEDULE_TIMEZONE = os.getenv("SCHEDULE_TIMEZONE", "Asia/Tokyo")
+RESEARCH_ROOT = Path(os.getenv("RESEARCH_ROOT", "~/research")).expanduser()
 
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 CODEX_BIN = os.environ.get("CODEX_BIN", "codex")
