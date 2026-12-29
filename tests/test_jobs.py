@@ -8,7 +8,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from src.jobs import Store, describe, next_time
+from src.jobs import REVIEW_JOB, Store, describe, next_time
 
 
 def at(iso):
@@ -41,6 +41,55 @@ class ScheduleTest(unittest.TestCase):
         for tz, lead in [("Unknown/City", 0), ("UTC", -1), ("UTC", 0.5), ("UTC", True)]:
             with self.subTest(tz=tz, lead=lead), self.assertRaises(ValueError):
                 next_time("0 8 * * *", tz, lead, 0)
+
+
+class RatingReviewTest(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
+        self.store = Store(self.path)
+        self.midnight = at("2026-01-10T00:00:00+09:00")
+        self.settings = dict(owner="U1", channel="C1", timezone="Asia/Tokyo")
+        self.store.sync_rating_review(**self.settings, now=self.midnight - 60)
+
+    def test_restart_preserves_missed_midnight_and_next_run(self):
+        self.assertIsNone(self.store.claim(self.midnight - 1))
+        store = Store(self.path)
+        store.recover()
+        store.sync_rating_review(**self.settings, now=self.midnight + 30)
+        run = store.claim(self.midnight + 30)
+        self.assertEqual((run["id"], run["revision"], run["due_at"]), (REVIEW_JOB, 1, self.midnight))
+        self.assertEqual((run["model"], run["effort"], run["lead_minutes"]), (None, None, 0))
+        self.assertEqual(store.list("U1", "C1", "100.1"), [])
+        with self.assertRaises(ValueError):
+            store.change(REVIEW_JOB, 1, "U1", "C1", run["thread"], "delete", self.midnight)
+        store.finish(run["run_id"], "sent")
+        self.assertIsNone(store.claim(self.midnight + 60))
+        self.assertEqual(store.claim(self.midnight + 86400)["revision"], 1)
+
+    def test_changed_settings_invalidate_old_run_without_losing_history(self):
+        run = self.store.claim(self.midnight)
+        for field, value in (("channel", "C2"), ("owner", "U2"), ("timezone", "UTC")):
+            self.settings[field] = value
+            self.store.sync_rating_review(**self.settings, now=self.midnight + 1)
+            self.assertFalse(self.store.current(run["run_id"]))
+        self.store.finish(run["run_id"], "access_changed")
+        due = at("2026-01-10T00:00:00Z")
+        self.assertIsNone(self.store.claim(due - 1))
+        new = self.store.claim(due)
+        self.assertEqual((new["channel"], new["owner"], new["revision"]), ("C2", "U2", 4))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT status FROM runs ORDER BY revision").fetchall(),
+                             [("access_changed",), ("running",)])
+
+    def test_missing_admin_disables_review_until_reconfigured(self):
+        due = self.midnight
+        for field in ("owner", "channel"):
+            with self.subTest(field=field):
+                self.store.sync_rating_review(**{**self.settings, field: ""}, now=due - 30)
+                self.assertIsNone(self.store.claim(due))
+                self.store.sync_rating_review(**self.settings, now=due + 10)
+                due += 86400
+        self.assertEqual(self.store.claim(due)["revision"], 5)
 
 
 class StoreTest(unittest.TestCase):
