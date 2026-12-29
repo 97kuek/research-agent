@@ -50,9 +50,9 @@ class SetupNotionTest(unittest.TestCase):
         self.assertEqual(dotenv.dotenv_values(self.path)["NOTION_TOKEN_U12345678"], "new-example")
 
     def test_no_argv_secrets_or_unknown_users_or_redirected_input(self):
-        self.command("U12345678", "new-example")
-        self.command("U123")
-        self.command("U12345678\nOTHER")
+        for args in (("U12345678", "new-example"), ("U123",), ("U12345678\nOTHER",)):
+            with self.subTest(args=args):
+                self.command(*args)
         self.tty.isatty.return_value = False
         self.command("U12345678")
         self.prompt.assert_not_called()
@@ -81,15 +81,17 @@ class SetupNotionTest(unittest.TestCase):
         self.command("U12345678")
         self.prompt.side_effect = None
         for value in ("", "new-example\nOTHER=1"):
-            self.prompt.return_value = value
-            self.command("U12345678")
+            with self.subTest(value=value):
+                self.prompt.return_value = value
+                self.command("U12345678")
         self.api.assert_not_called()
 
     def test_failed_or_uncertain_check_never_changes_key_or_shows_api_error(self):
-        self.api.return_value.sources.side_effect = [TimeoutError("new-example"), None, {}]
-        for _ in range(3):
-            self.command("W23456789")
-        self.confirm.assert_not_called()
+        for response in (TimeoutError("new-example"), None, {}):
+            with self.subTest(response=response):
+                self.api.return_value.sources.side_effect = [response]
+                self.command("W23456789")
+                self.confirm.assert_not_called()
 
     def test_configuration_changes_during_validation_are_preserved(self):
         def change():

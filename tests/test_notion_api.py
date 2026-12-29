@@ -40,72 +40,60 @@ class NotionTest(unittest.TestCase):
         self.api = Notion("test-token")
         self.call = self.enterContext(patch.object(self.api, "_request"))
 
-    def test_schema_identifies_the_parent_for_same_title_databases(self):
-        api = Notion("dummy")
-        data = dict(SCHEMA, parent={"type": "database_id", "database_id": ID})
-        with patch.object(api, "_request", return_value=data):
-            self.assertEqual(api.schema(SOURCE)["database_url"], URL)
-
-    def test_lists_data_sources_without_query_and_propagates_pagination(self):
-        self.call.return_value = {"results": [SCHEMA, {**SCHEMA, "in_trash": True}],
-                                  "next_cursor": "more", "has_more": True}
-        data = self.api.sources(cursor="next")
-        self.call.assert_called_once_with("POST", "search", {
-            "filter": {"property": "object", "value": "data_source"}, "page_size": 25, "start_cursor": "next",
-        })
-        self.assertEqual(data, {"items": [{"id": SOURCE, "title": "論文"}], "next_cursor": "more", "truncated": True})
-
-    def test_search_targets_by_title_preserves_query_filter_and_cursor(self):
-        for search, kind, title, rows in (
-            (self.api.sources, "data_source", "論文", [SCHEMA, {**SCHEMA, "in_trash": True}]),
-            (self.api.parents, "page", "定例会議", [PARENT, PAGE, {**CHILD, "is_archived": True}]),
+    def test_target_search_filters_removed_items_and_database_rows_with_or_without_query(self):
+        for search, kind, row, title in (
+            (self.api.sources, "data_source", SCHEMA, "論文"),
+            (self.api.parents, "page", PARENT, "定例会議"),
         ):
-            with self.subTest(kind=kind):
-                self.call.reset_mock()
-                self.call.return_value = {"results": rows, "next_cursor": "more", "has_more": True}
-                data = search("next", query=title)
-                self.call.assert_called_once_with("POST", "search", {
-                    "filter": {"property": "object", "value": kind}, "query": title,
-                    "page_size": 25, "start_cursor": "next",
-                })
-                self.assertEqual([(p["id"], p["title"]) for p in data["items"]], [(SOURCE, title)])
-                self.assertEqual(data["next_cursor"], "more")
-                self.assertTrue(data["truncated"])
+            rows = [row, {**row, "id": OTHER, "in_trash": True}, {**row, "id": OTHER, "is_archived": True}]
+            expected = {"id": SOURCE, "title": title}
+            if kind == "page":
+                rows.append(PAGE)
+                expected["url"] = "https://www.notion.so/" + SOURCE.replace("-", "")
+            for options in ({}, {"query": title}):
+                with self.subTest(kind=kind, **options):
+                    self.call.reset_mock()
+                    self.call.return_value = {"results": rows, "next_cursor": "more", "has_more": True}
+                    self.assertEqual(search("next", **options),
+                                     {"items": [expected], "next_cursor": "more", "truncated": True})
+                    self.call.assert_called_once_with("POST", "search", {
+                        "filter": {"property": "object", "value": kind}, "page_size": 25,
+                        "start_cursor": "next", **options,
+                    })
 
     def test_invalid_title_query_does_not_fall_back_to_unfiltered_listing(self):
         for search in (self.api.sources, self.api.parents):
             for query in ("", "  ", [], "あ" * 241):
-                with self.assertRaises(NotionError):
+                with self.subTest(search=search.__name__, query=query), self.assertRaises(NotionError):
                     search(query=query)
         self.call.assert_not_called()
 
-    def test_archived_source_cannot_be_discovered_or_written(self):
-        archived = {**SCHEMA, "is_archived": True}
-        self.call.side_effect = [{**EMPTY, "results": [archived]}, archived]
-        self.assertEqual(self.api.sources(query="論文")["items"], [])
+    def test_archived_source_cannot_be_written(self):
+        self.call.return_value = {**SCHEMA, "is_archived": True}
         with self.assertRaises(NotionError):
             self.api.create(SOURCE, {"論文名": "例"})
-        self.assertEqual(self.call.call_count, 2)
+        self.call.assert_called_once_with("GET", f"data_sources/{SOURCE}")
 
     def test_untitled_source_keeps_its_identity_without_guessing_a_name(self):
         for title in ([], None, [{"plain_text": "  "}]):
-            self.call.return_value = {**EMPTY, "results": [{**SCHEMA, "title": title}]}
-            self.assertEqual(self.api.sources()["items"], [{"id": SOURCE, "title": f"無題（{SOURCE[:8]}）"}])
+            with self.subTest(title=title):
+                self.call.return_value = {**EMPTY, "results": [{**SCHEMA, "title": title}]}
+                self.assertEqual(self.api.sources()["items"], [{"id": SOURCE, "title": f"無題（{SOURCE[:8]}）"}])
 
-    def test_schema_is_limited_to_supported_fields(self):
-        self.call.return_value = SCHEMA
+    def test_schema_identifies_the_database_and_lists_only_supported_fields(self):
+        self.call.return_value = {**SCHEMA, "parent": {"type": "database_id", "database_id": ID}}
         schema = self.api.schema(SOURCE.replace("-", ""))
         self.call.assert_called_once_with("GET", "data_sources/" + SOURCE)
+        self.assertEqual(schema["database_url"], URL)
         self.assertEqual(schema["title_property"], "論文名")
         self.assertEqual(schema["options"], {"分野": ["情報検索"], "タグ": ["比較"]})
         self.assertNotIn("人", schema["properties"])
 
     def test_only_ids_can_enter_request_paths(self):
         for item in ("../pages", "https://www.notion.so/" + ID, ID + "?foo", 0, None, []):
-            with self.assertRaises(NotionError):
-                self.api.read(SOURCE, item)
-            with self.assertRaises(NotionError):
-                self.api.search(item, "検索")
+            for method, args in ((self.api.read, (SOURCE, item)), (self.api.search, (item, "検索"))):
+                with self.subTest(method=method.__name__, item=item), self.assertRaises(NotionError):
+                    method(*args)
         self.call.assert_not_called()
 
     def test_search_finds_a_body_match_and_exposes_only_the_checked_page_url(self):
@@ -120,12 +108,15 @@ class NotionTest(unittest.TestCase):
         self.assertEqual(result["items"], [{"id": ID, "url": URL, "title": "定例会議", "snippet": MARKDOWN["markdown"]}])
 
     def test_partial_search_does_not_claim_there_are_no_results(self):
-        capped = {**EMPTY, "request_status": {"type": "incomplete"}}
-        self.call.side_effect = [capped, {**EMPTY, "results": [PAGE]}, {**MARKDOWN, "truncated": True}]
-        for _ in range(2):
-            result = self.api.search(SOURCE, "データセット")
-            self.assertEqual(result["items"], [])
-            self.assertTrue(result["truncated"])
+        for reason, responses in (
+            ("query", [{**EMPTY, "request_status": {"type": "incomplete"}}]),
+            ("markdown", [{**EMPTY, "results": [PAGE]}, {**MARKDOWN, "truncated": True}]),
+        ):
+            with self.subTest(reason=reason):
+                self.call.side_effect = responses
+                result = self.api.search(SOURCE, "データセット")
+                self.assertEqual(result["items"], [])
+                self.assertTrue(result["truncated"])
 
     def test_read_scope_precedes_markdown_and_limits_response(self):
         self.call.side_effect = [PAGE, {**MARKDOWN, "markdown": "あ" * 20000}]
@@ -135,16 +126,17 @@ class NotionTest(unittest.TestCase):
         self.assertEqual(result["properties"], {"論文名": "定例会議", "分野": "情報検索"})
 
     def test_foreign_or_removed_pages_are_never_read_or_changed(self):
-        for page in (PAGE | {"parent": {"type": "data_source_id", "data_source_id": OTHER}},
-                     PAGE | {"in_trash": True}, PAGE | {"is_archived": True}, PAGE | {"id": OTHER}):
-            self.call.reset_mock()
-            self.call.side_effect = [page, SCHEMA, page]
-            with self.assertRaises(NotionError):
-                self.api.read(SOURCE, ID)
-            with self.assertRaises(NotionError):
-                self.api.update(SOURCE, ID, {"年": 2026})
-            self.assertEqual([c.args[0] for c in self.call.call_args_list], ["GET"] * 3)
-            self.assertNotIn("/markdown", str(self.call.call_args_list))
+        for change in ({"parent": {"type": "data_source_id", "data_source_id": OTHER}},
+                       {"in_trash": True}, {"is_archived": True}, {"id": OTHER}):
+            with self.subTest(change=change):
+                self.call.reset_mock()
+                self.call.side_effect = [PAGE | change, SCHEMA, PAGE | change]
+                with self.assertRaises(NotionError):
+                    self.api.read(SOURCE, ID)
+                with self.assertRaises(NotionError):
+                    self.api.update(SOURCE, ID, {"年": 2026})
+                self.assertEqual([c.args[0] for c in self.call.call_args_list], ["GET"] * 3)
+                self.assertNotIn("/markdown", str(self.call.call_args_list))
 
     def test_foreign_query_result_cannot_leak_content(self):
         self.call.return_value = {**EMPTY, "results": [PAGE]}
@@ -171,28 +163,37 @@ class NotionTest(unittest.TestCase):
 
     def test_duplicate_doi_or_url_returns_existing_page_without_writing(self):
         for key, value in (("DOI", "10.1234/example"), ("URL", "https://example.invalid/test")):
-            self.call.reset_mock()
-            self.call.side_effect = [SCHEMA, {**EMPTY, "results": [PAGE]}]
-            result = self.api.create(SOURCE, {"論文名": "別名", key: value}, unique_by=key)
-            self.assertEqual(result, {"id": ID, "url": URL, "created": False})
-            self.assertEqual(self.call.call_count, 2)
-            field = SCHEMA["properties"][key]["type"]
-            self.assertEqual(self.call.call_args.args[2]["filter"], {"property": key, field: {"equals": value}})
+            with self.subTest(key=key):
+                self.call.reset_mock()
+                self.call.side_effect = [SCHEMA, {**EMPTY, "results": [PAGE]}]
+                result = self.api.create(SOURCE, {"論文名": "別名", key: value}, unique_by=key)
+                self.assertEqual(result, {"id": ID, "url": URL, "created": False})
+                self.assertEqual(self.call.call_count, 2)
+                field = SCHEMA["properties"][key]["type"]
+                self.assertEqual(self.call.call_args.args[2]["filter"], {"property": key, field: {"equals": value}})
 
     def test_invalid_writes_fail_before_dedup_or_creation(self):
         for props, key in [({"人": []}, None), ({"分野": "未知"}, None), ({"URL": "file:///tmp/abc"}, None),
                            ({}, "DOI"), ({"年": 2026}, "年"), ({"年": True}, None), ({"DOI": " "}, "DOI")]:
-            self.call.reset_mock()
-            self.call.return_value = SCHEMA
-            with self.assertRaises(NotionError):
-                self.api.create(SOURCE, {"論文名": "実験", **props}, unique_by=key)
-            self.call.assert_called_once_with("GET", f"data_sources/{SOURCE}")
+            with self.subTest(properties=props, unique_by=key):
+                self.call.reset_mock()
+                self.call.return_value = SCHEMA
+                with self.assertRaises(NotionError):
+                    self.api.create(SOURCE, {"論文名": "実験", **props}, unique_by=key)
+                self.call.assert_called_once_with("GET", f"data_sources/{SOURCE}")
 
-    def test_no_insert_if_duplicate_check_incomplete(self):
-        self.call.side_effect = [SCHEMA, EMPTY | {"request_status": {"type": "incomplete"}}]
-        with self.assertRaises(NotionError):
-            self.api.create(SOURCE, {"論文名": "実験"})
-        self.assertEqual(self.call.call_count, 2)
+    def test_incomplete_duplicate_check_stops_creation(self):
+        for create, parent, title in ((self.api.create, SCHEMA, {"論文名": "実験"}),
+                                      (self.api.create_child, PARENT, "実験")):
+            for cursor in (None, "more"):
+                with self.subTest(method=create.__name__, cursor=cursor):
+                    self.call.reset_mock()
+                    partial = {"results": [], "request_status": {"type": "incomplete"},
+                               "has_more": bool(cursor), "next_cursor": cursor}
+                    self.call.side_effect = [parent, partial]
+                    with self.assertRaises(NotionError):
+                        create(SOURCE, title)
+                    self.assertEqual(self.call.call_count, 2)
 
     def test_update_only_writes_the_requested_properties(self):
         self.call.side_effect = [SCHEMA, PAGE, PAGE]
@@ -200,24 +201,20 @@ class NotionTest(unittest.TestCase):
         self.assertEqual(result, {"id": ID, "url": URL})
         self.assertEqual(self.call.call_args.args, ("PATCH", f"pages/{ID}", {"properties": {"確認済み": {"checkbox": True}}}))
 
-    def test_regular_page_listing_excludes_data_source_rows(self):
-        self.call.return_value = {**EMPTY, "results": [PAGE, PARENT, {**CHILD, "in_trash": True}]}
-        result = self.api.parents()
-        self.assertEqual(self.call.call_args.args[2]["filter"], {"property": "object", "value": "page"})
-        self.assertEqual([p["id"] for p in result["items"]], [SOURCE])
+    def test_read_bound_parent_or_its_direct_child_only(self):
         self.call.return_value = PAGE
         with self.assertRaises(NotionError):
             self.api.parent(ID)
-
-    def test_read_bound_parent_or_its_direct_child_only(self):
-        self.call.side_effect = [PARENT, {**MARKDOWN, "id": SOURCE}, PARENT, CHILD, MARKDOWN,
-                                 PARENT, PAGE, PARENT, {**CHILD, "parent": {"type": "page_id", "page_id": OTHER}}]
+        self.call.side_effect = [PARENT, {**MARKDOWN, "id": SOURCE}, PARENT, CHILD, MARKDOWN]
         self.assertEqual(self.api.read_child(SOURCE, SOURCE)["text"], MARKDOWN["markdown"])
         self.assertEqual(self.api.read_child(SOURCE, ID)["url"], URL)
-        for _ in range(2):
-            with self.assertRaises(NotionError):
-                self.api.read_child(SOURCE, ID)
-        self.assertEqual(sum(c.args[1].endswith("/markdown") for c in self.call.call_args_list), 2)
+        for parent in (PAGE["parent"], {"type": "page_id", "page_id": OTHER}):
+            with self.subTest(parent=parent):
+                self.call.reset_mock()
+                self.call.side_effect = [PARENT, {**CHILD, "parent": parent}]
+                with self.assertRaises(NotionError):
+                    self.api.read_child(SOURCE, ID)
+                self.assertNotIn("/markdown", str(self.call.call_args_list))
 
     def test_child_search_checks_block_parent_and_encodes_cursor(self):
         self.call.side_effect = [PARENT, {**EMPTY, "results": [{"type": "link_to_page"}, BLOCK]}, MARKDOWN,
@@ -247,62 +244,53 @@ class NotionTest(unittest.TestCase):
             self.api.create_child(SOURCE, "別件")
         self.assertTrue(all(c.args[0] == "GET" for c in self.call.call_args_list))
 
-    def test_incomplete_child_listing_cannot_authorize_creation(self):
-        for cursor in (None, "more"):
-            with self.subTest(cursor=cursor):
-                self.call.reset_mock()
-                partial = {"results": [], "request_status": {"type": "incomplete"},
-                           "has_more": bool(cursor), "next_cursor": cursor}
-                self.call.side_effect = [PARENT, partial, EMPTY, CHILD]
-                with self.assertRaises(NotionError):
-                    self.api.create_child(SOURCE, "例")
-                self.assertEqual(self.call.call_count, 2)
-
     def test_markdown_cannot_add_mentions_media_or_change_other_pages(self):
         for body in ('<mention url="user://id" />', '<synced-block-reference url="id">text</synced-block-reference>',
                      "<page>nested</page>", "![画像](https://example.invalid/a.png)", "[link](javascript:alert(1))"):
-            with self.assertRaises(NotionError):
+            with self.subTest(body=body), self.assertRaises(NotionError):
                 self.api.create_child(SOURCE, "研究会", body)
         self.call.assert_not_called()
 
 
 class NotionTransportTest(unittest.TestCase):
+    def setUp(self):
+        self.api = Notion("test-token")
+        self.connect = self.enterContext(patch("src.notion_api.http.client.HTTPSConnection"))
+        self.conn = self.connect.return_value
+        self.response = self.conn.getresponse.return_value
+        self.response.status = 200
+
     def test_grant_is_rechecked_between_duplicate_lookup_and_creation_or_update(self):
-        api = Notion("test-token")
-        api.before_write = Mock(side_effect=ValueError("連携解除済み"))
-        with patch("src.notion_api.http.client.HTTPSConnection") as connect:
-            conn = connect.return_value
-            response = conn.getresponse.return_value
-            response.status = 200
-            response.read.side_effect = [json.dumps(v).encode() for v in (PARENT, EMPTY, SCHEMA, EMPTY, SCHEMA, PAGE)]
-            with self.assertRaisesRegex(ValueError, "連携解除済み"):
-                api.create_child(SOURCE, "研究会")
-            with self.assertRaisesRegex(ValueError, "連携解除済み"):
-                api.create(SOURCE, {"論文名": "新規"})
-            with self.assertRaisesRegex(ValueError, "連携解除済み"):
-                api.update(SOURCE, ID, {"確認済み": True})
-            self.assertEqual(api.before_write.call_count, 3)
-            self.assertEqual([c.args[0] for c in conn.request.call_args_list], ["GET", "GET", "GET", "POST", "GET", "GET"])
-            self.assertTrue(conn.request.call_args_list[3].args[1].endswith("/query"))
+        self.api.before_write = Mock(side_effect=ValueError("連携解除済み"))
+        for write, args, responses, methods in (
+            (self.api.create_child, ("研究会",), (PARENT, EMPTY), ["GET", "GET"]),
+            (self.api.create, ({"論文名": "新規"},), (SCHEMA, EMPTY), ["GET", "POST"]),
+            (self.api.update, (ID, {"確認済み": True}), (SCHEMA, PAGE), ["GET", "GET"]),
+        ):
+            with self.subTest(method=write.__name__):
+                self.api.before_write.reset_mock()
+                self.conn.request.reset_mock()
+                self.response.read.side_effect = [json.dumps(v).encode() for v in responses]
+                with self.assertRaisesRegex(ValueError, "連携解除済み"):
+                    write(SOURCE, *args)
+                self.api.before_write.assert_called_once_with()
+                calls = self.conn.request.call_args_list
+                self.assertEqual([c.args[0] for c in calls], methods)
+                if "POST" in methods:
+                    self.assertTrue(calls[-1].args[1].endswith("/query"))
 
     def test_connection_host_version_and_no_automatic_retries_or_redirects(self):
-        with patch("src.notion_api.http.client.HTTPSConnection") as connect:
-            conn = connect.return_value
-            api = Notion("test-token")
-            for status in (302, 401, 403, 404, 429, 500, 529):
-                conn.reset_mock()
-                conn.getresponse.return_value = Mock(status=status)
+        self.response.read.return_value = json.dumps(EMPTY).encode()
+        self.assertEqual(self.api.sources()["items"], [])
+        self.connect.assert_called_once_with("api.notion.com", timeout=8)
+        self.assertEqual(self.conn.request.call_args.args, ("POST", "/v1/search"))
+        self.assertEqual(self.conn.request.call_args.kwargs["headers"]["Notion-Version"], "2026-12-01")
+        for status in (302, 401, 403, 404, 429, 500, 529, "timeout"):
+            with self.subTest(status=status):
+                self.conn.request.reset_mock()
+                self.response.status = status
+                self.conn.request.side_effect = TimeoutError("test-token") if status == "timeout" else None
                 with self.assertRaises(NotionUnauthorized if status == 401 else NotionError) as error:
-                    api.sources()
+                    self.api.sources()
                 self.assertNotIn("test-token", str(error.exception))
-                conn.request.assert_called_once()
-            connect.assert_called_with("api.notion.com", timeout=8)
-            self.assertEqual(conn.request.call_args.args, ("POST", "/v1/search"))
-            self.assertEqual(conn.request.call_args.kwargs["headers"]["Notion-Version"], "2026-12-01")
-            conn.getresponse.return_value = Mock(status=200)
-            conn.getresponse.return_value.read.return_value = json.dumps(EMPTY).encode()
-            self.assertEqual(api.sources()["items"], [])
-            conn.request.side_effect = TimeoutError("test-token")
-            with self.assertRaises(NotionError) as error:
-                api.sources()
-            self.assertNotIn("test-token", str(error.exception))
+                self.conn.request.assert_called_once()

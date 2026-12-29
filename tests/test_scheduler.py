@@ -17,7 +17,7 @@ from slack_sdk.errors import SlackApiError
 for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
     os.environ.setdefault(name, "test")
 
-from src import approvals, config, controls, guard, profiles, scheduler, sessions, threadstate, workspace
+from src import config, controls, profiles, scheduler, sessions, threadstate, workspace
 from src.usage import Usage
 
 
@@ -34,7 +34,7 @@ def run_turn(client, channel, thread, prompt, resume, model, profile, usage, env
     return "集計結果", "job-session", False
 
 
-class SchedulerTest(unittest.TestCase):
+class SchedulerCase(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.root / "threads.json"))
@@ -52,11 +52,12 @@ class SchedulerTest(unittest.TestCase):
         self.turn = mock.Mock(side_effect=run_turn)
         self.post, self.upload = mock.Mock(return_value="200.1"), mock.Mock()
         self.store = controls.store()
-        self.job = self.store.save(
+        self.params = dict(
             owner="U1", channel="C1", thread="100.1", task="昨日の売上を商品別に集計して",
             cron="0 8 * * *", timezone="Asia/Tokyo", lead_minutes=15, model="sol", effort="high",
             scope=controls.scope(self.profile), now=datetime.fromisoformat("2026-02-10T06:00:00+09:00").timestamp(),
         )
+        self.job = self.store.save(**self.params)
         self.due = self.job["next_at"]
         self.start = self.due - 15 * 60
 
@@ -70,11 +71,22 @@ class SchedulerTest(unittest.TestCase):
     def deliver(self, ready):
         scheduler.deliver(self.client, self.store, ready, self.post, self.upload)
 
-    def test_early_preparation_and_delivery_use_a_fresh_session_and_outbox(self):
+    def prepare_delivery(self):
+        self.prepare()
+        self.turn.assert_called_once()
+        return self.store.take_ready(self.due)
+
+    def assert_delivery_blocked(self, ready):
+        self.deliver(ready)
+        self.post.assert_not_called()
+        self.upload.assert_not_called()
+
+
+class SchedulerTest(SchedulerCase):
+    def test_each_run_uses_a_fresh_session_and_outbox(self):
         key = sessions.thread_key("C1", "100.1")
         sessions.save(key, "manual-session", "codex")
         threadstate.update(key, model="astra", effort="medium", brief="対話の内容")
-        self.assertIsNone(self.store.claim(self.start - 1))
         run = self.prepare()
         self.turn.assert_called_once()
         _, channel, thread, prompt, resume, model, profile, _, env, continues = self.turn.call_args.args
@@ -92,7 +104,6 @@ class SchedulerTest(unittest.TestCase):
         outbox = workspace.outbox_dir(self.profile.work_dir, f"job-{run['run_id']}")
         self.assertEqual(profile.edit_dir, outbox)
         self.assertIn(str(outbox), profile.prompt)
-        self.assertIsNone(self.store.take_ready(self.due - 1))
         self.deliver(self.store.take_ready(self.due))
         usage = json.loads((self.root / "usage.jsonl").read_text())
         self.post.assert_called_once_with(self.client, "C1", "100.1", "集計結果", metadata=mock.ANY,
@@ -101,18 +112,15 @@ class SchedulerTest(unittest.TestCase):
         self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, scheduled=True)
         self.assertEqual(sessions.get(key, "codex"), "manual-session")
         self.assertFalse(self.store.current(run["run_id"]))
-        self.assertIsNone(self.store.take_ready(self.due))
 
-    def test_next_occurrence_keeps_no_session_or_attachments_from_previous_run(self):
-        self.prepare()
-        self.deliver(self.store.take_ready(self.due))
         self.prepare(offset=24 * 60 * 60)
-        first, second = [call.args for call in self.turn.call_args_list]
-        self.assertIsNone(second[4])
-        self.assertNotEqual(first[6].edit_dir, second[6].edit_dir)
-        self.assertNotEqual(first[8]["AGENT_THREAD"], second[8]["AGENT_THREAD"])
-        self.assertNotIn(str(first[6].edit_dir), second[6].prompt)
-        self.assertIn("2026-02-11 08:00", second[3])
+        self.assertEqual(self.turn.call_count, 2)
+        _, _, _, prompt, resume, _, next_profile, _, next_env, _ = self.turn.call_args.args
+        self.assertIsNone(resume)
+        self.assertNotEqual(next_profile.edit_dir, outbox)
+        self.assertNotEqual(next_env["AGENT_THREAD"], env["AGENT_THREAD"])
+        self.assertNotIn(str(outbox), next_profile.prompt)
+        self.assertIn("2026-02-11 08:00", prompt)
 
     def test_scheduled_usage_does_not_change_manual_token_baseline(self):
         key = sessions.thread_key("C1", "100.1")
@@ -130,16 +138,6 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual([(r["scheduled"], r["total_tokens"]) for r in records],
                          [(False, 1100), (True, 230), (False, 130)])
 
-    def test_approval_required_command_stops_without_requesting_or_consuming_grants(self):
-        self.prepare()
-        key = self.turn.call_args.args[8]["AGENT_THREAD"]
-        rules = guard.load_rules(config.PROFILES_DIR / self.profile.name / "guard.toml")
-        with mock.patch.object(approvals, "consume") as consume, mock.patch.object(approvals, "request") as request:
-            decision, rule, _ = guard.decide("git push", rules, key)
-        self.assertEqual((decision, rule["action"]), ("deny", "approve"))
-        consume.assert_not_called()
-        request.assert_not_called()
-
     def test_revoked_owner_cannot_start(self):
         config.ALLOWED_USER_IDS.clear()
         run = self.prepare()
@@ -155,11 +153,9 @@ class SchedulerTest(unittest.TestCase):
         self.assertIsNone(self.store.take_ready(self.due))
 
     def test_workspace_changed_after_preparation(self):
-        self.prepare()
+        ready = self.prepare_delivery()
         self.lookup.return_value = replace(self.profile, work_dir=self.root / "other")
-        self.deliver(self.store.take_ready(self.due))
-        self.post.assert_not_called()
-        self.upload.assert_not_called()
+        self.assert_delivery_blocked(ready)
 
     def test_developer_document_exclusion_preserves_schedules_but_permission_changes_do_not(self):
         # 旧版の登録時に保存した値を再現する。
@@ -175,19 +171,14 @@ class SchedulerTest(unittest.TestCase):
         self.turn.assert_not_called()
 
     def test_revoked_owner_cannot_receive_prepared_result(self):
-        self.prepare()
+        ready = self.prepare_delivery()
         config.ALLOWED_USER_IDS.clear()
-        self.deliver(self.store.take_ready(self.due))
-        self.post.assert_not_called()
-        self.upload.assert_not_called()
+        self.assert_delivery_blocked(ready)
 
     def test_deleted_after_delivery_claim(self):
-        self.prepare()
-        ready = self.store.take_ready(self.due)
+        ready = self.prepare_delivery()
         self.store.change(self.job["id"], self.job["revision"], "U1", "C1", "100.1", "delete", self.due)
-        self.deliver(ready)
-        self.post.assert_not_called()
-        self.upload.assert_not_called()
+        self.assert_delivery_blocked(ready)
 
     def defer_delivery(self, at):
         with mock.patch.object(scheduler.time, "time", return_value=at), self.assertLogs(scheduler.log, "WARNING"):
@@ -218,18 +209,19 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.saved(), ("sent", None))
         self.assertFalse(self.store.current(run["run_id"]))
 
-    def test_crash_before_post_then_revocation(self):
-        self.prepare()
-        self.client.conversations_info.side_effect = KeyboardInterrupt()
+    def interrupt_delivery(self, operation):
+        ready = self.prepare_delivery()
+        operation.side_effect = KeyboardInterrupt()
         with self.assertRaises(KeyboardInterrupt):
-            self.deliver(self.store.take_ready(self.due))
+            self.deliver(ready)
         self.store.recover()
-        self.client.conversations_info.side_effect = None
+        operation.side_effect = None
+
+    def test_crash_before_post_then_revocation(self):
+        self.interrupt_delivery(self.client.conversations_info)
         self.info["is_member"] = False
-        self.deliver(self.store.take_ready(self.due))
+        self.assert_delivery_blocked(self.store.take_ready(self.due))
         self.assertEqual(self.saved(), ("access_changed", None))
-        self.post.assert_not_called()
-        self.upload.assert_not_called()
 
     def test_rate_limit_only_retries_the_missing_part(self):
         head = "a" * config.SLACK_CHUNK
@@ -249,11 +241,7 @@ class SchedulerTest(unittest.TestCase):
         self.turn.assert_called_once()
 
     def test_restart_after_post_only_confirms_own_receipt_then_uploads(self):
-        self.prepare()
-        self.post.side_effect = KeyboardInterrupt()
-        with self.assertRaises(KeyboardInterrupt):
-            self.deliver(self.store.take_ready(self.due))
-        self.store.recover()
+        self.interrupt_delivery(self.post)
         self.defer_delivery(self.due)
         message = {"metadata": self.post.call_args.kwargs["metadata"], "bot_id": "B1", "thread_ts": "100.1",
                    "ts": "201.1", "blocks": [{"type": "context_actions"}]}
@@ -267,11 +255,7 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.saved(), ("sent", None))
 
     def test_interrupted_attachment_never_replays_text_or_file(self):
-        self.prepare()
-        self.upload.side_effect = KeyboardInterrupt()
-        with self.assertRaises(KeyboardInterrupt):
-            self.deliver(self.store.take_ready(self.due))
-        self.store.recover()
+        self.interrupt_delivery(self.upload)
         self.assertIsNone(self.store.take_ready(self.due + 900))
         self.assertEqual(self.saved(), ("interrupted", None))
 

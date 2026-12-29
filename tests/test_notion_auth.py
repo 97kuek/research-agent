@@ -28,38 +28,31 @@ class AuthTest(unittest.TestCase):
         other_user = self.bind(owner="U2")
         self.assertEqual(len({row.key for row in (first, second, other_channel, other_user)}), 4)
         self.assertCountEqual(self.auth.bindings("U1", "C1"), [first, second])
-        self.assertEqual(self.auth.bindings("U1", "C2"), [other_channel])
-        self.assertEqual(self.auth.bindings("U2", "C1"), [other_user])
-        self.assertFalse(self.auth.unbind("U2", "C1", first.key))
-        self.assertFalse(self.auth.unbind("U1", "C2", first.key))
+        for owner, channel, binding in (("U1", "C2", other_channel), ("U2", "C1", other_user)):
+            with self.subTest(owner=owner, channel=channel):
+                self.assertEqual(self.auth.bindings(owner, channel), [binding])
+                self.assertFalse(self.auth.unbind(owner, channel, first.key))
         self.assertTrue(self.auth.unbind("U1", "C1", first.key))
         self.assertFalse(self.auth.unbind("U1", "C1", first.key))
         self.assertEqual(self.auth.bindings("U1", "C1"), [second])
         self.assertNotEqual(self.bind().key, first.key)
 
-    def test_permission_changes_replace_binding_but_renames_keep_it(self):
-        initial = self.bind()
-        renamed = self.bind(source=self.source.replace("-", ""), name="研究会")
-        self.assertEqual(renamed.key, initial.key)
-        self.assertFalse(renamed.write)
-        write = self.bind(write=True)
-        final = self.bind(write=False)
-        self.assertEqual(len({row.key for row in (initial, write, final)}), 3)
-        self.assertEqual(self.auth.bindings("U1", "C1"), [final])
-        with self.assertRaises(ValueError):
-            self.bind(write="false")
+    def test_rename_preserves_key_but_changes_of_kind_or_permission_replace_it(self):
+        previous = set()
+        for kind, write in (("database", False), ("database", True), ("database", False),
+                            ("page", False), ("page", True), ("database", True)):
+            with self.subTest(kind=kind, write=write, step=len(previous)):
+                initial = self.bind(kind=kind, write=write)
+                self.assertNotIn(initial.key, previous)
+                previous.add(initial.key)
+                renamed = self.bind(kind=kind, write=write, source=self.source.replace("-", ""), name="研究会")
+                self.assertEqual((renamed.key, renamed.write), (initial.key, write))
+                self.assertEqual(Auth(self.root, self.tokens).bindings("U1", "C1"), [renamed])
 
-    def test_parent_page_and_database_cannot_share_a_permission_key(self):
-        database = self.bind()
-        page = self.bind(kind="page")
-        self.assertNotEqual(page.key, database.key)
-        self.assertEqual(self.bind(kind="page", name="研究会").key, page.key)
-        writable = self.bind(kind="page", write=True)
-        self.assertNotEqual(writable.key, page.key)
-        self.assertEqual(Auth(self.root, self.tokens).bindings("U1", "C1"), [writable])
-        with self.assertRaises(ValueError):
-            self.bind(kind="workspace")
-        self.assertNotEqual(self.bind(kind="database", write=True).key, writable.key)
+    def test_reject_invalid_binding_options(self):
+        for options in ({"kind": "workspace"}, {"write": "false"}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.bind(**options)
 
     def test_missing_token_and_stale_dialog_cannot_bind(self):
         self.assertIsNone(self.auth.version("U3"))
@@ -67,7 +60,7 @@ class AuthTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.auth.access_token("U3")
         for owner, version in (("U3", None), ("U1", self.auth.version("U2")), ("U1", "")):
-            with self.assertRaises(ValueError):
+            with self.subTest(owner=owner, version=version), self.assertRaises(ValueError):
                 self.auth.bind(owner, "C1", self.source, "議事録", version=version)
         self.assertEqual(self.auth.bindings("U1", "C1"), [])
 

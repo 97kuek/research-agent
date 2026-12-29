@@ -43,6 +43,19 @@ class ScheduleTest(unittest.TestCase):
             with self.subTest(tz=tz, lead=lead), self.assertRaises(ValueError):
                 next_time("0 8 * * *", tz, lead, 0)
 
+    def test_old_schedule_table_migrates_with_no_notion_access(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "older.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE jobs(
+                id TEXT PRIMARY KEY, revision INTEGER, active INTEGER, owner TEXT, channel TEXT, thread TEXT,
+                task TEXT, cron TEXT, timezone TEXT, lead_minutes INTEGER, model TEXT, effort TEXT, scope TEXT,
+                next_at REAL)""")
+            db.execute("""INSERT INTO jobs VALUES('old',1,1,'U1','C1','100.1','集計','0 8 * * *','UTC',
+                                                   0,'opus','high','study',123)""")
+        for _ in range(2):
+            row, = Store(path).list("U1", "C1", "100.1")
+            self.assertEqual((row["task"], row["next_at"], row["notion"]), ("集計", 123, ""))
+
 
 class RatingReviewTest(unittest.TestCase):
     def setUp(self):
@@ -111,6 +124,11 @@ class StoreTest(unittest.TestCase):
         job = job or self.job
         return self.store.change(job["id"], job["revision"], *self.identity, action, now or self.start)
 
+    def prepare(self):
+        run_id = self.store.claim(self.start)["run_id"]
+        self.store.complete(run_id, "{}", self.start)
+        return run_id
+
     def test_prepare_early_and_deliver_once(self):
         self.assertEqual(self.job["next_at"], self.due)
         self.assertEqual(self.store.list(*self.identity), [self.job])
@@ -142,8 +160,11 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(run["next_at"], job["next_at"] + 60)
 
     def test_edit_pause_resume_delete_and_stale_revision(self):
+        prepared = self.prepare()
         paused = self.change("pause")
         self.assertFalse(paused["active"])
+        self.assertFalse(self.store.current(prepared))
+        self.assertIsNone(self.store.take_ready(self.due))
         with self.assertRaises(ValueError):
             self.change("resume")
         params = {**self.params, "job_id": paused["id"], "revision": paused["revision"], "task": "比較する"}
@@ -195,60 +216,48 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(self.store.take_ready(self.due))
         self.assertEqual(self.store.claim(self.due)["revision"], 2)
 
-    def test_pause_cancels_a_prepared_result(self):
-        run = self.store.claim(self.start)
-        self.store.complete(run["run_id"], "{}", self.start)
-        self.change("pause")
-        self.assertFalse(self.store.current(run["run_id"]))
-        self.assertIsNone(self.store.take_ready(self.due))
-
     def test_resuming_an_active_job_does_not_repeat_prepared_work(self):
-        run = self.store.claim(self.start)
-        self.store.complete(run["run_id"], "{}", self.start)
+        prepared = self.prepare()
         with self.assertRaisesRegex(ValueError, "稼働中"):
             self.change("resume", now=self.start + 10)
         self.assertIsNone(self.store.claim(self.start + 10))
-        self.assertEqual(self.store.take_ready(self.due)["run_id"], run["run_id"])
+        self.assertEqual(self.store.take_ready(self.due)["run_id"], prepared)
 
     def test_recovery_keeps_ready_and_does_not_repeat_interrupted_work(self):
         first = self.store.claim(self.start)
         self.store.save(**self.params)
-        prepared = self.store.claim(self.start)
-        self.store.complete(prepared["run_id"], "{}", self.start)
+        prepared = self.prepare()
         store = Store(self.path)
         store.recover()
         self.assertFalse(store.current(first["run_id"]))
         self.assertIsNone(store.claim(self.due))
-        self.assertEqual(store.take_ready(self.due)["run_id"], prepared["run_id"])
+        self.assertEqual(store.take_ready(self.due)["run_id"], prepared)
         store.recover()
-        self.assertEqual(store.take_ready(self.due)["run_id"], prepared["run_id"])
+        self.assertEqual(store.take_ready(self.due)["run_id"], prepared)
         # 照合の仕組みがなかった旧版が送信中に停止した記録に戻す。
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("UPDATE runs SET result='{}' WHERE run_id=?", (prepared["run_id"],))
+            db.execute("UPDATE runs SET result='{}' WHERE run_id=?", (prepared,))
         store.recover()
         self.assertIsNone(store.take_ready(self.due))
-        self.assertFalse(store.current(prepared["run_id"]))
+        self.assertFalse(store.current(prepared))
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT status FROM runs").fetchall(), [("interrupted",)] * 2)
 
     def test_schedule_edit_during_delivery_cannot_requeue_or_block_next_revision(self):
-        run = self.store.claim(self.start)
-        self.store.complete(run["run_id"], "{}", self.start)
+        prepared = self.prepare()
         self.store.take_ready(self.due)
         self.store.save(**self.params, job_id=self.job["id"], revision=1)
-        self.assertFalse(self.store.save_delivery(run["run_id"], "{}", retry=True))
+        self.assertFalse(self.store.save_delivery(prepared, "{}", retry=True))
         self.assertIsNone(self.store.take_ready(self.due))
         self.assertEqual(self.store.claim(self.due)["revision"], 2)
 
     def test_retry_delay_does_not_block_another_schedule_and_pause_cancels_delivery(self):
-        first = self.store.claim(self.start)
-        self.store.complete(first["run_id"], "{}", self.start)
+        first = self.prepare()
         self.store.take_ready(self.due)
-        self.store.save_delivery(first["run_id"], json.dumps({"retry_at": self.due + 30}), retry=True)
+        self.store.save_delivery(first, json.dumps({"retry_at": self.due + 30}), retry=True)
         self.store.save(**self.params)
-        second = self.store.claim(self.start)
-        self.store.complete(second["run_id"], "{}", self.start)
-        self.assertEqual(self.store.take_ready(self.due)["run_id"], second["run_id"])
+        second = self.prepare()
+        self.assertEqual(self.store.take_ready(self.due)["run_id"], second)
         self.change("pause")
         self.assertIsNone(self.store.take_ready(self.due + 30))
 
