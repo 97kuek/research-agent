@@ -9,6 +9,7 @@ from pathlib import Path
 
 from slack_sdk.errors import SlackApiError
 
+from . import slack_reader
 from .slack_blocks import actions, plain
 
 log = logging.getLogger(__name__)
@@ -94,18 +95,32 @@ class Improvements:
                 db.execute("BEGIN IMMEDIATE")
             yield db
 
+    def proposal_source(self, client, channel):
+        """公開範囲を確認でき、管理先へ改善案を送れるときだけ提案元の最新情報を返す。"""
+        def internal_channel(channel_id):
+            info = slack_reader.member_channel(client, channel_id)
+            if info and info.get("is_ext_shared") is False and isinstance(info.get("is_private"), bool):
+                return info
+
+        admin = internal_channel(self.admin_channel)
+        if not admin or channel == self.admin_channel:
+            return admin
+        source = internal_channel(channel)
+        if source and (not source["is_private"] or admin["is_private"]):
+            return source
+
     def propose(self, client, *, channel, thread, owner, reason, instruction, kind) -> str:
         _, notice = self.submit(client, channel=channel, thread=thread, owner=owner, reason=reason,
                                 instruction=instruction, kind=kind)
         return notice
 
-    def submit(self, client, *, channel, reason, instruction, kind, thread=None, owner=None):
+    def submit(self, client, *, channel, reason, instruction, kind, thread=None, owner=None, before_submit=None):
         """対話と夜間の棚卸しで同じ検査・承認を行い、処理結果と対話用の案内を返す。"""
         if kind not in ("instruction", "code"):
             return "failed", "改善方法を確認できませんでした。"
         if not self.admin_channel or not re.fullmatch(r"[CG][A-Z0-9]+", self.admin_channel) or not self.admins:
             return "failed", "改善案の送信先または管理者が設定されていません。"
-        if not channel or not re.fullmatch(r"[CGD][A-Z0-9]+", channel):
+        if not channel or not re.fullmatch(r"[CG][A-Z0-9]+", channel):
             return "failed", "改善案の提案元を確認できませんでした。"
         try:
             reason, instruction = validate_improvement(reason, instruction)
@@ -113,6 +128,15 @@ class Improvements:
             return "failed", str(exc)
         if any(value and value in text for value in (thread, owner) for text in (reason, instruction)):
             return "failed", "利用者やスレッドの識別子は改善案に含めないでください。"
+        try:
+            source = self.proposal_source(client, channel)
+        except Exception as exc:
+            log.warning("改善案の共有範囲を確認できませんでした (%s)", type(exc).__name__)
+            return "failed", "公開範囲を確認できず、改善案を送りませんでした。"
+        if not source:
+            return "access_changed", "チャンネルの公開範囲または参加状況により、改善案を管理先へ共有できません。"
+        if before_submit and (status := before_submit(source)):
+            return status, ""
 
         proposal = dict(id=secrets.token_hex(16), admin=self.admin_channel, source=channel,
                         reason=reason, instruction=instruction, state="proposed" if kind == "code" else "pending")

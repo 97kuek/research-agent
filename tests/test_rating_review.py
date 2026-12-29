@@ -31,7 +31,8 @@ class ReviewTest(unittest.TestCase):
         self.due = self.store.list("U1", "C9", "rating-review")[0]["next_at"]
         self.client = Mock()
         self.client.auth_test.return_value = {"bot_id": "B1", "user_id": "UB"}
-        self.info = {c: {"id": c, "name": c, "is_member": True} for c in ("C1", "C9")}
+        self.info = {c: {"id": c, "name": c, "is_member": True, "is_private": False, "is_ext_shared": False}
+                     for c in ("C1", "C9")}
         self.client.conversations_info.side_effect = lambda channel: {"channel": self.info[channel]}
         self.client.conversations_replies.side_effect = self.messages
         self.client.chat_postMessage.side_effect = lambda **kw: {"ts": "5.1", "channel": kw["channel"]}
@@ -155,6 +156,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(self.night(1), "access_changed")
         self.info["C9"]["is_ext_shared"] = False
         self.turn.assert_not_called()
+        self.client.conversations_replies.assert_not_called()
 
         def revoke(*args):
             self.info["C9"]["is_member"] = False
@@ -164,6 +166,22 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(self.night(2), "access_changed")
         self.client.chat_postMessage.assert_not_called()
         self.assertEqual(len(ratings.pending()), 1)
+
+    def test_source_changes_during_analysis_leave_votes_for_next_review(self):
+        self.press()
+        for day, change in enumerate(({"is_private": True}, {"is_ext_shared": True}, {"name": "other"})):
+            def change_source(*args):
+                self.info["C1"].update(change)
+                return json.dumps(IDEA), None, False
+
+            with self.subTest(change=change), patch.dict(self.info["C1"]):
+                self.turn.side_effect = change_source
+                self.assertEqual(self.night(day), "access_changed")
+                self.assertEqual(len(ratings.pending()), 1)
+                self.client.chat_postMessage.assert_not_called()
+        self.turn.side_effect = None
+        self.assertEqual(self.night(3), "sent")
+        self.client.chat_postMessage.assert_called_once()
 
     def test_transient_and_invalid_results_retry_without_exposing_content(self):
         self.press()

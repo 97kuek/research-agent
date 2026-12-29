@@ -63,24 +63,20 @@ def _analyze(client, run, run_turn, channel, profile, samples):
         usage.finish(error)
 
 
-def _target(client, store, run, channel):
-    if (not store.current(run["run_id"]) or run["owner"] not in config.ADMIN_USER_IDS
-            or run["channel"] != config.ADMIN_CHANNEL_ID):
-        return None
-    admin = slack_reader.member_channel(client, run["channel"])
-    if not admin or admin.get("is_ext_shared"):
-        return None
-    source = admin if channel == run["channel"] else slack_reader.member_channel(client, channel)
-    if not source or source.get("is_ext_shared") or (source.get("is_private") and not admin.get("is_private")):
-        return None
-    profile = profiles.from_info(source)
-    if profile.name == "research" and profile.guard:
-        return profile
+def _current(store, run):
+    return (store.current(run["run_id"]) and run["owner"] in config.ADMIN_USER_IDS
+            and run["channel"] == config.ADMIN_CHANNEL_ID)
 
 
 def _batch(client, store, run, run_turn, channel, batch):
-    profile = _target(client, store, run, channel)
-    if not profile:
+    if not _current(store, run):
+        return "access_changed"
+    manager = controls.improvements()
+    source = manager.proposal_source(client, channel)
+    if not source:
+        return "access_changed"
+    profile = profiles.from_info(source)
+    if profile.name != "research" or not profile.guard:
         return "access_changed"
     samples, votes = [], []
     for vote in batch:
@@ -98,13 +94,16 @@ def _batch(client, store, run, run_turn, channel, batch):
     if not proposal:
         ratings.mark_reviewed(votes, require_all=True)
         return "skipped"
-    if (any(v.user_id not in config.ALLOWED_USER_IDS for v in votes)
-            or _target(client, store, run, channel) != profile):
-        return "access_changed"
-    # 投稿直前に全票が同じ状態かを一括で照合する。送信後に停止しても二重には送らない。
-    if not ratings.mark_reviewed(votes, require_all=True):
-        return "skipped"
-    status, _ = controls.improvements().submit(client, channel=channel, **proposal)
+
+    def claim_votes(current_source):
+        # 投稿直前の公開範囲の確認が済んでから、分析に使った全票を一括で確定する。
+        if (not _current(store, run) or profiles.from_info(current_source) != profile
+                or any(v.user_id not in config.ALLOWED_USER_IDS for v in votes)):
+            return "access_changed"
+        if not ratings.mark_reviewed(votes, require_all=True):
+            return "skipped"
+
+    status, _ = manager.submit(client, channel=channel, before_submit=claim_votes, **proposal)
     if status == "failed":
         ratings.retry_review(votes)
     return status

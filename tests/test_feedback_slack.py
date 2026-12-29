@@ -21,6 +21,8 @@ class FeedbackSlackTest(BotTestCase):
             _api=mock.Mock(side_effect=AssertionError("GitHub")),
         ))
         self.client = mock.Mock()
+        self.client.conversations_info.side_effect = lambda channel: {
+            "channel": {"id": channel, "is_member": True, "is_private": False, "is_ext_shared": False}}
         self.client.chat_postMessage.side_effect = lambda **kw: {"ok": True, "ts": f"200.{self.client.chat_postMessage.call_count}"}
         self.client.chat_getPermalink.return_value = {"permalink": "https://example.org/card"}
         self.handle = self.enterContext(mock.patch.object(self.bot, "handle_request"))

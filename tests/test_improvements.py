@@ -21,6 +21,9 @@ class ImprovementTest(unittest.TestCase):
         self.admins = {"U1", "U2"}
         self.manager = Improvements(self.path, "C9", self.admins)
         self.client = Mock()
+        self.info = {c: {"id": c, "is_member": True, "is_private": False, "is_ext_shared": False}
+                     for c in ("C3", "C4", "C7", "C9")}
+        self.client.conversations_info.side_effect = lambda channel: {"channel": self.info[channel]}
         self.client.chat_postMessage.side_effect = lambda **_: {"ts": str(self.client.chat_postMessage.call_count)}
 
     def propose(self, channel="C3", instruction=RULE, reason="比較の前提が分かりづらい。", kind="instruction"):
@@ -51,6 +54,39 @@ class ImprovementTest(unittest.TestCase):
         self.assertRegex(actions["elements"][0]["value"], r"^[0-9a-f]{32}$")
         self.assertEqual(self.manager.instructions("C3"), "")
 
+    def test_both_kinds_check_access_before_reserving_or_posting(self):
+        for channel, change in (("C3", {"is_private": True}), ("C3", {"is_ext_shared": True}),
+                                ("C9", {"is_ext_shared": True}), ("C3", {"is_member": False}),
+                                ("C9", {"is_archived": True}), ("C3", {"is_private": None}),
+                                ("C9", {"is_ext_shared": None}), ("C3", {"id": "C4"})):
+            with self.subTest(channel=channel, change=change), patch.dict(self.info[channel], change):
+                for kind in ("instruction", "code"):
+                    self.assertIn("共有できません", self.propose(kind=kind))
+        self.client.chat_postMessage.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_unknown_visibility_does_not_leak_errors_or_block_retry(self):
+        with patch.object(self.client, "conversations_info", side_effect=TimeoutError("secret")):
+            with self.assertLogs("src.improvements", "WARNING") as logs:
+                notice = self.propose()
+        self.assertIn("確認できず", notice)
+        self.assertNotIn("secret", str(logs.output) + notice)
+        self.client.chat_postMessage.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.assertIn("承認", self.propose())
+
+    def test_private_admin_accepts_private_and_public_sources(self):
+        self.info["C9"]["is_private"] = True
+        self.info["C3"]["is_private"] = True
+        for channel in ("C3", "C4"):
+            self.assertIn("承認", self.propose(channel))
+
+    def test_same_channel_is_checked_once_and_cannot_be_external(self):
+        self.info["C9"]["is_ext_shared"] = True
+        self.assertIn("共有できません", self.propose("C9"))
+        self.client.chat_postMessage.assert_not_called()
+        self.client.conversations_info.assert_called_once_with(channel="C9")
+
     def test_reject_invalid_text_and_disabled_review_without_posting(self):
         for text in (None, " ", "a" * 241, "a\nb", "a\u202eb", "https://team.slack.com/archives/x",
                      "<@U42>", "@here", "rm -rf ./sample", "`echo ok`", "print(1)", "a && b"):
@@ -62,9 +98,11 @@ class ImprovementTest(unittest.TestCase):
         self.propose(reason="U42 からの指摘")
         self.propose(reason="77.8 で発生")
         self.propose(channel="<#C9>")
+        self.propose(channel="D1")
         self.propose(kind="unknown")
         self.admins.clear()
         self.propose()
+        self.client.conversations_info.assert_not_called()
         self.client.chat_postMessage.assert_not_called()
 
     def test_bind_to_current_admin_channel_user_message_and_opaque_id(self):

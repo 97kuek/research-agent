@@ -15,6 +15,8 @@ class ControlsTest(BotTestCase):
     def setUp(self):
         super().setUp()
         self.client = mock.MagicMock()
+        self.client.conversations_info.side_effect = lambda channel: {
+            "channel": {"id": channel, "is_member": True, "is_private": False, "is_ext_shared": False}}
         self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": f"200.{self.client.chat_postMessage.call_count}"}
         self.client.chat_update.side_effect = lambda channel, ts, **kwargs: {"ok": True, "channel": channel, "ts": ts}
         self.profile = profiles.load("default", {"work_dir": str(self.folder)})
@@ -63,7 +65,6 @@ class ControlsTest(BotTestCase):
         research = profiles.load("research", {"work_dir": str(self.folder)})
         scope = controls.scope(research)
         self.client.auth_test.return_value = {"user_id": "UBOT", "bot_id": "B1"}
-        self.client.conversations_info.return_value = {"channel": {"id": "C1", "is_member": True}}
         self.client.conversations_history.return_value = {"messages": [{"user": "U1", "ts": "100.1", "text": "計測"}]}
         self.client.conversations_replies.return_value = {"messages": [{"user": "U1", "ts": "100.1", "text": "計測"}]}
         run = dict(owner=self.owner, channel="C1", scope=scope, question="精度の下限は93%", source_thread="C1:90.1")
