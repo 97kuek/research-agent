@@ -1,16 +1,12 @@
 """実行単位の表示、累計からの差分と記録内容を確かめる。"""
 
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
-    os.environ.setdefault(name, "test")
-
-from src import threadstate
+from bot_case import threadstate
 from src.usage import Usage
 
 

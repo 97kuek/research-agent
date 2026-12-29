@@ -8,10 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
-    os.environ.setdefault(name, "test")
-
-from src import profiles, workspace  # noqa: E402
+import bot_case  # noqa: F401  本番設定を読み込む前に仮の設定を使う
+from src import profiles, workspace
 
 
 class ChannelMappingTest(unittest.TestCase):

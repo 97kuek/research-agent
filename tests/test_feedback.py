@@ -1,18 +1,14 @@
 """Bot の修正案は一時 Git で検証する。GitHub API と外部への push はすべて差し替える。"""
 
 import json
-import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-os.environ.setdefault("SLACK_BOT_TOKEN", "test")
-os.environ.setdefault("SLACK_APP_TOKEN", "test")
-os.environ.setdefault("ALLOWED_USER_IDS", "test")
-
-from src import feedback, profiles  # noqa: E402
+import bot_case  # noqa: F401  本番設定を読み込む前に仮の設定を使う
+from src import feedback, profiles
 
 
 def git(directory, *args):

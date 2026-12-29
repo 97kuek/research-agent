@@ -4,19 +4,14 @@
 """
 
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-# config.py は Slack のトークンを環境変数から読むので、試すときは仮の値を入れておく
-for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
-    os.environ.setdefault(name, "test")
-
-from src import profiles, workspace  # noqa: E402
-from src.config import ROOT_DIR  # noqa: E402
-from bot_case import BotTestCase  # noqa: E402
+from bot_case import BotTestCase
+from src import profiles, workspace
+from src.config import ROOT_DIR
 
 
 class OutboxTest(unittest.TestCase):

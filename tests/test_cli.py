@@ -1,6 +1,5 @@
 """外部アカウントを使わず CLI の標準入出力と中断処理を確認する。"""
 
-import os
 import subprocess
 import sys
 import tempfile
@@ -8,9 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
-    os.environ.setdefault(name, "test")
-
+import bot_case  # noqa: F401  本番設定を読み込む前に仮の設定を使う
 from src import cli, claude, profiles
 
 

@@ -1,6 +1,5 @@
 """Codex の引数・イベント・権限を外部 API なしで確認する。"""
 
-import os
 import tempfile
 import tomllib
 import unittest
@@ -8,9 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
-    os.environ.setdefault(name, "test")
-
+import bot_case  # noqa: F401  本番設定を読み込む前に仮の設定を使う
 from src import cli, codex, profiles
 from src.request_tools import NAMES, READER_KEY
 

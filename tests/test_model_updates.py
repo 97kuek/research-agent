@@ -1,7 +1,6 @@
 """モデル変更の提案と承認。公式情報、CLI、Slack を差し替え、一時的な threads.json だけを使う。"""
 
 import json
-import os
 import subprocess
 import tempfile
 import unittest
@@ -9,10 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
-    os.environ.setdefault(name, "test")
-
-from src import config, model_catalog, model_updates as updates, profiles, threadstate  # noqa: E402
+from bot_case import config
+from src import model_catalog, model_updates as updates, profiles, threadstate
 
 # 検証用の架空の更新候補。実際の提供状況には依存しない。
 SOL = dict(provider="codex", id="gpt-6.3-sol", url="https://developers.openai.com/api/docs/models")

@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import sqlite3
 import tempfile
 import unittest
@@ -14,10 +13,8 @@ from unittest import mock
 
 from slack_sdk.errors import SlackApiError
 
-for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
-    os.environ.setdefault(name, "test")
-
-from src import config, controls, profiles, scheduler, sessions, threadstate, workspace
+from bot_case import config
+from src import controls, profiles, scheduler, sessions, threadstate, workspace
 from src.usage import Usage
 
 

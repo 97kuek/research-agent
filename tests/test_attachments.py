@@ -3,7 +3,6 @@
 実行: uv run python -m unittest discover -s tests
 """
 
-import os
 import shutil
 import tempfile
 import unittest
@@ -11,12 +10,8 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-# config.py は Slack のトークンを環境変数から読むので、試すときは仮の値を入れておく
-for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "ALLOWED_USER_IDS"):
-    os.environ.setdefault(name, "test")
-
-from src import attachments, feedback  # noqa: E402
-from test_restart import RestartTestCase, init, init_and_die  # noqa: E402
+from test_restart import RestartTestCase, init, init_and_die
+from src import attachments, feedback
 
 
 def fake_urlopen():

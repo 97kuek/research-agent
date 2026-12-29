@@ -2,7 +2,6 @@
 
 import base64
 import json
-import os
 import re
 import shlex
 import socket
@@ -20,9 +19,8 @@ from unittest import mock
 
 from slack_sdk.errors import SlackApiError
 
-with (mock.patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
-      mock.patch("dotenv.load_dotenv"), mock.patch("dotenv.dotenv_values", return_value={})):
-    from src import config, controls, experiment_runner, experiments, figures, gpu, profiles, request_tools, sessions, threadstate
+from bot_case import config
+from src import controls, experiment_runner, experiments, figures, gpu, profiles, request_tools, sessions, threadstate
 
 
 class ExperimentTest(unittest.TestCase):

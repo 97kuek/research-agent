@@ -1,15 +1,13 @@
 """架空の Slack 招待を使い、初回の管理先と研究ごとの作業場を確かめる。"""
 
-import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-with (patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="U1"),
-      patch("dotenv.load_dotenv"), patch("dotenv.dotenv_values", return_value={})):
-    from src import config, controls, jobs, onboarding, profiles, registry, sessions, threadstate
+from bot_case import config
+from src import controls, jobs, onboarding, profiles, registry, sessions, threadstate
 
 
 class OnboardingTest(unittest.TestCase):

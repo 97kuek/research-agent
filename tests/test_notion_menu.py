@@ -1,7 +1,6 @@
 """架空の Slack と Notion を使い、実際の接続先の記録とツールの権限を照合する。"""
 
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,9 +9,8 @@ from unittest.mock import Mock, call, patch
 
 from dotenv import dotenv_values
 
-with (patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
-      patch("dotenv.load_dotenv"), patch("dotenv.dotenv_values", return_value={})):
-    from src import config, notion
+from bot_case import config
+from src import notion
 
 
 MINUTES = {"id": "11111111-1111-4111-8111-111111111111", "title": "例の議事録"}

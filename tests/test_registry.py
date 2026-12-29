@@ -1,7 +1,6 @@
 """Slack や実環境の研究フォルダを使わずに登録と再招待を確かめる。"""
 
 import json
-import os
 import stat
 import tempfile
 import unittest
@@ -9,9 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-with (patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
-      patch("dotenv.load_dotenv"), patch("dotenv.dotenv_values", return_value={})):
-    from src import config, registry
+from bot_case import config
+from src import registry
 
 
 class RegistryTest(unittest.TestCase):

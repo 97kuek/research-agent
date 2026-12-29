@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import shlex
 import subprocess
 import sys
@@ -12,10 +11,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-with (patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
-      patch("dotenv.load_dotenv"), patch("dotenv.dotenv_values", return_value={})):
-    from src import experiment_command as commands
-    from src.profiles import Profile
+import bot_case  # noqa: F401  本番設定を読み込む前に仮の設定を使う
+from src import experiment_command as commands
+from src.profiles import Profile
 
 
 class ExperimentCommandTest(unittest.TestCase):

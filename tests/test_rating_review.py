@@ -1,7 +1,6 @@
 """一時 DB にクリックを記録し、実際の予定と承認を通す。会話、CLI と Slack は架空。"""
 
 import json
-import os
 import sqlite3
 import tempfile
 import unittest
@@ -11,9 +10,8 @@ from unittest.mock import Mock, patch
 
 from slack_sdk.errors import SlackApiError
 
-with (patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
-      patch("dotenv.load_dotenv"), patch("dotenv.dotenv_values", return_value={})):
-    from src import claude, codex, config, controls, profiles, ratings, scheduler, threadstate
+from bot_case import config
+from src import claude, codex, controls, profiles, ratings, scheduler, threadstate
 
 IDEA = dict(kind="instruction", basis="explicit", reason="条件をそろえると差を読み取れた。",
             instruction="比較表では条件と単位をそろえる。")

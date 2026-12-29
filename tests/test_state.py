@@ -1,7 +1,6 @@
 """CLI セッションとスレッドの保存を、一時ファイルだけで確認する。"""
 
 import json
-import os
 import tempfile
 import threading
 import unittest
@@ -9,9 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-with (patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
-      patch("dotenv.load_dotenv"), patch("dotenv.dotenv_values", return_value={})):
-    from src import sessions, threadstate
+from bot_case import sessions, threadstate
 
 
 class StateTests(unittest.TestCase):
