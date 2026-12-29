@@ -186,7 +186,7 @@ def report(client, text):
         log.exception("failed to post report")
 
 
-def route(client, event, prompt, model, effort=None, *, automatic=False):
+def route(client, event, prompt, model, effort=None, *, automatic=False, profile=None):
     """確認中の修正案や操作への回答を処理し、新しい依頼は会話中のモデルに渡す。"""
     channel = event["channel"]
     thread_ts = event.get("thread_ts") or event["ts"]
@@ -217,7 +217,7 @@ def route(client, event, prompt, model, effort=None, *, automatic=False):
         if pending and (approve or REJECT_PATTERN.match(answer)):
             finish_approval(client, event, model, effort, approve=bool(approve))
             return
-        handle_request(client, event, prompt, model, effort, automatic=automatic)
+        handle_request(client, event, prompt, model, effort, automatic=automatic, profile=profile)
 
 
 def request_feedback(client, event, request):
@@ -516,8 +516,15 @@ def run_turn(client, channel, thread_ts, prompt, resume, model, profile, usage, 
     return TIMEOUT_GIVE_UP.format(minutes=minutes, times=continues + 1), session, True
 
 
+def _request_profile(client, channel, thread_ts):
+    profile = profiles.for_channel(client, channel)
+    if profile is None:
+        post_reply(client, channel, thread_ts, "チャンネルと作業場を確認できません。時間をおいてもう一度お試しください。")
+    return profile
+
+
 def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False,
-                   saved_scope=None, saved_files=(), approved_scopes=None, *, automatic=False):
+                   saved_scope=None, saved_files=(), approved_scopes=None, *, automatic=False, profile=None):
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
@@ -534,7 +541,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     selected = threadstate.get(key)
     if automatic and not threadstate.accepts_reply(selected, ts):
         return
-    profile = profiles.for_channel(client, channel)
+    # 同じ投稿のモデル指定で照合済みなら、Slack に続けて問い合わせない。
+    profile = profile or _request_profile(client, channel, thread_ts)
+    if profile is None:
+        return
     # CLI の履歴には以前許可されていた人の投稿や添付もある。利用者の範囲が変わったら再開しない。
     members = hashlib.sha256(json.dumps(sorted(ALLOWED_USER_IDS)).encode()).hexdigest()
     scope = [str(profile.work_dir.resolve()), profile.name, profile.guard, members]
@@ -580,13 +590,21 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         # 待っている間に、先の依頼が自動返信を止めた可能性がある。
         if automatic and not threadstate.accepts_reply(current, ts):
             return
+        # 添付の取得中や、同じスレッドの依頼を待つ間に作業場が変わったら実行しない。
+        if not feedback_mode and (selected.get("turns") or files):
+            latest = _request_profile(client, channel, thread_ts)
+            if latest is None:
+                return
+            if controls.scope(latest) != target:
+                post_reply(client, channel, thread_ts, "待機中に作業場か権限が変わりました。改めて依頼してください。")
+                return
         sync_errors = stack.enter_context(workspace.synced(profile))
         directory = stack.enter_context(tempfile.TemporaryDirectory())
         prepared = None
         reader = nullcontext()
         run = current.get("experiment") if not feedback_mode else None
         if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
-            prepared = controls.prepare(directory, event["user"], channel, thread_ts,
+            prepared = controls.prepare(directory, event["user"], channel, thread_ts, target,
                                         mentions_only=current.get("mentions_only", False),
                                         experiments=profile.name == "research" and profile.guard,
                                         paper=experiments.can_publish(run, event["user"], channel, target))
@@ -813,13 +831,17 @@ def on_mention(event, client, context=None):
     else:
         model, prompt = None, re.sub(mention, "", text).strip()
     effort, prompt = pick_effort(prompt, after_model=bool(model)) if prefix else (None, prompt)
+    defaults = None
     if model or effort:
         # 承認待ちの間に別の CLI へ切り替えて、同じ承認を使わせない。
         with thread_locks[key]:
+            defaults = _request_profile(client, channel, thread_ts)
+            if defaults is None:
+                return
             selected = threadstate.get(key)
             changing = approvals.pending(key) and (
                 (model and model != selected.get("model"))
-                or (effort and effort != (selected.get("effort") or profiles.for_channel(client, channel).effort))
+                or (effort and effort != (selected.get("effort") or defaults.effort))
             )
             if changing or (feedback.pending() or {}).get("thread") == key:
                 post_reply(client, channel, thread_ts, "先にこのスレッドの承認待ちか修正案に回答してください。")
@@ -832,7 +854,6 @@ def on_mention(event, client, context=None):
         if model or effort:
             sessions.register(key)
             selected = threadstate.get(key)
-            defaults = profiles.for_channel(client, channel)
             label = MODELS[selected.get("model") or model_updates.default_for(channel, defaults)]["label"]
             text = f"このスレッドでは {label} ({selected.get('effort', defaults.effort)}) を使います。"
         else:
@@ -840,7 +861,7 @@ def on_mention(event, client, context=None):
         client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text)
         return
     sessions.register(key)
-    route(client, event, prompt, model, effort)
+    route(client, event, prompt, model, effort, profile=defaults)
 
 
 @app.event("message")

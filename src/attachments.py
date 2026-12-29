@@ -135,8 +135,10 @@ def prepare(client, event, prompt, *, state, scope, saved_files=(), include_hist
     if saved := download(event, notices):
         files.extend(path for path, _ in saved)
         prompt = "\n\n".join([prompt or "（本文なし。添付ファイルを確認して）", describe(saved)])
-    if include_history and event.get("thread_ts") and not state.get("mentions_only"):
-        context = state.get("context", {})
+    context = state.get("context", {})
+    # 作業場を切り替えた直後に、前の研究の添付を Slack から取り直さない。
+    same_workspace = not context or context.get("scope", [])[:3] == scope[:3]
+    if include_history and same_workspace and event.get("thread_ts") and not state.get("mentions_only"):
         after = context.get("attachments_through") if context.get("scope") == scope else None
         # 同時依頼や保存済み添付の欠落時は、確認済みの範囲も取り直す。
         rescan = bool(after) and (bool(state.get("turns"))

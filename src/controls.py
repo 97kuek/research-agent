@@ -48,9 +48,9 @@ def scope(profile):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
-def prepare(directory, owner, channel, thread, *, experiments=False, paper=False, mentions_only=False):
+def prepare(directory, owner, channel, thread, target, *, experiments=False, paper=False, mentions_only=False):
     """実行先や権限を決める情報は bot 側に残す。予定は本人の同じスレッド分だけ。"""
-    rows = store().list(owner, channel, thread)
+    rows = [row for row in store().list(owner, channel, thread) if row["scope"] == target]
     fields = ("id", "task", "cron", "timezone", "lead_minutes", "active", "model", "effort")
     context = {
         "mentions_only": mentions_only,
@@ -155,7 +155,7 @@ def preview(client, key, owner, model, effort, target, args, rows):
     channel, thread = key.split(":", 1)
     previous = rows.get(args.get("job_id"))
     action = args.get("action", "update" if previous else "save")
-    values = dict(owner=owner, channel=channel, thread=thread)
+    values = dict(owner=owner, channel=channel, thread=thread, scope=target)
     if previous:
         values.update(job_id=previous["id"], revision=previous["revision"])
     if action in ("save", "update"):
@@ -165,7 +165,7 @@ def preview(client, key, owner, model, effort, target, args, rows):
             raise ValueError("モデル名とエフォートを確認してください。")
         due = jobs.next_time(args["cron"], args["timezone"], args["lead_minutes"], time.time())
         values.update(**{k: args[k] for k in ("cron", "timezone", "lead_minutes", "task")},
-                      scope=target, model=model, effort=effort)
+                      model=model, effort=effort)
         text = _description(values)
         if previous:
             text = f"変更前\n{_description(previous)}\n変更後\n{text}"
@@ -183,18 +183,30 @@ def preview(client, key, owner, model, effort, target, args, rows):
 
 def respond(client, key, owner, message_ts, action):
     """呼び出し側で許可利用者を照合し、スレッドのロックを持って操作する。"""
+    confirm = action["action_id"] == "schedule_confirm"
+    if confirm:
+        # Slack の一時的な障害で作業場を確認できなければ、本人が同じカードで再試行できる。
+        if not matching_card(key, owner, "schedule", message_ts, action.get("value"), consume=False):
+            return
+        channel, thread = key.split(":", 1)
+        profile = profiles.for_channel(client, channel)
+        if profile is None:
+            client.chat_postEphemeral(channel=channel, thread_ts=thread, user=owner,
+                                      text="作業場を確認できません。時間をおいてもう一度ボタンを押してください。")
+            return
     card = matching_card(key, owner, "schedule", message_ts, action.get("value"))
     if not card:
         return
     values, operation = card["values"], card["action"]
     text = "定期実行の操作を取り消しました。"
-    if action["action_id"] == "schedule_confirm":
+    if confirm:
         try:
+            if scope(profile) != values.get("scope"):
+                raise ValueError("作業場か権限が変わりました。改めて依頼してください。")
             if operation in ("save", "update"):
-                if scope(profiles.for_channel(client, values["channel"])) != values["scope"]:
-                    raise ValueError("作業場か権限が変わりました。改めて依頼してください。")
                 row = store().save(**values, now=time.time())
             else:
+                values.pop("scope")
                 row = store().change(**values, action=operation, now=time.time())
             text = f"定期実行を{_ACTIONS[operation]}しました。\n{_description(row)}"
             if row["active"]:

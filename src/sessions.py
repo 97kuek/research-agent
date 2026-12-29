@@ -29,7 +29,7 @@ def _by_provider(value):
 
 def get(key, provider="claude", scope=None):
     record = _by_provider(load().get(key)).get(provider, {})
-    if scope is not None and record.get("scope", scope) != scope:
+    if scope is not None and record.get("scope") != scope:
         return None
     return record.get("id")
 

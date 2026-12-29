@@ -30,23 +30,36 @@ class ChannelMappingTest(unittest.TestCase):
         )
         self.assertEqual(profiles.from_info({"name": "example"}).name, profiles.DEFAULT_PROFILE)
         client = mock.Mock()
-        with mock.patch.object(profiles, "_channel_names", {}):
-            for name in ("one", "two"):
-                info = {"name": name}
-                client.conversations_info.return_value = {"channel": info}
-                profile = profiles.for_channel(client, name)
-                self.assertEqual(profile, profiles.from_info(info))
-                self.assertTrue(profile.guard)
-                self.assertEqual(profile.work_dir, Path("/work") / name)
+        # チャンネル ID は改名後も同じ。会話と実験が毎回同じ作業場を選ぶ。
+        for name in ("one", "two"):
+            info = {"id": "C1", "is_member": True, "name": name}
+            client.conversations_info.return_value = {"channel": info}
+            profile = profiles.for_channel(client, "C1")
+            self.assertEqual(profile, profiles.current(client, "C1"))
+            self.assertTrue(profile.guard)
+            self.assertEqual(profile.work_dir, Path("/work") / name)
 
     def test_recheck_fails_closed_for_mismatched_or_inaccessible_channels(self):
         client = mock.Mock()
         active = {"id": "C1", "is_member": True, "name": "example"}
-        for change in ({"id": "C2"}, {"is_archived": True}, {"is_member": False}, {"is_im": True}, {"is_mpim": True}):
+        for change in ({"id": "C2"}, {"is_archived": True}, {"is_member": False}, {"is_im": True},
+                       {"is_mpim": True}, {"name": ""}):
             client.conversations_info.return_value = {"channel": active | change}
             self.assertIsNone(profiles.current(client, "C1"))
+            self.assertIsNone(profiles.for_channel(client, "C1"))
         client.conversations_info.return_value = {"channel": active}
         self.assertTrue(profiles.current(client, "C1").guard)
+
+    def test_lookup_failure_never_falls_back_to_the_cached_or_default_workspace(self):
+        client = mock.Mock()
+        client.conversations_info.return_value = {"channel": {"id": "C1", "is_member": True, "name_normalized": "example"}}
+        self.assertTrue(profiles.for_channel(client, "C1").guard)
+        client.conversations_info.side_effect = TimeoutError("private")
+        with self.assertLogs(profiles.log) as logs:
+            self.assertIsNone(profiles.for_channel(client, "C1"))
+        self.assertNotIn("private", str(logs.output))
+        with self.assertRaises(TimeoutError):
+            profiles.current(client, "C1")
 
     def test_invalid_private_mapping_does_not_use_the_example_workspace(self):
         self.local.write_text("example = {")

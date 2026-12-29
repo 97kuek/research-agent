@@ -38,7 +38,6 @@ log = logging.getLogger(__name__)
 
 DEFAULT_PROFILE = "default"
 
-_channel_names = {}
 _channel_ids = {}
 
 
@@ -62,18 +61,6 @@ def _normalize(name):
     return unicodedata.normalize("NFKC", name).lower()
 
 
-def channel_names(client, channel_id):
-    """チャンネルの名前の候補（name と name_normalized）を返す。"""
-    if channel_id not in _channel_names:
-        try:
-            info = client.conversations_info(channel=channel_id)["channel"]
-        except Exception as e:
-            log.warning("could not resolve channel name for %s: %s", channel_id, e)
-            return set()
-        _channel_names[channel_id] = {_normalize(info[k]) for k in ("name", "name_normalized") if info.get(k)}
-    return _channel_names[channel_id]
-
-
 def _mapping():
     # 導入先のチャンネル名と作業場を Git に含めず、配布用の設定例とも混ぜない。
     local = CHANNELS_FILE.with_suffix(".local.toml")
@@ -94,21 +81,25 @@ def entries():
 
 
 def for_channel(client, channel_id):
-    return _by_name(channel_names(client, channel_id))
+    """対話とボタン操作では、照会に失敗したときも作業場を選ばずに戻る。"""
+    try:
+        return current(client, channel_id)
+    except Exception as exc:
+        log.warning("チャンネルの作業場を確認できませんでした (%s)", type(exc).__name__)
+        return None
 
 
 def current(client, channel):
-    """実験、定期実行、既定モデルの変更では、保存済みのチャンネル名に頼らない。"""
+    """毎回 Slack で参加状況と現在の名前を照合する。通信失敗時の再試行は呼び出し元が決める。"""
     info = slack_reader.member_channel(client, channel)
     return from_info(info) if info is not None else None
 
 
 def from_info(info):
-    """定期実行では登録後のチャンネル名変更を検出するため最新の情報を使う。"""
-    return _by_name({_normalize(info[k]) for k in ("name", "name_normalized") if info.get(k)})
-
-
-def _by_name(names):
+    """名前が確認できたチャンネルだけ、設定に対応がなければ既定の作業場を使う。"""
+    names = {_normalize(info[k]) for k in ("name", "name_normalized") if info.get(k)}
+    if not names:
+        return None
     for channel, entry in entries():
         if _normalize(channel) in names:
             return load(entry["profile"], entry)

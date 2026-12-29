@@ -214,7 +214,8 @@ class ResumeTest(RestartTestCase):
         self.assertTrue(second["prompt"].endswith("【元の依頼】\n元の依頼"))
 
     def test_killed_before_claude_started_resumes_the_session_of_the_thread(self):
-        sessions.save(KEY, "older-session")
+        with mock.patch.object(self.bot, "run_claude", return_value=(REPLY, "older-session", False)):
+            self.request(ts="199.1")
         self.during_claude = die
         self.killed_in(self.request)
         self.during_claude = init
@@ -242,6 +243,7 @@ class ResumeTest(RestartTestCase):
     def test_legacy_session_is_only_for_claude(self):
         sessions.SESSIONS_FILE.write_text(json.dumps({KEY: "legacy"}))
         self.assertIsNone(sessions.get(KEY, "codex"))
+        self.assertIsNone(sessions.get(KEY, "claude", ["one"]))
         sessions.save(KEY, "thread", "codex", ["one"])
         self.assertEqual(sessions.get(KEY), "legacy")
         self.assertIsNone(sessions.get(KEY, "codex", ["two"]))

@@ -69,7 +69,7 @@ class ControlsTest(BotTestCase):
         self.client.conversations_replies.return_value = {"messages": [{"user": "U1", "ts": "100.1", "text": "計測"}]}
         run = dict(owner=self.owner, channel="C1", scope=scope, question="精度の下限は93%", source_thread="C1:90.1")
         threadstate.update(self.KEY, experiment=run)
-        context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", experiments=True)
+        context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", scope, experiments=True)
         env = {}
         with controls.reader(self.client, "C1", self.owner, self.bot.ALLOWED_USER_IDS, scope, self.folder, context, env):
             if not (self.folder / "reader.sock").is_socket():
@@ -124,6 +124,24 @@ class ControlsTest(BotTestCase):
         job, = self.tasks()
         self.assertEqual((job["model"], job["timezone"], job["lead_minutes"]), ("astra", "Asia/Tokyo", 10))
         self.client.chat_update.assert_called_once()
+
+    def test_schedule_confirmation_waits_for_lookup_and_rejects_a_changed_workspace(self):
+        self.request("schedule_task", self.schedule)
+        card = self.posted_card()
+        with mock.patch.object(profiles, "for_channel", return_value=None):
+            self.press(card)
+        self.assertFalse(self.tasks())
+        self.client.chat_postEphemeral.assert_called_once()
+        self.client.chat_update.assert_not_called()
+        self.press(card)
+        self.assertEqual(len(self.tasks()), 1)
+        self.request("schedule_task", self.schedule, "100.2")
+        with mock.patch.object(profiles, "for_channel", return_value=replace(self.profile, work_dir=self.folder / "new")):
+            self.press()
+            self.assertIn("作業場", self.client.chat_update.call_args.kwargs["text"])
+            self.request("list_tasks", {}, "100.3")
+        self.assertEqual(self.runs[-1][2]["jobs"], [])
+        self.assertEqual(len(self.tasks()), 1)
 
     def test_schedule_edit_pause_resume_and_delete(self):
         self.request("schedule_task", self.schedule)
@@ -308,7 +326,7 @@ class ControlsTest(BotTestCase):
 
     def test_experiment_and_other_requests_keep_the_reply(self):
         args = self.experiment_args()
-        context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", experiments=True)
+        context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", controls.scope(self.profile), experiments=True)
         request_tools._call(self.folder, context, "propose_experiment", args)
         request_tools._call(self.folder, context, "set_thread_watch", {"enabled": False})
         reply, items = controls.prepare_reply(self.client, self.KEY, "100.1", self.folder, context, "応答")

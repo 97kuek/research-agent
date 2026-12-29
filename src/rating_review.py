@@ -76,7 +76,7 @@ def _batch(client, store, run, run_turn, channel, batch):
     if not source:
         return "access_changed"
     profile = profiles.from_info(source)
-    if profile.name != "research" or not profile.guard:
+    if not profile or profile.name != "research" or not profile.guard:
         return "access_changed"
     samples, votes = [], []
     for vote in batch:
