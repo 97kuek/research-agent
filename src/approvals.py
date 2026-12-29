@@ -20,6 +20,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import state_file
+
 # 既定は bot の runtime/（config.RUNTIME_DIR と同じ場所）。試すときは AGENT_RUNTIME で差し替える
 RUNTIME_DIR = Path(os.environ.get("AGENT_RUNTIME") or Path(__file__).resolve().parents[1] / "runtime")
 STATE_FILE = RUNTIME_DIR / "approvals.json"
@@ -40,11 +42,11 @@ def _state():
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     with open(LOCK_FILE, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+        state = state_file.read(STATE_FILE)
         yield state
         # 空になったスレッドは消す
         state = {k: v for k, v in state.items() if v["pending"] or v["granted"]}
-        STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+        state_file.write(STATE_FILE, state)
 
 
 def _entry(state, thread):
