@@ -25,6 +25,8 @@ def experiment_result(run, code, tail, context):
     record = {"実験名": run["title"], "コマンド": run["command"], "終了コード": code}
     if run.get("question"):
         record["確かめたいこと"] = run["question"]
+    if code == 0 and "started" in run and "ended" in run and run["ended"] > run["started"]:
+        record["実測所要時間（秒）"] = round(run["ended"] - run["started"], 3)
     if context.get("metrics"):
         record["測定値の要約"] = context["metrics"]
     templates = _templates()

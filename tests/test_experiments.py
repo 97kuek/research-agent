@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -127,11 +128,49 @@ class ExperimentTest(unittest.TestCase):
         self.assert_parent(2, "▶︎合計を確認")
         self.assertEqual(self.client.chat_update.call_args.kwargs["text"], "合計を確認\n開始しました。")
 
+    @mock.patch.object(config, "SCHEDULE_TIMEZONE", "UTC")
+    def test_start_card_uses_actual_start_time_and_shows_the_next_date(self):
+        start = datetime.fromisoformat("2028-12-31T23:55:00+00:00").timestamp()
+        with mock.patch.object(experiments.time, "time", return_value=start - 900):
+            self.preview(estimated_seconds=600)
+        with mock.patch.object(experiments.time, "time", return_value=start):
+            self.press()
+        self.wait_for_exit()
+        self.assert_parent(2, "▶︎合計を確認")
+        self.client.chat_update.assert_called_once()
+        update = self.client.chat_update.call_args.kwargs
+        self.assertEqual(update["text"], "<https://example.invalid/archives/C1/p2002|▶︎合計を確認>\n終了見込み　01/01 00:05ごろ")
+        self.assertEqual(update["blocks"][0]["text"]["text"], update["text"])
+
+    @mock.patch.object(config, "SCHEDULE_TIMEZONE", "Asia/Tokyo")
+    def test_finish_estimate_uses_last_three_matching_successes(self):
+        start = datetime.fromisoformat("2028-12-31T06:00:00+00:00").timestamp()
+        run = dict(started=start, owner="U1", channel="C1", scope=self.scope, command="python sum.py 5",
+                   digest="abc", uuid="GPU-1", gpu_index=2, estimated_seconds=30)
+        other = {**run, "started": start - 600, "ended": start - 60, "code": 0, "phase": "sent"}
+        for field, value in dict(owner="U2", channel="C2", scope="other", command="python sum.py 6", digest="def",
+                                 uuid="GPU-2", gpu_index=3, code=1, started=start, ended=start + 1).items():
+            threadstate.update(f"C1:{field}", experiment={**other, field: value})
+        self.assertEqual(experiments._finish_estimate(run), "1分以内")
+        for days, minutes in ((1, 30), (3, 10), (2, 90), (4, 5)):
+            end = start - days * 86400
+            threadstate.update(f"C1:{days}", experiment={**other, "started": end - minutes * 60, "ended": end})
+        self.assertEqual(experiments._finish_estimate(run), "15:30ごろ")
+
     def test_existing_title_prefix_is_not_duplicated(self):
         self.preview(title="▶︎合計を確認")
         self.press()
         self.wait_for_exit()
         self.assert_parent(2, "▶︎合計を確認")
+
+    def test_estimate_failure_does_not_change_the_start_result(self):
+        self.preview(estimated_seconds=600)
+        with mock.patch.object(experiments, "_finish_estimate", side_effect=OSError), self.assertLogs(experiments.log):
+            self.press()
+        self.wait_for_exit()
+        self.assert_parent(2, "▶︎合計を確認")
+        self.assertEqual(self.client.chat_update.call_args.kwargs["text"],
+                         "<https://example.invalid/archives/C1/p2002|▶︎合計を確認>")
 
     def test_only_the_requester_can_open_details_without_starting_or_dismissing(self):
         self.preview(2, question="合計が10になるか")
@@ -414,11 +453,12 @@ class ExperimentTest(unittest.TestCase):
 
     def test_gpu_becomes_busy_while_parent_message_is_posted(self):
         self.idle.side_effect = [self.idle.return_value, self.idle.return_value, ValueError("GPU 2 は使用中です。")]
-        self.preview(2)
+        self.preview(2, estimated_seconds=600)
         self.press()
         self.assertEqual(self.idle.call_args_list, [mock.call(2)] * 3)
         self.assertFalse((self.root / "experiments").exists())
         self.assertIn("使用中", self.client.chat_update.call_args.kwargs["text"])
+        self.assertNotIn("終了見込み", self.client.chat_update.call_args.kwargs["text"])
 
     def test_busy_or_replaced_gpu_blocks_start(self):
         for result in (ValueError("GPU 2 は使用中です。"), gpu.GPU("GPU-other", 2, "GPU 2 空き")):

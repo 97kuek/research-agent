@@ -110,6 +110,16 @@ class RequestToolsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_requests(self.root, REPORT)
 
+    def test_optional_experiment_estimate_is_a_bounded_number_of_whole_seconds(self):
+        args = dict(title="条件を比較", command="python run.py", gpu_index=-1)
+        requests = [call("propose_experiment", **args, estimated_seconds=n) for n in (True, 0, 1.5, 31536001, 600)]
+        *invalid, accepted = self.run_stdio(*requests)
+        for reply in invalid:
+            self.assertEqual(reply["error"]["code"], -32602)
+        self.assertFalse(accepted["result"]["isError"])
+        for context in (CONTEXT, REPORT):
+            self.assertEqual(read_requests(self.root, context), [requests[-1]["params"]])
+
     def test_report_can_read_guide_and_measurements_but_only_propose_a_followup_without_results(self):
         args = {"title": "条件を比較", "command": "python run.py", "gpu_index": 0}
         context = {"report": True, "experiments": True}

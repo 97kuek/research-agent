@@ -9,7 +9,10 @@ import tempfile
 import threading
 import time
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
+from statistics import median
+from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
 from . import figure_candidates, figures, profiles, request_tools, sessions, threadstate
@@ -102,6 +105,46 @@ def _show_details(client, run, thread):
                               text=text, blocks=[plain(text)])
 
 
+def _finish_estimate(run):
+    """同じ条件で成功した直近3回の中央値を優先し、実績がなければ提案時の見積もりを使う。"""
+    fields = ("owner", "channel", "scope", "command", "digest", "gpu_index", "uuid")
+    durations = []
+    for past in threadstate.experiments().values():
+        if past.get("code") != 0 or any(past.get(field) != run[field] for field in fields):
+            continue
+        start, end = past.get("started"), past.get("ended")
+        if (isinstance(start, (int, float)) and isinstance(end, (int, float))
+                and start < end <= run["started"]):
+            durations.append((end, end - start))
+    seconds = median(d for _, d in sorted(durations)[-3:]) if durations else run.get("estimated_seconds")
+    if not seconds:
+        return ""
+    if seconds < 60:
+        return "1分以内"
+    zone = ZoneInfo(config.SCHEDULE_TIMEZONE)
+    started = datetime.fromtimestamp(run["started"], zone)
+    finish = datetime.fromtimestamp(run["started"] + seconds, zone)
+    return finish.strftime("%H:%Mごろ" if started.date() == finish.date() else "%m/%d %H:%Mごろ")
+
+
+def _started_card(run):
+    """見積もりが取れなくても、起動済みの実験へのリンクは残す。"""
+    try:
+        estimate = _finish_estimate(run)
+    except Exception:
+        log.warning("could not estimate experiment duration", exc_info=True)
+        estimate = ""
+    timing = f"終了見込み　{estimate}" if estimate else ""
+    if link := run.get("permalink"):
+        title = run["title"].replace("&", "&amp;")
+        text = f"<{link}|▶︎{title}>"
+        if timing:
+            text += "\n" + timing
+        return text, {"type": "section", "text": {"type": "mrkdwn", "text": text, "verbatim": True}}
+    text = run["title"] + "\n" + (timing or "開始しました。")
+    return text, plain(text)
+
+
 def respond(client, body):
     owner, channel = body["user"]["id"], body["channel"]["id"]
     message, action = body["message"], body["actions"][0]
@@ -115,24 +158,20 @@ def respond(client, body):
             _show_details(client, run, message["thread_ts"])
             return
         threadstate.update(key, experiment_card=None)
-        link = None
-        text = "実験の開始を取り消しました。"
+        notice = "実験の開始を取り消しました。"
         if action["action_id"] == "experiment_start":
             try:
                 _start(client, run)
-                link = run.get("permalink")
-                text = "開始しました。"
+                notice = None
             except ValueError as exc:
-                text = f"開始していません。{exc}"
+                notice = f"開始していません。{exc}"
             except Exception:
                 log.exception("experiment start unconfirmed")
-                text = "開始を確認できませんでした。実行記録を確認してください。"
-    if link:
-        title = run["title"].replace("&", "&amp;")
-        text = f"<{link}|▶︎{title}>"
-        block = {"type": "section", "text": {"type": "mrkdwn", "text": text, "verbatim": True}}
+                notice = "開始を確認できませんでした。実行記録を確認してください。"
+    if notice is None:
+        text, block = _started_card(run)
     else:
-        text = run["title"] + "\n" + text
+        text = run["title"] + "\n" + notice
         block = plain(text)
     client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[block])
 
