@@ -27,7 +27,7 @@ Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り
 - Claude Code は `opus`、`sonnet`、`haiku`。Codex は `astra`、`sol`、`luna`、`terra`。
 - エフォートは `low`、`medium`、`high`、`xhigh`、`max`。利用可否は CLI・モデル・契約による。
 - 指定はスレッドごとに保持する。未指定の項目は [channels.toml](config/channels.toml) の設定を使い、既定は Sonnet・medium。承認や修正案の確認中は先に回答する。
-- 最終回答の末尾に実行時間、モデル、指定エフォート、トークン内訳を表示する。取得できない値は「未取得」。[計測と引き継ぎの範囲](CONTRIBUTING.md#セッションと計測)も参照。
+- 最終回答の末尾に実行時間、モデル、指定エフォート、合計トークン数を表示する。取得できない値は「未取得」。[計測と引き継ぎの範囲](CONTRIBUTING.md#セッションと計測)も参照。
 
 ## 権限
 

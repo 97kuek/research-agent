@@ -1,4 +1,4 @@
-"""Slack の返信に付ける実行時間とトークン内訳。依頼文・返信・利用者 ID は記録しない。"""
+"""Slack には実行時間・モデル・合計トークン数を表示し、内訳は実行ログに残す。"""
 
 import json
 import logging
@@ -8,7 +8,7 @@ import subprocess
 import time
 from datetime import UTC, datetime
 
-from . import threadstate
+from . import model_catalog, threadstate
 from .config import MODELS
 
 log = logging.getLogger(__name__)
@@ -20,6 +20,16 @@ def _short(n):
     if n >= 1_000:
         return f"{n / 1_000:.1f}K"
     return str(n)
+
+
+def _model_name(model_id):
+    """実際の版を表示する。Claude の旧 ID に付く8桁の発行日はログに残す。"""
+    family = model_catalog.family(model_id)
+    if not family:
+        return MODELS.get(model_id, {}).get("label", model_id)
+    parts = model_id.split("-")
+    version = parts[1] if parts[0] == "gpt" else ".".join(n for n in parts[2:] if len(n) != 8)
+    return f"{family.title()} {version}"
 
 
 def _counts(provider, usage):
@@ -155,11 +165,5 @@ class Usage:
 
         minutes, seconds = divmod(int(elapsed), 60)
         duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
-        model = "GPT-" + self.model[4:].title() if self.model.startswith("gpt-") else self.model
-        tokens = "tokens 未取得"
-        if counts:
-            tokens = (
-                f"{_short(total)} tokens (input {_short(counts['input_tokens'])} + "
-                f"output {_short(counts['output_tokens'])} + cache {_short(counts['cache_tokens'])})"
-            )
-        return f"{duration} / {model} ({self.effort}) / {tokens}"
+        tokens = "tokens 未取得" if total is None else f"{_short(total)} tokens"
+        return f"{duration} / {_model_name(self.model)} ({self.effort}) / {tokens}"

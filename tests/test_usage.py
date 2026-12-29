@@ -23,8 +23,8 @@ class UsageTest(unittest.TestCase):
     def records(self):
         return [json.loads(line) for line in self.path.read_text().splitlines()]
 
-    def codex(self, incoming, cached, outgoing, session="session-a", resume=None, feedback=False):
-        usage = Usage("thread", "sol", "medium", resume, feedback)
+    def codex(self, incoming, cached, outgoing, session="session-a", resume=None, feedback=False, *, model="sol"):
+        usage = Usage("thread", model, "medium", resume, feedback)
         usage.on_event({"type": "thread.started", "session_id": session})
         usage.on_event({"type": "turn.completed", "usage": {
             "input_tokens": incoming, "cached_input_tokens": cached, "output_tokens": outgoing,
@@ -32,13 +32,20 @@ class UsageTest(unittest.TestCase):
         }})
         return usage.finish(False)
 
+    def test_slack_only_shows_the_total(self):
+        with patch("src.usage.time.monotonic", side_effect=[10, 18.2]):
+            footer = self.codex(12_000, 9_000, 500, model="astra")
+        self.assertEqual(footer, "8s / Astra 6.3 (medium) / 12.5K tokens")
+
     def test_footer_and_log_use_the_same_counts(self):
         with patch("src.usage.time.monotonic", side_effect=[10, 151.32]):
             footer = self.codex(1_462_500, 1_400_000, 3_100)
-        self.assertEqual(footer, "2m 21s / GPT-6.2-Sol (medium) / 1.47M tokens (input 62.5K + output 3.1K + cache 1.40M)")
+        self.assertEqual(footer, "2m 21s / Sol 6.2 (medium) / 1.47M tokens")
         record, = self.records()
         self.assertEqual(record["duration_seconds"], 141.32)
         self.assertEqual(record["total_tokens"], 1_465_600)
+        self.assertEqual((record["input_tokens"], record["output_tokens"], record["cache_tokens"]),
+                         (62_500, 3_100, 1_400_000))
         self.assertEqual(record["model"], "gpt-6.2-sol")
         self.assertTrue(record["success"])
         self.assertNotIn("session-a", self.path.read_text())
@@ -51,18 +58,30 @@ class UsageTest(unittest.TestCase):
         usage.on_event({"type": "assistant", "message": {"usage": counts, "text": "private prompt"}})
         usage.on_event({"type": "result", "result": "private response", "usage": counts,
                         "modelUsage": {"claude-opus-4-8": {"inputTokens": 1_000_000}}})
-        self.assertIn("claude-opus-4-8 (high) / 181 tokens (input 50 + output 31 + cache 100)", usage.finish(True))
+        self.assertTrue(usage.finish(True).endswith(" / Opus 4.8 (high) / 181 tokens"))
         record, = self.records()
         self.assertEqual(record["total_tokens"], 181)
+        self.assertEqual((record["input_tokens"], record["output_tokens"], record["cache_tokens"]), (50, 31, 100))
         self.assertFalse(record["success"])
         self.assertNotIn("private", self.path.read_text())
+
+    def test_claude_version_and_unrecognized_id_come_from_the_actual_run(self):
+        for model, name in (("claude-haiku-4-5-20251001", "Haiku 4.5"), ("claude-new-id", "claude-new-id")):
+            with self.subTest(model=model):
+                usage = Usage("thread", "haiku", "low", None, False)
+                usage.on_event({"type": "system", "subtype": "init", "model": model})
+                self.assertTrue(usage.finish(False).endswith(f" / {name} (low) / tokens 未取得"))
+                self.assertEqual(self.records()[-1]["model"], model)
 
     def test_only_this_codex_turn_counts_and_feedback_has_its_own_baseline(self):
         self.codex(10_000, 6_000, 300)
         self.codex(900, 150, 21, session="b", feedback=True)
-        self.assertIn("5.1K tokens (input 2.0K + output 100 + cache 3.0K)", self.codex(15_000, 9_000, 400, resume="session-a"))
-        self.assertIn("110 tokens (input 50 + output 10 + cache 50)", self.codex(1000, 200, 31, "b", "b", True))
-        self.assertEqual([r["total_tokens"] for r in self.records()], [10_300, 921, 5_100, 110])
+        self.assertTrue(self.codex(15_000, 9_000, 400, resume="session-a").endswith(" / 5.1K tokens"))
+        self.assertTrue(self.codex(1000, 200, 31, "b", "b", True).endswith(" / 110 tokens"))
+        records = self.records()
+        self.assertEqual([r["total_tokens"] for r in records], [10_300, 921, 5_100, 110])
+        self.assertEqual([(r["input_tokens"], r["output_tokens"], r["cache_tokens"]) for r in records[-2:]],
+                         [(2_000, 100, 3_000), (50, 10, 50)])
 
     def test_missing_changed_and_decreasing_baselines_are_unknown_then_recover(self):
         self.codex(100, 60, 12, resume="session-a")
@@ -73,7 +92,7 @@ class UsageTest(unittest.TestCase):
         self.assertEqual([r["total_tokens"] for r in self.records()], [None, None, 5, None, 5])
 
     def test_unknown_is_not_zero_or_added_to_the_next_call(self):
-        self.assertIn("0 tokens (input 0 + output 0 + cache 0)", self.codex(0, 0, 0))
+        self.assertTrue(self.codex(0, 0, 0).endswith(" / 0 tokens"))
         usage = Usage("thread", "astra", "medium", "session-a", False)
         usage.on_event({"type": "turn.completed", "usage": {"input_tokens": "invalid"}})
         self.assertIn("tokens 未取得", usage.finish(True))

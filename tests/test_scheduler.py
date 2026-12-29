@@ -90,7 +90,7 @@ class SchedulerTest(unittest.TestCase):
         self.deliver(self.store.take_ready(self.due))
         usage = json.loads((self.root / "usage.jsonl").read_text())
         self.post.assert_called_once_with(self.client, "C1", "100.1", "集計結果", footer=mock.ANY, reply_id=usage["reply_id"])
-        self.assertIn("(high) / 230 tokens", self.post.call_args.kwargs["footer"])
+        self.assertTrue(self.post.call_args.kwargs["footer"].endswith(" / Sol 6.2 (high) / 230 tokens"))
         self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, scheduled=True)
         self.assertEqual(sessions.get(key, "codex"), "manual-session")
         self.assertFalse(self.store.current(run["run_id"]))
@@ -116,8 +116,10 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(list(json.loads(threadstate.THREADS_FILE.read_text())), [key])
         second = Usage(key, "sol", "medium", "manual", False)
         report(second.on_event, "manual", 1120, 900, 110)
-        self.assertIn("130 tokens (input 20 + output 10 + cache 100)", second.finish(False))
+        self.assertTrue(second.finish(False).endswith(" / 130 tokens"))
         records = [json.loads(line) for line in (self.root / "usage.jsonl").read_text().splitlines()]
+        self.assertEqual((records[-1]["input_tokens"], records[-1]["output_tokens"], records[-1]["cache_tokens"]),
+                         (20, 10, 100))
         self.assertEqual([(r["scheduled"], r["total_tokens"]) for r in records],
                          [(False, 1100), (True, 230), (False, 130)])
 

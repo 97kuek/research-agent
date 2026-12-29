@@ -102,7 +102,7 @@ OpenAI は Plus 向け Dots の初期構成で主に GPT-6.2 Sol を用い、同
 - [共通の処理](../src/bot.py)でモデルとエフォートを選び、[CLI ごとのセッション](../src/sessions.py)を再開する。切り替え時は[直近の会話](../src/threadstate.py)を引き継ぐ。作業場や許可利用者が変われば、旧セッションを再利用しない。
 - コマンド全文が Slack に届いた後だけ承認を受け付ける。承認を別のモデルや作業場へ引き継がない。[承認の記録](../src/approvals.py)
 - 投稿結果が不明なときに本文を即座に二重送信しない。書式拒否時はプレーンテキストで再送する。添付は成功分を `sent/`、容量超過や成否不明の分を `held/` に分ける。[Slack の投稿エラー](https://docs.slack.dev/reference/methods/chat.postMessage/)・[ファイル共有の応答](https://docs.slack.dev/reference/methods/files.completeUploadExternal/)
-- [最終回答の末尾](../src/usage.py)に所要時間、モデル、指定したエフォート、トークン内訳をまとめる。長文でも末尾の1回だけにして、通知・読み上げ用のテキストにも含める。[Slack の context ブロック](https://docs.slack.dev/reference/block-kit/blocks/context-block/)
+- [最終回答の末尾](../src/usage.py)に所要時間、モデル、指定したエフォート、合計トークン数をまとめる。長文でも末尾の1回だけにして、通知・読み上げ用のテキストにも含める。[Slack の context ブロック](https://docs.slack.dev/reference/block-kit/blocks/context-block/)
 
 ### 次に試すこと
 
