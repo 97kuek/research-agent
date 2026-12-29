@@ -1,27 +1,10 @@
-"""チャンネルの作業場（profile.work_dir）まわり：Slack に添付するファイルの置き場と、git での同期。
+"""スレッドの添付ファイルを送信済みの sent/ と保留中の held/ に分ける。"""
 
-- outbox: <work_dir>/outbox/<スレッド>/ のファイルを返信に添付する。成功分は sent/、未確認分は held/ に分ける。
-  Write を許していないプロファイルでも、そのスレッドの outbox にだけは書ける（bot.handle_request）
-- git_sync: 最初の依頼の前に上流から fast-forward だけを取り込む。変更の保存は依頼に応じて対象を指定する。
-"""
-
-import logging
-import subprocess
-import threading
-from collections import defaultdict
-from contextlib import contextmanager
 from pathlib import Path
-
-from .config import CLI_ENV, GIT_AUTHOR
-
-log = logging.getLogger(__name__)
 
 OUTBOX = "outbox"
 SENT = "sent"
 HELD = "held"
-
-_lock = threading.Lock()
-_running = defaultdict(int)
 
 
 def outbox_dir(work_dir, thread_ts):
@@ -58,50 +41,3 @@ def archive(path, *, sent):
     folder = path.parent / (SENT if sent else HELD)
     folder.mkdir(exist_ok=True)
     path.replace(folder / path.name)
-
-
-@contextmanager
-def synced(profile):
-    """並行する依頼の最初にだけ pull し、手元の変更には触れない。"""
-    errors = []
-    if not profile.git_sync:
-        yield errors
-        return
-    work_dir = profile.work_dir.resolve()
-    with _lock:
-        first = _running[work_dir] == 0
-        _running[work_dir] += 1
-        if first:
-            try:
-                _pull(work_dir)
-            except Exception as e:
-                log.warning("workspace pull failed: %s", e)
-                errors.append(f"作業場の pull に失敗しました: {e}")
-    try:
-        yield errors
-    finally:
-        with _lock:
-            _running[work_dir] -= 1
-            if not _running[work_dir]:
-                del _running[work_dir]
-
-
-def _pull(work_dir):
-    # 上流が未設定のローカルブランチや初回 commit 前でも使えるようにする。
-    branches = _git(work_dir, "branch", "--format=%(HEAD)%(upstream)")
-    if any(line.startswith("*refs/") for line in branches.splitlines()):
-        _git(work_dir, "pull", "--ff-only", "--no-autostash", "--quiet")
-
-
-def _git(work_dir, *args):
-    name, email = GIT_AUTHOR
-    # 親ディレクトリのリポジトリを誤って操作せず、ローカルフックからの自動送信も防ぐ。
-    env = {k: v for k, v in CLI_ENV.items() if not k.startswith("GIT_")}
-    env.update(GIT_CEILING_DIRECTORIES=str(work_dir.parent), GIT_TERMINAL_PROMPT="0")
-    result = subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", "-c", f"user.name={name}", "-c", f"user.email={email}", *args],
-        cwd=work_dir, env=env, capture_output=True, text=True, timeout=120,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"git {args[0]} が終了コード {result.returncode} を返しました。")
-    return result.stdout

@@ -312,7 +312,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
         settings["permissions"]["allow"] = []
         settings["permissions"]["deny"].extend(["Bash", "Edit", "Write", "WebFetch", "WebSearch", "Agent"])
         review = replace(profile, name="experiment-report", guard=False,
-                         settings=json.dumps(settings), effort=choice["effort"], request_dir=root, git_sync=False)
+                         settings=json.dumps(settings), effort=choice["effort"], request_dir=root)
 
         def read(name, args):
             if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, controls.scope(profile)):

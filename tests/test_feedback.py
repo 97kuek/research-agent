@@ -90,10 +90,10 @@ class FeedbackTest(unittest.TestCase):
 
     def test_work_dir_and_edit_dir_both_isolated(self):
         profile = feedback.profile(profiles.Profile("base", "private", "{}", work_dir=self.root,
-                                                    guard=True, git_sync=True, request_dir=self.root))
+                                                    guard=True, request_dir=self.root))
         self.assertEqual((profile.work_dir, profile.edit_dir), (self.work, self.work))
         self.assertNotIn("private", profile.prompt)
-        self.assertFalse(profile.guard or profile.git_sync or profile.request_dir)
+        self.assertFalse(profile.guard or profile.request_dir)
         self.assertIn("Bash", json.loads(profile.settings)["permissions"]["deny"])
 
     def test_no_approval_without_showing_exact_diff(self):

@@ -83,7 +83,7 @@ def execute(client, store, run, run_turn):
     profile = profiles.with_outbox(profile, _outbox(profile, run))
     settings = json.loads(profile.settings)
     settings["autoMemoryEnabled"] = False
-    profile = replace(profile, settings=json.dumps(settings), effort=run["effort"], git_sync=False)
+    profile = replace(profile, settings=json.dumps(settings), effort=run["effort"])
     due = datetime.fromtimestamp(run["due_at"], ZoneInfo(run["timezone"]))
     prompt = render("scheduled", due=due, timezone=run["timezone"], task=run["task"])
     key = f"scheduled:{rid}"

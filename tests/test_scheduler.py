@@ -24,7 +24,7 @@ class SchedulerCase(unittest.TestCase):
         self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {"U1"}))
         work = self.root / "work"
         work.mkdir()
-        self.profile = profiles.load("research", dict(work_dir=str(work), model="opus", effort="low", git_sync=True))
+        self.profile = profiles.load("research", dict(work_dir=str(work), model="opus", effort="low"))
         self.lookup = self.enterContext(mock.patch.object(profiles, "from_info", return_value=self.profile))
         self.client = mock.Mock(spec=["conversations_info", "auth_test", "conversations_replies"])
         self.client.auth_test.return_value = {"bot_id": "B1"}

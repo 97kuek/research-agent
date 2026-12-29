@@ -4,7 +4,7 @@
 そのうえで config/channels.toml でチャンネル名とプロファイル名を対応づけ、
 .agents/profiles/<名前>/prompt.md（システムプロンプトに追記）と permissions.json（許可・禁止を追加）を読む。
 guard.toml があるプロファイルでは、それを規則にしたガード（guard.py）を Claude の PreToolUse または Codex の run_command から使う。
-channels.toml では、チャンネルごとに作業場（work_dir）と、その git での同期（git_sync）、既定のモデル（model）とエフォート（effort）も決められる。
+channels.toml では、チャンネルごとに作業場（work_dir）と、既定のモデル（model）とエフォート（effort）も決められる。
 招待時に作成した作業場はチャンネル ID で探し、手動設定の研究はチャンネル名で探す。
 channels.toml の [feedback] report には、フィードバックの PR を報告するチャンネルを書く。
 ファイルは依頼のたびに読み直すので、編集は再起動なしで反映される。
@@ -47,7 +47,6 @@ class Profile:
     prompt: str  # 両 CLI に渡す共通の指示
     settings: str  # claude --settings に渡す JSON
     work_dir: Path = WORK_DIR  # CLI を動かすディレクトリ
-    git_sync: bool = False  # 依頼前の fast-forward のみ
     guard: bool = False  # ガードを付けている（承認を受け付けるスレッドを CLI に渡す）
     model: str | None = None  # このチャンネルの既定のモデル（スレッドで未指定のとき）
     effort: str = DEFAULT_EFFORT
@@ -172,7 +171,7 @@ def persona():
 
 
 def load(name, channel=None):
-    """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・git_sync・model・effort）。"""
+    """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・model・effort）。"""
     channel = channel or {}
     settings = base_settings()
     prompt = [persona()]
@@ -206,7 +205,6 @@ def load(name, channel=None):
         "\n\n".join(prompt).strip(),
         json.dumps(settings, ensure_ascii=False),
         work_dir,
-        bool(channel.get("git_sync")),
         guard,
         model,
         effort,

@@ -20,7 +20,7 @@ import time
 import unicodedata
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, nullcontext
+from contextlib import nullcontext
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -654,7 +654,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             automatic=automatic, resumed=resumed, scope=scope, files=[str(path) for path in files],
         )
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
-    with turn, thread_locks[key], ExitStack() as stack:
+    with turn, thread_locks[key], tempfile.TemporaryDirectory() as directory:
         current = threadstate.get(key)
         # 待っている間に、先の依頼が自動返信を止めた可能性がある。
         if automatic and not threadstate.accepts_reply(current, ts):
@@ -670,8 +670,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if linked and notion.connection(owner) != linked:
             post_reply(client, channel, thread_ts, "Notion の接続が変わりました。もう一度依頼してください。")
             return
-        sync_errors = stack.enter_context(workspace.synced(profile))
-        directory = stack.enter_context(tempfile.TemporaryDirectory())
         prepared = None
         reader = nullcontext()
         run = current.get("experiment") if not feedback_mode else None
@@ -792,8 +790,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         except Exception:
             log.exception("failed to post reply")
             status.clear()
-    if sync_errors:
-        post_reply(client, channel, thread_ts, "\n".join(sync_errors))
 
 
 def resume_thread(key, turns):
