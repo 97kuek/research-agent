@@ -1,5 +1,13 @@
 # 研究スキル
 
+## プロンプトとスキルの設計
+
+[prompt-engineering](prompt-engineering/SKILL.md) はプロンプトやスキルを作るとき、必要な情報を絞り、例なし・例ありの順で同じ課題を比べる。[架空の比較例](prompt-engineering/references/comparison.md)には採用条件を変えた場合と、測定が足りない場合を含めた。Slack で管理者が修正案の作成を選んだときは、両 CLI が修正用コピー内の同じ手順を参照する。実行できない検証は入力と合格条件を添えて引き継ぐ。
+
+[GitHub の prompt-optimizer](https://github.com/github/awesome-copilot/tree/72b50b3a8e3730d0d4f715cb8202740894414f74/skills/prompt-optimizer) をクローンし、目的と読み手の確認、役割の使い分け、具体的な行動の書き方を日本語で再構成した。[MIT ライセンス](prompt-engineering/LICENSE)を同梱している。再利用する指示では実行時に渡す変数を保つ。例の比較は [OpenAI の指針](https://help.openai.com/en/articles/6654000-best-practices-for-prompt-engineering-with-the-openai-api)、例と資料の区切り方は [Anthropic の指針](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices)も参照した。
+
+## 論文の図
+
 [scientific-figures](scientific-figures/SKILL.md) は最初から論文図を作り、Slack にも同じ図を届ける。図の種類や強調する値は、研究の目的と読者に合わせてモデルが選ぶ。Claude Code と Codex で同じ資料と作図用ツールを使う。作業場へのコピーや Slack でのスキル名の指定は不要。
 
 | 役割 | 使うもの |
@@ -9,7 +17,7 @@
 | 測定値から描く | [render.py](scientific-figures/scripts/render.py) も同じ [論文図の設定](scientific-figures/assets/DESIGN.md) を使う。掲載寸法で描き、PNG と PDF で軸名・配色・文字サイズをそろえる。 |
 | 独自の図を描く | [作図と検査](scientific-figures/assets/DESIGN.md) と [描画ライブラリ](scientific-figures/assets/paper/) を使う。終了報告ではシェルを使えないため、候補 PNG は実験中に用意する。 |
 
-## クローン元から引き継いだもの
+### クローン元から引き継いだもの
 
 [bigohofone/paper-figure-skill](https://github.com/bigohofone/paper-figure-skill/tree/c814b23db96e8bdbd83b676b04f95fc227083137) をクローンし、研究の用途に合わせて次の内容を日本語に翻案した。[MIT ライセンス](scientific-figures/LICENSE)と [Inter のフォントライセンス](scientific-figures/assets/paper/Inter-LICENSE.txt) を同梱している。
 
