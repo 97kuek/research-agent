@@ -38,31 +38,32 @@ def _digest(command):
 
 
 @contextmanager
-def _state():
+def _entry(thread):
+    """期限切れを除き、今回のスレッドに変化があったときだけ保存する。"""
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-    with open(LOCK_FILE, "w") as lock:
+    with open(LOCK_FILE, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = state_file.read(STATE_FILE)
-        yield state
-        # 空になったスレッドは消す
-        state = {k: v for k, v in state.items() if v["pending"] or v["granted"]}
-        state_file.write(STATE_FILE, state)
-
-
-def _entry(state, thread):
-    entry = state.setdefault(thread, {"pending": [], "granted": []})
-    now = time.time()
-    # 依頼者を記録していない旧版の承認は、後から返信した人に引き継がない。
-    entry["pending"] = [item for item in entry["pending"] if item.get("owner")]
-    entry["granted"] = [g for g in entry["granted"] if g.get("owner") and g.get("button") is True and g["until"] > now]
-    return entry
+        previous = state.get(thread, {"pending": [], "granted": []})
+        now = time.time()
+        entry = {
+            "pending": [item for item in previous["pending"] if item.get("owner")],
+            "granted": [g for g in previous["granted"]
+                        if g.get("owner") and g.get("button") is True and g["until"] > now],
+        }
+        yield entry
+        if entry != previous:
+            if entry["pending"] or entry["granted"]:
+                state[thread] = entry
+            else:
+                state.pop(thread, None)
+            state_file.write(STATE_FILE, state)
 
 
 def request(thread, command, reason):
     """同じ依頼者・実行先・コマンドで承認待ちなら、既存の ID を返す。"""
     digest = _digest(command)
-    with _state() as state:
-        entry = _entry(state, thread)
+    with _entry(thread) as entry:
         for item in entry["pending"]:
             if item["hash"] == digest:
                 return item["id"]
@@ -82,8 +83,7 @@ def request(thread, command, reason):
 def consume(thread, command):
     """承認済みのコマンドなら、その承認を使い切って True を返す。"""
     digest = _digest(command)
-    with _state() as state:
-        entry = _entry(state, thread)
+    with _entry(thread) as entry:
         for grant in entry["granted"]:
             if grant["hash"] == digest:
                 entry["granted"].remove(grant)
@@ -93,8 +93,7 @@ def consume(thread, command):
 
 def pending(thread, *, scope_for=None):
     """各依頼者の現在の実行先を照合し、以前の作業場や権限での依頼を失効させる。"""
-    with _state() as state:
-        entry = _entry(state, thread)
+    with _entry(thread) as entry:
         if scope_for is not None:
             entry["pending"] = [item for item in entry["pending"] if item.get("scope") == scope_for(item["owner"])]
         return list(entry["pending"])
@@ -113,8 +112,7 @@ def approve(thread, ids, *, owner, button=False):
     """Slack に掲示し、ボタン操作を照合した ID だけを承認済みにする。"""
     if button is not True:
         return []
-    with _state() as state:
-        entry = _entry(state, thread)
+    with _entry(thread) as entry:
         items, rest = _split(entry["pending"], ids, owner)
         # 一部を取り下げた後、元の一括承認ボタンで残りだけを許可しない。
         if len(items) != len(ids):
@@ -128,8 +126,7 @@ def approve(thread, ids, *, owner, button=False):
 def revoke_unused(thread, items):
     """承認直後の実行で使わなかった許可を、次の依頼に持ち越さない。"""
     hashes = {item["hash"] for item in items}
-    with _state() as state:
-        entry = _entry(state, thread)
+    with _entry(thread) as entry:
         entry["granted"] = [grant for grant in entry["granted"] if grant["hash"] not in hashes]
 
 
@@ -137,8 +134,7 @@ def withdraw(thread, ids, *, owner=None):
     """却下時はボタンや返信の利用者、CLI からの取り下げ時は現在の依頼者を照合する。"""
     if owner is None:
         owner = os.environ.get("AGENT_OWNER")
-    with _state() as state:
-        entry = _entry(state, thread)
+    with _entry(thread) as entry:
         items, entry["pending"] = _split(entry["pending"], ids, owner)
         return items
 

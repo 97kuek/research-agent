@@ -38,9 +38,12 @@ def save(key, session_id, provider="claude", scope=None):
     with _lock:
         sessions = load()
         current = _by_provider(sessions.get(key))
-        current[provider] = {"id": session_id}
+        record = {"id": session_id}
         if scope is not None:
-            current[provider]["scope"] = scope
+            record["scope"] = scope
+        if current.get(provider) == record:
+            return
+        current[provider] = record
         sessions[key] = current
         state_file.write(SESSIONS_FILE, sessions)
 
