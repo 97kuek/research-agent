@@ -8,7 +8,7 @@ from dataclasses import replace
 from unittest import mock
 
 from test_turns import BotTestCase
-from src import claude, codex, config, controls, feedback, profiles, request_tools, sessions, threadstate
+from src import claude, codex, config, controls, feedback, notion, profiles, request_tools, sessions, threadstate
 
 
 class ControlsTest(BotTestCase):
@@ -60,6 +60,64 @@ class ControlsTest(BotTestCase):
 
     def tasks(self):
         return controls.store().list("U1", "C1", "100.1")
+
+    def connect_notion(self):
+        self.experiment_args()
+        self.enterContext(mock.patch.multiple(config, RUNTIME_DIR=self.folder, NOTION_TOKENS={"U1": "example"}))
+        research = profiles.load("research", {"work_dir": str(self.folder)})
+        self.enterContext(mock.patch.object(profiles, "from_info", return_value=research))
+        auth = notion.account()
+        return auth.bind("U1", "C1", "11111111-1111-4111-8111-111111111111", "論文DB", True, version=auth.version("U1"))
+
+    def test_notion_update_requires_the_original_owner_and_card_once(self):
+        binding = self.connect_notion()
+        args = {"database": binding.key, "page": "22222222-2222-4222-8222-222222222222", "properties": {"既読": True}}
+        with mock.patch.object(notion, "Notion", autospec=True) as connect:
+            api = connect.return_value
+            api.update.return_value = {"url": "https://www.notion.so/example"}
+            self.request("propose_notion_change", args)
+            card = self.posted_card()
+            self.assertIn("既読", str(card["blocks"]))
+            for options in ({"owner": "U2"}, {"token": "invalid"}, {"channel": "C2"}):
+                self.press(card, **options)
+            self.press({**card, "ts": "300.3"})
+            api.update.assert_not_called()
+            self.press(card)
+            self.press(card)
+            api.update.assert_called_once_with(binding.source_id, page=args["page"], properties=args["properties"])
+            self.assertIn("更新済み", self.client.chat_update.call_args.kwargs["text"])
+
+    def test_notion_change_and_schedule_cannot_be_approved_after_unbinding(self):
+        binding = self.connect_notion()
+        self.request("schedule_task", {**self.schedule, "notion": "add:" + binding.key})
+        schedule = self.posted_card()
+        self.request("propose_notion_change", {"database": binding.key, "page": "2" * 32,
+                                               "properties": {"既読": True}}, "100.2")
+        change = self.posted_card()
+        notion.account().unbind("U1", "C1", binding.key)
+        with mock.patch.object(notion, "Notion", autospec=True) as connect:
+            self.press(change)
+            self.press(schedule)
+            connect.return_value.update.assert_not_called()
+            self.assertFalse(self.tasks())
+
+    def test_notion_schedule_edits_preserve_grant_and_pending_removal(self):
+        grant = "add:" + self.connect_notion().key
+        self.request("schedule_task", {**self.schedule, "notion": grant})
+        self.assertIn("論文DB", str(self.posted_card()["blocks"]))
+        self.press()
+        job, = self.tasks()
+        self.assertEqual(job["notion"], grant)
+        self.request("schedule_task", {"job_id": job["id"], "cron": "0 9 * * *"}, "100.2", "opus")
+        self.press()
+        self.assertEqual(self.tasks()[0]["notion"], grant)
+        self.request("schedule_task", {"job_id": job["id"], "cron": "0 9 * * *", "notion": "none"}, "100.3")
+        card = self.posted_card()
+        self.request("schedule_task", {"cron": "0 10 * * *"}, "100.4")
+        self.assertEqual(self.runs[-1][2]["pending_schedule"]["notion"], "none")
+        self.press({**card, **self.client.chat_update.call_args.kwargs})
+        job, = self.tasks()
+        self.assertEqual((job["notion"], job["cron"]), ("", "0 10 * * *"))
 
     def test_read_only_tools_receive_scoped_experiment_details_on_demand(self):
         research = profiles.load("research", {"work_dir": str(self.folder)})

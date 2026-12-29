@@ -2,14 +2,19 @@
 
 import json
 import logging
+import secrets
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, controls, experiments, jobs, model_updates, profiles, rating_review, slack_delivery, workspace
+from . import config, controls, experiments, jobs, model_updates, notion, profiles, rating_review
+from . import request_tools, slack_delivery, workspace
 from .prompts import render
 from .usage import Usage
 
@@ -20,10 +25,40 @@ def _target(client, store, run):
     """実行前・配信前に登録者、チャンネル、作業場と予定の版を再確認する。"""
     if run["owner"] not in config.ALLOWED_USER_IDS or not store.current(run["run_id"]):
         return None
-    profile = profiles.current(client, run["channel"])
+    if run.get("notion"):
+        try:
+            profile = notion.research_channel(client, run["owner"], run["channel"])
+            notion.grant(run["owner"], run["channel"], run["notion"])
+        except ValueError:
+            return None
+    else:
+        profile = profiles.current(client, run["channel"])
     if profile is None or controls.scope(profile) != run["scope"] or not store.current(run["run_id"]):
         return None
     return profile
+
+
+@contextmanager
+def _scheduled_tools(client, store, run, profile, env):
+    if not run.get("notion"):
+        yield profile
+        return
+    owner, channel, grant = run["owner"], run["channel"], run["notion"]
+    binding, add = notion.grant(owner, channel, grant)
+    context = {"scheduled_notion": True, "notion": {binding.key: {"name": binding.name, "write": add, "kind": binding.kind}}}
+
+    def call(name, args):
+        if _target(client, store, run) is None:
+            raise ValueError("予定の変更を確認してください。")
+        return notion.tool(client, owner, channel, name, args, scheduled=grant,
+                           current=lambda: _target(client, store, run) is not None)
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "context.json").write_text(json.dumps(context))
+        key = env[request_tools.READER_KEY] = secrets.token_hex(32)
+        with request_tools.serve_reader(root, context, key, call):
+            yield replace(profile, request_dir=root, prompt=profile.prompt + "\n\n" + render("notion"))
 
 
 def _outbox(profile, run):
@@ -51,8 +86,10 @@ def execute(client, store, run, run_turn):
     key = f"scheduled:{rid}"
     usage = Usage(key, run["model"], run["effort"], None, False, scheduled=True)
     try:
-        result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, run["model"],
-                                    profile, usage, {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}, 0)
+        env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
+        with _scheduled_tools(client, store, run, profile, env) as prepared:
+            result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, run["model"],
+                                        prepared, usage, env, 0)
     except Exception as exc:
         usage.failed(exc)
         log.error("scheduled CLI failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)

@@ -87,7 +87,7 @@ class Store:
                     owner TEXT NOT NULL, channel TEXT NOT NULL, thread TEXT NOT NULL,
                     task TEXT NOT NULL, cron TEXT NOT NULL, timezone TEXT NOT NULL,
                     lead_minutes INTEGER NOT NULL, model TEXT, effort TEXT, scope TEXT NOT NULL,
-                    next_at REAL NOT NULL
+                    next_at REAL NOT NULL, notion TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS runs (
                     run_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -97,6 +97,10 @@ class Store:
                 CREATE UNIQUE INDEX IF NOT EXISTS one_active_run ON runs(job_id)
                     WHERE status IN ('running','ready','sending');
             """)
+            if not db.execute("SELECT 1 FROM pragma_table_info('jobs') WHERE name='notion'").fetchone():
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute("SELECT 1 FROM pragma_table_info('jobs') WHERE name='notion'").fetchone():
+                    db.execute("ALTER TABLE jobs ADD COLUMN notion TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def _db(self, *, write=False):
@@ -117,7 +121,7 @@ class Store:
             due = next_time(cron, timezone, 0, now)
             # Slack のスレッドに属さない。モデルとエフォートは分析時に研究ごとに選ぶ。
             db.execute("""
-                INSERT INTO jobs VALUES (?,1,1,?,?,?,'評価の棚卸し',?,?,0,NULL,NULL,?,?)
+                INSERT INTO jobs VALUES (?,1,1,?,?,?,'評価の棚卸し',?,?,0,NULL,NULL,?,?,'')
                 ON CONFLICT(id) DO UPDATE SET revision=jobs.revision+1, active=1,
                     owner=excluded.owner, channel=excluded.channel, timezone=excluded.timezone, next_at=excluded.next_at
                 WHERE jobs.active=0 OR jobs.owner!=excluded.owner OR jobs.channel!=excluded.channel
@@ -148,20 +152,20 @@ class Store:
         return dict(row)
 
     def save(self, *, owner, channel, thread, task, cron, timezone, lead_minutes=0, model, effort,
-             scope, now, job_id=None, revision=None):
+             scope, now, job_id=None, revision=None, notion=""):
         if not all(isinstance(v, str) and v.strip() for v in (owner, channel, thread, task, scope)):
             raise ValueError("予定の内容、依頼者、スレッド、作業場を確認してください。")
         due = next_time(cron, timezone, lead_minutes, now)
         with self._db(write=True) as db:
             if job_id is None and revision is None:
                 job_id = uuid4().hex
-                db.execute("INSERT INTO jobs VALUES (?,1,1,?,?,?,?,?,?,?,?,?,?,?)",
-                           (job_id, owner, channel, thread, task, cron, timezone, lead_minutes, model, effort, scope, due))
+                db.execute("INSERT INTO jobs VALUES (?,1,1,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (job_id, owner, channel, thread, task, cron, timezone, lead_minutes, model, effort, scope, due, notion))
             else:
                 self._edit(db, job_id, revision, owner, channel, thread)
                 db.execute("""UPDATE jobs SET revision=revision+1, task=?, cron=?, timezone=?,
-                              lead_minutes=?, model=?, effort=?, scope=?, next_at=? WHERE id=?""",
-                           (task, cron, timezone, lead_minutes, model, effort, scope, due, job_id))
+                              lead_minutes=?, model=?, effort=?, scope=?, next_at=?, notion=? WHERE id=?""",
+                           (task, cron, timezone, lead_minutes, model, effort, scope, due, notion, job_id))
             return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
 
     def change(self, job_id, revision, owner, channel, thread, action, now):

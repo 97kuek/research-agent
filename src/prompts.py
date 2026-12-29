@@ -45,6 +45,10 @@ def interactive(context):
     parts = [hints["watch"].format(state=state), hints["schedule"]]
     if context["experiments"]:
         parts.append(hints["experiment"])
+        if "notion" in context:
+            parts.append(hints["notion"])
+            if context["notion"]:
+                parts.append(render("notion"))
         if context["paper"]:
             parts.append(hints["paper_figure"])
     if context["improvements"]:

@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, jobs, model_updates, profiles, request_tools, slack_reader, threadstate
+from . import config, jobs, model_updates, notion, profiles, request_tools, slack_reader, threadstate
 from .improvements import Improvements
 from .slack_blocks import actions, plain, publish_card
 
@@ -61,7 +61,11 @@ def prepare(directory, owner, channel, thread, target, *, experiments=False, pap
         "jobs": [{k: row[k] for k in ("id", "active", *fields)} for row in rows],
         "timezone": config.SCHEDULE_TIMEZONE,
     }
+    if experiments:
+        context["notion"] = notion.databases(owner, channel)
     for job, row in zip(context["jobs"], rows):
+        if row.get("notion"):
+            job["notion"] = row["notion"]
         if "last_status" in row:
             job.update(last_status=row["last_status"], last_due_at=_when(row["last_due_at"], row["timezone"]))
     card = _cards(f"{channel}:{thread}", "schedule").get(owner, {})
@@ -74,6 +78,8 @@ def prepare(directory, owner, channel, thread, target, *, experiments=False, pap
             and values.get("channel") == channel and values.get("thread") == thread
             and values.get("scope") == target and all(k in values for k in fields)):
         context["pending_schedule"] = {k: values[k] for k in fields}
+        if "notion" in values:
+            context["pending_schedule"]["notion"] = values["notion"] or "none"
         if previous:
             context["pending_schedule"]["job_id"] = previous["id"]
     (Path(directory) / "context.json").write_text(json.dumps(context, ensure_ascii=False))
@@ -96,6 +102,9 @@ def reader(client, channel, owner, allowed, target, directory, context, env):
     def read(name, args):
         if owner not in allowed:
             raise ValueError("依頼者の権限を確認できません。")
+        if name in request_tools.NOTION_TOOLS:
+            return notion.tool(client, owner, channel, name, args,
+                               current=lambda: scope(profiles.current(client, channel)) == target)
         if name == "search_slack":
             return slack_reader.search_slack(client, channel, allowed, **args)
         if name == "read_thread":
@@ -114,8 +123,15 @@ def _description(values):
     timing = jobs.describe(values["cron"])
     lead = values["lead_minutes"]
     note = f"に配信予定、{lead}分前に開始" if lead else "に開始"
-    return (f"{values['task']}\n{timing}{note}（{values['timezone']}）\n"
+    text = (f"{values['task']}\n{timing}{note}（{values['timezone']}）\n"
             f"{config.MODELS[values['model']]['label']}（{values['effort']}）")
+    if values.get("notion"):
+        try:
+            binding, add = notion.grant(values["owner"], values["channel"], values["notion"])
+            text += f"\nNotion「{binding.name}」　" + ("閲覧・新規追加" if add else "閲覧のみ")
+        except ValueError:
+            text += "\nNotion の連携が解除されています。"
+    return text
 
 
 class CardDeliveryError(ValueError):
@@ -179,6 +195,11 @@ def preview(client, key, owner, model, effort, target, args, rows):
         due = jobs.next_time(args["cron"], args["timezone"], args["lead_minutes"], time.time())
         values.update(**{k: args[k] for k in ("cron", "timezone", "lead_minutes", "task")},
                       model=model, effort=effort)
+        if args.get("notion", "none") != "none":
+            notion.grant(owner, channel, args["notion"])
+            values["notion"] = args["notion"]
+        elif previous and previous.get("notion"):
+            values["notion"] = ""
         text = _description(values)
         if previous:
             text = f"変更前\n{_description(previous)}\n変更後\n{text}"
@@ -217,6 +238,8 @@ def respond(client, key, owner, message_ts, action):
             if scope(profile) != values.get("scope"):
                 raise ValueError("作業場か権限が変わりました。改めて依頼してください。")
             if operation in ("save", "update"):
+                if values.get("notion"):
+                    notion.grant(owner, channel, values["notion"])
                 row = store().save(**values, now=time.time())
             else:
                 values.pop("scope")
@@ -229,6 +252,27 @@ def respond(client, key, owner, message_ts, action):
         except ValueError as exc:
             text = str(exc)
     client.chat_update(channel=values["channel"], ts=message_ts, text=text, blocks=[plain(text)])
+
+
+def respond_notion(client, key, owner, message_ts, action):
+    """既存の列を変更する場合だけ、本人が見た内容を一度だけ反映する。"""
+    card = matching_card(key, owner, "notion", message_ts, action.get("value"))
+    if not card:
+        return
+    channel, _ = key.split(":", 1)
+    text = "更新を取り消しました。"
+    if action["action_id"] == "notion_confirm":
+        values = card["values"]
+        try:
+            profile = profiles.current(client, channel)
+            if not profile or scope(profile) != values["scope"] or time.time() - values["at"] > 3600:
+                text = "期限か権限が変わりました。更新内容を再確認してください。"
+            else:
+                text = notion.write(client, owner, channel, values["args"])
+        except Exception as exc:
+            log.warning("Notion update unconfirmed (%s)", type(exc).__name__)
+            text = "更新を確認できません。Notion で対象のページを確認してください。"
+    client.chat_update(channel=channel, ts=message_ts, text=text, blocks=[plain(text)])
 
 
 def prepare_reply(client, key, ts, directory, context, answer):
@@ -271,6 +315,14 @@ def submit(client, key, owner, model, effort, target, requests, rows):
             from . import experiments
             try:
                 notices.append(experiments.publish_figure(client, key, owner, target, args))
+            except ValueError as exc:
+                notices.append(str(exc))
+        elif item["name"] == "propose_notion_change":
+            try:
+                text = notion.write_preview(owner, channel, args)
+                show_card(client, key, owner, "notion", title="Notion の変更を確認してください", body=text,
+                          choices=(("confirm", "更新する"), ("dismiss", "取り消す")),
+                          values={"scope": target, "args": args, "at": time.time()})
             except ValueError as exc:
                 notices.append(str(exc))
         elif item["name"] == "propose_improvement":

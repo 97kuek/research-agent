@@ -30,7 +30,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
-from . import profiles, ratings, scheduler, sessions, threadstate, workspace
+from . import notion, profiles, ratings, scheduler, sessions, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -563,6 +563,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     # CLI の履歴には以前許可されていた人の投稿や添付もある。利用者の範囲が変わったら再開しない。
     members = hashlib.sha256(json.dumps(sorted(ALLOWED_USER_IDS)).encode()).hexdigest()
     scope = [str(profile.work_dir.resolve()), profile.name, profile.guard, members]
+    owner = event.get("user")
+    linked = notion.databases(owner, channel) if profile.name == "research" and not feedback_mode else {}
+    if linked:
+        # Slack に投稿していない取得内容を別の利用者や連携解除後の CLI に引き継がない。
+        scope.append([owner, sorted(linked)])
     if saved_scope is not None and scope != saved_scope:
         post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
@@ -584,6 +589,17 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     )
     outbox = None
     target = controls.scope(profile)
+
+    def can_share():
+        if not linked:
+            return True
+        try:
+            current_profile = notion.research_channel(client, owner, channel)
+            return controls.scope(current_profile) == target and notion.databases(owner, channel) == linked
+        except Exception as exc:
+            log.warning("Notion access unconfirmed (%s)", type(exc).__name__)
+            return False
+
     if feedback_mode:
         profile = feedback.profile(profile)
     else:
@@ -612,6 +628,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if controls.scope(latest) != target:
                 post_reply(client, channel, thread_ts, "待機中に作業場か権限が変わりました。改めて依頼してください。")
                 return
+        if not can_share():
+            return
         sync_errors = stack.enter_context(workspace.synced(profile))
         directory = stack.enter_context(tempfile.TemporaryDirectory())
         prepared = None
@@ -623,6 +641,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                                         experiments=profile.name == "research" and profile.guard,
                                         paper=experiments.can_publish(run, event["user"], channel, target))
             tool_context = prepared[0]
+            if tool_context.get("notion", {}) != linked:
+                return
             if tool_context["experiments"]:
                 reader = controls.reader(client, channel, event["user"], ALLOWED_USER_IDS, target,
                                          Path(directory), tool_context, env)
@@ -667,7 +687,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     log.warning("session unavailable, starting a new one reply_id=%s", usage.reply_id)
                     result, session_id, is_error = execute(None)
             if not is_error and prepared and event.get("user") in ALLOWED_USER_IDS:
-                result, requests = controls.prepare_reply(client, key, ts, directory, prepared[0], result)
+                if can_share():
+                    result, requests = controls.prepare_reply(client, key, ts, directory, prepared[0], result)
+                else:
+                    result, is_error = "Notion の共有範囲を確認できないため、回答を保留しました。", True
         except Exception as e:
             usage.failed(e)
             log.error("execution failed reply_id=%s (%s)", usage.reply_id, type(e).__name__)
@@ -675,6 +698,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         finally:
             status.stop()
         footer = usage.finish(is_error)
+        if not can_share():
+            threadstate.end_turn(key, ts)
+            status.clear()
+            return
         if session_id:
             if feedback_mode:
                 feedback.set_session(session_id)
@@ -824,7 +851,14 @@ def on_improvement(ack, body, client):
         request_feedback(client, event, request)
 
 
-@app.action(re.compile(r"^schedule_(confirm|dismiss)$"))
+@app.action(re.compile(r"^notion_(read|write|remove|more|switch)$"))
+def on_notion(ack, body, client):
+    ack()
+    if body["user"]["id"] in ALLOWED_USER_IDS:
+        notion.select_database(client, body)
+
+
+@app.action(re.compile(r"^(schedule|notion)_(confirm|dismiss)$"))
 def on_schedule(ack, body, client):
     ack()
     owner = body["user"]["id"]
@@ -833,7 +867,11 @@ def on_schedule(ack, body, client):
         return
     key = sessions.thread_key(body["channel"]["id"], message["thread_ts"])
     with thread_locks[key]:
-        controls.respond(client, key, owner, message["ts"], body["actions"][0])
+        action = body["actions"][0]
+        if action["action_id"].startswith("notion_"):
+            controls.respond_notion(client, key, owner, message["ts"], action)
+        else:
+            controls.respond(client, key, owner, message["ts"], action)
 
 
 @app.event("app_mention")
@@ -951,6 +989,8 @@ def main():
     log.info("starting Research Agent")
     # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
+    if config.NOTION_TOKENS or (RUNTIME_DIR / "notion" / "bindings.sqlite3").exists():
+        notion.account()  # 削除・変更された鍵に紐づく連携を無効にする。
     model_updates.restore()
     unfinished = threadstate.take_unfinished_turns()
     scheduler.start(app.client, run_turn, post_reply, upload_outbox)

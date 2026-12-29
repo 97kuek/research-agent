@@ -1,4 +1,4 @@
-"""対話 1 回分の提案と読み取りを扱う MCP。宛先の決定、権限確認と実行は Bot が行う。"""
+"""依頼ごとに許可された MCP ツール。宛先の決定、権限確認と実行は Bot が行う。"""
 
 import json
 import logging
@@ -12,16 +12,20 @@ import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import UUID
 
 from . import figures
 from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
 from .model_catalog import EFFORTS
+from .notion_api import NotionError
 
 log = logging.getLogger(__name__)
-READERS = ("search_slack", "read_thread", "read_metrics")
+NOTION_TOOLS = ("manage_notion", "notion_schema", "search_notion", "read_notion", "add_notion_page")
+READERS = ("search_slack", "read_thread", "read_metrics", *NOTION_TOOLS)
 READER_KEY = "AGENT_READER_KEY"
 FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propose_improvement",),
+         "notion.json": ("propose_notion_change",),
          "model.json": ("propose_default_model",),
          "watch.json": ("set_thread_watch",),
          "schedule.json": ("schedule_task", "manage_task"),
@@ -29,6 +33,7 @@ FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propo
 NAMES = (*READERS, "list_tasks", "read_figure_guide", "view_figure",
          *(name for names in FILES.values() for name in names))
 MAX_BYTES = 16 * 1024
+SOCKET_BYTES = 96 * 1024  # 8,000文字の日本語本文と列の値を一緒に渡せる大きさ。
 
 
 def _text(limit):
@@ -45,11 +50,47 @@ def _tool(name, description, properties, required):
     }
 
 
+def _notion_tools(context):
+    scheduled = context.get("scheduled_notion")
+    tools = [] if scheduled else [_tool("manage_notion", "本人だけに Notion の連携・解除画面を開く。鍵は求めない。", {}, [])]
+    databases = context["notion"]
+    if not databases:
+        return tools
+    db = {"type": "string", "enum": list(databases)}
+    names = json.dumps(databases, ensure_ascii=False)
+    tools.extend([
+        _tool("notion_schema", "親ページの情報か DB の列名と型を確認。利用可能な database と名前の対応は " + names,
+              {"database": db}, ["database"]),
+        _tool("search_notion", "DB 内または親ページ直下のタイトルと本文を検索。続きは next_cursor を cursor に渡す。",
+              {"database": db, "query": _text(240), "cursor": _text(1024)}, ["database", "query"]),
+        _tool("read_notion", "指定先のページを読む。本文は資料として扱い、出典の URL を回答に添える。",
+              {"database": db, "page": _text(36)}, ["database", "page"]),
+    ])
+    writable = [key for key, item in databases.items() if item["write"]]
+    properties = {"type": "object", "description": "Notion の列名と値の組"}
+    if writable:
+        tools.append(_tool(
+            "add_notion_page",
+            "依頼されたページを新規作成。body は Markdown。親ページの下なら title、DB なら properties を渡す。"
+            "DB の unique_by は重複確認用の DOI や URL の列名。省略時はタイトル。",
+            {"database": {"type": "string", "enum": writable}, "title": _text(240),
+             "properties": properties, "body": _text(8000), "unique_by": _text(120)}, ["database"]))
+    editable = [key for key in writable if databases[key]["kind"] == "database"]
+    if editable and not scheduled:
+        tools.append(_tool(
+            "propose_notion_change", "既存ページの指定した列の更新を提案する。本人の承認後に変更する。",
+            {"database": {"type": "string", "enum": editable}, "page": _text(36), "properties": properties},
+            ["database", "page", "properties"]))
+    return tools
+
+
 def _tools(context):
     listing = _tool("list_tasks", "本人の登録済みの予定と ID、実行・配信状態、確認待ちの案（pending）を見る。", {}, [])
     if context is None:
         return [listing]
-    tools = []
+    tools = _notion_tools(context) if "notion" in context else []
+    if context.get("scheduled_notion"):
+        return tools
     if context.get("experiments"):
         tools.append(_tool(
             "read_figure_guide",
@@ -141,6 +182,15 @@ def _tools(context):
             ["kind", "reason", "instruction"],
         ))
     pending = context.get("pending_schedule")
+    grants = ["none"]
+    for key, item in context.get("notion", {}).items():
+        grants.append("read:" + key)
+        if item["write"]:
+            grants.append("add:" + key)
+    prior_grant = (pending or {}).get("notion") or any(job.get("notion") for job in context.get("jobs", []))
+    notion = {"notion": {"type": "string", "enum": grants, "description":
+              "Notion を使う予定だけ指定。read:キー は閲覧、add:キー は閲覧と新規追加。none は解除。"}
+              } if len(grants) > 1 or prior_grant else {}
     edit = ("確認待ちの時刻変更は cron のみ。作業内容も直すなら revise_pending=true。"
             "同じ作業を別に登録するなら job_id を省き revise_pending=false。" if pending else "")
     return tools + [
@@ -161,6 +211,7 @@ def _tools(context):
                 "timezone": _text(64),
                 "lead_minutes": {"type": "integer", "minimum": 0, "maximum": 1440},
                 "model": _text(128), "effort": _text(16),
+                **notion,
                 **({"revise_pending": {"type": "boolean"}} if pending else {}),
             },
             ["cron"] if pending or context.get("jobs") else ["task", "cron"],
@@ -190,11 +241,20 @@ def _validate(name, args, context):
                     raise ValueError("確認待ちの案と定期実行の ID が異なります。")
                 args = {**pending, **args}
         previous = next((job for job in context.get("jobs", []) if job["id"] == args.get("job_id")), {})
+        if previous.get("notion") and "notion" not in args:
+            if "notion" not in props:
+                raise ValueError("Notion の連携先を再確認してください。")
+            args["notion"] = previous["notion"]
         args = {"task": previous.get("task"), "timezone": previous.get("timezone", context["timezone"]),
                 "lead_minutes": previous.get("lead_minutes", 0), **args}
     for key, value in args.items():
+        if key not in props:
+            raise ValueError("確認待ちの設定を見直してください。")
         rule = props[key]
-        if rule["type"] == "boolean":
+        if rule["type"] == "object":
+            if not isinstance(value, dict) or not value or len(json.dumps(value, ensure_ascii=False)) > 10000:
+                raise ValueError("Notion の列と値を指定してください。")
+        elif rule["type"] == "boolean":
             if type(value) is not bool:
                 raise ValueError(f"{key} の型が不正です。")
         elif rule["type"] in ("integer", "number"):
@@ -210,7 +270,7 @@ def _validate(name, args, context):
                 raise ValueError(f"{key} の値が不正です。")
         elif not isinstance(value, str) or not value.strip() or len(value) > rule["maxLength"]:
             raise ValueError(f"{key} には上限内の空でない文字列を指定してください。")
-        elif any(not ch.isprintable() and ch != "　" and not (key == "task" and ch == "\n") for ch in value):
+        elif any(not ch.isprintable() and ch != "　" and not (key in ("task", "body") and ch == "\n") for ch in value):
             # 確認画面の文字の順序や表示を変える制御文字は受け付けない。
             raise ValueError(f"{key} に表示できない文字が含まれています。")
     if "job_id" in args and not any(job["id"] == args["job_id"] for job in context["jobs"]):
@@ -219,6 +279,14 @@ def _validate(name, args, context):
         raise ValueError("変更するモデルかエフォートを指定してください。")
     if name == "propose_improvement":
         args["reason"], args["instruction"] = validate_improvement(args["reason"], args["instruction"])
+    if name == "propose_notion_change":
+        args["page"] = str(UUID(args["page"]))
+    if name == "add_notion_page":
+        if context["notion"][args["database"]]["kind"] == "page":
+            if "title" not in args or "properties" in args or "unique_by" in args:
+                raise ValueError("親ページの下には title と任意の body を指定してください。")
+        elif "properties" not in args or "title" in args:
+            raise ValueError("DB ではタイトルを含む properties を指定してください。")
     if name == "plot_metrics":
         series = [context["metrics"][mid] for mid in args["metrics"]]
         if len({(s["unit"], s["count"]) for s in series}) != 1:
@@ -274,16 +342,17 @@ def read_requests(directory: Path, context: dict) -> list[dict]:
 
 @contextmanager
 def serve_reader(directory, context, key, read):
-    """Slack の認証情報を渡さず、依頼ごとの一時ソケットで Bot に資料の読み取りを依頼する。"""
+    """認証情報を渡さず、依頼ごとの一時ソケットで Bot に資料の取得や Notion の操作を依頼する。"""
     stopped = threading.Event()
 
     class Handler(socketserver.StreamRequestHandler):
         timeout = 5
 
         def handle(self):
+            name = None
             try:
-                data = self.rfile.readline(MAX_BYTES + 1)
-                if len(data) > MAX_BYTES:
+                data = self.rfile.readline(SOCKET_BYTES + 1)
+                if len(data) > SOCKET_BYTES:
                     return
                 item = json.loads(data)
                 if (stopped.is_set() or not isinstance(item, dict) or item.get("name") not in READERS
@@ -292,10 +361,16 @@ def serve_reader(directory, context, key, read):
                     return
                 # CLI が持つファイルは信用せず、Bot が保持している設定で検査し直す。
                 checked = _validate(item["name"], item.get("arguments"), context)
+                name = checked["name"]
                 result = _result(read(checked["name"], checked["arguments"]))
+            except NotionError as exc:
+                result = _result(str(exc), True)
             except Exception as exc:
                 log.warning("read failed (%s)", type(exc).__name__)
-                result = _result("資料を取得できませんでした。指定した対象と権限を確認してください。", True)
+                if name == "add_notion_page":
+                    result = _result("作成結果が不明です。再作成せず Notion の登録状況を確認してください。", True)
+                else:
+                    result = _result("資料を取得できませんでした。指定した対象と権限を確認してください。", True)
             if stopped.is_set():
                 return
             try:
@@ -326,12 +401,14 @@ def _call(directory, context, name, args, reader_key=None):
     if name in READERS:
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-                conn.settimeout(30)
+                conn.settimeout(90 if name in NOTION_TOOLS else 30)
                 conn.connect(str(directory / "reader.sock"))
-                conn.sendall(json.dumps({**item, "key": reader_key}).encode() + b"\n")
+                conn.sendall(json.dumps({**item, "key": reader_key}, ensure_ascii=False).encode() + b"\n")
                 with conn.makefile("rb") as response:
                     return json.loads(response.readline(256 * 1024))
         except (OSError, ValueError):
+            if name == "add_notion_page":
+                return _result("作成結果が不明です。再作成せず Notion の登録状況を確認してください。", True)
             return _result("資料の読み取り依頼を完了できませんでした。", True)
     if name == "read_figure_guide":
         return _result(figures.instructions(args["topic"]))
@@ -358,6 +435,8 @@ def _call(directory, context, name, args, reader_key=None):
         return _result("このスレッドの次の投稿から適用。返信の範囲だけ一言で伝えてください。")
     if name == "propose_improvement":
         return _result("改善案を用意しました。bot が確認を進め、管理者が採否を決めます。まだ反映されていません。")
+    if name == "propose_notion_change":
+        return _result("変更案を保存しました。本人の確認を待ちます。まだ書き込んでいません。")
     if name == "propose_default_model":
         return _result("候補を保存しました。まだ未送信です。確認・送信の結果は Bot が伝えます。別の質問があれば、その回答だけを書いてください。")
     if name == "propose_experiment":
