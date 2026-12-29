@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from . import config, jobs, model_updates, profiles, request_tools, slack_reader, threadstate
 from .improvements import Improvements
+from .slack_blocks import actions, plain
 
 log = logging.getLogger(__name__)
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
@@ -126,14 +127,8 @@ def preview(client, key, owner, model, effort, target, args, rows):
     label = _ACTIONS[action]
     title = f"定期実行の{label}を確認してください"
     nonce = secrets.token_hex(16)
-    blocks = [
-        {"type": "section", "text": {"type": "plain_text", "text": title + "\n" + text, "emoji": False}},
-        {"type": "actions", "elements": [
-            {"type": "button", "action_id": f"schedule_{choice}", "value": nonce,
-             "text": {"type": "plain_text", "text": caption}}
-            for choice, caption in (("confirm", label + "する"), ("dismiss", "取り消す"))
-        ]},
-    ]
+    choices = (("confirm", label + "する"), ("dismiss", "取り消す"))
+    blocks = [plain(title + "\n" + text), actions("schedule", nonce, choices)]
     response = client.chat_postMessage(channel=channel, thread_ts=thread, text=title, blocks=blocks)
     cards = threadstate.get(key).get("schedule_cards", {})
     cards[owner] = dict(token=nonce, ts=response["ts"], values=values, action=action)
@@ -165,8 +160,7 @@ def respond(client, key, owner, message_ts, action):
                 text += "\n一時停止中"
         except ValueError as exc:
             text = str(exc)
-    client.chat_update(channel=values["channel"], ts=message_ts, text=text,
-                       blocks=[{"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}])
+    client.chat_update(channel=values["channel"], ts=message_ts, text=text, blocks=[plain(text)])
 
 
 def prepare_reply(client, key, ts, directory, context, answer):

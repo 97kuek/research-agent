@@ -10,6 +10,7 @@ import time
 from itertools import batched
 
 from . import config, model_catalog, profiles, threadstate
+from .slack_blocks import actions
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -117,11 +118,9 @@ def _message(candidate, group, token):
             blocks.append({"type": "actions", "block_id": block_id, "elements": [
                 {"type": "checkboxes", "action_id": "model_targets", "options": options},
             ]})
-    buttons = [{"type": "button", "action_id": "model_" + action, "value": token,
-                "text": {"type": "plain_text", "text": label}}
-               for action, label in zip(("apply", "dismiss"), labels)]
+    buttons = actions("model", token, zip(("apply", "dismiss"), labels))
     return {"text": text, "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}},
-                                     *blocks, {"type": "actions", "elements": buttons}]}
+                                     *blocks, buttons]}
 
 
 def _offer(client, targets, candidate, *, automatic):

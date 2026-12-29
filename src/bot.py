@@ -62,6 +62,7 @@ from .config import (
     WORK_DIR,
 )
 from .prompts import interactive, render
+from .slack_blocks import actions, plain
 from .status import StatusReporter
 from .usage import Usage
 
@@ -256,7 +257,7 @@ def post_proposal(client, channel, thread_ts, is_error):
                 raise RuntimeError("差分を添付できませんでした。")
         else:
             shown = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text="変更内容の全文",
-                       blocks=[{"type": "section", "text": {"type": "plain_text", "text": diff, "emoji": False}}])
+                                            blocks=[plain(diff)])
             if not shown.get("ts") or not shown.get("ok", True) or shown.get("channel", channel) != channel:
                 raise RuntimeError("差分の表示を確認できませんでした。")
         if broken or is_error:
@@ -269,12 +270,9 @@ def post_proposal(client, channel, thread_ts, is_error):
         label = "PR を作成" if remote else "ブランチに保存"
         destination = pending["destination"] if remote else "ローカルの修正用リポジトリ"
         text = f"保存先　{destination}　{pending['branch']}\n追加の修正は、このスレッドに返信してください。"
-        buttons = [{"type": "button", "action_id": "feedback_" + choice, "value": token,
-                    "text": {"type": "plain_text", "text": title}}
-                   for choice, title in (("approve", label), ("reject", "却下"))]
+        buttons = actions("feedback", token, (("approve", label), ("reject", "却下")))
         posted = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text,
-                    blocks=[{"type": "section", "text": {"type": "plain_text", "text": text}},
-                            {"type": "actions", "elements": buttons}])
+                                         blocks=[plain(text), buttons])
         if not posted.get("ts") or not posted.get("ok", True) or posted.get("channel", channel) != channel:
             raise RuntimeError("承認ボタンの表示を確認できませんでした。")
         threadstate.update(key, feedback_card=dict(ts=posted["ts"], token=token, branch=pending["branch"],

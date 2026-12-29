@@ -9,12 +9,16 @@ from pathlib import Path
 
 from slack_sdk.errors import SlackApiError
 
+from .slack_blocks import actions, plain
+
 log = logging.getLogger(__name__)
 
 # 上限に達したら既存の指示を黙って落とさず、管理者に取り消しを依頼する。
 SCOPE_LIMIT = 1200
 _LABELS = {"source": "提案元だけに適用", "all": "全チャンネルに適用", "reject": "却下", "undo": "適用を取り消す",
            "code": "修正案を作る"}
+_CHOICES = {"pending": ("source", "all", "reject"), "proposed": ("code", "reject"),
+            "source": ("undo",), "all": ("undo",)}
 _STATUS = {"pending": "確認待ち", "proposed": "確認待ち", "code": "差分の作成を依頼済み",
            "source": "提案元だけに適用済み", "all": "全チャンネルに適用済み",
            "reject": "却下済み", "undo": "取り消し済み", "duplicate": "同じ指示がすでに適用されています"}
@@ -36,32 +40,24 @@ def validate_improvement(reason, instruction) -> tuple[str, str]:
 
 def _card(proposal, notice=""):
     state = proposal["state"]
-    choices = {"pending": ("source", "all", "reject"), "proposed": ("code", "reject"),
-               "source": ("undo",), "all": ("undo",)}.get(state)
     title = f"{'Bot の修正案' if state in ('proposed','code') else '応答の改善案'}　{_STATUS[state]}"
     text = (f"{title}\n提案元　{proposal['source']}\n理由　{proposal['reason']}\n"
             f"変更内容　{proposal['instruction']}")
     if notice:
         text += "\n" + notice
-    blocks = [{"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}]
-    if choices:
-        blocks.append({"type": "actions", "elements": [
-            {"type": "button", "action_id": f"improvement_{choice}", "value": proposal["id"],
-             "text": {"type": "plain_text", "text": _LABELS[choice]}}
-            for choice in choices
-        ]})
+    blocks = [plain(text)]
+    if choices := _CHOICES.get(state):
+        blocks.append(actions("improvement", proposal["id"], ((key, _LABELS[key]) for key in choices)))
     return {"text": title, "blocks": blocks}
 
 
 def _review(db, row, choice, reviewer):
     """提案内容と適用範囲は保存済みのカードから確定する。"""
-    if choice == "undo":
-        if row["state"] in ("source", "all"):
-            db.execute("UPDATE improvements SET state='undo', undone_by=?, undone=unixepoch() WHERE id=?",
-                       (reviewer, row["id"]))
+    if choice not in _CHOICES.get(row["state"], ()):
         return
-    choices = {"pending": ("source", "all", "reject"), "proposed": ("code", "reject")}
-    if choice not in choices.get(row["state"], ()):
+    if choice == "undo":
+        db.execute("UPDATE improvements SET state='undo', undone_by=?, undone=unixepoch() WHERE id=?",
+                   (reviewer, row["id"]))
         return
     if choice in ("source", "all"):
         active = db.execute("""SELECT state, instruction FROM improvements

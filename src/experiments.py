@@ -14,6 +14,7 @@ from pathlib import Path
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
 from . import figure_candidates, figures, profiles, request_tools, sessions, threadstate
 from .prompts import experiment_result
+from .slack_blocks import actions, plain
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -34,10 +35,6 @@ def _profile(client, run):
     if profile.name != "research" or not profile.guard or controls.scope(profile) != run["scope"]:
         raise ValueError("作業場または権限が変わりました。実験を改めて確認してください。")
     return profile
-
-
-def _plain(text):
-    return {"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}
 
 
 def _posted(response, channel):
@@ -71,11 +68,9 @@ def preview(client, key, owner, model, effort, target, args):
         if device:
             run["gpu_preview"] = device.summary
         text = run["title"]
-        buttons = [{"type": "button", "action_id": "experiment_" + action, "value": run["id"],
-                    "text": {"type": "plain_text", "text": label}}
-                   for action, label in (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))]
+        choices = (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))
         posted = client.chat_postMessage(channel=channel, thread_ts=thread, text=text,
-                                         blocks=[_plain(text), {"type": "actions", "elements": buttons}])
+                                         blocks=[plain(text), actions("experiment", run["id"], choices)])
         run["card"] = _posted(posted, channel)
         threadstate.update(key, experiment_card=run)
 
@@ -92,7 +87,7 @@ def _show_details(client, run, thread):
     except ValueError as exc:
         text = str(exc)
     client.chat_postEphemeral(channel=run["channel"], thread_ts=thread, user=run["owner"],
-                              text=text, blocks=[_plain(text)])
+                              text=text, blocks=[plain(text)])
 
 
 def respond(client, body):
@@ -126,7 +121,7 @@ def respond(client, body):
         block = {"type": "section", "text": {"type": "mrkdwn", "text": text, "verbatim": True}}
     else:
         text = run["title"] + "\n" + text
-        block = _plain(text)
+        block = plain(text)
     client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[block])
 
 
@@ -151,7 +146,7 @@ def _start(client, run):
     checked_args()
     # Slack では依頼者の投稿を編集できない。Bot が実験ごとに親投稿を作成する。
     title = "▶︎" + run["title"]
-    parent = client.chat_postMessage(channel=run["channel"], text=title, blocks=[_plain(title)], mrkdwn=False)
+    parent = client.chat_postMessage(channel=run["channel"], text=title, blocks=[plain(title)], mrkdwn=False)
     key = sessions.thread_key(run["channel"], _posted(parent, run["channel"]))
     if threadstate.get(key).get("experiment"):
         raise ValueError("このスレッドにはすでに実験があります。")
