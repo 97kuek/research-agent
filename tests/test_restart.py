@@ -81,7 +81,6 @@ class RestartTestCase(unittest.TestCase):
             (self.bot, "run_claude", self.fake_claude),
             (self.bot, "post_reply", self.fake_post),
             (self.bot, "stop_leftovers", self.mocks["stop_leftovers"]),
-            (self.bot, "SocketModeHandler", self.mocks["socket"]),
             (self.bot.scheduler, "start", mock.Mock()),
             (self.bot.app, "client", self.client),
         )
@@ -120,7 +119,8 @@ class RestartTestCase(unittest.TestCase):
 
     def start_bot(self):
         """bot を起動して、続きのターンが終わるのを待つ。"""
-        self.bot.main()
+        with mock.patch.object(self.bot, "_serve_slack", self.mocks["socket"]):
+            self.bot.main()
         for thread in threading.enumerate():
             if thread.name.startswith("resume-"):
                 thread.join(30)
@@ -313,6 +313,55 @@ class NotResumedTest(RestartTestCase):
 
 
 class StartupTest(RestartTestCase):
+    def test_repeated_disconnects_replace_only_the_receiver(self):
+        order = []
+        first, second = mock.Mock(), mock.Mock()
+        for handler in (first, second):
+            handler.client.on_error_listeners = []
+            handler.client.message_listeners = []
+
+        def disconnect():
+            order.append("connect")
+            failed, = first.client.on_error_listeners
+            received, = first.client.message_listeners
+            received(first.client, {"type": "hello"}, "private")
+            for now in (0, 70, 81, 92):
+                clock.monotonic.return_value = now
+                failed(BrokenPipeError())
+                self.assertEqual(event.is_set(), now == 92)
+
+        first.connect.side_effect = disconnect
+        first.client.is_connected.side_effect = [True, False]
+        first.close.side_effect = lambda: order.append("close")
+        second.connect.side_effect = KeyboardInterrupt
+        event = threading.Event()
+        with (mock.patch.object(self.bot, "SocketModeHandler", side_effect=[first, second]),
+              mock.patch.object(self.bot, "time") as clock,
+              mock.patch.object(self.bot, "threading") as threads,
+              mock.patch.object(self.bot, "log") as log):
+            threads.Event.side_effect = [event, threading.Event()]
+            clock.sleep.side_effect = lambda seconds: order.append(seconds)
+            with self.assertRaises(KeyboardInterrupt):
+                self.bot._serve_slack()
+        self.assertEqual(order, ["connect", 0.05, "close", 10])
+        second.connect.assert_called_once()
+        second.close.assert_called_once()
+        self.mocks["stop_leftovers"].assert_not_called()
+        self.bot.scheduler.start.assert_not_called()
+        log.info.assert_called_once_with("Slack Socket Mode hello received")
+        self.assertNotIn("private", str(log.mock_calls))
+
+    def test_unavailable_socket_is_closed_before_retry(self):
+        handler = mock.Mock()
+        handler.connect.side_effect = OSError()
+        with (mock.patch.object(self.bot, "SocketModeHandler", return_value=handler),
+              mock.patch.object(self.bot, "time") as clock):
+            clock.sleep.side_effect = KeyboardInterrupt
+            with self.assertRaises(KeyboardInterrupt):
+                self.bot._serve_slack()
+        handler.close.assert_called_once()
+        clock.sleep.assert_called_once_with(10)
+
     def test_cleans_up_before_anything_can_start_a_new_turn(self):
         order = []
         take = threadstate.take_unfinished_turns

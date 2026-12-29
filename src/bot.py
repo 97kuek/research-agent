@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections import defaultdict
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
@@ -27,7 +27,7 @@ from pathlib import Path
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
-from slack_sdk.errors import SlackApiError
+from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
 from . import profiles, ratings, scheduler, sessions, threadstate, workspace
@@ -754,6 +754,7 @@ def on_reject_button(ack, body, client):
 @app.action(re.compile(r"^experiment_(start|dismiss)$"))
 def on_experiment(ack, body, client):
     ack()
+    log.info("experiment button received")
     experiments.respond(client, body)
 
 
@@ -855,6 +856,47 @@ def on_thread_message(event, client, context):
         route(client, event, prompt, None)
 
 
+def _receive_slack(handler):
+    # 通常の再接続は SDK に任せる。接続直後の切断が続くときだけ受信側を作り直す。
+    restart = threading.Event()
+    failures = deque(maxlen=3)
+
+    def on_error(error):
+        if isinstance(error, OSError):
+            failures.append(time.monotonic())
+            if len(failures) == failures.maxlen and failures[-1] - failures[0] <= 45:
+                restart.set()
+
+    def on_message(client, message, raw):
+        if message.get("type") == "hello":
+            log.info("Slack Socket Mode hello received")
+
+    handler.client.on_error_listeners.append(on_error)
+    handler.client.message_listeners.append(on_message)
+    handler.connect()
+    while restart.wait():
+        restart.clear()
+        # SDK はエラー通知の直後に同じソケットを閉じる。二重に閉じず、復旧済みなら残す。
+        for _ in range(20):
+            if not handler.client.is_connected():
+                log.warning("repeated Slack socket errors, replacing the receiver")
+                return
+            time.sleep(0.05)
+
+
+def _serve_slack():
+    while True:
+        handler = SocketModeHandler(app, SLACK_APP_TOKEN)
+        try:
+            _receive_slack(handler)
+        except (OSError, SlackClientError) as exc:
+            log.warning("Slack socket connection failed (%s)", type(exc).__name__)
+        finally:
+            # SDK の受信スレッドから close すると自分自身の終了待ちになる。
+            handler.close()
+        time.sleep(10)
+
+
 def main():
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -866,4 +908,4 @@ def main():
     scheduler.start(app.client, run_turn, post_reply, upload_outbox)
     for key, turns in unfinished.items():
         threading.Thread(target=resume_thread, args=(key, turns), daemon=True, name=f"resume-{key}").start()
-    SocketModeHandler(app, SLACK_APP_TOKEN).start()
+    _serve_slack()
