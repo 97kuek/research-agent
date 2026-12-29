@@ -288,7 +288,7 @@ def _finish(client, key, run, code, run_turn, post_reply):
         if code is None:
             parts.append("終了状態を確認できません。再実行は保留しました。")
         elif code != 0:
-            parts.append("実験が途中で止まりました。")
+            parts.append("実験に失敗しました。")
         footer, reply_id, proposals = None, None, {}
         if code is not None and tail is not None:
             candidates = {}

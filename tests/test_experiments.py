@@ -537,7 +537,7 @@ class ExperimentTest(unittest.TestCase):
             (self.work / "finish").touch()
             self.wait_for_exit(code=7)
         self.poll()
-        self.assertEqual(self.post.call_args.args[3], "実験が途中で止まりました。\n分析結果")
+        self.assertEqual(self.post.call_args.args[3], "実験に失敗しました。\n分析結果")
         with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT exit_code FROM experiments").fetchone(), (7,))
 
