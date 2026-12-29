@@ -265,6 +265,11 @@ class ControlsTest(BotTestCase):
         self.assertIn("差分", editing.prompt)
         self.assertIn("EXPERIMENTS.sqlite3", research.prompt)
         self.assertNotIn("EXPERIMENTS.sqlite3", editing.prompt)
+        skill = ".agents/skills/prompt-engineering/SKILL.md"
+        self.assertTrue((config.ROOT_DIR / skill).is_file())
+        self.assertIn(skill, editing.prompt)
+        self.assertNotIn(skill, research.prompt)
+        self.assertNotIn((config.ROOT_DIR / skill).read_text().strip(), editing.prompt)
         self.assertNotIn("schedule_task", editing.prompt)
         self.assertNotIn("propose_improvement", editing.prompt)
 
