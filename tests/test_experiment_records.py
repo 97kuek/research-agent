@@ -37,10 +37,17 @@ class ExperimentRecordsTest(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(sql)
 
-    def test_figure_points_use_verified_source_lines_in_order(self):
-        self.log.write_text(f'progress\n{METRIC}\r\n' + "x" * 9000 + METRIC +
-                            '\nMETRIC {"name":"件数","value":0,"unit":"件"}\n' + METRIC)
+    def record_success(self, output=METRIC):
+        self.log.write_text(output)
         record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+
+    def assert_figure_rejected(self):
+        with self.assertRaises(ValueError):
+            figure_data(self.work, KEY, self.run, self.folder)
+
+    def test_figure_points_use_verified_source_lines_in_order(self):
+        self.record_success(f'progress\n{METRIC}\r\n' + "x" * 9000 + METRIC +
+                            '\nMETRIC {"name":"件数","value":0,"unit":"件"}\n' + METRIC)
         before = self.db.read_bytes()
         points = figure_data(self.work, KEY, {"id": "demo", "metrics": [999], "summary": "99%"}, self.folder)
         self.assertEqual(points, [(2, "accuracy", 91.2, "%"), (4, "件数", 0, "件"), (5, "accuracy", 91.2, "%")])
@@ -55,7 +62,7 @@ class ExperimentRecordsTest(unittest.TestCase):
         self.assertEqual(data["invalid_metrics"], 1)
         self.assertEqual(data["rows"], [{"line_no": 4, "name": "accuracy", "value": 91.2, "unit": "%"}])
         for key, run in (("C2:200.2", self.run), (KEY, {**self.run, "id": "other"}), (KEY, {**self.run, "code": 0})):
-            with self.assertRaises(ValueError):
+            with self.subTest(key=key, run=run), self.assertRaises(ValueError):
                 read_metrics(self.work, key, run, self.folder)
         self.assertEqual(self.db.read_bytes(), before)
 
@@ -66,37 +73,30 @@ class ExperimentRecordsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 figure_data(self.work, KEY, {**self.run, "status": "succeeded"}, self.folder)
         self.change("UPDATE experiments SET status='succeeded'")
-        with self.assertRaises(ValueError):
-            figure_data(self.work, KEY, self.run, self.folder)
+        self.assert_figure_rejected()
         self.change("UPDATE experiments SET exit_code=0")
         alternate = self.root / "other" / self.run["id"]
         alternate.mkdir(parents=True)
         (alternate / "output.log").write_text(METRIC)
         for key, run, folder in (("C2:200.2", self.run, self.folder), (KEY, {"id": "other"}, self.folder),
                                  (KEY, self.run, alternate)):
-            with self.assertRaises(ValueError):
+            with self.subTest(key=key, run=run, folder=folder), self.assertRaises(ValueError):
                 figure_data(self.work, key, run, folder)
         self.change("UPDATE experiments SET run_id='other'")
-        with self.assertRaises(ValueError):
-            figure_data(self.work, KEY, self.run, self.folder)
+        self.assert_figure_rejected()
 
     def test_figure_no_measurements_is_distinct_from_a_missing_note_or_log(self):
-        with self.assertRaises(ValueError):
-            figure_data(self.work, KEY, self.run, self.folder)
+        self.assert_figure_rejected()
         self.assertFalse(self.db.exists())
-        self.log.write_text("finished without metrics\n")
-        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        self.record_success("finished without metrics\n")
         self.assertEqual(figure_data(self.work, KEY, self.run, self.folder), [])
         self.log.write_text("different text without metrics\n")
-        with self.assertRaises(ValueError):
-            figure_data(self.work, KEY, self.run, self.folder)
+        self.assert_figure_rejected()
         self.log.unlink()
-        with self.assertRaises(ValueError):
-            figure_data(self.work, KEY, self.run, self.folder)
+        self.assert_figure_rejected()
 
     def test_figure_rejects_modified_missing_or_extra_sql_rows(self):
-        self.log.write_text(METRIC)
-        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        self.record_success()
         snapshot = self.db.read_bytes()
         for sql in (
             "UPDATE metrics SET value=98.5", "UPDATE metrics SET unit='s'", "UPDATE metrics SET name='other'",
@@ -107,21 +107,16 @@ class ExperimentRecordsTest(unittest.TestCase):
             with self.subTest(sql=sql):
                 self.db.write_bytes(snapshot)
                 self.change(sql)
-                with self.assertRaises(ValueError):
-                    figure_data(self.work, KEY, self.run, self.folder)
+                self.assert_figure_rejected()
 
     def test_figure_never_displays_a_partial_series_with_invalid_metrics(self):
-        self.log.write_text(METRIC + "\nMETRIC {\n" + METRIC)
-        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
-        with self.assertRaises(ValueError):
-            figure_data(self.work, KEY, self.run, self.folder)
+        self.record_success(METRIC + "\nMETRIC {\n" + METRIC)
+        self.assert_figure_rejected()
         self.change("UPDATE experiments SET invalid_metrics=0")
-        with self.assertRaises(ValueError):
-            figure_data(self.work, KEY, self.run, self.folder)
+        self.assert_figure_rejected()
 
     def test_figure_rejects_oversize_series_instead_of_truncating(self):
-        self.log.write_text((METRIC + "\n") * 3)
-        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        self.record_success((METRIC + "\n") * 3)
         self.assertEqual(MAX_FIGURE_POINTS, 100_000)
         with patch("src.experiment_records.MAX_FIGURE_POINTS", 3):
             self.assertEqual(len(figure_data(self.work, KEY, self.run, self.folder)), 3)
@@ -129,18 +124,15 @@ class ExperimentRecordsTest(unittest.TestCase):
             figure_data(self.work, KEY, self.run, self.folder)
 
     def test_figure_rejects_redirected_or_corrupt_files(self):
-        self.log.write_text(METRIC)
-        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        self.record_success()
         for path in (self.log, self.db, self.folder, self.work):
             original = path.rename(path.with_name(path.name + ".original"))
             path.symlink_to(original)
-            with self.assertRaises(ValueError):
-                figure_data(self.work, KEY, self.run, self.folder)
+            self.assert_figure_rejected()
             path.unlink()
             original.rename(path)
         self.db.write_bytes(b"x" * 68 + b"RAEX" + b"x" * 100)
-        with self.assertRaises(ValueError):
-            figure_data(self.work, KEY, self.run, self.folder)
+        self.assert_figure_rejected()
 
     def test_start_finish_and_duplicate_delivery(self):
         self.assertIsNone(record(self.work, KEY, self.run, self.folder))
@@ -203,8 +195,7 @@ class ExperimentRecordsTest(unittest.TestCase):
     def test_missing_output_is_unknown_and_can_be_reconciled(self):
         self.assertIsNone(record(self.work, KEY, self.run, self.folder, finished=True))
         self.assertEqual(self.rows("SELECT status, exit_code, output_sha256 FROM experiments"), [("unknown", None, None)])
-        self.log.write_text(METRIC)
-        record(self.work, KEY, self.run, self.folder, finished=True, code=0)
+        self.record_success()
         self.assertEqual(self.rows("SELECT status FROM experiments"), [("succeeded",)])
         self.assertEqual(self.rows("SELECT count(*) FROM metrics"), [(1,)])
 

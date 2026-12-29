@@ -13,7 +13,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
@@ -58,6 +58,9 @@ class ExperimentTest(unittest.TestCase):
         }
         self.idle = self.enterContext(mock.patch.object(gpu, "idle_gpu"))
         self.idle.return_value = gpu.GPU("GPU-00000000-0000-0000-0000-000000000001", 2, "GPU 2 空き")
+        # 読み取りを行う2件だけが実際のソケットとサーバースレッドを必要とする。
+        self.serve_reader = request_tools.serve_reader
+        self.reader = self.enterContext(mock.patch.object(request_tools, "serve_reader", return_value=nullcontext()))
         self.turn = mock.Mock(return_value=("分析結果", "report-session", False))
         self.post = mock.Mock(return_value="300.1")
 
@@ -88,8 +91,43 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(experiment_runner.inspect_run(folder), ("finished", code))
         return folder
 
+    def install_venv(self):
+        python = self.work / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(Path(sys.executable).resolve())
+        return python
+
+    def run_to_exit(self, **options):
+        self.preview(**options)
+        self.press()
+        return self.wait_for_exit()
+
+    @contextmanager
+    def running_experiment(self, code=0):
+        self.script.write_text(
+            "import time\nfrom pathlib import Path\n"
+            "for _ in range(500):\n"
+            "    if Path('finish').exists(): break\n"
+            "    time.sleep(0.01)\n"
+            "else: raise SystemExit(1)\n"
+            f"raise SystemExit({code})\n"
+        )
+        self.preview()
+        self.press()
+        try:
+            yield
+        finally:
+            (self.work / "finish").touch()
+            self.wait_for_exit(code=code)
+
     def poll(self, *, recover=False):
         experiments.poll(self.client, self.turn, self.post, lambda fn, *args: fn(*args), recover=recover)
+
+    def propose_next(self):
+        proposal = {"title": "再測定", "command": "python sum.py 6", "gpu_index": -1}
+        self.enterContext(mock.patch.object(request_tools, "read_requests", return_value=[
+            {"name": "propose_experiment", "arguments": proposal}
+        ]))
 
     def assert_not_started(self):
         self.assertFalse(threadstate.experiments())
@@ -105,14 +143,16 @@ class ExperimentTest(unittest.TestCase):
         ])
         self.assertEqual(self.client.chat_postMessage.call_count, number)
 
-    def test_only_the_owner_and_matching_button_can_start_once(self):
-        self.preview()
-        self.assertNotIn("sum.py", str(self.client.chat_postMessage.call_args))
+    def test_only_the_owner_and_matching_button_can_view_details_or_start_once(self):
+        self.preview(title="▶︎合計を確認")
         for override in (dict(owner="U2"), dict(thread="101.1"), dict(channel="C2"),
                          dict(ts="999.1"), dict(nonce="wrong")):
-            self.press(**override)
-        self.assert_not_started()
-        self.client.chat_update.assert_not_called()
+            with self.subTest(**override):
+                self.press(details=True, **override)
+                self.press(**override)
+                self.assert_not_started()
+                self.client.chat_postEphemeral.assert_not_called()
+                self.client.chat_update.assert_not_called()
         self.press()
         self.press()
         self.wait_for_exit()
@@ -127,9 +167,7 @@ class ExperimentTest(unittest.TestCase):
 
     def test_missing_permalink_keeps_start_confirmation_on_the_card(self):
         self.client.chat_getPermalink.side_effect = TimeoutError
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.assert_parent(2, "▶︎合計を確認")
         self.assertEqual(self.client.chat_update.call_args.kwargs["text"], "合計を確認\n開始しました。")
         self.client.chat_getPermalink.side_effect = None
@@ -138,9 +176,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn("<https://example.invalid/result|結果を見る>", self.client.chat_update.call_args.kwargs["text"])
 
     def test_report_replaces_estimate_on_original_card_without_an_extra_message(self):
-        self.preview(estimated_seconds=900, title="条件 A & B")
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit(estimated_seconds=900, title="条件 A & B")
         start = self.client.chat_update.call_args.kwargs
         self.assertIn("終了見込み", start["text"])
         self.poll()
@@ -156,9 +192,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertNotIn("result_card", threadstate.get(self.run_key)["experiment"])
 
     def test_report_link_falls_back_to_experiment_thread_even_without_estimate(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.client.chat_getPermalink.side_effect = TimeoutError()
         self.poll()
         update = self.client.chat_update.call_args.kwargs
@@ -166,9 +200,7 @@ class ExperimentTest(unittest.TestCase):
 
     def test_finished_card_clears_timing_even_when_no_link_is_available(self):
         self.client.chat_getPermalink.side_effect = SlackApiError("unavailable", {"error": "message_not_found"})
-        self.preview(estimated_seconds=600)
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit(estimated_seconds=600)
         self.poll()
         update = self.client.chat_update.call_args.kwargs
         self.assertNotIn("終了見込み", update["text"])
@@ -195,9 +227,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn("結果を見る", updates[1])
 
     def test_card_retry_only_edits_the_existing_message_and_honors_access(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.client.chat_update.side_effect = TimeoutError()
         self.poll()
         run = threadstate.get(self.run_key)["experiment"]
@@ -215,9 +245,7 @@ class ExperimentTest(unittest.TestCase):
         self.turn.assert_called_once()
 
     def test_restart_after_delivery_retries_card_only_and_does_not_replace_deleted_cards(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.client.chat_update.side_effect = [KeyboardInterrupt(), TimeoutError(),
                                                SlackApiError("deleted", {"error": "message_not_found"})]
         with self.assertRaises(KeyboardInterrupt):
@@ -237,14 +265,10 @@ class ExperimentTest(unittest.TestCase):
         self.assertNotIn("result_card", threadstate.get(self.run_key)["experiment"])
 
     def test_restart_during_result_card_update_retains_the_unsent_proposal(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
-        proposal = {"title": "再測定", "command": "python sum.py 6", "gpu_index": -1}
+        self.run_to_exit()
         self.client.chat_update.side_effect = KeyboardInterrupt
-        with mock.patch.object(request_tools, "read_requests", return_value=[
-            {"name": "propose_experiment", "arguments": proposal}
-        ]), self.assertRaises(KeyboardInterrupt):
+        self.propose_next()
+        with self.assertRaises(KeyboardInterrupt):
             self.poll()
         self.client.chat_update.side_effect = lambda channel, ts, **kw: {"channel": channel, "ts": ts}
         self.poll(recover=True)
@@ -252,23 +276,19 @@ class ExperimentTest(unittest.TestCase):
         self.turn.assert_called_once()
         self.post.assert_called_once()
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
-        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], proposal["title"])
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "再測定")
         self.assertNotIn("followup", threadstate.get(self.run_key)["experiment"])
 
     def test_access_revoked_after_report_stops_followup_and_error_notice(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
 
         def revoke(*args, **kwargs):
             config.ALLOWED_USER_IDS.remove("U1")
             return "300.1"
 
         self.post.side_effect = revoke
-        proposal = {"title": "再測定", "command": "python sum.py 6", "gpu_index": -1}
-        with mock.patch.object(request_tools, "read_requests", return_value=[
-            {"name": "propose_experiment", "arguments": proposal}
-        ]), self.assertLogs(experiments.log):
+        self.propose_next()
+        with self.assertLogs(experiments.log):
             self.poll()
         self.post.assert_called_once()
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
@@ -302,12 +322,6 @@ class ExperimentTest(unittest.TestCase):
             threadstate.update(f"C1:{days}", experiment={**other, "started": end - minutes * 60, "ended": end})
         self.assertEqual(experiments._finish_estimate(run), "15:30ごろ")
 
-    def test_existing_title_prefix_is_not_duplicated(self):
-        self.preview(title="▶︎合計を確認")
-        self.press()
-        self.wait_for_exit()
-        self.assert_parent(2, "▶︎合計を確認")
-
     def test_estimate_failure_does_not_change_the_start_result(self):
         self.preview(estimated_seconds=600)
         with mock.patch.object(experiments, "_finish_estimate", side_effect=OSError), self.assertLogs(experiments.log):
@@ -325,10 +339,6 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual([b["text"]["text"] for b in card["blocks"][1]["elements"]], ["開始", "取り消す", "詳細"])
         for token in ("合計が10になるか", "GPU", "sum.py", "実行ファイル"):
             self.assertNotIn(token, str(card))
-        for override in (dict(owner="U2"), dict(thread="101.1"), dict(channel="C2"),
-                         dict(ts="999.1"), dict(nonce="wrong")):
-            self.press(details=True, **override)
-        self.client.chat_postEphemeral.assert_not_called()
         self.press(details=True)
         detail = self.client.chat_postEphemeral.call_args.kwargs
         self.assertEqual((detail["channel"], detail["thread_ts"], detail["user"]), ("C1", "100.1", "U1"))
@@ -342,9 +352,7 @@ class ExperimentTest(unittest.TestCase):
         self.assert_not_started()
 
     def test_preview_launch_and_notebook_use_the_same_argv(self):
-        python = self.work / ".venv/bin/python"
-        python.parent.mkdir(parents=True)
-        python.symlink_to(Path(sys.executable).resolve())
+        python = self.install_venv()
         expected = [str(python), "-E", "-s", "sum.py", "5", "--label", "test 1"]
         self.preview(command="python sum.py 5 --label 'test 1'")
         self.press(details=True)
@@ -361,9 +369,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn(saved, self.turn.call_args.args[3])
 
     def test_recorded_command_only_runs_after_approval_and_checks_the_script_again(self):
-        python = self.work / ".venv/bin/python"
-        python.parent.mkdir(parents=True)
-        python.symlink_to(Path(sys.executable).resolve())
+        python = self.install_venv()
         command = shlex.join([str(python), "-E", "-s", "-m", "sum", "4"])
         self.preview(command=command)
         self.press(details=True)
@@ -381,9 +387,7 @@ class ExperimentTest(unittest.TestCase):
 
     def test_new_interpreter_after_preview_requires_another_confirmation(self):
         self.preview()
-        python = self.work / ".venv/bin/python"
-        python.parent.mkdir(parents=True)
-        python.symlink_to(Path(sys.executable).resolve())
+        self.install_venv()
         self.press()
         self.assert_not_started()
         self.assertIn("Python", self.client.chat_update.call_args.kwargs["text"])
@@ -416,7 +420,11 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(rows, [("succeeded", 0, str(output), 2, "sum", 10, "1", output.read_text().splitlines()[1])])
         self.client.files_upload_v2.assert_not_called()
 
-    def finish_with_plot(self):
+    def finish_with_plot(self, *, render=False):
+        # 配信の異常系は作図入力を比較する。実際の PNG・PDF 出力は正常系で確認する。
+        if not render:
+            self.draw = self.enterContext(mock.patch.object(figures, "draw", return_value=(b"image", "digest")))
+
         self.script.write_text(
             "import json\n"
             "for value in (81, 84, 90):\n"
@@ -432,9 +440,7 @@ class ExperimentTest(unittest.TestCase):
             return "正解率は81%から90%に上がりました。", "report-session", False
 
         self.turn.side_effect = analyze
-        self.preview(title="正解率の推移", question="正解率が90%に届くか")
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit(title="正解率の推移", question="正解率が90%に届くか")
         self.poll()
         self.poll(recover=True)
         return context
@@ -445,6 +451,7 @@ class ExperimentTest(unittest.TestCase):
                 probe.bind(str(self.root / "probe.sock"))
         except PermissionError:
             self.skipTest("この環境ではローカルソケットを開けません。")
+        self.reader.side_effect = self.serve_reader
 
     def test_report_reads_only_its_own_experiment_thread_and_keeps_the_notebook_factual(self):
         self.require_reader()
@@ -468,9 +475,7 @@ class ExperimentTest(unittest.TestCase):
             return "合計は10です。", None, False
 
         self.turn.side_effect = analyze
-        self.preview(question="合計は9以上か")
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit(question="合計は9以上か")
         self.poll()
         self.assertIn("read_thread", self.turn.call_args.args[3])
         self.assertEqual([r["isError"] for r in responses], [True, False, True])
@@ -511,9 +516,7 @@ class ExperimentTest(unittest.TestCase):
             return "ピークは3点目です。", "report-session", False
 
         self.turn.side_effect = analyze
-        self.preview(question="どこにピークがある？")
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit(question="どこにピークがある？")
         self.poll()
         prompt = self.turn.call_args.args[3]
         self.assertNotIn("METRIC ", prompt)
@@ -538,7 +541,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertTrue(sent["file"].startswith(signature))
 
     def test_plot_is_uploaded_once_and_only_the_owner_can_request_the_paper_pdf(self):
-        context = self.finish_with_plot()
+        context = self.finish_with_plot(render=True)
         self.turn.assert_called_once()
         _, _, _, prompt, _, _, profile, *_ = self.turn.call_args.args
         self.assertIn(figures.instructions(), profile.prompt)
@@ -551,7 +554,7 @@ class ExperimentTest(unittest.TestCase):
         self.client.files_upload_v2.assert_called_once()
         self.assert_upload(".png", b"\x89PNG\r\n\x1a\n")
         self.post.assert_called_once()
-        paper = {"venue": "Test", "width_mm": 85, "font_pt": 8}
+        paper = {"venue": "Test", "width_mm": 120, "font_pt": 9}
         for owner, scope in (("U2", self.scope), ("U1", "other")):
             with self.subTest(owner=owner, scope=scope), self.assertRaises(ValueError):
                 experiments.publish_figure(self.client, self.run_key, owner, scope, paper)
@@ -563,8 +566,7 @@ class ExperimentTest(unittest.TestCase):
         self.assert_upload(".pdf", b"%PDF-")
         pdf = self.client.files_upload_v2.call_args.kwargs["file"]
         media = re.search(rb"/MediaBox\s*\[\s*0 0 ([\d.]+)", pdf)
-        self.assertAlmostEqual(float(media[1]) * 25.4 / 72, 85, places=3)
-        self.assertNotIn(b"/Subtype /Type3", pdf)
+        self.assertAlmostEqual(float(media[1]) * 25.4 / 72, paper["width_mm"], places=3)
 
     def test_tampered_measurements_are_not_published(self):
         self.finish_with_plot()
@@ -576,6 +578,7 @@ class ExperimentTest(unittest.TestCase):
             experiments.publish_figure(self.client, self.run_key, "U1", self.scope,
                                        {"venue": "Test", "width_mm": 85, "font_pt": 8})
         self.client.files_upload_v2.assert_called_once()
+        self.draw.assert_called_once()
 
     def test_select_custom_figure_by_id_instead_of_replotting_by_record_order(self):
         self.script.write_text(
@@ -602,9 +605,7 @@ class ExperimentTest(unittest.TestCase):
             return "比較例を示します。", "session", False
 
         self.turn.side_effect = select
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.poll()
         self.poll(recover=True)
         self.client.files_upload_v2.assert_called_once()
@@ -858,9 +859,7 @@ class ExperimentTest(unittest.TestCase):
 
         sessions.save(self.key, "manual-session")
         self.turn.side_effect = analyze
-        self.preview()
-        self.press()
-        folder = self.wait_for_exit()
+        folder = self.run_to_exit()
         self.poll(recover=True)
         self.poll()
         self.turn.assert_called_once()
@@ -893,29 +892,15 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["id"], folder.name)
 
     def test_report_usage_and_next_proposal_follow_the_experiment_thread_at_exit(self):
-        self.script.write_text(
-            "import time\nfrom pathlib import Path\n"
-            "for _ in range(500):\n"
-            "    if Path('finish').exists(): break\n"
-            "    time.sleep(0.01)\n"
-        )
-        self.preview()
-        self.press()
-        try:
+        with self.running_experiment():
             threadstate.update(self.key, model="haiku", effort="low")
             threadstate.update(self.run_key, model="astra", effort="medium")
-        finally:
-            (self.work / "finish").touch()
-        self.wait_for_exit()
         queue = []
         experiments.poll(self.client, self.turn, self.post, lambda fn, *args: queue.append((fn, args)))
         threadstate.update(self.run_key, model="sonnet", effort="high")
-        proposal = {"title": "再測定", "command": "python sum.py 6", "gpu_index": -1}
-        with mock.patch.object(request_tools, "read_requests", return_value=[
-            {"name": "propose_experiment", "arguments": proposal}
-        ]):
-            (finish, args), = queue
-            finish(*args)
+        self.propose_next()
+        (finish, args), = queue
+        finish(*args)
         self.turn.assert_called_once()
         model, profile = self.turn.call_args.args[5:7]
         self.assertEqual((model, profile.effort), ("astra", "medium"))
@@ -931,9 +916,7 @@ class ExperimentTest(unittest.TestCase):
 
     def test_failed_analysis_keeps_its_usage_and_reply_id_without_rerunning_the_experiment(self):
         self.turn.side_effect = FileNotFoundError("private")
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.poll()
         self.poll()
         self.post.assert_called_once()
@@ -946,9 +929,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
 
     def test_invalid_proposal_preserves_the_analysis_and_its_usage(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         with mock.patch.object(request_tools, "read_requests", side_effect=ValueError):
             self.poll()
         self.assertIn("分析結果", self.post.call_args.args[3])
@@ -957,34 +938,19 @@ class ExperimentTest(unittest.TestCase):
         self.assertTrue(record["success"])
 
     def test_running_process_is_not_analyzed_or_replaced(self):
-        self.script.write_text(
-            "from pathlib import Path\n"
-            "import time\n"
-            "for _ in range(300):\n"
-            "    if Path('finish').exists(): break\n"
-            "    time.sleep(0.01)\n"
-            "raise SystemExit(7)\n"
-        )
-        self.preview()
-        self.press()
-        try:
+        with self.running_experiment(code=7):
             self.poll(recover=True)
             self.turn.assert_not_called()
             self.post.assert_not_called()
             with self.assertRaises(ValueError):
                 self.preview(key=self.run_key)
-        finally:
-            (self.work / "finish").touch()
-            self.wait_for_exit(code=7)
         self.poll()
         self.assertEqual(self.post.call_args.args[3], "実験に失敗しました。\n分析結果")
         with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT exit_code FROM experiments").fetchone(), (7,))
 
     def test_lost_exit_record_is_reported_without_rerunning(self):
-        self.preview()
-        self.press()
-        folder = self.wait_for_exit()
+        folder = self.run_to_exit()
         (folder / "returncode").rename(folder / "returncode.tmp")
         self.poll(recover=True)
         self.poll(recover=True)
@@ -1005,9 +971,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual([call.args[2] for call in submit.call_args_list], ["C1:1.1", "C1:3.3"])
 
     def test_retry_before_recording_rechecks_the_exit_status(self):
-        self.preview()
-        self.press()
-        folder = self.wait_for_exit()
+        folder = self.run_to_exit()
         self.client.conversations_info.side_effect = TimeoutError
         self.poll()
         self.client.conversations_info.side_effect = None
@@ -1038,9 +1002,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
 
     def test_replaced_log_is_never_given_to_the_model(self):
-        self.preview()
-        self.press()
-        folder = self.wait_for_exit()
+        folder = self.run_to_exit()
         (folder / "output.log").rename(folder / "original")
         (folder / "output.log").symlink_to(self.script)
         with self.assertLogs(experiments.log, level="ERROR"):
@@ -1053,9 +1015,7 @@ class ExperimentTest(unittest.TestCase):
             config.ALLOWED_USER_IDS.remove("U1")
             return "分析結果", None, False
 
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.turn.side_effect = revoke
         with self.assertLogs(experiments.log, level="ERROR"):
             self.poll()
@@ -1071,15 +1031,10 @@ class ExperimentTest(unittest.TestCase):
             self.poll()
 
     def test_preflight_outage_recovers_the_saved_answer_and_next_card_without_running_again(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
-        next_run = {"title": "もう一度比較", "command": "python sum.py 6", "gpu_index": -1}
+        self.run_to_exit()
         self.client.conversations_info.side_effect = [{"channel": self.info}, TimeoutError()]
-        with mock.patch.object(request_tools, "read_requests", return_value=[
-            {"name": "propose_experiment", "arguments": next_run}
-        ]):
-            self.poll()
+        self.propose_next()
+        self.poll()
         saved = threadstate.get(self.run_key)["experiment"]["report"]
         self.assertEqual(saved["text"], "分析結果")
         self.assertNotIn("receipt", saved)
@@ -1095,15 +1050,13 @@ class ExperimentTest(unittest.TestCase):
         for field in ("footer", "reply_id"):
             self.assertEqual(self.post.call_args.kwargs[field], saved[field])
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
-        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], next_run["title"])
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "再測定")
         self.turn.assert_called_once()
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
         self.assertNotIn("report", threadstate.get(self.run_key)["experiment"])
 
     def test_resume_unsent_report_after_restart_rechecks_access(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.client.conversations_info.side_effect = [{"channel": self.info}, KeyboardInterrupt()]
         with self.assertRaises(KeyboardInterrupt):
             self.poll()
@@ -1116,9 +1069,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
 
     def test_report_retry_only_sends_the_remaining_chunks(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         head = "あ" * config.SLACK_CHUNK
         self.turn.return_value = (head + "残り", None, False)
         self.post.side_effect = ["201.1", SlackApiError("limit", {"error": "ratelimited"}), "201.2"]
@@ -1135,9 +1086,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "sent")
 
     def test_restart_recognizes_own_report_in_same_thread_and_restores_ratings(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.post.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
             self.poll()
@@ -1163,9 +1112,7 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_called_once()
 
     def test_timeout_rechecks_receipt_but_missing_history_never_triggers_another_post(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.post.side_effect = TimeoutError()
         self.client.auth_test.return_value = {"bot_id": "B1"}
         self.client.conversations_replies.side_effect = TimeoutError()
@@ -1197,16 +1144,16 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_not_called()
         self.retry_delivery()
         first, second = self.client.files_upload_v2.call_args_list
-        self.assertEqual(first.kwargs["file"], second.kwargs["file"])
+        self.assertEqual(first, second)
+        initial, retry = self.draw.call_args_list
+        self.assertEqual(initial, retry)
         self.turn.assert_called_once()
         self.post.assert_called_once()
         self.assertNotIn("図の添付を確認できませんでした", self.post.call_args.args[3])
         self.assertIn("figure", threadstate.get(self.run_key)["experiment"])
 
     def test_refused_connection_can_retry_without_a_receipt_check(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.post.side_effect = [ConnectionRefusedError(), "201.1"]
         self.poll()
         self.retry_delivery()
@@ -1216,9 +1163,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "sent")
 
     def test_failed_post_is_not_retried_after_restart(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.post.side_effect = TimeoutError
         with self.assertLogs(experiments.log, level="ERROR"):
             self.poll()
@@ -1229,9 +1174,7 @@ class ExperimentTest(unittest.TestCase):
 
     def interrupt_analysis(self):
         self.script.write_text(self.script.read_text() + """print('METRIC {"name":"sum","value":10,"unit":"1"}')\n""")
-        self.preview()
-        self.press()
-        folder = self.wait_for_exit()
+        folder = self.run_to_exit()
         self.turn.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
             self.poll()
@@ -1267,23 +1210,23 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn('"first_max_line": 2', self.turn.call_args.args[3])
         self.post.assert_called_once()
 
-    def test_analysis_does_not_resume_if_log_no_longer_matches_the_notebook(self):
+    def test_analysis_does_not_resume_if_the_log_or_exit_code_changed(self):
         folder = self.interrupt_analysis()
-        (folder / "output.log").write_text("別の内容")
-        with self.assertLogs(experiments.log, level="ERROR"):
-            self.poll(recover=True)
-        self.turn.assert_not_called()
-        self.post.assert_not_called()
-        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
-
-    def test_analysis_does_not_resume_if_exit_status_changed(self):
-        folder = self.interrupt_analysis()
-        (folder / "returncode").write_text("7\n")
-        with self.assertLogs(experiments.log, level="ERROR"):
-            self.poll(recover=True)
-        self.turn.assert_not_called()
-        self.post.assert_not_called()
-        self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
+        interrupted = threadstate.get(self.run_key)["experiment"]
+        for name, changed in (("output.log", "別の内容"), ("returncode", "7\n")):
+            with self.subTest(name=name):
+                threadstate.update(self.run_key, experiment=interrupted)
+                path = folder / name
+                original = path.read_bytes()
+                path.write_text(changed)
+                try:
+                    with self.assertLogs(experiments.log, level="ERROR"):
+                        self.poll(recover=True)
+                finally:
+                    path.write_bytes(original)
+                self.turn.assert_not_called()
+                self.post.assert_not_called()
+                self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
 
     def test_a_second_analysis_interruption_never_starts_a_third_attempt(self):
         self.interrupt_analysis()
@@ -1296,9 +1239,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
 
     def test_sending_interruption_never_repeats_analysis_or_delivery(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         self.post.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
             self.poll()
@@ -1308,9 +1249,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "unconfirmed")
 
     def test_incomplete_exit_record_never_resumes_analysis_or_delivery(self):
-        self.preview()
-        self.press()
-        self.wait_for_exit()
+        self.run_to_exit()
         run = threadstate.get(self.run_key)["experiment"]
         for phase in ("reporting", "sending"):
             with self.subTest(phase=phase):

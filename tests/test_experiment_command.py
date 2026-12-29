@@ -31,15 +31,21 @@ class ExperimentCommandTest(unittest.TestCase):
     def prepare(self, command="python train.py", gpu=-1, model="sonnet"):
         return commands.prepare(self.profile, model, command, gpu)
 
+    def install_venv(self):
+        python = self.work / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(Path(sys.executable).resolve())
+        return python
+
     def test_direct_invocation_and_content_digest(self):
-        for exe in ("python", "python3"):
-            with self.subTest(exe=exe):
-                argv, digest = self.prepare(f"{exe} train.py --label 'test 1' --device cpu")
-                self.assertEqual(argv[0], sys.executable)
-                self.assertEqual(digest, hashlib.sha256(self.script.read_bytes()).hexdigest())
-                result = subprocess.run(argv, cwd=self.work, check=True, capture_output=True, text=True,
-                                        env={"CUDA_VISIBLE_DEVICES": ""}, timeout=5)
-                self.assertEqual(result.stdout.strip(), "['--label', 'test 1', '--device', 'cpu']")
+        args = "train.py --label 'test 1' --device cpu"
+        argv, digest = self.prepare("python " + args)
+        self.assertEqual(self.prepare("python3 " + args), (argv, digest))
+        self.assertEqual(argv[0], sys.executable)
+        self.assertEqual(digest, hashlib.sha256(self.script.read_bytes()).hexdigest())
+        result = subprocess.run(argv, cwd=self.work, check=True, capture_output=True, text=True,
+                                env={"CUDA_VISIBLE_DEVICES": ""}, timeout=5)
+        self.assertEqual(result.stdout.strip(), "['--label', 'test 1', '--device', 'cpu']")
         self.script.write_text("print(2)\n")
         self.assertNotEqual(self.prepare()[1], digest)
 
@@ -65,11 +71,9 @@ class ExperimentCommandTest(unittest.TestCase):
         package.mkdir()
         (package / "__init__.py").write_text("raise AssertionError('imported')")
         (package / "demo.py").write_text("raise AssertionError('imported')")
-        python = self.work / ".venv/bin/python"
         for venv in (False, True):
             if venv:
-                python.parent.mkdir(parents=True)
-                python.symlink_to(Path(sys.executable).resolve())
+                self.install_venv()
             for command in ("python train.py --label 'test 1'", "python -m examples.demo --device cuda:0"):
                 with self.subTest(venv=venv, command=command):
                     argv, digest = self.prepare(command, gpu=2, model="astra")
@@ -78,9 +82,7 @@ class ExperimentCommandTest(unittest.TestCase):
                     self.assertEqual(self.prepare(replay, gpu=2, model="astra"), (argv, digest))
 
     def test_recorded_form_still_requires_the_same_interpreter_flags_and_guard(self):
-        python = self.work / ".venv/bin/python"
-        python.parent.mkdir(parents=True)
-        python.symlink_to(Path(sys.executable).resolve())
+        python = self.install_venv()
         other = self.base / "other"
         other.symlink_to(python.resolve())
         for command in (f"{other} -E -s train.py", f"{sys.executable} -E -s train.py",
@@ -96,9 +98,7 @@ class ExperimentCommandTest(unittest.TestCase):
                 self.prepare(f"{python} -E -s train.py")
 
     def test_workspace_interpreter_and_untrusted_replacements(self):
-        exe = self.work / ".venv/bin/python"
-        exe.parent.mkdir(parents=True)
-        exe.symlink_to(Path(sys.executable).resolve())
+        exe = self.install_venv()
         self.assertEqual(self.prepare()[0][0], str(exe))
         self.assertEqual(self.prepare(".venv/bin/python train.py")[0][0], str(exe))
         exe.unlink()
