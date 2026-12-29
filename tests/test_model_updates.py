@@ -265,8 +265,25 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual(updates.default_for("C1", replace(self.profile, name="default")), "sol")
         self.assertEqual(updates.default_for("C1", replace(self.profile, model="opus")), "opus")
 
+    def test_display_names_and_ids_share_the_same_verified_proposal(self):
+        for name in ("Sol 6.3", "GPT-6.3 Sol", "6.3 Sol", "Sol GPT-6.3", SOL["id"], "sol"):
+            with self.subTest(name=name):
+                self.assertIn("提案", updates.request(self.client, "C1", name))
+        self.run.assert_called_once()
+        argv = self.run.call_args.args[0]
+        self.assertEqual(argv[argv.index("--model") + 1], SOL["id"])
+        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual(self.default(), "sol")
+        self.press()
+        self.assertEqual(self.default(), SOL["id"])
+        self.assertIn("使用中", updates.request(self.client, "C1", "Sol 6.3"))
+        self.run.assert_called_once()
+        self.client.chat_postMessage.assert_called_once()
+
     def test_old_or_unknown_versions_are_never_replaced_by_an_available_version(self):
-        for model in ("gpt-6.1-sol", "gpt-6.2-sol", "claude-opus-5-5", "gpt-6.3-sol-preview", "unknown"):
+        for model in ("gpt-6.1-sol", "gpt-6.2-sol", "claude-opus-5-5", "gpt-6.3-sol-preview", "unknown",
+                      "Sol 6", "Sol 6.30", "6.4 Sol", "Opus 5.5", "GPT-5.6 Opus", "Claude Sol 6.3",
+                      "6.3", "Sol 6.3 preview", "Sol 6.3 6.4", "Opus 5.6 or Sol 6.3"):
             updates.request(self.client, "C1", model)
         self.run.assert_not_called()
         self.client.chat_postMessage.assert_not_called()
@@ -291,6 +308,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.default()
         updates.scan(self.client)
         updates.request(self.client, "C1", SOL["id"])
+        self.assertIn("確認できません", updates.request(self.client, "C1", "Sol 6.3"))
         self.run.assert_not_called()
         self.client.chat_postMessage.assert_not_called()
         self.assertEqual(self.default(), "sol")
@@ -337,7 +355,7 @@ class ModelUpdateTest(unittest.TestCase):
         for actual in ("claude-opus-5-5", OPUS["id"]):
             result = json.dumps({"result": "OK", "is_error": False, "modelUsage": {actual: {}}})
             self.run.return_value = Mock(returncode=0, stdout=result)
-            updates.request(self.client, "C1", "Opus")
+            updates.request(self.client, "C1", "Claude Opus 5.6")
             if actual != OPUS["id"]:
                 self.client.chat_postMessage.assert_not_called()
         argv = self.run.call_args.args[0]

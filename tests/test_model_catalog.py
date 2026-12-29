@@ -73,6 +73,16 @@ class ModelCatalogTest(unittest.TestCase):
         latest = catalog.discover(cache_path=self.path, now=NOW)
         self.assertEqual(set(latest), {"luna", "opus", "haiku", "sonnet"})
 
+    def test_display_names_preserve_version_digits_and_fixed_ids(self):
+        for name, expected in [
+            ("  Sol  6.10 ", "gpt-6.10-sol"), ("Luna 6", "gpt-6-luna"),
+            ("Opus 5.6", "claude-opus-5-6"), ("5.10 Sonnet", "claude-sonnet-5-10"),
+            ("Claude Haiku 5", "claude-haiku-5"), ("Opus", "opus"),
+            ("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"),
+        ]:
+            with self.subTest(name=name):
+                self.assertEqual(catalog.normalize_name(name), expected)
+
     def test_expired_missing_future_and_malformed_caches_never_prove_visibility(self):
         for contents in (None, b"invalid", b"[]", b'{"models":[]}', b'{"models":1}', b"\xff"):
             with self.subTest(contents=contents):

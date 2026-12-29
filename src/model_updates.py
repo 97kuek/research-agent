@@ -185,7 +185,7 @@ def _offer(client, targets, candidate, *, automatic):
             card.update(ts=posted["ts"], token=token)
         cards.update(group)
         threadstate.update(KEY, cards=cards)
-    return "管理チャンネルで既定モデルの変更を提案しました。"
+    return f"管理チャンネルで既定モデルを {model} に変更する提案を出しました。承認後、新しいスレッドから適用されます。"
 
 
 def request(client, channel, model):
@@ -193,7 +193,7 @@ def request(client, channel, model):
     profile = _profile(client, channel)
     if not profile or not config.ADMIN_CHANNEL_ID or not config.ADMIN_USER_IDS:
         return "管理チャンネルと研究の作業場を確認してください。"
-    model = model.lower()
+    model = model_catalog.normalize_name(model)
     family = model_catalog.family(model) or model
     if family not in config.MODELS:
         return "モデル名とバージョンを確認してください。"

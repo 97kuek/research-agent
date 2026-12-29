@@ -36,6 +36,23 @@ def family(model_id) -> str | None:
     return version[0] if version else None
 
 
+def normalize_name(name: str) -> str:
+    """版付きの表示名だけを固定 ID に直す。版の桁を保ち、別の系統には移さない。"""
+    name = name.strip().lower()
+    parts = re.split(r"\s+|-", name)
+    prefix = next((part for part in parts[:2] if part in ("gpt", "claude")), None)
+    if prefix:
+        parts.remove(prefix)
+    if len(parts) != 2:
+        return name
+    alias, number = parts if parts[0].isalpha() else parts[::-1]
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", number):
+        for model_id in (f"gpt-{number}-{alias}", f"claude-{alias}-{number.replace('.', '-')}"):
+            if (not prefix or model_id.startswith(prefix + "-")) and family(model_id):
+                return model_id
+    return name
+
+
 def is_newer(candidate_id, current_id):
     """同じ系統の更新、または Claude Code の可変エイリアスから固定版への変更か。"""
     candidate = _version(candidate_id)
