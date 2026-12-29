@@ -209,6 +209,16 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertTrue(self.handle.call_args.args[2].startswith("【承認】"))
         self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [])
 
+    def test_muted_reply_cannot_dismiss_an_approval_and_the_button_still_works(self):
+        self.ask("git push origin topic")
+        threadstate.set_watch(self.KEY, "250.1", enabled=False)
+        event = {"channel": "C1", "ts": "300.1", "thread_ts": "100.1", "user": "test"}
+        self.bot.route(self.client, event, "却下", "sonnet", automatic=True)
+        self.handle.assert_not_called()
+        self.client.chat_delete.assert_not_called()
+        self.approve_and_run("201.1", "git push origin topic")
+        self.assertTrue(threadstate.get(self.KEY)["mentions_only"])
+
     def test_rejecting_deletes_the_request(self):
         self.ask()
         self.reply("却下")

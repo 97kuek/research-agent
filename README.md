@@ -13,6 +13,8 @@ Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り
 | `@Research Agent opus high 仮説を整理して` | Opus で開始 |
 | `@Research Agent astra medium この仮説を検証して` | 直近のやりとりを引き継いで Astra に切り替え |
 | `結果を図にして` | メンションなしで Astra を継続 |
+| `ここからは呼ぶまで見なくていいよ` | このスレッドだけ、次の投稿からメンション時に返信 |
+| `@Research Agent また普通に返事して` | このスレッドでメンションなしの返信を再開 |
 | `@Research Agent --low` | エフォートだけ変更。モデル呼び出しなし |
 | `@Research Agent opus` | Opus に戻す。エフォートは low のまま |
 | `学習データを増やして GPU 1 で試して` | 空きと条件を確認し、本人が「開始」を押すと `▶︎学習データを増やした効果を調べる` のスレッドを作成 |

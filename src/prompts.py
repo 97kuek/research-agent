@@ -39,7 +39,8 @@ def experiment_result(run, code, tail, context):
 def interactive(context):
     """この対話で使える機能だけを案内する。予定の内容や利用者の入力は展開しない。"""
     hints = _templates()["interactive"]
-    parts = [hints["schedule"]]
+    state = "メンション時のみ" if context.get("mentions_only") else "有効"
+    parts = [hints["watch"].format(state=state), hints["schedule"]]
     if context["experiments"]:
         parts.append(hints["experiment"])
         if context["paper"]:

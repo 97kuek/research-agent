@@ -113,6 +113,12 @@ class EarlierTest(unittest.TestCase):
     def names(self, found):
         return [[path.name for path, _ in saved] for _, saved in found]
 
+    def test_rescan_after_reenabling_skips_muted_conversation(self):
+        self.thread(message("101.1", files=["ignored.md"]), message("104.1", files=["later.md"]))
+        found = attachments.earlier(self.client, "C1", "100.1", "105.1", True, rescan=True, since="103.1")
+        self.assertEqual(self.client.conversations_replies.call_args.kwargs["oldest"], "103.1")
+        self.assertEqual(self.names(found), [["F_later.md_later.md"]])
+
     def test_files_posted_before_the_request_are_passed_once(self):
         self.thread(
             message("100.1", text="図の見直し", files=["root.md"]),

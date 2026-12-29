@@ -2,6 +2,7 @@
 
 1 つのスレッドで研究を進めると、ターン（Slack の依頼を処理する単位）がいくつも続く。ターンをまたいで要るものをここに置く。
 - brief: スレッドの題と URL（bot.thread_brief）
+- mentions_only, watch_since: メンション限定か、最後に返信範囲を指定した投稿の時刻
 - turns: 受けたのに、まだ終わっていない依頼（順番待ちも含む）。bot が途中で止まるとここに残り、次の起動で続きをさせる（bot.resume_thread）
 - approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、エージェントが取り下げたときに消す（bot.clear_approval_messages）
 """
@@ -10,6 +11,7 @@ import json
 import logging
 import threading
 from contextlib import contextmanager
+from decimal import Decimal
 
 from . import state_file
 from .config import THREADS_FILE
@@ -40,6 +42,25 @@ def _edit(key):
 def get(key):
     with _lock:
         return _load().get(key, {})
+
+
+def _after_watch_change(state, ts):
+    since = state.get("watch_since")
+    return not since or Decimal(ts) > Decimal(since)
+
+
+def accepts_reply(state, ts):
+    """再開後に遅れて届いた停止期間中の投稿にも応答しない。"""
+    return not state.get("mentions_only") and _after_watch_change(state, ts)
+
+
+def set_watch(key, ts, *, enabled):
+    """遅延や再送があっても、新しい指示を優先する。"""
+    with _edit(key) as thread:
+        if not _after_watch_change(thread, ts):
+            return False
+        thread.update(mentions_only=not enabled, watch_since=ts)
+        return True
 
 
 def experiments():

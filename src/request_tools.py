@@ -20,13 +20,13 @@ from .improvements import validate_improvement
 log = logging.getLogger(__name__)
 READERS = ("search_slack", "read_thread", "read_metrics")
 READER_KEY = "AGENT_READER_KEY"
-NAMES = ("propose_experiment", "propose_default_model", "propose_improvement", "schedule_task", "list_tasks",
-         "manage_task", "plot_metrics", "prepare_paper_figure", "read_figure_guide", "view_figure", "attach_figure",
-         *READERS)
 FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propose_improvement",),
          "model.json": ("propose_default_model",),
+         "watch.json": ("set_thread_watch",),
          "schedule.json": ("schedule_task", "manage_task"),
          "figure.json": ("plot_metrics", "attach_figure", "prepare_paper_figure")}
+NAMES = (*READERS, "list_tasks", "read_figure_guide", "view_figure",
+         *(name for names in FILES.values() for name in names))
 MAX_BYTES = 16 * 1024
 
 
@@ -124,6 +124,12 @@ def _tools(context):
             ["kind", "reason", "instruction"],
         ))
     return tools + [
+        _tool(
+            "set_thread_watch",
+            "今回の依頼でこのスレッドの自動返信を止めるなら enabled=false、再開するなら true。"
+            "停止中もメンションには答える。単なる質問、引用、実験や定期実行の停止には使わない。",
+            {"enabled": {"type": "boolean"}}, ["enabled"],
+        ),
         _tool(
             "schedule_task",
             "定期実行を提案する。変更時は job_id を指定。model と effort は依頼者が指定したときだけ設定。"
@@ -315,6 +321,8 @@ def _call(directory, context, name, args, reader_key=None):
         return _result("同じ種類の提案は1回の依頼につき1件までです。先の提案を残しました。", True)
     except OSError:
         return _result("提案を保存できませんでした。", True)
+    if name == "set_thread_watch":
+        return _result("このスレッドの次の投稿から適用。返信の範囲だけ一言で伝えてください。")
     if name == "propose_improvement":
         return _result("改善案を用意しました。bot が確認を進め、管理者が採否を決めます。まだ反映されていません。")
     if name == "propose_default_model":

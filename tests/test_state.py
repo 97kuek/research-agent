@@ -37,6 +37,15 @@ class StateTests(unittest.TestCase):
             sessions.register("C1:100.2")
         self.assertEqual(sessions.SESSIONS_FILE.read_text(), "{")
 
+    def test_delayed_or_replayed_watch_changes_do_not_overwrite_newer_instructions(self):
+        self.assertTrue(threadstate.set_watch(self.key, "123.000001", enabled=False))
+        self.assertFalse(threadstate.set_watch(self.key, "122.999999", enabled=True))
+        self.assertFalse(threadstate.set_watch(self.key, "123.000001", enabled=True))
+        self.assertFalse(threadstate.accepts_reply(threadstate.get(self.key), "124.1"))
+        self.assertTrue(threadstate.set_watch(self.key, "124.2", enabled=True))
+        self.assertFalse(threadstate.accepts_reply(threadstate.get(self.key), "124.1"))
+        self.assertTrue(threadstate.accepts_reply(threadstate.get(self.key), "124.3"))
+
     def test_concurrent_turns_keep_both_sessions_and_exchanges(self):
         barrier = threading.Barrier(2, timeout=5)
 

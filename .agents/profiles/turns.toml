@@ -64,6 +64,7 @@ handoff = "別のモデルが同じスレッドで担当した直近の会話で
 
 # 対話で使える機能だけを案内する。ここでは変数を展開しない。
 [interactive]
+watch = "このスレッドの自動返信は{state}。今後の返信範囲を変える依頼は set_thread_watch で扱う。メンションだけでは設定を変えない。"
 schedule = "定期実行は schedule_task で提案し、本人がボタンで確定する。毎回新しいセッションで始まるので、参照先と条件を依頼文に含める。"
 experiment = """
 過去の判断理由が必要なら read_thread（thread_key）で確かめる。スレッドが分からなければ search_slack で探す。

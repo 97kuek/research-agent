@@ -20,7 +20,7 @@ import time
 import unicodedata
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -185,40 +185,38 @@ def report(client, text):
         log.exception("failed to post report")
 
 
-def route(client, event, prompt, model, effort=None):
+def route(client, event, prompt, model, effort=None, *, automatic=False):
     """確認中の修正案や操作への回答を処理し、新しい依頼は会話中のモデルに渡す。"""
     channel = event["channel"]
     thread_ts = event.get("thread_ts") or event["ts"]
     key = sessions.thread_key(channel, thread_ts)
     admin = (channel == config.ADMIN_CHANNEL_ID and event.get("user") in config.ADMIN_USER_IDS
              and event.get("user") in ALLOWED_USER_IDS)
-    if admin:
-        with thread_locks[key]:
-            if (feedback.pending() or {}).get("thread") == key:
-                answer = unicodedata.normalize("NFKC", prompt).strip()
-                if CANCEL_PATTERN.match(answer):
-                    finish_feedback(client, key, approve=False)
-                elif APPROVE_PATTERN.match(answer):
-                    post_reply(client, channel, thread_ts, "差分を確認し、ボタンで承認してください。")
-                else:
-                    try:
-                        feedback.add_request()
-                    except RuntimeError:
-                        post_reply(client, channel, thread_ts, "保存済みです。送信結果を確認してください。")
-                        return
-                    threadstate.update(key, feedback_card=None)
-                    handle_request(client, event, f"【修正の依頼】{prompt}", model, effort, feedback_mode=True)
-                return
     pending = approvals.pending(key)
-    if pending:
+    # 承認待ちのときは、添付の取得中も古いボタンを処理しない。
+    with thread_locks[key] if pending or admin else nullcontext():
+        if automatic and (pending or admin) and not threadstate.accepts_reply(threadstate.get(key), event["ts"]):
+            return
         answer = unicodedata.normalize("NFKC", prompt).strip()
-        approve, reject = APPROVE_PATTERN.match(answer), REJECT_PATTERN.match(answer)
-        if approve or reject:
+        approve = APPROVE_PATTERN.match(answer)
+        if admin and (feedback.pending() or {}).get("thread") == key:
+            if CANCEL_PATTERN.match(answer):
+                finish_feedback(client, key, approve=False)
+            elif approve:
+                post_reply(client, channel, thread_ts, "差分を確認し、ボタンで承認してください。")
+            else:
+                try:
+                    feedback.add_request()
+                except RuntimeError:
+                    post_reply(client, channel, thread_ts, "保存済みです。送信結果を確認してください。")
+                    return
+                threadstate.update(key, feedback_card=None)
+                handle_request(client, event, f"【修正の依頼】{prompt}", model, effort, feedback_mode=True)
+            return
+        if pending and (approve or REJECT_PATTERN.match(answer)):
             finish_approval(client, event, model, effort, approve=bool(approve))
             return
-    # 変更の判断に必要な添付を取得している間も、古いボタンの処理は待たせる。
-    with thread_locks[key] if pending else nullcontext():
-        handle_request(client, event, prompt, model, effort)
+        handle_request(client, event, prompt, model, effort, automatic=automatic)
 
 
 def request_feedback(client, event, request):
@@ -520,7 +518,8 @@ def run_turn(client, channel, thread_ts, prompt, resume, model, profile, usage, 
     return TIMEOUT_GIVE_UP.format(minutes=minutes, times=continues + 1), session, True
 
 
-def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False, saved_scope=None, saved_files=(), approved_scopes=None):
+def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False,
+                   saved_scope=None, saved_files=(), approved_scopes=None, *, automatic=False):
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
@@ -534,6 +533,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     thread_ts = event.get("thread_ts") or ts
     key = sessions.thread_key(channel, thread_ts)
 
+    selected = threadstate.get(key)
+    if automatic and not threadstate.accepts_reply(selected, ts):
+        return
     profile = profiles.for_channel(client, channel)
     # CLI の履歴には以前許可されていた人の投稿や添付もある。利用者の範囲が変わったら再開しない。
     members = hashlib.sha256(json.dumps(sorted(ALLOWED_USER_IDS)).encode()).hexdigest()
@@ -541,7 +543,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if saved_scope is not None and scope != saved_scope:
         post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
-    selected = threadstate.get(key)
     default = model_updates.default_for(channel, profile)
     model = model or selected.get("model") or default
     if "model" not in selected and not feedback_mode:
@@ -560,14 +561,15 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if saved := attachments.download(event, notices):
         files.extend(path for path, _ in saved)
         prompt = "\n\n".join([prompt or "（本文なし。添付ファイルを確認して）", attachments.describe(saved)])
-    if not feedback_mode and not resumed and event.get("thread_ts"):
+    if not feedback_mode and not resumed and event.get("thread_ts") and not selected.get("mentions_only"):
         # CLI を替えた直後は保存済みの依頼と回答を使い、Slack の過去の全文を重ねて渡さない。
         context = selected.get("context", {})
         after = context.get("attachments_through") if context.get("scope") == scope else None
         # 同時依頼や保存済み添付の欠落時は、確認済みの範囲も取り直す。
         rescan = bool(after) and (bool(selected.get("turns"))
                                   or any(not Path(path).is_file() for path, _ in context.get("files", [])))
-        if found := attachments.earlier(client, channel, thread_ts, ts, not context, notices, after=after, rescan=rescan):
+        if found := attachments.earlier(client, channel, thread_ts, ts, not context, notices, after=after,
+                                        rescan=rescan, since=selected.get("watch_since")):
             files.extend(path for _, saved in found for path, _ in saved)
             prompt += "\n\n" + attachments.describe_earlier(found)
     if notices:
@@ -587,15 +589,22 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         # 順番待ちのあいだも記録する。CLI に届く前に止まっても続けられるよう、依頼の文も残す
         turn = threadstate.turn(
             key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort,
-            resumed=resumed, scope=scope, files=[str(path) for path in files],
+            automatic=automatic, resumed=resumed, scope=scope, files=[str(path) for path in files],
         )
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
-    with turn, thread_locks[key], workspace.synced(profile) as sync_errors, tempfile.TemporaryDirectory() as directory:
+    with turn, thread_locks[key], ExitStack() as stack:
+        current = threadstate.get(key)
+        # 待っている間に、先の依頼が自動返信を止めた可能性がある。
+        if automatic and not threadstate.accepts_reply(current, ts):
+            return
+        sync_errors = stack.enter_context(workspace.synced(profile))
+        directory = stack.enter_context(tempfile.TemporaryDirectory())
         prepared = None
         reader = nullcontext()
-        run = threadstate.get(key).get("experiment") if not feedback_mode else None
+        run = current.get("experiment") if not feedback_mode else None
         if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts,
+                                        mentions_only=current.get("mentions_only", False),
                                         experiments=profile.name == "research" and profile.guard,
                                         paper=experiments.can_publish(run, event["user"], channel, target))
             tool_context = prepared[0]
@@ -694,7 +703,9 @@ def resume_thread(key, turns):
     """
     channel, thread_ts = key.split(":", 1)
     client = app.client
-    turns = {ts: turn for ts, turn in turns.items() if turn.get("user") in ALLOWED_USER_IDS}
+    state = threadstate.get(key)
+    turns = {ts: turn for ts, turn in turns.items() if turn.get("user") in ALLOWED_USER_IDS
+             and (not turn.get("automatic") or threadstate.accepts_reply(state, ts))}
     if not turns:
         return
     fresh = {ts: turn for ts, turn in turns.items() if not turn.get("resumed")}
@@ -710,7 +721,7 @@ def resume_thread(key, turns):
         try:
             handle_request(
                 client, event, prompt, turn["model"], turn.get("effort"), resumed=True,
-                saved_scope=turn.get("scope"), saved_files=turn.get("files", ()),
+                saved_scope=turn.get("scope"), saved_files=turn.get("files", ()), automatic=turn.get("automatic", False),
             )
         except Exception:
             log.exception("failed to resume the turn %s in %s", ts, key)
@@ -843,20 +854,21 @@ def on_mention(event, client, context=None):
 
 @app.event("message")
 def on_thread_message(event, client, context):
-    """一度メンションされたスレッドでは、メンションなしの返信にも同じモデルで応じる。"""
+    """登録済みのスレッドで、自動返信が有効な間だけ通常の投稿にも応じる。"""
     thread_ts = event.get("thread_ts")
     if not thread_ts or event.get("subtype") not in THREAD_MESSAGE_SUBTYPES or event.get("bot_id"):
         return
     # メンション付きの返信は app_mention 側で処理する（モデルやエフォートの指定もそちらで判定する）
     if f"<@{context.bot_user_id}>" in event.get("text", ""):
         return
-    if not sessions.is_registered(sessions.thread_key(event["channel"], thread_ts)):
+    key = sessions.thread_key(event["channel"], thread_ts)
+    if not sessions.is_registered(key) or not accept(event):
         return
-    if not accept(event):
+    if not threadstate.accepts_reply(threadstate.get(key), event["ts"]):
         return
     prompt = event.get("text", "").strip()
     if prompt or event.get("files"):
-        route(client, event, prompt, None)
+        route(client, event, prompt, None, automatic=True)
 
 
 def _receive_slack(handler):

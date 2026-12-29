@@ -128,7 +128,7 @@ def download(event, notices=None):
     return fetch(event["channel"], event["ts"], event.get("files") or [], notices)
 
 
-def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=None, *, after=None, rescan=False):
+def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=None, *, after=None, rescan=False, since=None):
     """スレッドの before_ts より前の、許可した利用者の投稿のうち、モデルに届いていないものを返す。
 
     new_session なら、モデルはこのスレッドをまだ何も見ていないので、本文も添付も全部渡す（bot を呼ぶ前に書いた文など）。
@@ -139,7 +139,11 @@ def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=No
     # 逆順に届いた依頼では範囲を絞らない。時刻の小数部分は丸めない。
     if after and Decimal(after) >= Decimal(before_ts):
         after = None
-    window = {"oldest": after} if after and not rescan else {}
+    # 再取得でも自動返信を止めていた間の投稿や添付は取り込まない。
+    oldest = after if not rescan else None
+    if since and (not oldest or Decimal(oldest) < Decimal(since)):
+        oldest = since
+    window = {"oldest": oldest} if oldest else {}
     try:
         # 返事が多いスレッドは何ページかに分かれる。SlackResponse を回すと、続きのページも取ってくる
         pages = client.conversations_replies(channel=channel, ts=thread_ts, limit=200, latest=before_ts, **window)
@@ -152,7 +156,7 @@ def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=No
     found = []
     for m in messages:
         if (m.get("hidden") or m.get("bot_id") or m.get("user") not in ALLOWED_USER_IDS
-                or Decimal(m["ts"]) >= Decimal(before_ts)):
+                or Decimal(m["ts"]) >= Decimal(before_ts) or (since and Decimal(m["ts"]) <= Decimal(since))):
             continue
         saved = []
         for f in m.get("files") or []:

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from test_turns import BotTestCase
-from src import approvals, cli, codex, profiles, sessions, threadstate
+from src import approvals, cli, codex, profiles, request_tools, sessions, threadstate
 
 
 class ModelSelectionTest(BotTestCase):
@@ -35,6 +35,87 @@ class ModelSelectionTest(BotTestCase):
         self.bot.on_thread_message(
             {"channel": "C1", "ts": ts, "user": "U1", "thread_ts": thread, "text": text}, self.client, self.context,
         )
+
+    def watch_action(self, enabled, *, failed=False):
+        def run(prompt, resume, model, profile, on_event, env):
+            directory = profile.request_dir
+            context = json.loads((directory / "context.json").read_text())
+            request_tools._call(directory, context, "set_thread_watch", {"enabled": enabled})
+            return "返信の範囲", "session", failed
+        return run
+
+    def test_mentions_only_survives_provider_changes_until_explicit_resume(self):
+        self.mention("100.1", "astra 質問", thread=None)
+        self.codex.side_effect = self.watch_action(False)
+        self.reply("100.2", "ここからは必要な時に呼ぶね")
+        self.assertTrue(threadstate.get(self.KEY)["mentions_only"])
+        self.assertEqual(sessions.get(self.KEY, "codex"), "session")
+        self.client.reset_mock()
+        self.bot.post_reply.reset_mock()
+        with mock.patch.object(self.bot.attachments, "download") as download:
+            self.reply("100.3", "続き")
+            self.bot.on_thread_message({"channel": "C1", "ts": "100.4", "user": "U1", "thread_ts": "100.1",
+                                        "subtype": "file_share", "files": [{"id": "F1"}]}, self.client, self.context)
+            download.assert_not_called()
+        self.client.assistant_threads_setStatus.assert_not_called()
+        self.bot.post_reply.assert_not_called()
+        self.assertEqual(self.codex.call_count, 2)
+        with mock.patch.object(self.bot.attachments, "earlier") as earlier:
+            self.mention("100.5", "opus これだけ教えて")
+            earlier.assert_not_called()
+        self.assertIn("メンション時のみ", self.claude.call_args.args[3].prompt)
+        self.reply("100.6", "他の人への質問")
+        self.claude.assert_called_once()
+        sessions.register("C1:90.1")
+        self.reply("100.7", "別のスレッド", thread="90.1")
+        self.assertEqual(self.claude.call_count, 2)
+        self.claude.side_effect = self.watch_action(True)
+        self.mention("101.1", "また自動で返事して")
+        self.assertFalse(threadstate.get(self.KEY)["mentions_only"])
+        self.claude.side_effect = None
+        self.reply("100.8", "遅れて届いた投稿")
+        self.assertEqual(self.claude.call_count, 3)
+        self.reply("101.2", "次の質問")
+        self.assertEqual(self.claude.call_count, 4)
+
+    def test_words_alone_or_a_failed_turn_cannot_mute_replies(self):
+        self.mention("100.1", "astra Unwatched の意味を教えて", thread=None)
+        self.assertFalse(threadstate.get(self.KEY).get("mentions_only"))
+        self.codex.side_effect = self.watch_action(False, failed=True)
+        self.reply("100.2", "もう見なくていい")
+        self.assertFalse(threadstate.get(self.KEY).get("mentions_only"))
+
+    def test_queued_automatic_reply_rechecks_after_the_thread_lock(self):
+        sessions.register(self.KEY)
+        queued = threading.Event()
+        original = threadstate.turn
+
+        def enqueue(*args, **kwargs):
+            queued.set()
+            return original(*args, **kwargs)
+
+        with mock.patch.object(threadstate, "turn", enqueue):
+            with self.bot.thread_locks[self.KEY]:
+                worker = threading.Thread(target=self.reply, args=("101.1", "続き"))
+                worker.start()
+                self.assertTrue(queued.wait(3))
+                threadstate.update(self.KEY, mentions_only=True)
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(threadstate.get(self.KEY)["turns"], {})
+        self.claude.assert_not_called()
+        self.bot.post_reply.assert_not_called()
+
+    def test_restart_skips_muted_ordinary_replies_and_resumes_mentions(self):
+        threadstate.update(self.KEY, mentions_only=True)
+        turns = {"101.1": dict(user="U1", model="opus", prompt="通常", automatic=True)}
+        self.bot.resume_thread(self.KEY, turns)
+        self.bot.post_reply.assert_not_called()
+        turns["102.1"] = dict(user="U1", model="opus", prompt="呼び出し", automatic=False)
+        self.bot.resume_thread(self.KEY, turns)
+        self.claude.assert_called_once()
+        self.assertIn("呼び出し", self.claude.call_args.args[0])
+        self.assertTrue(threadstate.get(self.KEY)["mentions_only"])
 
     def test_seven_models_and_effort(self):
         for index, (name, runner, model) in enumerate([

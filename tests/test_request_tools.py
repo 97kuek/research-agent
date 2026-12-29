@@ -67,6 +67,17 @@ class RequestToolsTest(unittest.TestCase):
         for filename in "schedule.json", "improvement.json":
             self.assertEqual((self.root / filename).stat().st_mode & 0o777, 0o600)
 
+    def test_thread_watch_only_takes_a_boolean_in_the_current_conversation(self):
+        stop = call("set_thread_watch", enabled=False)
+        invalid = [call("set_thread_watch", enabled=1), call("set_thread_watch", enabled=True, thread="C2:1.1")]
+        for reply in self.run_stdio(*invalid):
+            self.assertEqual(reply["error"]["code"], -32602)
+        self.assertEqual(self.run_stdio(stop, context=REPORT)[0]["error"]["code"], -32602)
+        self.assertFalse(self.run_stdio(stop)[0]["result"]["isError"])
+        self.assertEqual(read_requests(self.root, CONTEXT), [stop["params"]])
+        with self.assertRaises(ValueError):
+            read_requests(self.root, REPORT)
+
     def test_improvement_kind_is_checked_by_both_tool_and_host(self):
         args = {"reason": "表の比較に時間がかかる", "instruction": "並べ替えボタンを追加する。"}
         invalid = [call("propose_improvement", **args), call("propose_improvement", kind="other", **args)]

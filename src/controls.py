@@ -47,11 +47,12 @@ def scope(profile):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
-def prepare(directory, owner, channel, thread, *, experiments=False, paper=False):
+def prepare(directory, owner, channel, thread, *, experiments=False, paper=False, mentions_only=False):
     """実行先や権限を決める情報は bot 側に残す。予定は本人の同じスレッド分だけ。"""
     rows = store().list(owner, channel, thread)
     fields = ("id", "task", "cron", "timezone", "lead_minutes", "active", "model", "effort")
     context = {
+        "mentions_only": mentions_only,
         "improvements": bool(config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS),
         "experiments": experiments,
         "paper": paper,
@@ -169,15 +170,18 @@ def respond(client, key, owner, message_ts, action):
 
 
 def prepare_reply(client, key, ts, directory, context, answer):
-    """既定モデルの提案は、Bot が確認した結果を一度だけ依頼者に届ける。"""
+    """応答範囲は依頼元だけに適用し、既定モデルの提案は送信結果を一度だけ伝える。"""
     try:
-        requests = request_tools.read_requests(Path(directory), context)
+        requests = {item["name"]: item for item in request_tools.read_requests(Path(directory), context)}
     except ValueError:
         return "提案の内容を読み取れなかったため、設定は変更していません。", []
-    change = next((item for item in requests if item["name"] == "propose_default_model"), None)
+    if watch := requests.pop("set_thread_watch", None):
+        if not threadstate.set_watch(key, ts, **watch["arguments"]):
+            answer = "新しい依頼で指定した返信範囲を維持しています。"
+    change = requests.pop("propose_default_model", None)
+    remaining = list(requests.values())
     if not change:
-        return answer, requests
-    requests.remove(change)
+        return answer, remaining
     args = change["arguments"]
     # 管理先への送信開始後に中断しても、同じ依頼を自動で再実行しない。
     threadstate.end_turn(key, ts)
@@ -186,9 +190,9 @@ def prepare_reply(client, key, ts, directory, context, answer):
     except Exception as exc:
         log.warning("default model proposal unconfirmed (%s)", type(exc).__name__)
         status = "管理チャンネルへの送信を確認できませんでした。既定は変えていません。"
-    if args.get("include_answer") or requests:
+    if args.get("include_answer") or remaining:
         status += "\n\n" + answer
-    return status, requests
+    return status, remaining
 
 
 def submit(client, key, owner, model, effort, target, requests, rows):
