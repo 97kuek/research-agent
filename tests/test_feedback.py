@@ -155,6 +155,51 @@ class FeedbackTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             feedback.mark_shown(diff)
 
+    def test_existing_test_values_are_allowed_only_outside_the_displayed_diff(self):
+        name = "tests/test_buttons.py"
+        sample = 'cases = [{"token": "invalid"}, {"token": "wrong"}]\n'
+        original = sample + "".join(f"value_{i} = {i}\n" for i in range(8))
+        (self.root / "tests").mkdir()
+        (self.root / name).write_text(original)
+        git(self.root, "add", name)
+        git(self.root, "commit", "-qm", "Existing button tests")
+        self.start()
+        self.write(name, original + "added = True\n")
+        diff = self.show()
+        self.assertIn("+added = True", diff)
+        self.assertNotIn("invalid", diff)
+        for case, text in (
+            ("context", "added = True\n" + original),
+            ("deleted", original.removeprefix(sample)),
+            ("duplicate", original + sample),
+            ("new", original + 'api_key = "private_sample"\n'),
+        ):
+            with self.subTest(case=case):
+                self.write(name, text)
+                with self.assertRaisesRegex(RuntimeError, "認証情報"):
+                    feedback.proposal()
+                self.assertNotIn("review", feedback.pending())
+
+    def test_credential_formats_and_non_test_assignments_still_block_the_whole_file(self):
+        files = {"src/tool.py": 'token = "invalid"',
+                 "tests/test_app.py": "xapp-" + "x" * 32,
+                 "tests/test_notion.py": "ntn_" + "x" * 32,
+                 "tests/test_auth.py": "Authorization: Bearer " + "x" * 32}
+        for name, value in files.items():
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f"# {value}\n" + "# padding\n" * 8)
+        git(self.root, "add", *files)
+        git(self.root, "commit", "-qm", "Existing credential patterns")
+        self.start()
+        for name in files:
+            with self.subTest(name=name):
+                original = (self.root / name).read_text()
+                self.write(name, original + "value = 1\n")
+                with self.assertRaisesRegex(RuntimeError, "認証情報"):
+                    feedback.proposal()
+                self.write(name, original)
+
     def test_forbidden_file_invalidates_previous_review_and_does_not_appear_in_error(self):
         self.start()
         self.write()

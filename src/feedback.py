@@ -24,11 +24,15 @@ WORKTREE = FEEDBACK_DIR / "worktree"
 REPOSITORY = FEEDBACK_DIR / "repository.git"
 STATE_FILE = FEEDBACK_DIR / "state.json"
 _lock = threading.Lock()
+_CREDENTIAL = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?:xox[baprs]|xapp)-[\w-]{12,}|ntn_[\w-]{20,}|"
+    r"github_pat_\w{20,}|gh[pousr]_\w{20,}|(?i:authorization[\s:]+bearer\s+[\w./+-]{8,})|"
+    r"sk-[\w-]{20,}|AKIA[A-Z0-9]{16}|https?://[^/\s]+:[^/\s]+@|hooks\.slack\.com/services/"
+)
 _SECRET = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|xox[baprs]-[\w-]{12,}|github_pat_\w{20,}|gh[pousr]_\w{20,}|"
-    r"sk-[\w-]{20,}|AKIA[A-Z0-9]{16}|https?://[^/\s]+:[^/\s]+@|hooks\.slack\.com/services/|"
+    _CREDENTIAL.pattern + "|"
     r"(?i:\b(?:[\w-]*[_-])?(?:token|password|secret|api[_-]?key)\b['\"]?[ \t]*[:=][ \t]*"
-    r"(?:['\"][^'\"\s]{4,}|[\w./+-]{8,}(?=\s|$))|authorization[\s:]+bearer\s+[\w./+-]{8,})"
+    r"(?:['\"][^'\"\s]{4,}|[\w./+-]{8,}(?=\s|$)))"
 )
 
 
@@ -158,7 +162,10 @@ def _snapshot(p):
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             raise RuntimeError("バイナリファイルは送れません。") from None
-        if re.search(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]", text) or _SECRET.search(text):
+        # 既存テストのダミー値は、後段で追加・削除・前後の行を含む差分全体を検査する。
+        # 認証情報の形式そのものは常にファイル全体で検査する。
+        check = _CREDENTIAL if entry.startswith(" M tests/") else _SECRET
+        if re.search(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]", text) or check.search(text):
             raise RuntimeError("バイナリまたは認証情報の疑いがある変更を除いてください。")
         try:
             if name.endswith(".json"):
