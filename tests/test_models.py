@@ -270,8 +270,9 @@ class ModelSelectionTest(BotTestCase):
             second = approvals.request(self.KEY, "git push origin second", "送信")
             self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
         event = {"channel": "C1", "ts": "103.1", "user": "U1", "thread_ts": "100.1"}
+        self.codex.reset_mock()
         self.bot.finish_approval(self.client, event, None, None, False, [first], "102.1")
-        self.assertNotIn(question, self.codex.call_args.args[0])
+        self.codex.assert_not_called()
         self.reply("103.2", "いいえ")
         prompt, resume = self.codex.call_args.args[:2]
         self.assertEqual(resume, "X")

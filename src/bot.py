@@ -336,7 +336,7 @@ def _posted_approvals(state, event):
 
 
 def finish_approval(client, event, model, effort, approve, ids, message_ts):
-    """承認待ちの操作を閉じ、結果を伝えて CLI に続きをさせる。承認なら、同じコマンドが 1 回だけ通るようになる。
+    """承認した操作だけ CLI で続ける。却下は次の会話に引き継ぐ。
 
     実行できるのは、ボタンを押したメッセージに全文を掲示した分だけ。
     もう答えが出ていたら、何もしない（ボタンの 2 度押しなど）。
@@ -350,9 +350,9 @@ def finish_approval(client, event, model, effort, approve, ids, message_ts):
         if not any(card["ts"][-1] == message_ts and card["ids"] == ids for card in cards):
             return
         if not approve:
-            if approvals.withdraw(key, ids, owner=owner):
+            if items := approvals.withdraw(key, ids, owner=owner):
+                threadstate.remember_rejection(key, event["ts"], owner, items)
                 clear_approval_messages(client, event["channel"], key, ids)
-                handle_request(client, event, render("rejected"), model, effort, rejected=True)
             return
         # 照会中は承認待ちを保つ。許可を出すのは作業場と権限を確認した後。
         items = [item for item in approvals.pending(key) if item["owner"] == owner and item["id"] in ids]
@@ -579,7 +579,7 @@ def _thread_settings(defaults, profile, selected):
 
 def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False,
                    saved_scope=None, saved_files=(), *, approval=(), automatic=False, profile=None,
-                   rejected=False, schedule_selection=None):
+                   schedule_selection=None):
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
@@ -688,7 +688,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         turn = threadstate.turn(
             key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort,
             schedule_selection=schedule_selection,
-            automatic=automatic, resumed=resumed, approved=bool(approval), rejected=rejected,
+            automatic=automatic, resumed=resumed, approved=bool(approval),
             scope=scope, files=[str(path) for path in files],
         )
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
@@ -729,7 +729,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         extra = ""
         if not feedback_mode:
             research = prepared and prepared[0]["research"]
-            if research and not rejected:
+            if research:
                 review = review_card.question_for(current, owner, ts, target)
             previous = current.get("context", {})
             prior_review = previous.get("scope") == scope and any(
@@ -747,7 +747,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 if review:
                     text = json.dumps(review["question"], ensure_ascii=False)
                     extra += "\n\n" + render("review_question", question=text)
-                elif not rejected:
+                else:
                     review_card.show(client, channel, thread_ts, owner, target)
         pending = {} if feedback_mode or approval else pending_commands(key, scope_for, owner)
         if pending:
@@ -928,7 +928,7 @@ def resume_thread(key, turns):
     client = app.client
     state = threadstate.get(key)
     turns = {ts: turn for ts, turn in turns.items() if turn.get("user") in ALLOWED_USER_IDS
-             and (not turn.get("automatic") or threadstate.accepts_reply(state, ts))}
+             and not turn.get("rejected") and (not turn.get("automatic") or threadstate.accepts_reply(state, ts))}
     if not turns:
         return
     fresh = {ts: turn for ts, turn in turns.items() if not turn.get("resumed") and not turn.get("approved")}
@@ -951,7 +951,6 @@ def resume_thread(key, turns):
             handle_request(
                 client, event, prompt, turn["model"], turn.get("effort"), resumed=True,
                 schedule_selection=turn.get("schedule_selection"),
-                rejected=turn.get("rejected", False),
                 saved_scope=turn.get("scope"), saved_files=turn.get("files", ()), automatic=turn.get("automatic", False),
             )
         except Exception:

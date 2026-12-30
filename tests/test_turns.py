@@ -189,6 +189,20 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertIn("confirm", approve)
         self.assertNotIn("confirm", reject)
 
+    def test_rejection_survives_delivery_of_the_earlier_answer(self):
+        scope = threadstate.get(self.KEY)["context"]["scope"]
+        with threadstate.edit(self.KEY) as state:
+            del state["context"]
+        self.ask("git push origin topic")
+        self.press(self.bot.REJECT_ACTION, "201.1")
+        self.runner.assert_not_called()
+        threadstate.remember(self.KEY, scope, "claude", "test", "送信", "確認待ち", [], ts="100.1")
+        for provider in ("claude", "codex"):
+            history, _ = threadstate.handoff(self.KEY, scope, provider, {"test"})
+            self.assertIn("却下", history)
+            self.assertIn("git push origin topic", history)
+        self.assertEqual(threadstate.handoff(self.KEY, ["別の研究"], None, {"test"}), ("", []))
+
     def test_negative_reply_defers_to_model_and_reject_button_closes_only_its_card(self):
         self.ask()
         self.ask("git push origin topic")
@@ -197,9 +211,13 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertEqual(self.runner.call_args.args[0].splitlines()[0], "いいえ")
         self.assertEqual(approvals.pending(self.KEY), before)
         self.client.chat_delete.assert_not_called()
+        self.runner.reset_mock()
         self.press(self.bot.REJECT_ACTION, "201.1")
         self.assertEqual(self.deleted(), ["201.1"])
-        self.assertTrue(self.runner.call_args.args[0].startswith("【却下】"))
+        self.runner.assert_not_called()
+        self.reply("何を見送った？", ts="401.1")
+        self.assertIn("却下", self.runner.call_args.args[0])
+        self.assertIn("bash train.sh", self.runner.call_args.args[0])
         self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
         self.assertEqual(approvals.pending(self.KEY), before[1:])
         self.approve_and_run("202.1", "git push origin topic")

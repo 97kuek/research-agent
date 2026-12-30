@@ -9,6 +9,7 @@
 - approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、エージェントが取り下げたときに消す（bot.clear_approval_messages）
 """
 
+import json
 import threading
 from contextlib import contextmanager
 from decimal import Decimal
@@ -161,6 +162,39 @@ def handoff(key, scope, provider, allowed, *, owner=None, target=None):
     return "\n\n" + render("handoff") + "\n" + "\n".join(lines), files
 
 
+def _append_exchange(context, ts, provider, user, text, review=None):
+    exchanges = context.setdefault("exchanges", [])
+    if previous := context.pop("provider", None):
+        for row in exchanges:
+            row.setdefault("provider", previous)
+    entry = dict(ts=ts, provider=provider, user=user, text=text)
+    if review:
+        entry["review"] = review
+    exchanges.append(entry)
+    # 本文の配信をやり直したときも、先に届いたボタン操作を元の依頼より後に置く。
+    context["exchanges"] = sorted(exchanges, key=lambda row: Decimal(row.get("ts") or "0"))[-6:]
+
+
+def remember_rejection(key, ts, owner, items):
+    """却下は CLI の履歴にない。カードだけ先に届いた場合も、元の権限の会話に加える。"""
+    commands = []
+    with edit(key) as thread:
+        for item in items:
+            try:
+                # operation_scope は会話の範囲にモデル名、版、操作先を付けたもの。
+                scope = json.loads(item.get("scope"))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(scope, list) or len(scope) <= 3:
+                continue
+            context = thread.setdefault("context", {"scope": scope[:-3]})
+            if scope[:-3] == context.get("scope"):
+                commands.append(item["command"])
+        if commands:
+            text = "依頼者が却下した操作（未実行）: " + json.dumps(commands, ensure_ascii=False)[:1000]
+            _append_exchange(thread["context"], ts, None, owner, text)
+
+
 def remember(key, scope, provider, user, request, reply, files, *, attachments_through=None, review=None, ts=None):
     """Slack での会話を短く保持する。本人だけに見せた相談は共有する本文と分ける。"""
     with edit(key) as thread:
@@ -177,15 +211,7 @@ def remember(key, scope, provider, user, request, reply, files, *, attachments_t
         if context.get("scope") != scope:
             context = {"scope": scope}
         context["last_ts"] = ts
-        exchanges = context.setdefault("exchanges", [])
-        # 旧形式は全往復が同じ CLI のもの。次の切り替えでも消さずに残す。
-        if previous := context.pop("provider", None):
-            for row in exchanges:
-                row.setdefault("provider", previous)
-        exchanges.append({"provider": provider, "user": user, "text": f"依頼: {request[:1000]}\n回答: {reply[:3000]}"})
-        if review:
-            exchanges[-1]["review"] = review
-        context["exchanges"] = exchanges[-6:]
+        _append_exchange(context, ts, provider, user, f"依頼: {request[:1000]}\n回答: {reply[:3000]}", review)
         known = dict(context.get("files", []))
         known.update((str(path), user) for path in files)
         context["files"] = list(known.items())[-20:]
