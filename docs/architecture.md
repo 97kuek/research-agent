@@ -1,0 +1,80 @@
+# システム設計と担当コード
+
+[ドキュメント一覧](README.md) · [要件定義書](requirements.md) · [DB 設計書](database.md)
+
+**モデルが何を提案するかを決め、Bot が誰の依頼をどこまで実行できるか確かめる。** Claude Code と Codex で、Slack の受付、実験の起動、承認と配信の処理を共有する。
+
+## 依頼から返信まで
+
+| 順番 | 責務 | 実装 |
+| --- | --- | --- |
+| 1. 受け付ける | イベントの重複、利用者、メンション、スレッドの返信設定を確認する。同じスレッドの依頼を順に処理する。 | [bot.py](../src/bot.py) の `on_mention`、`on_thread_message`、`route` |
+| 2. 作業場を決める | チャンネルの参加・共有状況と設定から作業場を選ぶ。招待時の作成と既存フォルダの照合を担当する。 | [onboarding.py](../src/onboarding.py)・[registry.py](../src/registry.py)・[profiles.py](../src/profiles.py) |
+| 3. 入力を整える | スレッドの設定、直近の合意、入力添付、利用できるツールとスキルを用意する。 | [bot.py](../src/bot.py) の `handle_request`・[attachments.py](../src/attachments.py)・[prompts.py](../src/prompts.py)・[skills.py](../src/skills.py) |
+| 4. モデルを呼ぶ | 共通の `run_turn` から選んだ CLI を起動し、進捗、実行時間、利用量を記録する。 | [cli.py](../src/cli.py)・[claude.py](../src/claude.py)・[codex.py](../src/codex.py)・[status.py](../src/status.py)・[usage.py](../src/usage.py) |
+| 5. 結果を渡す | 通常の回答、操作の確認、管理者への提案を分け、送信先を再確認する。 | [replies.py](../src/replies.py)・[controls.py](../src/controls.py)・[slack_blocks.py](../src/slack_blocks.py)・[slack_delivery.py](../src/slack_delivery.py) |
+
+### 二つの CLI の違い
+
+| 処理 | Claude Code | Codex |
+| --- | --- | --- |
+| 呼び出し | `claude -p` | `codex exec --json` |
+| 研究用のシェル操作 | Bash 実行前のフックが [guard.py](../src/guard.py) に問い合わせる | 直接のシェルを無効にし、[guarded_shell.py](../src/guarded_shell.py) から同じ検査を呼ぶ。1回120秒、出力32 KiBまで |
+| モデルの確認 | 初期イベントに含まれるモデル ID | 呼び出し時に指定したモデル ID |
+
+両方とも研究用コマンドは Bot と同じ Linux ユーザーでホスト上で動く。実行前の検査はスクリプト内部まで保証しない。作図コード専用の隔離環境は[論文図の運用](operations.md#実験の図を論文に使う)を参照。
+
+[`.agents/`](../.agents/README.md) に指示、権限、補助コマンド、スキルをまとめる。研究内容は各チャンネルの作業場に置く。Bot の開発文書を自動で読ませないよう、Claude Code は `claudeMdExcludes`、Codex は [作業場をルートとする設定](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection) を使う。
+
+## どこを変更するか
+
+| 変更したいこと | モデルが使うツール | Bot の担当 |
+| --- | --- | --- |
+| 回答の文章・研究手順 | `read_research_guide` | [共通指示とスキル](../.agents/README.md)を選び、必要な手順だけを渡す |
+| Slack の参照と返信の停止 | `search_slack`、`read_thread`、`set_thread_watch` | [slack_reader.py](../src/slack_reader.py) が閲覧範囲を絞り、[threadstate.py](../src/threadstate.py) が設定を保存 |
+| 実験の提案・起動 | `propose_experiment` | [experiments.py](../src/experiments.py) が開始カードを管理。[experiment_command.py](../src/experiment_command.py) と [gpu.py](../src/gpu.py) が条件を照合し、[experiment_runner.py](../src/experiment_runner.py) が実行 |
+| 実験ノートと論文図 | `read_metrics`、`render_figure`、`view_figure`、`attach_figure`、`prepare_paper_figure` | [experiment_records.py](../src/experiment_records.py) が実測値を照合。[figures.py](../src/figures.py) と [figure_candidates.py](../src/figure_candidates.py) が描画と添付候補を管理 |
+| 定期実行・週報 | `list_tasks`、`schedule_task`、`manage_task`、`read_usage_report`、`read_paper_history` | [jobs.py](../src/jobs.py) が予定と各回を保存。[scheduler.py](../src/scheduler.py) が準備と配信を分け、[weekly_report.py](../src/weekly_report.py) が手動・定期の集計を共有 |
+| Notion | `manage_notion`、`find_notion_targets`、`notion_schema`、`search_notion`、`read_notion`、`add_notion_page`、`propose_notion_change` | [setup_notion.py](../src/setup_notion.py) が初期設定、[notion_auth.py](../src/notion_auth.py) が接続と権限、[notion.py](../src/notion.py) が操作、[notion_api.py](../src/notion_api.py) が通信を担当 |
+| 研究ごとの棚卸し | 測定値が多い場合の `read_metrics` | [research_review.py](../src/research_review.py) が対象を選び、[review_card.py](../src/review_card.py) が本人に確認。[research_memory.py](../src/research_memory.py) が研究資料を更新 |
+| 共通の改善・コード修正 | `propose_improvement` | [improvements.py](../src/improvements.py) が承認と適用範囲、[feedback.py](../src/feedback.py) が別の作業コピーと差分の照合を担当 |
+| 既定モデルの変更 | `propose_default_model` | [model_catalog.py](../src/model_catalog.py) が候補を探し、[model_updates.py](../src/model_updates.py) が利用確認と管理者の選択を扱う |
+
+[request_tools.py](../src/request_tools.py) は、その回に許されたツールだけを両 CLI に渡す。例えば実験の終了分析では `read_thread` の対象がその実験に限られる。定期実行は毎回新しいセッションで始まり、通常の会話の添付や実行許可を持ち込まない。
+
+## 会話と記録の引き継ぎ
+
+- **同じスレッド**　[sessions.py](../src/sessions.py) が CLI ごとにセッションを保存する。同じ CLI のモデル変更なら、設定の一致を確認して再開する。利用者の範囲、作業場、外部共有、権限、本人の Notion 接続などが変われば履歴の利用範囲を見直す。
+- **CLI の切り替え**　直近6往復を保持し、再開した CLI には前回の回答後のやり取りを補う。1往復につき依頼の先頭1,000文字、回答の先頭3,000文字まで。入力添付の参照は直近20件。本人にだけ表示した相談は本人と研究を照合して渡す。
+- **別の実験**　必要に応じて、[研究資料・実験ノート・Slack の議論](research-memory.md#過去の判断をたどる)を調べる。条件と実測値は実験ノートに、長期的な方針は研究フォルダの `RESEARCH.md` に残す。
+
+## SQLite 以外の保存先
+
+以下はサーバーの `runtime/` からの相対パス。会話やファイルを含むため、Git や公開資料に含めない。SQLite の列と状態は[DB 設計書](database.md)で管理する。
+
+| 保存先 | 内容と照合先 |
+| --- | --- |
+| `research-folders.json` | 自動作成した研究フォルダとチャンネル ID の対応。手動設定は [チャンネル設定](research-memory.md#既存フォルダを使うときとチャンネル名を変えるとき) を参照 |
+| `threads.json` | チャンネル ID と親投稿の時刻を組にしたキーで、会話、実行中の依頼、配信待ち、カード、実験の進行を管理。招待、研究ごとの棚卸し、モデル設定にも専用のキーがある |
+| `sessions.json` | スレッドごとの登録状態と、CLI ごとのセッション ID・再開できる範囲 |
+| `approvals.json` | [approvals.py](../src/approvals.py) が管理する保留中のコマンドと一度限りの許可。再起動時は実行許可を失効させる |
+| `attachments/` | 受信資料をチャンネルと投稿ごとに保存。送信用の添付は各作業場の `outbox/` に依頼ごとに分ける。[workspace.py](../src/workspace.py) が送信済みと保留を区別 |
+| `experiments/<実行ID>/` | `runner.lock`、`output.log`、`returncode` と出力ファイル。[実験ノート](database.md#実験ノート)の `run_id` と照合 |
+| `feedback/` | `state.json` に確認中の変更、`worktree/` に修正作業用のファイル、`repository.git/` に保存したブランチ |
+| `usage.jsonl` | モデル実行の種類・時間・トークン・失敗区分。回答 ID で [Slack の返信記録](database.md#返信と旧評価) と照合 |
+| `bot.log`、`guard.log` | 接続・復旧などの運用記録、承認が必要なコマンドの記録 |
+
+## 実行と配信の境界
+
+実験が終わったかは終了記録、モデルが答えたかは実行記録、Slack に届いたかは投稿の受領記録で確認する。人の評価は別に扱う。
+
+1. **実行中に停止**　起動時に未完了の会話を確認する。通常の会話は一度だけ再開を試みる。承認済み操作の途中なら状況を知らせる。実験は既存の出力フォルダを照合する。
+2. **回答の作成後に停止**　通常の返信は `threads.json`、実験報告は同ファイルの実験記録、定期配信は [予定の実行履歴](database.md#定期実行と週報)から本文を取り出す。
+3. **投稿の結果が不明**　Bot 自身が送った投稿と照合用の ID を調べる。確認済みの部分を除いて配信を続ける。承認カードや送信途中の添付は自動再送の対象外。[トラブル時の手順](operations.md#ボタンを押しても反応がないとき)
+
+## モデルの利用量
+
+[usage.py](../src/usage.py) は実行ごとに試行回数、時間切れ、失敗区分、入力・出力・キャッシュを記録する。実行時間には再試行を含め、待ち行列と最終回答の配信にかかった時間は除く。[集計の見方](operations.md#実行と評価を振り返る)
+
+- Claude Code は最終イベントの `usage` を使い、キャッシュ作成分は入力、読み取り分はキャッシュに数える。[計測の仕様](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#tracking-cache-performance)
+- Codex は [turn.completed](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L116-L126) の累積値から、同じセッションの前回値を引く。入力からキャッシュ読み取り分を除き、推論分は出力に含める。再開時の基準値や必要な内訳が欠けていれば、合計を未取得として扱う。

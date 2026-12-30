@@ -1,0 +1,127 @@
+# データベース設計
+
+[ドキュメント一覧](README.md) · [SQLite 以外の保存先](architecture.md#sqlite-以外の保存先)
+
+実験ノートは研究フォルダごとに置く。Bot 全体で使う予定、改善案、返信の記録、Notion の接続先は `runtime/` に分けて保存する。SQLite のファイルは計5種類、テーブルは12個ある。
+
+| 調べたいこと | 保存先 | テーブル |
+|---|---|---|
+| どの条件で何を測ったか | 各研究フォルダの `EXPERIMENTS.sqlite3` | `experiments`、`metrics` |
+| 予定のどの回が実行・配信されたか | `runtime/jobs.sqlite3` | `jobs`、`runs`、`weekly_defaults`、`deleted_weekly` |
+| どの指示が有効で、誰が承認したか | `runtime/improvements.sqlite3` | `improvements` |
+| どの回答に対する評価か | `runtime/ratings.sqlite3` | `replies`、`ratings` |
+| 誰がどのチャンネルでどの保存先を使えるか | `runtime/notion/bindings.sqlite3` | `accounts`、`bindings`、`read_only` |
+
+Slack の投稿時刻は識別子として文字列のまま扱う。実験と予定の時刻は Unix 秒の実数、改善案の時刻は Unix 秒の整数で保存する。主キー以外で `NULL` を許す列に `?` を付けた。各ファイルの `run_id` は独立しており、実験と定期実行を結合するキーには使えない。
+
+## 実験ノート
+
+**Slack の親投稿から実験を特定し、測定値から元ログの行まで戻れる。** 1スレッドに1実験、1実験に複数の測定値を記録する。考察や次の実験案は Slack に残す。
+
+| テーブル | 主キー | ほかの列 |
+|---|---|---|
+| `experiments` | `thread_key` | `run_id`、`permalink`?、`title`、`command`、`script_sha256`、`gpu_index`、`gpu_uuid`?、`started_at`、`ended_at`?、`status`、`exit_code`?、`output_log`、`returncode_path`、`output_sha256`?、`invalid_metrics`? |
+| `metrics` | `thread_key`、`line_no` | `name`、`value`、`unit`、`raw_line` |
+
+- `thread_key` はチャンネル ID と親投稿の時刻を `:` で結んだ値。`metrics.thread_key` は `experiments.thread_key` を参照する外部キー。`run_id` は一意で、実験の出力フォルダ名と一致する。
+- `gpu_index` が負なら CPU 実験。GPU を使った場合は機器を識別する `gpu_uuid` も記録する。
+- 起動前に `running` を仮記録する。起動を取り消すと `not_started` に変わる。同じカードから再確認できる場合は仮記録を削除する。
+- 終了コードが 0 なら `succeeded`、それ以外なら `failed`、取得できなければ `unknown`。失敗した実験にも途中の測定値が入るため、比較時は `status` を確認する。
+- `value` は数値、`line_no` は出力ログの行番号。`METRIC` 行の原文を `raw_line` に、読み取れなかった件数を `invalid_metrics` に残す。終了記録と測定値はまとめて確定する。
+
+復旧時には実験ノートと `runtime/experiments/<run_id>/` を一緒に戻す。ログのパス、ハッシュ、測定行を再照合するため、保存場所も保つ。Bot はファイル識別子 `RAEX` とテーブル定義の SQL を検査する。独自の列や索引を追加すると照合に失敗する。
+
+[記録と照合](../src/experiment_records.py) · [起動と復旧](../src/experiments.py) · [測定値を調べる SQL](research-memory.md#実験ノートの使い方)
+
+## 定期実行と週報
+
+**予定は `jobs` に1件、実行履歴は `runs` に1回ごとに残る。** 現行の予定に対応する回は `jobs.id = runs.job_id` と `revision` の一致で判別する。予定を変更すると版が進み、削除しても履歴は残る。この関係はコードで照合する。
+
+| テーブル | 主キー | ほかの列 |
+|---|---|---|
+| `jobs` | `id` | `revision`、`active`、`owner`、`channel`、`thread`、`task`、`cron`、`timezone`、`lead_minutes`、`model`?、`effort`?、`scope`、`next_at`、`notion` |
+| `runs` | `run_id` | `job_id`、`revision`、`due_at`、`started_at`、`ready_at`?、`status`、`result`? |
+| `weekly_defaults` | `channel` | 初回登録済みのチャンネルだけを記録 |
+| `deleted_weekly` | `channel` | `owner`、`scope`、`revision` |
+
+`next_at` は次の配信予定、`due_at` は各回の配信予定。準備は `lead_minutes` 分前から始める。`scope` で作業場と権限の一致を確かめる。通常の配信先は `thread`。週報は空文字で新しい親投稿を指定する。夜間の棚卸しは固定 ID `rating-review` で、分析時にモデルを選ぶ。
+
+同じ `job_id`、`revision`、`due_at` の組は一意。部分一意索引 `one_pending_run` は、次の4状態にある回を版をまたいで予定ごとに最大1件に制限する。
+
+| `runs.status` | 意味と復旧方法 |
+|---|---|
+| `running` | 実行の枠を確保した。再起動時は外部への二重書き込みを防ぐため、この回を `interrupted` として終了する。次回以降の予定は残る。 |
+| `waiting` | モデルを呼ぶ前の一時障害。再確認時刻まで待つ。次の配信時刻も過ぎたら古い回を `skipped` にし、直近の回を優先する。 |
+| `ready` | 配信待ち。`result` に本文や再試行時刻を JSON で保存し、予定時刻以降に配信する。 |
+| `sending` | 送信中。再起動時、現行の回で `result.receipt` が JSON の `null` なら未送信、文字列なら Slack の履歴と照合する。どちらも `ready` に戻し、それ以外は `interrupted` にする。 |
+
+通常の配信は `sent`、実行失敗は `failed`、権限変更は `access_changed`、予定変更などによる取り消しは `cancelled`。棚卸しには `reviewed` や `skipped` もある。終了時に `result` を消去する。送信結果が不明な `unconfirmed` のときだけ照合用に保持する。
+
+週報を削除しても `weekly_defaults` は残り、自動登録を防ぐ。`deleted_weekly` で本人と作業場を照合して手動集計を許し、再登録の承認時に版も照合してこの行を削除する。旧版で削除済みの週報には本人を確認する記録がない。
+
+<details>
+<summary>確認例　有効な予定と、現在の設定で最後に実行を受け付けた回を調べる</summary>
+
+`jobs.sqlite3` を読み取り専用で開いて実行する。まだ一度も動いていない予定や、変更後の初回を待っている予定も一覧に残る。その場合は右側の実行情報が空欄になる。
+
+```sql
+SELECT j.id, j.revision, datetime(j.next_at, 'unixepoch') AS next_utc,
+       datetime(r.due_at, 'unixepoch') AS due_utc, r.status
+FROM jobs AS j
+LEFT JOIN runs AS r ON r.run_id = (
+    SELECT run_id FROM runs
+    WHERE job_id = j.id AND revision = j.revision
+    ORDER BY due_at DESC LIMIT 1
+)
+WHERE j.active = 1
+ORDER BY j.next_at, j.id;
+```
+
+</details>
+
+[予定と実行履歴](../src/jobs.py) · [実行と配信](../src/scheduler.py) · [週報](../src/weekly_report.py) · [承認時の照合](../src/controls.py)
+
+## 改善案と承認履歴
+
+`improvements` は1提案につき1行。主キーは `id`。管理チャンネル `admin` と投稿時刻 `message_ts` の組は一意で、ボタンを押したときは提案 ID も照合する。
+
+| 用途 | 主キー以外の列 |
+|---|---|
+| 提案と送信先 | `admin`、`source`、`requester`?、`reason`、`instruction`、`message_ts`?、`created`? |
+| 審査と取り消し | `state`、`reviewer`?、`reviewed`?、`undone_by`?、`undone`? |
+| 変更元の指示 | `target_id`?、`target_scope`?、`previous`? |
+
+- 返信への指示は `pending` で始まる。承認後は提案元だけに適用する `source`、または全体に適用する `all` が有効。却下は `reject`、重複は `duplicate`。
+- 変更と削除は別の行を作る。`target_id` で旧行の `id` をたどり、適用範囲と旧文を照合する。承認時に旧行を `superseded`、削除案なら新しい行を `deleted` にする。取り消すと新しい行が `undo` になり、変更元があれば元の指示に戻る。対象を失った未承認案は `stale` になる。
+- コード修正は `proposed` から `code` になると差分作成を依頼済み。作業場の準備に失敗すると `proposed` に戻す。コードの反映状況は Git で確認する。
+
+送信前に行を予約し、Slack 投稿を確認して `message_ts` を埋める。次の提案時に、未確定のまま5分を超えた予約を削除する。承認済みの指示や取り消し履歴は保持する。
+
+[提案の登録と状態変更](../src/improvements.py) · [コード修正](../src/feedback.py)
+
+## 返信と旧評価
+
+| テーブル | 主キー | ほかの列 |
+|---|---|---|
+| `replies` | `channel`、`message_ts` | `thread_ts`?、`reply_id`? |
+| `ratings` | `channel`、`message_ts`、`user_id` | `value`?、`action_ts`?、`reviewed_ts`? |
+
+回答の最後の投稿を `replies` に登録する。`reply_id` は実行ログの同名の ID に対応する。旧記録に欠ける ID は空欄のままにする。登録失敗時も、すでに届いた返信を再送しない。
+
+旧評価は投稿と利用者ごとに最新の1票。`channel` と `message_ts` で結合し、`up` と `down` を回答単位で数える。評価ボタンの受付は終了しており、過去の票は集計用に保持する。
+
+[返信の登録](../src/ratings.py) · [利用状況の集計](../src/usage_report.py)
+
+## Notion の接続先
+
+| テーブル | 主キー | ほかの列 |
+|---|---|---|
+| `accounts` | `owner` | `fingerprint`、`version` |
+| `bindings` | `owner`、`channel`、`source_id` | `key`、`name`、`writable`、`kind` |
+| `read_only` | `owner`、`channel`、`source_id` | 以前から閲覧のみに制限した接続先を記録 |
+
+接続の変更は `fingerprint` で検出し、`version` で同じ接続か確認する。トークン本体は設定から読む。`bindings.key` は一意で、`kind` は `database` または `page`。予定の `jobs.notion` は連携なしなら空文字、連携する場合は `read:<key>` または `add:<key>`。Bot が本人、チャンネル、操作権限も照合する。
+
+トークン変更・削除時は `accounts` の旧行を削除し、外部キー `bindings.owner` の `ON DELETE CASCADE` で本人の全チャンネルの接続先を消す。閲覧制限だけは `read_only` に移し、次の検索で復元する。旧キーを使う予定は接続先を再設定する。復旧時はディレクトリを `0700`、ファイルを `0600` に保つ。
+
+[接続先と権限](../src/notion_auth.py) · [操作の照合](../src/notion.py)
