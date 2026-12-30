@@ -237,6 +237,31 @@ class SchedulerTest(SchedulerCase):
         self.assertEqual(self.saved(), ("sent", None))
         self.assertFalse(self.store.current(run["run_id"]))
 
+    def test_preparation_waits_for_slack_across_restart_and_rechecks_access(self):
+        self.client.conversations_info.side_effect = TimeoutError()
+        with self.assertLogs(scheduler.log, "WARNING"):
+            run = self.prepare()
+        self.turn.assert_not_called()
+        self.assertEqual(self.saved()[0], "waiting")
+        self.store = controls.store()
+        self.store.recover()
+        self.assertIsNone(self.store.claim(self.start + 34))
+        self.client.conversations_info.side_effect = None
+        retry = self.prepare(offset=35)
+        self.assertEqual((retry["run_id"], retry["due_at"]), (run["run_id"], self.due))
+        self.turn.assert_called_once()
+        self.deliver(self.store.take_ready(self.due))
+        self.post.assert_called_once()
+
+        self.client.conversations_info.side_effect = TimeoutError()
+        with self.assertLogs(scheduler.log, "WARNING"):
+            self.prepare(offset=86400)
+        self.client.conversations_info.side_effect = None
+        self.info["is_member"] = False
+        self.prepare(offset=86435)
+        self.turn.assert_called_once()
+        self.assertIsNone(self.store.take_ready(self.due + 86400))
+
     def interrupt_delivery(self, operation):
         ready = self.prepare_delivery()
         operation.side_effect = KeyboardInterrupt()

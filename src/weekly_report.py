@@ -20,7 +20,7 @@ def register(store, channel, owner, profile):
         return False
     model, effort = config.schedule_defaults()
     return store.ensure_weekly(owner=owner, channel=channel, task=render("weekly_task").strip(),
-                               timezone="Asia/Tokyo", model=model, effort=effort,
+                               timezone=jobs.WEEKLY_ZONE, model=model, effort=effort,
                                scope=controls.scope(profile), now=time.time())
 
 
@@ -59,8 +59,12 @@ def on_demand(store, owner, channel, scope):
     """依頼者自身の週報を、次回の配信や実行履歴を動かさずに読み直す。"""
     for job in store.list(owner, channel, ""):
         if job["id"] == jobs.weekly_id(channel) and job["scope"] == scope:
-            return render("weekly_now", task=job["task"]) + "\n\n" + materials({**job, "due_at": time.time()})
-    raise ValueError("この研究の週報を確認できません。")
+            break
+    else:
+        if store.deleted_weekly(owner, channel, scope) is None:
+            raise ValueError("この研究の週報を確認できません。")
+        job = dict(channel=channel, scope=scope, task=render("weekly_task").strip(), timezone=jobs.WEEKLY_ZONE)
+    return render("weekly_now", task=job["task"]) + "\n\n" + materials({**job, "due_at": time.time()})
 
 
 def materials(run):

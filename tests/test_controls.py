@@ -7,7 +7,7 @@ from dataclasses import replace
 from unittest import mock
 
 from bot_case import BotTestCase, discover_notion
-from src import config, controls, feedback, notion, profiles, request_tools, threadstate
+from src import config, controls, feedback, jobs, notion, profiles, request_tools, threadstate, weekly_report
 
 
 class ControlsTest(BotTestCase):
@@ -252,6 +252,50 @@ class ControlsTest(BotTestCase):
             self.assertEqual([r["active"] for r in self.tasks()], [] if action == "delete" else [int(action == "resume")])
             if action != "resume":
                 self.assertIsNone(store.take_ready(run["due_at"]))
+
+    def test_schedule_confirmation_retries_only_the_display(self):
+        self.request("schedule_task", self.schedule)
+        card = self.posted_card()
+        update = self.client.chat_update
+        update.side_effect = [SystemExit(), TimeoutError(), {"ok": True, "channel": "C1", "ts": card["ts"]}]
+        with self.assertRaises(SystemExit):
+            self.press(card)
+        self.press(card)
+        saved, = self.tasks()
+        shown = update.call_args
+        self.assertIn("登録しました", shown.kwargs["text"])
+        self.client.chat_postEphemeral.assert_called_once()
+        self.press(card, owner="U2")
+        self.press(card, token="wrong")
+        self.press(card)
+        self.press(card)
+        self.assertEqual(update.call_args_list, [shown, shown, shown])
+        self.assertEqual(self.tasks(), [saved])
+
+    def test_deleted_weekly_is_manual_until_owner_confirms_reinstatement(self):
+        self.experiment_args()
+        store = controls.store()
+        profile = profiles.for_channel(self.client, "C1")
+        scope = controls.scope(profile)
+        self.assertTrue(weekly_report.register(store, "C1", "U1", profile))
+        weekly = jobs.weekly_id("C1")
+        store.change(weekly, 1, "U1", "C1", "100.1", "delete", now=0)
+        self.assertFalse(weekly_report.register(store, "C1", "U1", profile))
+        with mock.patch.object(weekly_report, "updated_skills", return_value=[]):
+            self.assertIn("利用レポート", weekly_report.on_demand(store, "U1", "C1", scope))
+        for owner, target in (("U2", scope), ("U1", "other")):
+            with self.assertRaises(ValueError):
+                weekly_report.on_demand(store, owner, "C1", target)
+        self.request("schedule_task", {"restore_weekly": True})
+        self.assertTrue(self.runs[-1][2]["weekly_report"])
+        self.assertIn("チャンネルの新しい親投稿", str(self.posted_card()["blocks"]))
+        self.assertFalse(self.tasks())
+        self.request("schedule_task", {"cron": "0 18 * * 5"}, "100.2")
+        self.press(self.client.chat_update.call_args.kwargs)
+        job, = self.tasks()
+        self.assertEqual((job["id"], job["thread"], job["cron"]), (weekly, "", "0 18 * * 5"))
+        self.assertGreater(job["revision"], 1)
+        self.assertIsNone(store.deleted_weekly("U1", "C1", scope))
 
     def test_schedule_edit_reconfirms_the_specific_delivery_prepared_after_preview(self):
         self.request("schedule_task", {**self.schedule, "notion": "add:" + self.connect_notion().key})

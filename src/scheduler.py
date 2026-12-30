@@ -90,8 +90,19 @@ def execute(client, store, run, run_turn):
     if run["id"] == jobs.REVIEW_JOB:
         store.finish(run["run_id"], research_review.execute(client, store, run, run_turn))
         return
-    profile = _target(client, store, run)
     rid = run["run_id"]
+    # モデルの呼び出しや Notion の書き込みに進む前だけ、同じ回の確認をやり直せる。
+    try:
+        profile = _target(client, store, run)
+    except Exception as exc:
+        if not slack_delivery.temporary(exc):
+            raise
+        retry = json.loads(run["result"] or "{}")
+        now = time.time()
+        slack_delivery.defer(retry, exc, now=now)
+        store.complete(rid, json.dumps(retry), now, retry_start=True)
+        log.warning("scheduled start deferred run_id=%s (%s)", rid, type(exc).__name__)
+        return
     if profile is None:
         store.finish(rid, "access_changed")
         return

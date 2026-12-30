@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from croniter import croniter
 
 REVIEW_JOB = "rating-review"  # 登録済みの予定と停止中の実行を引き継ぐ固定 ID
+WEEKLY_CRON = "0 19 * * 5"
+WEEKLY_ZONE = "Asia/Tokyo"
 _PART = re.compile(r"(?:\*|[0-9]{1,2}(?:-[0-9]{1,2})?)(?:/[0-9]{1,2})?")
 _CURRENT = """
     FROM runs r JOIN jobs j ON r.job_id=j.id AND r.revision=j.revision
@@ -99,13 +101,17 @@ class Store:
                     next_at REAL NOT NULL, notion TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS weekly_defaults (channel TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS deleted_weekly (
+                    channel TEXT PRIMARY KEY, owner TEXT NOT NULL, scope TEXT NOT NULL, revision INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS runs (
                     run_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, revision INTEGER NOT NULL,
                     due_at REAL NOT NULL, started_at REAL NOT NULL, ready_at REAL,
                     status TEXT NOT NULL, result TEXT, UNIQUE(job_id, revision, due_at)
                 );
-                CREATE UNIQUE INDEX IF NOT EXISTS one_active_run ON runs(job_id)
-                    WHERE status IN ('running','ready','sending');
+                CREATE UNIQUE INDEX IF NOT EXISTS one_pending_run ON runs(job_id)
+                    WHERE status IN ('waiting','running','ready','sending');
+                DROP INDEX IF EXISTS one_active_run;
             """)
             if not db.execute("SELECT 1 FROM pragma_table_info('jobs') WHERE name='notion'").fetchone():
                 db.execute("BEGIN IMMEDIATE")
@@ -150,11 +156,18 @@ class Store:
             # 予定を削除しても初期登録した事実だけは残す。登録に失敗すれば両方をロールバックする。
             if not db.execute("INSERT INTO weekly_defaults VALUES (?) ON CONFLICT DO NOTHING", (channel,)).rowcount:
                 return False
-            cron = "0 19 * * 5"
+            cron = WEEKLY_CRON
             due = next_time(cron, timezone, 0, now)
             db.execute("INSERT INTO jobs VALUES (?,1,1,?,?,'',?,?,?,0,?,?,?,?,'')",
                        (weekly_id(channel), owner, channel, task, cron, timezone, model, effort, scope, due))
             return True
+
+    def deleted_weekly(self, owner, channel, scope):
+        """削除した週報の本文や外部連携を残さず、本人と作業場が同じときだけ再登録を許す。"""
+        with self._db() as db:
+            row = db.execute("SELECT revision FROM deleted_weekly WHERE owner=? AND channel=? AND scope=?",
+                             (owner, channel, scope)).fetchone()
+            return row["revision"] if row else None
 
     def list(self, owner, channel, thread):
         with self._db() as db:
@@ -186,27 +199,36 @@ class Store:
             raise ValueError("この予定はすでに稼働中です。")
         # 同じ回の準備が終わっても確認は有効。送信に入ったら途中で打ち切らない。
         pending = db.execute("""SELECT due_at, status FROM runs WHERE job_id=? AND revision=?
-                                AND status IN ('running','ready','sending')""", (job_id, revision)).fetchone()
+                                AND status IN ('waiting','running','ready','sending')""", (job_id, revision)).fetchone()
         if pending:
             if pending["status"] == "sending" or pending["due_at"] != cancel_due_at:
                 raise PendingDelivery("今回の配信を確認してください。予定は変更していません。")
             # 準備中の処理は complete で終了するまで重複実行を防ぐ。
-            if pending["status"] == "ready":
+            if pending["status"] in ("waiting", "ready"):
                 db.execute("UPDATE runs SET status='cancelled', result=NULL WHERE job_id=? AND revision=? AND due_at=?",
                            (job_id, revision, cancel_due_at))
         return dict(row)
 
     def save(self, *, owner, channel, thread, task, cron, timezone, lead_minutes=0, model, effort,
-             scope, now, job_id=None, revision=None, notion="", cancel_due_at=None):
+             scope, now, job_id=None, revision=None, notion="", cancel_due_at=None, restore_weekly=None):
         destination = channel if thread == "" and job_id == weekly_id(channel) else thread
         if not all(isinstance(v, str) and v.strip() for v in (owner, channel, destination, task, scope)):
             raise ValueError("予定の内容、依頼者、スレッド、作業場を確認してください。")
         due = next_time(cron, timezone, lead_minutes, now)
         with self._db(write=True) as db:
             if job_id is None and revision is None:
-                job_id = uuid4().hex
-                db.execute("INSERT INTO jobs VALUES (?,1,1,?,?,?,?,?,?,?,?,?,?,?,?)",
-                           (job_id, owner, channel, thread, task, cron, timezone, lead_minutes, model, effort, scope, due, notion))
+                if restore_weekly is not None:
+                    # 同じ週報を複数のスレッドで提案しても、承認した最初の一件だけが有効。
+                    if not db.execute("""DELETE FROM deleted_weekly
+                                          WHERE owner=? AND channel=? AND scope=? AND revision=?""",
+                                      (owner, channel, scope, restore_weekly)).rowcount:
+                        raise ValueError("週報の設定が変わりました。最新の予定を確認してください。")
+                    job_id, revision, thread = weekly_id(channel), restore_weekly + 1, ""
+                else:
+                    job_id, revision = uuid4().hex, 1
+                db.execute("INSERT INTO jobs VALUES (?,?,1,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (job_id, revision, owner, channel, thread, task, cron, timezone, lead_minutes,
+                            model, effort, scope, due, notion))
             else:
                 self._edit(db, job_id, revision, owner, channel, thread, cancel_due_at)
                 db.execute("""UPDATE jobs SET revision=revision+1, task=?, cron=?, timezone=?,
@@ -222,6 +244,8 @@ class Store:
             job.update(active=int(action == "resume"), revision=job["revision"] + 1)
             if action == "delete":
                 db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+                if job_id == weekly_id(channel):
+                    db.execute("INSERT INTO deleted_weekly VALUES (:channel,:owner,:scope,:revision)", job)
             else:
                 if action == "resume":
                     job["next_at"] = next_time(job["cron"], job["timezone"], job["lead_minutes"], now)
@@ -231,9 +255,19 @@ class Store:
     def claim(self, now):
         """準備を始める1件を予約する。停止中に複数回分がたまっていたら直近の1回だけを選ぶ。"""
         with self._db(write=True) as db:
+            # 保留中の回はモデルをまだ呼んでいない。次の配信時刻も過ぎたら直近の回を選び直す。
+            waiting = db.execute("SELECT j.*, r.run_id, r.due_at, r.result " + _CURRENT + """
+                AND status='waiting' AND json_extract(result,'$.retry_at')<=?
+                ORDER BY due_at, run_id LIMIT 1""", (now,)).fetchone()
+            if waiting:
+                retry = waiting["next_at"] > now
+                db.execute("UPDATE runs SET status=?, result=NULL WHERE run_id=?",
+                           ("running" if retry else "skipped", waiting["run_id"]))
+                if retry:
+                    return dict(waiting)
             row = db.execute("""
                 SELECT * FROM jobs WHERE active=1 AND next_at - lead_minutes*60 <= ?
-                AND NOT EXISTS (SELECT 1 FROM runs WHERE job_id=jobs.id AND status IN ('running','ready','sending'))
+                AND NOT EXISTS (SELECT 1 FROM runs WHERE job_id=jobs.id AND status IN ('waiting','running','ready','sending'))
                 ORDER BY next_at, id LIMIT 1
             """, (now,)).fetchone()
             if row is None:
@@ -257,14 +291,15 @@ class Store:
             return bool(db.execute("SELECT 1 " + _CURRENT +
                                    " AND run_id=? AND status IN ('running','ready','sending')", (run_id,)).fetchone())
 
-    def complete(self, run_id, result, now):
+    def complete(self, run_id, result, now, *, retry_start=False):
+        """開始前の再確認時刻か、実行済みの配信本文を保存する。"""
         with self._db(write=True) as db:
             # 実行中の変更は準備終了まで待ち、古い結果を配信しない。
             if not db.execute("SELECT 1 " + _CURRENT + " AND run_id=?", (run_id,)).fetchone():
                 db.execute("UPDATE runs SET status='cancelled' WHERE run_id=? AND status='running'", (run_id,))
                 return
-            db.execute("UPDATE runs SET status='ready', result=?, ready_at=? WHERE run_id=? AND status='running'",
-                       (result, now, run_id))
+            db.execute("UPDATE runs SET status=?, result=?, ready_at=? WHERE run_id=? AND status='running'",
+                       ("waiting" if retry_start else "ready", result, None if retry_start else now, run_id))
 
     def take_ready(self, now):
         with self._db(write=True) as db:
@@ -291,7 +326,7 @@ class Store:
                                    (result, "ready" if retry else "sending", run_id)).rowcount)
 
     def finish(self, run_id, status):
-        if not status or status in ("running", "ready", "sending"):
+        if not status or status in ("waiting", "running", "ready", "sending"):
             raise ValueError("終了状態を指定してください。")
         with self._db(write=True) as db:
             db.execute("""UPDATE runs SET status=:status,

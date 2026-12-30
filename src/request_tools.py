@@ -21,6 +21,7 @@ from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
 from .model_catalog import EFFORTS
 from .notion_api import NotionError
+from .prompts import render
 
 log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
@@ -198,7 +199,7 @@ def _tools(context):
     if context.get("weekly_report"):
         tools.append(_tool(
             "read_usage_report",
-            "この研究の利用レポート（週報）や個別の質問に答えるため、登録済みの形式と"
+            "この研究の利用レポート（週報）や個別の質問に答えるため、週報の書式と"
             "直近7日間の実験・全モデル別の利用回数・改善の集計を取得する。予定の変更や別投稿はしない。",
             {}, [],
         ))
@@ -236,6 +237,10 @@ def _tools(context):
             "同じ作業を別に登録するなら revise_pending=false。" if pending else "")
     has_jobs = bool(context.get("jobs"))
     edit_existing = "登録済みの変更は job_id を指定。" if has_jobs else ""
+    restore = {}
+    if context.get("restore_weekly"):
+        restore["restore_weekly"] = {"type": "boolean", "description":
+            "削除した週報を再登録する依頼だけ true。省略した項目は標準の週報、金曜19時（日本時間）に戻る。"}
     tools.extend([
         _tool(
             "set_thread_watch",
@@ -260,9 +265,10 @@ def _tools(context):
                 "lead_minutes": {"type": "integer", "minimum": 0, "maximum": 1440},
                 "model": _text(128), "effort": _text(16),
                 **notion,
+                **restore,
                 **({"revise_pending": {"type": "boolean"}} if pending else {}),
             },
-            [] if pending or has_jobs else ["task", "cron"],
+            [] if pending or has_jobs or restore else ["task", "cron"],
         ),
         listing,
     ])
@@ -282,12 +288,18 @@ def _schedule_args(args, context):
     if pending := context.get("pending_schedule"):
         same = (args["job_id"] == pending.get("job_id") if "job_id" in args
                 else "task" not in args or args["task"] == pending["task"])
+        if "restore_weekly" in args and args["restore_weekly"] != pending.get("restore_weekly", False):
+            same = False
         if args.get("revise_pending", same):
             if "job_id" in args and args["job_id"] != pending.get("job_id"):
                 raise ValueError("確認待ちの案と定期実行の ID が異なります。")
             args = {**pending, **args}
     previous = next((job for job in context.get("jobs", []) if job["id"] == args.get("job_id")), {})
     defaults = {"timezone": context["timezone"], "lead_minutes": 0}
+    if args.get("restore_weekly"):
+        if "job_id" in args:
+            raise ValueError("週報の再登録は、登録済みの予定と分けて依頼してください。")
+        defaults.update(task=render("weekly_task").strip(), cron=jobs.WEEKLY_CRON, timezone=jobs.WEEKLY_ZONE)
     for key in ("task", "cron", "timezone", "lead_minutes"):
         if key in previous:
             defaults[key] = previous[key]

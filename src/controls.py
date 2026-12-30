@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from . import config, jobs, model_updates, notion, profiles, request_tools, slack_reader, threadstate
 from .improvements import Improvements
-from .slack_blocks import actions, labeled, plain, publish_card
+from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 
 log = logging.getLogger(__name__)
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
@@ -53,7 +53,8 @@ def scope(profile):
 def prepare(directory, owner, channel, thread, target, *, research=False, experiments=False, paper=False, mentions_only=False,
             notion_access=None, external=False):
     """実行先や権限を決める情報は Bot 側に残す。本人の予定のうち週報はチャンネル内で管理する。"""
-    rows = [row for row in store().list(owner, channel, thread) if row["scope"] == target]
+    schedules = store()
+    rows = [row for row in schedules.list(owner, channel, thread) if row["scope"] == target]
     by_id = {row["id"]: row for row in rows}
     fields = ("task", "cron", "timezone", "lead_minutes", "model", "effort")
     research = research and not external
@@ -72,9 +73,15 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
         # 保存先の名前は必要なときにだけ検索し、予定には登録された1件だけを渡す。
         context["notion"] = {}
         context["notion_search"] = notion_access
-    for job, row in zip(context["jobs"], rows):
-        if research and row["id"] == jobs.weekly_id(channel):
+    deleted = None
+    if research:
+        if jobs.weekly_id(channel) not in by_id:
+            deleted = schedules.deleted_weekly(owner, channel, target)
+        if jobs.weekly_id(channel) in by_id or deleted:
             context["weekly_report"] = True
+        if deleted:
+            context["restore_weekly"] = True
+    for job, row in zip(context["jobs"], rows):
         if not row["thread"]:
             job["destination"] = "このチャンネルの新しい親投稿"
         if row["active"]:
@@ -87,12 +94,16 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
     values = card.get("values", {})
     previous = by_id.get(values.get("job_id"))
     new = card.get("action") == "save" and "job_id" not in values
+    if "restore_weekly" in values:
+        new = new and values["restore_weekly"] == deleted
     update = (card.get("action") == "update" and previous is not None
               and values.get("revision") == previous["revision"])
     if ((new or update) and card.get("ts") and card.get("token") and values.get("owner") == owner
             and values.get("channel") == channel and values.get("thread") == thread
             and values.get("scope") == target and all(k in values for k in fields)):
         context["pending_schedule"] = {k: values[k] for k in fields}
+        if "restore_weekly" in values:
+            context["pending_schedule"]["restore_weekly"] = True
         if "notion" in values:
             context["pending_schedule"]["notion"] = values["notion"] or "none"
         if previous:
@@ -245,6 +256,11 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
     previous = rows.get(args.get("job_id"))
     action = args.get("action", "update" if previous else "save")
     values = dict(owner=owner, channel=channel, thread=thread, scope=target)
+    if args.get("restore_weekly"):
+        deleted = store().deleted_weekly(owner, channel, target)
+        if not deleted or previous:
+            raise ValueError("週報の設定が変わりました。最新の予定を確認してください。")
+        values["restore_weekly"] = deleted
     if previous:
         values.update(job_id=previous["id"], revision=previous["revision"])
     if action in ("save", "update"):
@@ -281,14 +297,17 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
         text = _description(previous)
     label = _ACTIONS[action]
     title = f"この定期実行を{label}しますか？"
-    if previous and not previous["thread"]:
+    if values.get("restore_weekly"):
+        title = "週報をもう一度登録しますか？"
+    if values.get("restore_weekly") or (previous and not previous["thread"]):
         text += "\n\n配信先\nこのチャンネルの新しい親投稿"
     confirm = "予定を" + label
     status = previous and previous.get("last_status")
-    if status in ("running", "ready"):
+    if status in ("waiting", "running", "ready"):
         values["cancel_due_at"] = previous["last_due_at"]
         when = _when(previous["last_due_at"], previous["timezone"])
-        progress = "の結果を準備中です。" if status == "running" else "の結果が配信待ちです。"
+        progress = {"waiting": "の実行前に接続の回復を待っています。", "running": "の結果を準備中です。",
+                    "ready": "の結果が配信待ちです。"}[status]
         title += f"\n\n{when}（{_zone(previous['timezone'])}）{progress}\n今{label}すると、この結果は届きません。"
         if previous["notion"].startswith("add:"):
             title += "\nNotion に追加済みのページは残ります。"
@@ -304,22 +323,26 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
 def respond(client, key, owner, message_ts, action):
     """呼び出し側で許可利用者を照合し、スレッドのロックを持って操作する。"""
     confirm = action["action_id"] == "schedule_confirm"
-    if confirm:
+    card = matching_card(key, owner, "schedule", message_ts, action.get("value"), consume=False)
+    if not card:
+        return
+    channel, thread = key.split(":", 1)
+    if confirm or "result" in card:
         # Slack の一時的な障害で作業場を確認できなければ、本人が同じカードで再試行できる。
-        if not matching_card(key, owner, "schedule", message_ts, action.get("value"), consume=False):
-            return
-        channel, thread = key.split(":", 1)
         profile = profiles.for_channel(client, channel)
         if profile is None:
             client.chat_postEphemeral(channel=channel, thread_ts=thread, user=owner,
                                       text="作業場を確認できません。時間をおいてもう一度ボタンを押してください。")
             return
-    card = matching_card(key, owner, "schedule", message_ts, action.get("value"))
-    if not card:
+    if "result" not in card and not matching_card(key, owner, "schedule", message_ts, card["token"]):
         return
-    values, operation = card["values"], card["action"]
-    text = f"定期実行の{_ACTIONS[operation]}を見送りました。"
-    if confirm:
+    values = card["values"]
+    if "result" in card:
+        text = card["result"] if scope(profile) == values["scope"] else "作業場か権限が変わりました。"
+    elif not confirm:
+        text = f"定期実行の{_ACTIONS[card['action']]}を見送りました。"
+    else:
+        operation = card["action"]
         try:
             if scope(profile) != values.get("scope"):
                 raise ValueError("作業場か権限が変わりました。改めて依頼してください。")
@@ -343,7 +366,20 @@ def respond(client, key, owner, message_ts, action):
                 text = str(exc)
         except ValueError as exc:
             text = str(exc)
-    client.chat_update(channel=values["channel"], ts=message_ts, text=text, blocks=[plain(text)])
+    if "result" not in card:
+        # 更新中に停止しても、再押下で許すのは確定済みの表示だけ。
+        with threadstate.edit(key) as state:
+            state.setdefault("schedule_cards", {})[owner] = dict(
+                ts=message_ts, token=card["token"], values={"scope": values.get("scope")}, result=text)
+    try:
+        updated = client.chat_update(channel=channel, ts=message_ts, text=text, blocks=[plain(text)])
+        posted_ts(updated, channel, expected=message_ts)
+    except Exception as exc:
+        log.warning("schedule card update failed (%s)", type(exc).__name__)
+        client.chat_postEphemeral(channel=channel, thread_ts=thread, user=owner,
+                                  text="カードの表示を更新できませんでした。同じボタンで結果を確認できます。")
+    else:
+        matching_card(key, owner, "schedule", message_ts, card["token"])
 
 
 def respond_notion(client, key, owner, message_ts, action):
