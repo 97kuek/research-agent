@@ -301,8 +301,7 @@ class ControlsTest(BotTestCase):
         weekly = jobs.weekly_id("C1")
         store.change(weekly, 1, "U1", "C1", "100.1", "delete", now=0)
         self.assertFalse(weekly_report.register(store, "C1", "U1", profile))
-        with mock.patch.object(weekly_report, "updated_skills", return_value=[]):
-            self.assertIn("利用レポート", weekly_report.on_demand(store, "U1", "C1", scope))
+        self.assertIn("利用レポート", weekly_report.on_demand(store, "U1", "C1", scope))
         for owner, target in (("U2", scope), ("U1", "other")):
             with self.assertRaises(ValueError):
                 weekly_report.on_demand(store, owner, "C1", target)

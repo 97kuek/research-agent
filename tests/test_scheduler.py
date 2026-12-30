@@ -111,6 +111,7 @@ class SchedulerTest(SchedulerCase):
         data = json.loads(prompt.splitlines()[-1])
         self.assertEqual(data["終了した実験"], {"合計": 2, "成功": 1, "失敗": 1})
         self.assertEqual({r["リンク"] for r in data["実験"]}, {"https://test/0", "https://test/1"})
+        self.assertNotIn("更新のあったスキル", data)
         self.assertEqual(data["今週反映した改善"], ["変更0", "変更1"])
         self.assertEqual(data["使用したモデル"], [
             {"モデル": "Sol 6.2", "回数": 3}, {"モデル": "Astra 6.3", "回数": 2},

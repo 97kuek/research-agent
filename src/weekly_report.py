@@ -2,8 +2,6 @@
 
 import json
 import logging
-import re
-import subprocess
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -49,24 +47,6 @@ def sync(client, store):
             log.warning("週報の登録を保留しました (%s)", type(exc).__name__)
 
 
-def updated_skills(start, end):
-    """稼働中のリポジトリで更新されたスキル名だけを取り出す。配布版では省く。"""
-    root = config.AGENTS_DIR.parent
-    if not (root / ".git").exists():
-        return []
-    try:
-        files = subprocess.check_output(
-            ["git", "log", "-z", "--format=", "--name-only", f"--since=@{int(start)}",
-             f"--until=@{int(end) - 1}", "--", ".agents/skills/"],
-            cwd=root, timeout=5, stderr=subprocess.DEVNULL,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-    names = {m[1].decode() for path in files.split(b"\0")
-             if (m := re.match(rb"\.agents/skills/([a-z0-9-]{1,64})/", path))}
-    return sorted(name for name in names if (config.AGENTS_DIR / "skills" / name / "SKILL.md").is_file())
-
-
 def on_demand(store, owner, channel, scope):
     """依頼者自身の週報を、次回の配信や実行履歴を動かさずに読み直す。"""
     for job in store.list(owner, channel, ""):
@@ -101,6 +81,5 @@ def materials(run):
         "実験": list(experiments.values()),
         "使用したモデル": [dict(モデル=model_name(model), 回数=n) for model, n in models],
         "今週反映した改善": controls.improvements().applied_since(channel, start, end),
-        "更新のあったスキル": updated_skills(start, end),
     }
     return render("weekly_data", data=json.dumps(data, ensure_ascii=False))
