@@ -123,7 +123,7 @@ class RequestToolsTest(unittest.TestCase):
         pending = {**SCHEDULE, "timezone": "Europe/Paris", "lead_minutes": 15, "model": "opus", "effort": "high"}
         context = {**CONTEXT, "jobs": [{**JOB, "notion": ""}], "pending_schedule": pending}
         for change, timezone, lead in [
-            ({"task": "別の集計"}, "Asia/Tokyo", 0), ({"revise_pending": False}, "Asia/Tokyo", 0),
+            ({"task": "別の集計", "revise_pending": False}, "Asia/Tokyo", 0), ({"revise_pending": False}, "Asia/Tokyo", 0),
             ({"job_id": "job1"}, "UTC", 10),
         ]:
             with self.subTest(change=change):
@@ -134,7 +134,7 @@ class RequestToolsTest(unittest.TestCase):
                 (self.root / "schedule.json").unlink()
         invalid = [
             call("schedule_task", **SCHEDULE, job_id="job1", revise_pending=True),
-            call("schedule_task", task="別の集計"),
+            call("schedule_task", task="別の集計", revise_pending=False),
             call("schedule_task", cron="0 6 * * *", revise_pending=False),
             call("schedule_task", job_id="job1"),
             call("schedule_task"),

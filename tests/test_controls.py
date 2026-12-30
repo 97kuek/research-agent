@@ -116,10 +116,11 @@ class ControlsTest(BotTestCase):
         card = self.posted_card()
         self.request("schedule_task", {"effort": "low"}, "100.4")
         self.assertEqual(self.runs[-1][2]["pending_schedule"]["notion"], "none")
-        self.request("schedule_task", {"cron": "0 10 * * *"}, "100.5")
+        self.request("schedule_task", {"cron": "0 10 * * *", "task": "論文を2本紹介"}, "100.5")
         self.press({**card, **self.client.chat_update.call_args.kwargs})
         job, = self.tasks()
-        self.assertEqual((job["notion"], job["cron"], job["effort"]), ("", "0 10 * * *", "low"))
+        self.assertEqual((job["notion"], job["cron"], job["effort"], job["task"]),
+                         ("", "0 10 * * *", "low", "論文を2本紹介"))
 
     def test_read_only_tools_receive_scoped_experiment_details_on_demand(self):
         research = profiles.load("research", {"work_dir": str(self.folder)})
@@ -353,12 +354,13 @@ class ControlsTest(BotTestCase):
         self.assertEqual((job["model"], job["effort"], job["cron"], job["task"]),
                          ("opus", "medium", changes["cron"], changes["task"]))
 
-    def test_pending_schedule_time_change_keeps_settings_until_confirmation(self):
+    def test_pending_schedule_task_and_time_change_keeps_settings_until_confirmation(self):
         task = "論文を紹介する（対象は予測。手法は問わない）。出典を確認する。既出は除く。"
-        args = {**self.schedule, "task": task, "timezone": "UTC", "effort": "high"}
+        grant = "add:" + self.connect_notion().key
+        args = {**self.schedule, "task": "論文を3本紹介", "timezone": "UTC", "effort": "high", "notion": grant}
         self.request("schedule_task", args)
         original = self.posted_card()
-        self.request("schedule_task", {"task": args["task"], "cron": "0 9 * * 1-5"}, "100.2", "opus")
+        self.request("schedule_task", {"task": task, "cron": "0 9 * * 1-5"}, "100.2", "opus")
         revised = self.client.chat_update.call_args.kwargs
         self.assertEqual(revised["ts"], original["ts"])
         self.assertIn(task, revised["blocks"][0]["text"]["text"])
@@ -372,7 +374,7 @@ class ControlsTest(BotTestCase):
         self.assertFalse(self.tasks())
         self.press(revised)
         job, = self.tasks()
-        self.assertEqual(job["task"], task)
+        self.assertEqual((job["task"], job["notion"]), (task, grant))
         self.assertEqual((job["cron"], job["timezone"], job["lead_minutes"], job["model"], job["effort"]),
                          ("0 9 * * 1-5", "UTC", 10, "astra", "high"))
 

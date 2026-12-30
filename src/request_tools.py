@@ -233,8 +233,8 @@ def _tools(context):
         rule = _text(37) if context.get("notion_search") else {"type": "string", "enum": ["none"]}
         notion["notion"] = {**rule, "description": "Notion を使う予定のみ。read:保存先キー は閲覧、"
                             "add:保存先キー は閲覧と新規追加。キーは database の値。none は解除。"}
-    edit = ("確認待ちの時刻変更は cron のみ。作業内容も直すなら revise_pending=true。"
-            "同じ作業を別に登録するなら revise_pending=false。" if pending else "")
+    edit = ("確認待ちの案は変更する項目だけ指定。別の予定を新規登録するときは "
+            "revise_pending=false と task・cron を指定。" if pending else "")
     has_jobs = bool(context.get("jobs"))
     edit_existing = "登録済みの変更は job_id を指定。" if has_jobs else ""
     restore = {}
@@ -287,8 +287,7 @@ def _schedule_args(args, context):
     if not args.keys() - {"job_id", "revise_pending", "include_answer"}:
         raise ValueError("変更する項目を指定してください。")
     if pending := context.get("pending_schedule"):
-        same = (args["job_id"] == pending.get("job_id") if "job_id" in args
-                else "task" not in args or args["task"] == pending["task"])
+        same = "job_id" not in args or args["job_id"] == pending.get("job_id")
         if "restore_weekly" in args and args["restore_weekly"] != pending.get("restore_weekly", False):
             same = False
         if args.get("revise_pending", same):
