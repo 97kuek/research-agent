@@ -421,6 +421,37 @@ class ModelSelectionTest(BotTestCase):
         self.client.conversations_replies.assert_not_called()
         self.assertEqual(self.client.chat_getPermalink.call_count, 2)
 
+    def test_first_mention_reuses_the_parent_from_history_without_repeating_the_title(self):
+        self.lookup.return_value = profiles.load("research", {"work_dir": str(self.folder)})
+        self.enterContext(mock.patch.object(self.bot.attachments, "ALLOWED_USER_IDS", {"U1"}))
+        self.client.conversations_replies.return_value = [{"messages": [
+            {"ts": "100.1", "user": "U1", "text": "比較条件はAとB\n検証は2回"},
+            {"ts": "100.2", "user": "U1", "text": "数値はあとで共有"},
+        ]}]
+        self.client.chat_getPermalink.return_value = {"permalink": "https://example.org/parent"}
+        self.mention("100.3", "opus どの条件？")
+        self.client.conversations_replies.assert_called_once_with(channel="C1", ts="100.1", latest="100.3", limit=200)
+        prompt = self.claude.call_args.args[0]
+        self.assertEqual(prompt.count("比較条件はAとB"), 1)
+        self.assertIn("検証は2回", prompt)
+        self.assertIn("https://example.org/parent", prompt)
+        self.assertEqual(threadstate.get(self.KEY)["brief"]["title"], "比較条件はAとB")
+        self.lookup.return_value = replace(self.lookup.return_value, work_dir=self.folder / "other")
+        self.reply("100.4", "続き")
+        self.assertNotIn("比較条件はAとB", self.claude.call_args.args[0])
+
+    def test_parent_lookup_does_not_recover_hidden_or_paused_history(self):
+        self.lookup.return_value = profiles.load("research", {"work_dir": str(self.folder)})
+        self.enterContext(mock.patch.object(self.bot.attachments, "ALLOWED_USER_IDS", {"U1"}))
+        root = {"ts": "100.1", "user": "U1", "text": "非表示の親投稿", "hidden": True}
+        self.client.conversations_replies.side_effect = [[{"messages": [root]}], {"messages": [root]}]
+        self.mention("100.2", "opus 結果は？")
+        self.assertNotIn(root["text"], self.claude.call_args.args[0])
+        self.client.conversations_replies.reset_mock()
+        threadstate.set_watch(self.KEY, "100.3", enabled=False)
+        self.mention("100.4", "opus この質問だけ答えて")
+        self.client.conversations_replies.assert_not_called()
+
     def test_parent_title_is_cached_only_for_permitted_authors(self):
         self.lookup.return_value = profiles.load("research", {"work_dir": str(self.folder)})
         self.enterContext(mock.patch.object(self.bot.attachments, "earlier", return_value=[]))

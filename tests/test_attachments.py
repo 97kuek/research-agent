@@ -43,6 +43,20 @@ class ConvertTest(unittest.TestCase):
         self.assertIn("原本のみ", attachments.describe(saved))
         self.assertIn("原本のみ", attachments.describe_earlier([("", saved)]))
 
+    def test_spreadsheets_keep_values_and_formulas_even_with_an_old_preview(self):
+        with (mock.patch.object(attachments, "ATTACHMENTS_DIR", self.dir),
+              mock.patch.object(attachments, "to_pdf") as convert,
+              mock.patch("urllib.request.urlopen", fake_urlopen())):
+            for ext in (".xlsx", ".XLS", ".ods"):
+                source = file("測定値" + ext)
+                saved, = attachments.fetch("C1", "1.2", [source])
+                path = attachments.saved_path("C1", "1.2", source)
+                self.assertEqual(saved[0], path)
+                path.with_suffix(".pdf").touch()
+                self.assertEqual(attachments.saved_entry(path, saved[1]), saved)
+                self.assertNotIn("変換に失敗", attachments.describe([saved]))
+            convert.assert_not_called()
+
     def test_unreported_size_is_checked_during_download(self):
         notices = []
         urlopen = fake_urlopen()

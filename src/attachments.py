@@ -1,7 +1,7 @@
 """Slack の添付を投稿ごとに保存し、両 CLI にファイルの場所と取得できなかった理由を渡す。
 
 スレッド内で、呼び出し前や停止中に投稿された添付も対象にする。
-Office 文書は可能なら LibreOffice で PDF に変換し、原本も残す。
+文書とスライドは可能なら PDF に変換し、表計算は数式を読める原本を渡す。
 """
 
 import logging
@@ -19,7 +19,7 @@ from .config import ALLOWED_USER_IDS, ATTACHMENTS_DIR, MAX_ATTACHMENT_BYTES, SLA
 
 log = logging.getLogger(__name__)
 
-OFFICE_SUFFIXES = {".ppt", ".pptx", ".doc", ".docx", ".xls", ".xlsx", ".odp", ".odt", ".ods"}
+OFFICE_SUFFIXES = {".ppt", ".pptx", ".doc", ".docx", ".odp", ".odt"}
 CONVERT_TIMEOUT = 180
 # 前の投稿の本文は 1 件 EARLIER_TEXT_LEN 字まで、合わせて EARLIER_TOTAL_LEN 字まで渡す（超えたら古い投稿から省く）
 EARLIER_TEXT_LEN = 2000
@@ -128,7 +128,7 @@ def download(event, notices=None):
     return fetch(event["channel"], event["ts"], event.get("files") or [], notices)
 
 
-def prepare(client, event, prompt, *, state, scope, saved_files=(), include_history=True):
+def prepare(client, event, prompt, *, state, scope, saved_files=(), include_history=True, parent=None):
     """今回の投稿、引き継げる過去の添付、取得できなかった資料を両 CLI に同じ形で渡す。"""
     files = [Path(path) for path in saved_files]
     notices = []
@@ -144,7 +144,7 @@ def prepare(client, event, prompt, *, state, scope, saved_files=(), include_hist
         rescan = bool(after) and (bool(state.get("turns"))
                                   or any(not Path(path).is_file() for path, _ in context.get("files", [])))
         found = earlier(client, event["channel"], event["thread_ts"], event["ts"], not context, notices,
-                        after=after, rescan=rescan, since=state.get("watch_since"))
+                        after=after, rescan=rescan, since=state.get("watch_since"), parent=parent)
         if found:
             files.extend(path for _, entries in found for path, _ in entries)
             prompt += "\n\n" + describe_earlier(found)
@@ -153,7 +153,8 @@ def prepare(client, event, prompt, *, state, scope, saved_files=(), include_hist
     return prompt, files, not notices
 
 
-def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=None, *, after=None, rescan=False, since=None):
+def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=None, *,
+            after=None, rescan=False, since=None, parent=None):
     """スレッドの before_ts より前の、許可した利用者の投稿のうち、モデルに届いていないものを返す。
 
     new_session なら、モデルはこのスレッドをまだ何も見ていないので、本文も添付も全部渡す（bot を呼ぶ前に書いた文など）。
@@ -180,9 +181,13 @@ def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=No
         return []
     found = []
     for m in messages:
-        if (m.get("hidden") or m.get("bot_id") or m.get("user") not in ALLOWED_USER_IDS
+        if (m.get("channel", channel) != channel or m.get("thread_ts", thread_ts) != thread_ts
+                or m.get("hidden") or m.get("bot_id") or m.get("user") not in ALLOWED_USER_IDS
                 or Decimal(m["ts"]) >= Decimal(before_ts) or (since and Decimal(m["ts"]) <= Decimal(since))):
             continue
+        # 題を取るためだけに親投稿を読み直さず、この依頼で参照できる本文を使う。
+        if parent is not None and m["ts"] == thread_ts:
+            parent.update(user=m["user"], text=m.get("text", ""))
         saved = []
         for f in m.get("files") or []:
             try:

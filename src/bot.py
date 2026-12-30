@@ -558,7 +558,7 @@ def upload_outbox(client, channel, thread_ts, outbox, *, can_share=None):
             log.exception("failed to post attachment notice")
 
 
-def thread_brief(client, key, state, target):
+def thread_brief(client, key, state, target, *, parent=None, prompt=""):
     """実験名は実験ノートと同じ権限で、通常の題は親投稿の投稿者を照合して渡す。"""
     channel, thread_ts = key.split(":", 1)
 
@@ -572,16 +572,23 @@ def thread_brief(client, key, state, target):
             return describe()
         if url := run.get("permalink"):
             return describe(run["title"], url)
+    elif brief.get("scope", target) != target:
+        return describe()
     elif "user" in brief and brief["user"] not in ALLOWED_USER_IDS:
         # 権限がなくなったら題を消す。許可されるまでは親投稿を読み直さない。
         brief.pop("title", None)
-    elif not brief.get("title") or "user" not in brief:
+    elif parent or not brief.get("title") or "user" not in brief:
+        if not parent and (state.get("mentions_only") or state.get("watch_since")):
+            return describe(url=brief.get("url"))
         try:
-            root = client.conversations_replies(channel=channel, ts=thread_ts, limit=1)["messages"][0]
+            root = parent or client.conversations_replies(channel=channel, ts=thread_ts, limit=1)["messages"][0]
         except Exception:
             log.warning("could not read the first message of %s:%s", channel, thread_ts)
             return describe(url=brief.get("url"))
-        brief = {"user": root.get("user"), "url": cached.get("url")}
+        if (root.get("channel", channel) != channel or root.get("ts", thread_ts) != thread_ts
+                or root.get("hidden") or root.get("bot_id")):
+            return describe(url=brief.get("url"))
+        brief = {"user": root.get("user"), "url": cached.get("url"), "scope": target}
         if brief["user"] in ALLOWED_USER_IDS:
             _, text = pick_effort(re.sub(r"<@[A-Z0-9]+>", "", root.get("text", "")).strip())
             brief["title"] = (text.splitlines() or ["分からない"])[0][:100]
@@ -589,7 +596,10 @@ def thread_brief(client, key, state, target):
         brief["url"] = permalink(client, channel, thread_ts)
     if brief != cached:
         threadstate.update(key, brief=brief)
-    return describe(run["title"] if run else brief.get("title"), brief["url"])
+    title = run["title"] if run else brief.get("title")
+    if parent and title and title in prompt:
+        title = "上の親投稿を参照"
+    return describe(title, brief["url"])
 
 
 def run_turn(client, channel, thread_ts, prompt, resume, model, profile, usage, env, continues, *, on_session=None):
@@ -716,9 +726,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     provider = MODELS[model]["provider"]
     profile = replace(profile, effort=effort)
     request = prompt
+    parent = {}
     prompt, files, complete = attachments.prepare(
         client, event, prompt, state=selected, scope=scope, saved_files=saved_files,
-        include_history=not feedback_mode and not resumed,
+        include_history=not feedback_mode and not resumed, parent=parent,
     )
     outbox = None
 
@@ -796,8 +807,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 threadstate.personal_review(row, owner, target) for row in previous.get("exchanges", []))
             resume, cli_scope = sessions.for_turn(key, provider, scope, owner, target,
                                                   review=review, prior_review=prior_review)
-            if profile.guard:
-                prompt += "\n\n" + thread_brief(client, key, current, target)
+            if profile.guard and (not previous or previous.get("scope", [])[:3] == scope[:3]):
+                prompt += "\n\n" + thread_brief(client, key, current, target, parent=parent, prompt=prompt)
             if introduction := onboarding.intro(current, channel, profile):
                 prompt += "\n\n" + introduction
             extra = experiments.context(key, run, owner, ALLOWED_USER_IDS, target,
