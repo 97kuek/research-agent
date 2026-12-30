@@ -265,7 +265,10 @@ def _start(client, card):
         sessions.register(key)
         threadstate.update(key, model=run["model"], effort=run["effort"])
     try:
-        run["permalink"] = client.chat_getPermalink(channel=run["channel"], message_ts=run["parent_ts"])["permalink"]
+        link = client.chat_getPermalink(channel=run["channel"], message_ts=run["parent_ts"])
+        if link.get("channel", run["channel"]) != run["channel"]:
+            raise ValueError("実験の投稿先を確認できません。")
+        run["permalink"] = link["permalink"]
     except Exception as exc:
         if reuse:
             if slack_delivery.temporary(exc):

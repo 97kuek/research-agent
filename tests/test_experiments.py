@@ -634,7 +634,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertNotIn("終了見込み", self.client.chat_update.call_args.kwargs["text"])
         profile = self.turn.call_args.args[6]
         self.assertTrue({"Bash", "Edit", "Write"}.issubset(json.loads(profile.settings)["permissions"]["deny"]))
-        self.assertEqual(sessions.get(self.key), "manual-session")
+        self.assertEqual(sessions.load()[self.key]["claude"]["id"], "manual-session")
         self.post.assert_called_once()
         self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.2"))
         self.assertEqual("合計は10です。", self.post.call_args.args[3])

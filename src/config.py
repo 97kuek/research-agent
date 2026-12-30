@@ -95,13 +95,8 @@ GITHUB_REPO = os.environ.get("GITHUB_REPO", "")  # owner/name
 FEEDBACK_DIR = RUNTIME_DIR / "feedback"
 GIT_AUTHOR = ("research-agent", "research-agent@localhost")
 DIFF_MAX_LEN = 3000
-# 修正案を取り消す返事。承認の返事には操作と共通の APPROVE_PATTERN を使い、ボタンを案内する。
+# 差分を表示できずボタンがないときも、管理者が修正案を閉じられるようにする。
 CANCEL_PATTERN = re.compile(r"^(やめる|やめて|やめます|キャンセル|中止|cancel)[\s!。.]*$", re.IGNORECASE)
-# 明示的な返事だけを扱う。質問と操作変更の区別は会話中のモデルが行う。
-APPROVE_PATTERN = re.compile(
-    r"^(承認|承認します|ok|okay|おk|おけ|おっけー|オッケー|はい|yes|実行して(ください)?|お願い(します)?|おねがい(します)?)[\s!。.]*$",
-    re.IGNORECASE,
-)
 # 承認の依頼に付けるボタン（bot.approval_buttons）
 APPROVE_ACTION = "approval_approve"
 REJECT_ACTION = "approval_reject"

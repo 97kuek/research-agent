@@ -27,13 +27,6 @@ def _by_provider(value):
     return value or {}
 
 
-def get(key, provider="claude", scope=None):
-    record = _by_provider(load().get(key)).get(provider, {})
-    if scope is not None and record.get("scope") != scope:
-        return None
-    return record.get("id")
-
-
 def for_turn(key, provider, scope, owner, target, *, review, prior_review):
     """本人だけに見せた相談を含む CLI の履歴は、以後も本人だけが再開する。"""
     personal = [*scope, {"owner": owner, "target": target}]

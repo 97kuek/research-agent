@@ -147,7 +147,7 @@ class SchedulerTest(SchedulerCase):
         self.post.assert_called_once_with(self.client, "C1", "100.1", "集計結果", metadata=mock.ANY,
                                           footer=mock.ANY, reply_id=mock.ANY)
         self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, can_share=mock.ANY)
-        self.assertEqual(sessions.get(key, "codex"), "manual-session")
+        self.assertEqual(sessions.load()[key]["codex"]["id"], "manual-session")
         self.prepare(offset=86400)
         self.assertNotEqual(self.turn.call_args.args[6].edit_dir, outbox)
 

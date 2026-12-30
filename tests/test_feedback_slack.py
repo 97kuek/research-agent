@@ -148,6 +148,18 @@ class FeedbackSlackTest(BotTestCase):
         self.assertEqual((updated["channel"], updated["ts"], updated["blocks"]), ("C9", ts, []))
         self.assertIn("feedback/test", updated["text"])
 
+    def test_short_reply_continues_the_edit_and_invalidates_the_previous_button(self):
+        self.begin()
+        self.show()
+        ts = self.card()["ts"]
+        action = self.client.chat_postMessage.call_args.kwargs["blocks"][-1]["elements"][0]
+        event = {"channel": "C9", "ts": "300.1", "thread_ts": "200.1", "user": "U9"}
+        self.bot.route(self.client, event, "お願いします", "astra")
+        self.assertIn("お願いします", self.handle.call_args.args[2])
+        self.assertTrue(self.handle.call_args.kwargs["feedback_mode"])
+        self.click(action, ts=ts)
+        self.save.assert_not_called()
+
     def test_no_button_for_unconfirmed_inline_diff(self):
         for failed in (TimeoutError(), {"ts": "202.1", "channel": "C1"}):
             with self.subTest(response=failed):
@@ -156,6 +168,11 @@ class FeedbackSlackTest(BotTestCase):
                 self.show()
                 self.assertFalse(feedback.pending()["review"]["shown"])
                 self.assertIsNone(self.card())
+                self.client.chat_postMessage.side_effect = [{"ok": True, "ts": "300.2"}]
+                event = {"channel": "C9", "ts": "300.1", "thread_ts": "200.1", "user": "U9"}
+                self.bot.route(self.client, event, "やめる", "astra")
+                self.assertIsNone(feedback.pending())
+                self.save.assert_not_called()
 
     def test_even_a_matching_token_must_still_refer_to_the_same_branch_and_diff(self):
         self.begin()

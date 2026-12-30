@@ -46,7 +46,7 @@ class ModelSelectionTest(BotTestCase):
         self.codex.side_effect = self.watch_action(False)
         self.reply("100.2", "ここからは必要な時に呼ぶね")
         self.assertTrue(threadstate.get(self.KEY)["mentions_only"])
-        self.assertEqual(sessions.get(self.KEY, "codex"), "session")
+        self.assertEqual(sessions.load()[self.KEY]["codex"]["id"], "session")
         self.client.reset_mock()
         self.bot.post_reply.reset_mock()
         with mock.patch.object(self.bot.attachments, "download") as download:
@@ -186,7 +186,7 @@ class ModelSelectionTest(BotTestCase):
         self.assertIsNone(retry.args[1])
         for text in ("条件を選んで", "5件で進めます", "比較相手は10件です", "両方を表にして", str(path)):
             self.assertEqual(retry.args[0].count(text), 1)
-        self.assertEqual(sessions.get(self.KEY), "E")
+        self.assertEqual(sessions.load()[self.KEY]["claude"]["id"], "E")
 
     def show_review(self, question):
         self.bot.ALLOWED_USER_IDS.add("U2")
@@ -285,6 +285,14 @@ class ModelSelectionTest(BotTestCase):
                 self.assertIn(old, prompt)
                 self.assertIn("git push origin topic", prompt)
                 self.assertIn("agent-approval --withdraw", prompt)
+                for i, answer in enumerate(("はい", "お願いします"), start=1):
+                    with self.subTest(answer=answer):
+                        self.reply(f"3{ts}{i}", answer, thread=ts)
+                        prompt = runner.call_args.args[0]
+                        self.assertEqual(prompt.splitlines()[0], answer)
+                        self.assertIn(old, prompt)
+                        with mock.patch.dict(os.environ, env):
+                            self.assertFalse(approvals.consume(key, "git push origin topic"))
                 self.client.chat_delete.assert_not_called()
                 self.client.chat_postMessage.assert_called_once()
                 self.assertEqual([item["id"] for item in approvals.pending(key)], [old])
@@ -359,6 +367,66 @@ class ModelSelectionTest(BotTestCase):
                 self.assertIn(rid, runner.call_args.args[0])
                 self.assertIn("git push origin topic", runner.call_args.args[0])
                 self.client.chat_delete.assert_not_called()
+
+    def test_experiment_parent_is_reused_only_while_the_record_is_readable(self):
+        profile = profiles.load("research", {"work_dir": str(self.folder)})
+        self.lookup.return_value = profile
+        self.enterContext(mock.patch.object(self.bot.attachments, "earlier", return_value=[]))
+        self.bot.ALLOWED_USER_IDS.add("U2")
+        run = dict(channel="C1", owner="U2", scope=controls.scope(profile), phase="sent", title="実験用の題",
+                   command="python compare.py", permalink="https://example.org/parent")
+        threadstate.update(self.KEY, experiment=run)
+        self.mention("100.2", "opus 結果は？")
+        prompt = self.claude.call_args.args[0]
+        self.assertIn(run["title"], prompt)
+        self.assertIn(run["permalink"], prompt)
+        self.assertIn(run["command"], prompt)
+        self.bot.ALLOWED_USER_IDS.remove("U2")
+        self.reply("100.3", "続き")
+        prompt, session = self.claude.call_args.args[:2]
+        self.assertIsNone(session)
+        for field in ("title", "permalink", "command"):
+            self.assertNotIn(run[field], prompt)
+        self.client.conversations_replies.assert_not_called()
+        self.client.chat_getPermalink.assert_not_called()
+
+    def test_missing_experiment_link_retries_only_the_permalink(self):
+        run = dict(channel="C1", owner="U1", scope="lab", title="実験用の題")
+        threadstate.update(self.KEY, experiment=run)
+        self.client.chat_getPermalink.side_effect = [
+            {"channel": "C2", "permalink": "https://example.org/other"},
+            {"channel": "C1", "permalink": "https://example.org/parent"},
+        ]
+        for i in range(3):
+            brief = self.bot.thread_brief(self.client, self.KEY, threadstate.get(self.KEY), "lab")
+            self.assertIn(run["title"], brief)
+            self.assertNotIn("https://example.org/other", brief)
+            self.assertEqual("https://example.org/parent" in brief, i > 0)
+        self.client.conversations_replies.assert_not_called()
+        self.assertEqual(self.client.chat_getPermalink.call_count, 2)
+
+    def test_parent_title_is_cached_only_for_permitted_authors(self):
+        self.lookup.return_value = profiles.load("research", {"work_dir": str(self.folder)})
+        self.enterContext(mock.patch.object(self.bot.attachments, "earlier", return_value=[]))
+        self.client.conversations_replies.return_value = {"messages": [{"user": "U2", "text": "親投稿の題\n本文"}]}
+        self.client.chat_getPermalink.return_value = {"permalink": "https://example.org/parent"}
+        self.mention("100.2", "opus 続き")
+        self.reply("100.3", "補足")
+        for call in self.claude.call_args_list:
+            self.assertNotIn("親投稿の題", call.args[0])
+            self.assertIn("https://example.org/parent", call.args[0])
+        self.client.conversations_replies.assert_called_once_with(channel="C1", ts="100.1", limit=1)
+        self.bot.ALLOWED_USER_IDS.add("U2")
+        self.reply("100.4", "続き")
+        self.reply("100.5", "補足")
+        self.assertIn("親投稿の題", self.claude.call_args.args[0])
+        self.assertNotIn("本文", self.claude.call_args.args[0])
+        self.bot.ALLOWED_USER_IDS.remove("U2")
+        self.reply("100.6", "続き")
+        self.assertNotIn("親投稿の題", self.claude.call_args.args[0])
+        self.assertNotIn("親投稿の題", str(threadstate.get(self.KEY)["brief"]))
+        self.assertEqual(self.client.conversations_replies.call_count, 2)
+        self.client.chat_getPermalink.assert_called_once_with(channel="C1", message_ts="100.1")
 
     def test_revocation_starts_new_sessions_and_does_not_grant_old_files(self):
         path = self.folder / "prior.txt"

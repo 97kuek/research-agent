@@ -39,7 +39,6 @@ from .codex import run_codex
 from .config import (
     ALLOWED_USER_IDS,
     APPROVE_ACTION,
-    APPROVE_PATTERN,
     CANCEL_PATTERN,
     DIFF_MAX_LEN,
     EFFORT_PATTERN,
@@ -173,10 +172,12 @@ def accept(event):
 
 def permalink(client, channel, ts):
     try:
-        return client.chat_getPermalink(channel=channel, message_ts=ts)["permalink"]
+        response = client.chat_getPermalink(channel=channel, message_ts=ts)
+        if response.get("channel", channel) == channel:
+            return response["permalink"]
     except Exception:
         log.warning("could not get permalink for %s:%s", channel, ts)
-        return ""
+    return ""
 
 
 def route(client, event, prompt, model, effort=None, *, automatic=False, profile=None):
@@ -192,13 +193,12 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
         if automatic and (pending or admin) and not threadstate.accepts_reply(threadstate.get(key), event["ts"]):
             return
         answer = unicodedata.normalize("NFKC", prompt).strip()
-        approve = APPROVE_PATTERN.match(answer)
         if admin and (feedback.pending() or {}).get("thread") == key:
             if not slack_reader.internal_channel(client, channel):
                 return
             if CANCEL_PATTERN.match(answer):
                 finish_feedback(client, key, approve=False)
-            elif approve:
+            elif answer == "承認":
                 post_reply(client, channel, thread_ts, "差分を確認し、ボタンで承認してください。")
             else:
                 try:
@@ -209,8 +209,8 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
                 threadstate.update(key, feedback_card=None)
                 handle_request(client, event, f"【修正の依頼】{prompt}", model, effort, feedback_mode=True)
             return
-        # 文字での承認にはボタンを案内する。相談への返事や取り消しの意図は会話中のモデルに渡す。
-        if pending and approve:
+        # 「はい」などの短い返事も、相談の文脈と承認待ちの操作を添えてモデルに渡す。
+        if pending and answer == "承認":
             state = threadstate.get(key)
             question = review_card.question_for(state, event.get("user"), event["ts"])
             if question and profile is None:
@@ -484,21 +484,38 @@ def upload_outbox(client, channel, thread_ts, outbox, *, can_share=None):
             log.exception("failed to post attachment notice")
 
 
-def thread_brief(client, channel, thread_ts, key):
-    """依頼者の参考資料としてスレッドの題と URL を一度取得する。"""
-    brief = threadstate.get(key).get("brief")
-    if not brief or brief.get("user") not in ALLOWED_USER_IDS:
+def thread_brief(client, key, state, target):
+    """実験名は実験ノートと同じ権限で、通常の題は親投稿の投稿者を照合して渡す。"""
+    channel, thread_ts = key.split(":", 1)
+
+    def describe(title="", url=""):
+        return render("thread", title=title or "分からない", url=url or "分からない", thread_ts=thread_ts)
+
+    cached = state.get("brief", {})
+    brief = cached.copy()
+    if run := state.get("experiment"):
+        if not controls.readable_experiment(run, channel, ALLOWED_USER_IDS, target):
+            return describe()
+        if url := run.get("permalink"):
+            return describe(run["title"], url)
+    elif "user" in brief and brief["user"] not in ALLOWED_USER_IDS:
+        # 権限がなくなったら題を消す。許可されるまでは親投稿を読み直さない。
+        brief.pop("title", None)
+    elif not brief.get("title") or "user" not in brief:
         try:
             root = client.conversations_replies(channel=channel, ts=thread_ts, limit=1)["messages"][0]
         except Exception:
             log.warning("could not read the first message of %s:%s", channel, thread_ts)
-            return render("thread", title="分からない", url="分からない", thread_ts=thread_ts)
-        # 許可されていない人が立てたスレッドの本文は渡さない。
-        text = root.get("text", "") if root.get("user") in ALLOWED_USER_IDS else ""
-        _, text = pick_effort(re.sub(r"<@[A-Z0-9]+>", "", text).strip())
-        brief = {"title": (text.splitlines() or [""])[0][:100], "url": permalink(client, channel, thread_ts), "user": root.get("user")}
+            return describe(url=brief.get("url"))
+        brief = {"user": root.get("user"), "url": cached.get("url")}
+        if brief["user"] in ALLOWED_USER_IDS:
+            _, text = pick_effort(re.sub(r"<@[A-Z0-9]+>", "", root.get("text", "")).strip())
+            brief["title"] = (text.splitlines() or ["分からない"])[0][:100]
+    if not brief.get("url"):
+        brief["url"] = permalink(client, channel, thread_ts)
+    if brief != cached:
         threadstate.update(key, brief=brief)
-    return render("thread", title=brief["title"] or "分からない", url=brief["url"] or "分からない", thread_ts=thread_ts)
+    return describe(run["title"] if run else brief.get("title"), brief["url"])
 
 
 def run_turn(client, channel, thread_ts, prompt, resume, model, profile, usage, env, continues, *, on_session=None):
@@ -696,7 +713,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             resume, cli_scope = sessions.for_turn(key, provider, scope, owner, target,
                                                   review=review, prior_review=prior_review)
             if profile.guard:
-                prompt += "\n\n" + thread_brief(client, channel, thread_ts, key)
+                prompt += "\n\n" + thread_brief(client, key, current, target)
             if introduction := onboarding.intro(current, channel, profile):
                 prompt += "\n\n" + introduction
             extra = experiments.context(key, run, owner, ALLOWED_USER_IDS, target,

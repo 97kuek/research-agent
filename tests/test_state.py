@@ -51,7 +51,7 @@ class StateTests(unittest.TestCase):
         def record(provider):
             with threadstate.turn(self.key, provider, user="U1"):
                 barrier.wait()
-                sessions.save(self.key, provider + "-id", provider)
+                sessions.save(self.key, provider + "-id", provider, ["lab"])
                 threadstate.remember(self.key, "scope", "claude", "U1", provider, "回答", [provider])
                 barrier.wait()
                 self.assertEqual(set(threadstate.get(self.key)["turns"]), {"claude", "codex"})
@@ -66,4 +66,5 @@ class StateTests(unittest.TestCase):
         sessions.register(self.key)
         for provider in providers:
             self.assertIn(provider, text)
-            self.assertEqual(sessions.get(self.key, provider), provider + "-id")
+            session, _ = sessions.for_turn(self.key, provider, ["lab"], "U1", "target", review=None, prior_review=False)
+            self.assertEqual(session, provider + "-id")
