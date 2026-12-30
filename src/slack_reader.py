@@ -4,6 +4,7 @@ import json
 import re
 from collections import deque
 from datetime import UTC, datetime
+from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
 from slack_sdk.errors import SlackApiError
@@ -48,7 +49,15 @@ def _identity(client, channel):
     return client.auth_test()
 
 
-def _post(message, allowed, bot):
+def _pauses(channel, thread):
+    # Bot の設定とスレッドの状態は、夜間の棚卸しと実験の終了分析でだけ読む。
+    from . import threadstate
+
+    state = threadstate.get(f"{channel}:{thread}")
+    return [(Decimal(start), Decimal(end or "Infinity")) for start, end in threadstate.watch_pauses(state)]
+
+
+def _post(message, allowed, bot, *, pauses=()):
     text = message.get("text", "")
     if not text.strip() or message.get("hidden") or message.get("subtype") not in (
         None, "file_share", "bot_message", "thread_broadcast", "me_message"
@@ -63,6 +72,17 @@ def _post(message, allowed, bot):
         user = "Research Agent"
     elif user not in allowed or message.get("subtype") == "bot_message":
         return None
+    elif pauses:
+        # 停止中に編集した本文や、再開後にメンションを足した相談も自動では取り込まない。
+        edited = (message.get("edited") or {}).get("ts")
+        mentioned = bot.get("user_id") and f"<@{bot['user_id']}>" in text
+        if edited or not mentioned:
+            for ts in (message["ts"], edited):
+                if not ts:
+                    continue
+                instant = Decimal(ts)
+                if any(start < instant < end for start, end in pauses):
+                    return None
     # Slack の ts は照合用に保ち、期間を指定されたときに読み違えないよう日時も返す。
     posted = datetime.fromtimestamp(int(message["ts"].split(".")[0]), UTC)
     return {"ts": message["ts"], "posted_at": posted.isoformat(), "user": user, "text": text}
@@ -158,6 +178,8 @@ def nightly_conversations(client, channel, allowed, threads, *, after, until, ea
                                  latest=request or f"{until:.6f}", inclusive=True)
             if page is None:
                 break
+            # Slack の応答を待つ間に返信設定が変わった場合も反映する。
+            pauses = _pauses(channel, thread)
             for message in page["messages"]:
                 ts = message["ts"]
                 if (message.get("channel", channel) != channel or (message.get("thread_ts") or ts) != thread
@@ -168,7 +190,7 @@ def nightly_conversations(client, channel, allowed, threads, *, after, until, ea
                         continue
                 elif not after < float(_timestamp(ts)) <= until:
                     continue
-                post = _post(message, {owner}, bot)
+                post = _post(message, {owner}, bot, pauses=pauses)
                 if not post:
                     continue
                 if not request:
@@ -262,12 +284,13 @@ def read_thread(client, channel, allowed, thread, after=None, *, experiment=None
             if last:
                 result["next_after"] = last
             return json.dumps(result, ensure_ascii=False)
+        pauses = _pauses(channel, ts) if requester is not None else ()
         for message in page["messages"]:
             if message.get("channel", channel) != channel or (message.get("thread_ts") or message["ts"]) != ts:
                 continue
             if after and message["ts"] == ts:
                 continue
-            post = _post(message, allowed, bot)
+            post = _post(message, allowed, bot, pauses=pauses)
             if post:
                 if posts and (len(post["text"]) > budget or len(posts) >= 50):
                     result["next_after"] = last

@@ -244,8 +244,9 @@ def _tools(context):
     tools.extend([
         _tool(
             "set_thread_watch",
-            "今回の依頼でこのスレッドの自動返信を止めるなら enabled=false、再開するなら true。"
-            "停止中もメンションには答える。単なる質問、引用、実験や定期実行の停止には使わない。",
+            "このスレッドの自動返信を止める依頼は enabled=false、再開の依頼は true。"
+            "停止中もメンションには答え、人同士の会話は夜間の棚卸しと実験の終了分析から外す。"
+            "質問や引用では設定を保つ。実験や定期実行の停止は別の操作。",
             {"enabled": {"type": "boolean"}}, ["enabled"],
         ),
         _tool(

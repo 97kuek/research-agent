@@ -303,6 +303,9 @@ class ExperimentTest(unittest.TestCase):
         self.client.conversations_replies.return_value = {"messages": [
             dict(ts="200.2", user="UB", bot_id="BB", text="▶︎合計を確認"),
             dict(ts="201.1", thread_ts="200.2", user="U1", text="合計の判定基準を12以上に変更します"),
+            dict(ts="201.2", thread_ts="200.2", user="U1", text="途中の相談", edited={"ts": "203.2"}),
+            dict(ts="203.1", thread_ts="200.2", user="U1", text="途中の相談"),
+            dict(ts="203.3", thread_ts="200.2", user="U1", text="<@UB> 合計を確認して"),
         ]}
         responses = []
 
@@ -320,12 +323,15 @@ class ExperimentTest(unittest.TestCase):
 
         self.turn.side_effect = analyze
         self.run_to_exit(question="合計は9以上か")
+        threadstate.set_watch(self.run_key, "202.1", enabled=False)
         self.poll()
         self.assertEqual([r["isError"] for r in responses], [True, False, True])
         self.client.conversations_replies.assert_called_once_with(channel="C1", ts="200.2", limit=100)
         result = json.loads(responses[1]["content"][0]["text"])
         self.assertEqual(result["thread_key"], self.run_key)
-        self.assertIn("12以上", result["messages"][-1]["text"])
+        self.assertIn("12以上", result["messages"][-2]["text"])
+        self.assertIn("合計を確認して", result["messages"][-1]["text"])
+        self.assertNotIn("途中の相談", str(result["messages"]))
         self.assertNotIn("12以上", threadstate.THREADS_FILE.read_text())
         with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
             self.assertNotIn("12以上", "".join(db.iterdump()))

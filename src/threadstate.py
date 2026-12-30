@@ -3,7 +3,7 @@
 1 つのスレッドで研究を進めると、ターン（Slack の依頼を処理する単位）がいくつも続く。ターンをまたいで要るものをここに置く。
 - brief: スレッドの題と URL（bot.thread_brief）
 - review_questions: 本人にだけ表示した棚卸しの質問と時刻。通常の会話とは分けて持つ。
-- mentions_only, watch_since: メンション限定か、最後に返信範囲を指定した投稿の時刻
+- mentions_only, watch_since, watch_pauses: 現在の返信設定、最後の指定時刻、自動返信を止めた期間
 - turns: 受けたのに、まだ終わっていない依頼（順番待ちも含む）。bot が途中で止まるとここに残り、次の起動で続きをさせる（bot.resume_thread）
 - replies: モデルの処理が終わり、Slack の受領を待っている通常の返信。再起動後も配信だけを続ける。
 - approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、エージェントが取り下げたときに消す（bot.clear_approval_messages）
@@ -49,12 +49,29 @@ def accepts_reply(state, ts):
     return not state.get("mentions_only") and _after_watch_change(state, ts)
 
 
+def watch_pauses(state):
+    """停止と再開の時刻の組。停止中の区間だけ終わりを空にする。"""
+    if "watch_pauses" in state:
+        return state["watch_pauses"]
+    # 旧版は最後の変更時刻だけを持つ。再開済みなら開始時刻が不明なため、再開前を保護する。
+    since = state.get("watch_since")
+    if state.get("mentions_only"):
+        return [[since or "0", None]]
+    return [["0", since]] if since else []
+
+
 def set_watch(key, ts, *, enabled):
     """遅延や再送があっても、新しい指示を優先する。"""
     with edit(key) as thread:
         if not _after_watch_change(thread, ts):
             return False
-        thread.update(mentions_only=not enabled, watch_since=ts)
+        pauses = watch_pauses(thread)
+        if thread.get("mentions_only"):
+            if enabled:
+                pauses[-1][1] = ts
+        elif not enabled:
+            pauses.append([ts, None])
+        thread.update(mentions_only=not enabled, watch_since=ts, watch_pauses=pauses)
         return True
 
 

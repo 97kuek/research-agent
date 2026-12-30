@@ -164,6 +164,39 @@ class ResearchReviewTest(unittest.TestCase):
         self.turn.assert_called_once()
         self.assertIn("基準は90%以上。", self.turn.call_args.args[3])
 
+    def test_recovered_review_respects_each_pause_but_keeps_mentions_and_experiment_results(self):
+        self.evidence()
+        self.client.auth_test.return_value = {"bot_id": "B1", "user_id": "UB"}
+
+        def ts(seconds):
+            return f"{MIDNIGHT + seconds}.000001"
+
+        def post(seconds, text, **sender):
+            return dict(thread_ts="9.0", ts=ts(seconds), text=text, **(sender or {"user": "U1"}))
+
+        for seconds, enabled in [(-180, False), (-140, True), (-80, False)]:
+            threadstate.set_watch("C1:9.0", ts(seconds), enabled=enabled)
+        research_review.track("C1", "U1", self.scope, "9.0", ts(-90), request_ts=ts(-100))
+        self.client.conversations_replies.side_effect = [TimeoutError(), {"messages": [
+            post(-200, "停止前の条件"), post(-160, "<@U2> 二人だけの相談"),
+            post(-100, "再開後の条件"), post(-50, "実験結果は91%", bot_id="B1"),
+            post(-40, "再停止中の相談"), post(-10, "<@UB> 差は何点？"),
+            post(10, "差は3点です", bot_id="B1"), post(20, "翌日の相談"),
+        ]}]
+        with self.assertLogs(research_review.log, "WARNING"):
+            self.night()
+        research_review.track("C1", "U1", self.scope, "9.0", ts(10), request_ts=ts(-10))
+        self.night(1)
+        self.night(2)
+        self.turn.assert_called_once()
+        data = json.loads(self.turn.call_args.args[3])
+        self.assertEqual(data["実験"][0]["測定"]["m1"]["value"], 91)
+        self.assertNotIn("相談", str(data["会話"]))
+        posts = [p["本文"] for p in data["会話"][0]["会話"]]
+        self.assertEqual(posts[:3], ["停止前の条件", "再開後の条件", "実験結果は91%"])
+        self.assertIn("差は何点？", posts[3])
+        self.assertEqual(posts[4:], ["差は3点です"])
+
     def test_locked_notebook_is_reviewed_once_after_release(self):
         self.evidence()
         notebook = self.work / "EXPERIMENTS.sqlite3"

@@ -1,11 +1,14 @@
 """研究チャンネルの検索とスレッド取得を架空の Slack 応答で確かめる。"""
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from slack_sdk.errors import SlackApiError
 
+from bot_case import config, threadstate
 from src import slack_reader
 
 
@@ -23,6 +26,8 @@ def content(result):
 
 class SlackReaderTest(unittest.TestCase):
     def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", root / "threads.json"))
         self.client = mock.MagicMock()
         self.client.auth_test.return_value = {"user_id": "UBOT", "bot_id": "BBOT"}
         self.client.conversations_info.return_value = {
@@ -97,6 +102,25 @@ class SlackReaderTest(unittest.TestCase):
         for thread in result:
             self.assertEqual([item["本文"] for item in thread["会話"]], [str(i) * 400 + "…" for i in range(3, 9)])
 
+    def test_night_skips_private_edits_and_earlier_requests_after_resuming(self):
+        self.client.conversations_info.return_value["channel"]["is_ext_shared"] = False
+        key = "C1:1.1"
+        # 旧版で停止し、同じ指示をもう一度受けた後に再開した。
+        threadstate.update(key, mentions_only=True, watch_since="2.1")
+        threadstate.set_watch(key, "5.1", enabled=False)
+        threadstate.set_watch(key, "7.1", enabled=True)
+        self.client.conversations_replies.return_value = {"messages": [
+            message("3.1", "前日に停止中だった相談", thread_ts="1.1"),
+            message("4.1", "後から <@UBOT> を追加", thread_ts="1.1", edited={"ts": "8.2"}),
+            message("5.2", "<@UBOT> 比較して", thread_ts="1.1"),
+            message("6.1", "再開前の相談", thread_ts="1.1"),
+            message("7.2", "再開後の相談", thread_ts="1.1"),
+        ]}
+        chats = slack_reader.nightly_conversations(
+            self.client, "C1", self.allowed, [("1.1", "U1")], after=5, until=9,
+            earlier={"1.1": ["3.1", "4.1"]})
+        self.assertEqual([p["本文"] for p in chats[0]["会話"]], ["［省略］ 比較して", "再開後の相談"])
+
     def test_search_can_find_a_reply_and_identify_its_parent(self):
         parent = message(PARENT, "▶︎設定の比較", reply_count=2)
         self.client.conversations_history.return_value = {"messages": [parent]}
@@ -159,8 +183,6 @@ class SlackReaderTest(unittest.TestCase):
         self.client.conversations_history.assert_not_called()
 
     def test_paper_history_keeps_identifiers_at_every_split_and_separates_other_replies(self):
-        from bot_case import config
-
         for ref, expected in (
             ("10.1234/abc.test-123", "doi:10.1234/abc.test-123"),
             ("<https://doi.org/10.1234%2Fab%2Fc|論文>", "doi:10.1234/ab/c"),
