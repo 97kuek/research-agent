@@ -108,6 +108,61 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual(updates.defaults_for("C1", self.profile), ("sonnet", "high"))
         self.assertEqual(updates.defaults_for("C2", self.profile), ("sonnet", "medium"))
 
+    def test_reclick_only_redisplays_the_saved_selection_to_the_original_admin(self):
+        self.default()
+        self.default("C2")
+        updates.scan(self.client)
+        with patch.object(self.client, "chat_update", side_effect=TimeoutError) as first:
+            self.press(select=["C1"])
+        self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
+        self.client.chat_postEphemeral.assert_called_once()
+        self.assertEqual(self.client.chat_postEphemeral.call_args.kwargs["user"], "U9")
+        self.clock.time.return_value += updates.DAY + 1
+        self.press(token="wrong")
+        self.press(ts="201.1")
+        with patch.object(config, "ADMIN_USER_IDS", {"U8", "U9"}):
+            self.press(user="U8")
+        with patch.dict(self.admin, is_ext_shared=True):
+            self.press()
+        with patch.object(self, "profile", replace(self.profile, work_dir=self.root / "moved")):
+            self.press()
+        self.client.chat_update.assert_not_called()
+        self.press(select=["C2"])
+        self.press(apply=False)
+        self.client.chat_update.assert_called_once_with(**first.call_args.kwargs)
+        self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
+        self.run.assert_called_once()
+
+    def test_stale_result_cannot_replace_a_new_offer_for_part_of_the_group(self):
+        self.default()
+        self.default("C2")
+        updates.scan(self.client)
+        with patch.object(self.client, "chat_update", return_value={"ts": "200.1", "channel": "C8"}):
+            self.press(apply=False)
+        self.client.chat_postEphemeral.assert_called_once()
+        updates.request(self.client, "C1", "sol")
+        self.press(number=1, select=["C2"])
+        self.client.chat_update.assert_not_called()
+        self.press(number=2)
+        self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
+        self.assertEqual(self.client.chat_update.call_args.kwargs["ts"], "200.2")
+
+    def test_new_effort_offer_survives_redisplay_of_a_dismissed_card(self):
+        updates.request(self.client, "C1", effort="low")
+        with patch.object(self.client, "chat_update", side_effect=TimeoutError):
+            self.press(apply=False)
+
+        def offer_while_displaying(**message):
+            self.assertIn("見送り", message["text"])
+            updates.request(self.client, "C1", effort="medium")
+            return {"ok": True, "channel": "C9", "ts": message["ts"]}
+
+        with patch.object(self.client, "chat_update", side_effect=offer_while_displaying):
+            self.press()
+        self.assertEqual(updates.defaults_for("C1", self.profile), ("sol", "high"))
+        self.press(number=2)
+        self.assertEqual(updates.defaults_for("C1", self.profile), ("sol", "medium"))
+
     def test_effort_cannot_retarget_after_model_update_or_during_revalidation(self):
         updates.request(self.client, "C1", "sol")
         updates.request(self.client, "C1", effort="low")

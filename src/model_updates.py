@@ -12,7 +12,7 @@ from itertools import batched
 from slack_sdk.errors import SlackApiError
 
 from . import config, model_catalog, profiles, slack_reader, threadstate
-from .slack_blocks import actions, labeled, publish_card
+from .slack_blocks import actions, labeled, posted_ts, publish_card
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -331,6 +331,48 @@ def _validated(client, model, group, selected, effort_only):
     return changes
 
 
+def _show_result(client, admin, ts, user, card_key, group, *, retry=False):
+    """承認済みの選択から表示だけを作る。押し直したときの選択は使わない。"""
+    model = next(iter(group.values()))["details"]["model"]
+    applied = {ch: card["details"] for ch, card in group.items() if card["status"] == "applied"}
+    if retry:
+        # 別の提案に一部でも置き換わったカードは、残りだけで再表示しない。
+        if any(card.get("display") != {"owner": user, "size": len(group)} for card in group.values()):
+            return
+        for channel, info in applied.items():
+            profile = _profile(client, channel)
+            if not profile or str(profile.work_dir.resolve()) != info["workspace"]:
+                return
+            current, effort = defaults_for(channel, profile)
+            if (config.MODELS[current]["id"], effort) != (model, info["effort"]):
+                return
+        if not slack_reader.internal_channel(client, admin):
+            return
+        cards = threadstate.get(KEY)[card_key]
+        if any(cards.get(ch) != card for ch, card in group.items()):
+            return
+    if applied:
+        names = "、".join(f"<#{ch}>（{applied[ch]['effort']}）" for ch in sorted(applied))
+        text = f"新しいスレッドで {model} を使います。\n{names}{_effect(applied)}"
+    else:
+        text = f"{model} の設定変更を見送りました。"
+    try:
+        updated = client.chat_update(channel=admin, ts=ts, text=text, blocks=[])
+        posted_ts(updated, admin, expected=ts)
+    except Exception as exc:
+        log.warning("model result display failed (%s)", type(exc).__name__)
+        status = "設定を反映しました。" if applied else "変更を見送りました。"
+        client.chat_postEphemeral(channel=admin, user=user, text=status + "同じボタンで結果の表示だけをやり直せます。")
+        return
+    # Slack の応答中に届いた別の提案を、前のカードで上書きしない。
+    with _lock:
+        cards = threadstate.get(KEY)[card_key]
+        for ch, card in group.items():
+            if cards.get(ch) == card:
+                del cards[ch]["display"]
+        threadstate.update(KEY, **{card_key: cards})
+
+
 def respond(client, body):
     user, admin = body["user"]["id"], body["channel"]["id"]
     if admin != config.ADMIN_CHANNEL_ID or user not in config.ADMIN_USER_IDS:
@@ -342,11 +384,13 @@ def respond(client, body):
     for card_key in ("cards", "effort_cards"):
         group = {ch: card for ch, card in before.get(card_key, {}).items()
                  if card["ts"] == ts and card["token"] == action.get("value")
-                 and card["status"] == "pending" and card["details"]["admin"] == admin}
+                 and card["details"]["admin"] == admin}
         if group:
             break
     else:
         return
+    if any(card["status"] != "pending" for card in group.values()):
+        return _show_result(client, admin, ts, user, card_key, group, retry=True)
     effort_only = card_key == "effort_cards"
     model = next(iter(group.values()))["details"]["model"]
     changes = {}
@@ -374,8 +418,10 @@ def respond(client, body):
         if (any(cards.get(ch) != card for ch, card in group.items())
                 or any(data["channels"].get(ch) != before["channels"].get(ch) for ch in changes)):
             return
-        for channel in group:
-            cards[channel]["status"] = "applied" if channel in changes else "dismissed"
+        for channel, card in group.items():
+            card.update(status="applied" if channel in changes else "dismissed",
+                        display={"owner": user, "size": len(group)})
+        cards.update(group)
         if changes:
             data["channels"].update(changes)
             if not effort_only:
@@ -383,12 +429,7 @@ def respond(client, body):
         threadstate.update(KEY, **data)
         if changes and not effort_only:
             restore()
-    if changes:
-        names = "、".join(f"<#{ch}>（{changes[ch]['effort']}）" for ch in sorted(changes))
-        text = f"新しいスレッドで {model} を使います。\n{names}{_effect(changes)}"
-    else:
-        text = f"{model} の設定変更を見送りました。"
-    client.chat_update(channel=admin, ts=ts, text=text, blocks=[])
+    _show_result(client, admin, ts, user, card_key, group)
 
 
 def scan(client):
