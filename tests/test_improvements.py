@@ -64,7 +64,8 @@ class ImprovementTest(unittest.TestCase):
         posted = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(posted["channel"], "C9")
         self.assertIn(RULE, str(posted))
-        self.assertNotIn("U42", str(posted))
+        self.assertIn("<@U42>", posted["blocks"][0]["text"]["text"])
+        self.assertNotIn("U42", str(posted["blocks"][1:]))
         self.assertNotIn("77.8", str(posted))
         with patch.dict(self.info["C9"], is_ext_shared=True):
             self.click("source")
@@ -93,14 +94,16 @@ class ImprovementTest(unittest.TestCase):
             posted["blocks"][-1]["elements"][0]["text"]["emoji"] = True
             changed = deepcopy(posted)
             changed["blocks"][1]["text"]["text"] = "別の内容"
+            different_owner = deepcopy(posted)
+            different_owner["blocks"][0]["text"]["text"] = "<@U24>さんから改善要望が届きました ↓"
             wrong = deepcopy(posted)
             wrong["blocks"][-1]["elements"][0]["value"] = "other"
-            return {"messages": [changed, wrong, posted | {"bot_id": "B2"}, posted | {"channel": "C1"},
+            return {"messages": [changed, different_owner, wrong, posted | {"bot_id": "B2"}, posted | {"channel": "C1"},
                                  posted | {"thread_ts": "99.1"}, posted]}
 
         self.client.conversations_history.side_effect = history
         with self.assertLogs("src.improvements", "WARNING"):
-            self.assertEqual(self.propose(), "")
+            self.assertIn("送りました", self.propose())
         self.client.conversations_history.assert_called_once_with(channel="C9", limit=15)
         self.client.chat_postMessage.assert_called_once()
         self.click("all", ts="100.2")

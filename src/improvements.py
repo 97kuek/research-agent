@@ -44,6 +44,10 @@ def validate_improvement(reason, instruction) -> tuple[str, str]:
     return plain_instruction(reason, 160), plain_instruction(instruction, 240)
 
 
+def confirmation(instruction):
+    return f"改善要望として受け取り、管理チャンネルに送りました。\n\n**改善要望の内容**\n{instruction}"
+
+
 def _choices(row):
     if row["target_id"] and row["state"] == "pending":
         return row["target_scope"], "reject"
@@ -77,7 +81,11 @@ def _card(proposal, notice=""):
         else:
             title = f"改善案　{_STATUS[state]}"
         blocks = proposal_blocks(title, proposal["instruction"], proposal["reason"], proposal["previous"])
-        # 書式を使うのは Bot が照合したチャンネルの参照だけ。
+        # 氏名は Slack に解決させる。棚卸しと本人限定の教訓共有には依頼者を付けない。
+        if state in ("pending", "proposed") and proposal["requester"]:
+            title = "改善要望が届きました"
+            heading = f"<@{proposal['requester']}>さんから{title} ↓"
+            blocks[0] = {"type": "section", "text": {"type": "mrkdwn", "text": heading, "verbatim": True}}
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": detail, "verbatim": True}]})
     if notice:
         blocks.append(plain(notice))
@@ -181,8 +189,9 @@ class Improvements:
             if write:
                 db.execute("BEGIN IMMEDIATE")
                 # 保存済みの承認・カード ID を維持したまま初回だけ列を足す。
-                if not db.execute("SELECT 1 FROM pragma_table_info('improvements') WHERE name='target_id'").fetchone():
-                    for column in ("target_id", "target_scope", "previous"):
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(improvements)")}
+                for column in ("target_id", "target_scope", "previous", "requester"):
+                    if column not in columns:
                         db.execute(f"ALTER TABLE improvements ADD COLUMN {column} TEXT")
             yield db
 
@@ -201,12 +210,15 @@ class Improvements:
             return source
 
     def propose(self, client, *, channel, thread, owner, reason, instruction, kind) -> str:
-        _, notice = self.submit(client, channel=channel, thread=thread, owner=owner, reason=reason,
-                                instruction=instruction, kind=kind)
-        return notice
+        """Slack で直接依頼を受けたときだけ、投稿者を管理者に知らせる。"""
+        if not isinstance(owner, str) or not re.fullmatch(r"[UW][A-Z0-9]+", owner):
+            return "改善要望の依頼者を確認できませんでした。"
+        status, notice = self.submit(client, channel=channel, thread=thread, owner=owner, reason=reason,
+                                     instruction=instruction, kind=kind, direct=True)
+        return confirmation(instruction.strip()) if status == "sent" else notice
 
     def submit(self, client, *, channel, reason, instruction, kind, thread=None, owner=None, before_submit=None,
-               target_id=None, action="add"):
+               target_id=None, action="add", direct=False):
         """対話と夜間の棚卸しで同じ検査・承認を行い、処理結果と対話用の案内を返す。"""
         if (kind not in ("instruction", "code") or action not in ("add", "edit", "delete")
                 or (action == "add" and target_id is not None)
@@ -234,6 +246,7 @@ class Improvements:
         if not source:
             return "access_changed", "チャンネルの公開範囲または参加状況により、改善案を管理先へ共有できません。"
         proposal = dict(id=secrets.token_hex(16), admin=self.admin_channel, source=channel,
+                        requester=owner if direct else None,
                         reason=reason, instruction=instruction, state="proposed" if kind == "code" else "pending",
                         target_id=target_id, target_scope=None, previous=None)
         try:
@@ -257,8 +270,8 @@ class Improvements:
                     return "duplicate", ("同じ改善案が確認待ちです。" if existing["state"] == proposal["state"]
                                          else "同じ指示は適用済みです。")
                 db.execute("""INSERT INTO improvements
-                    (id, admin, source, reason, instruction, state, target_id, target_scope, previous)
-                    VALUES (:id, :admin, :source, :reason, :instruction, :state, :target_id, :target_scope, :previous)""",
+                    (id, admin, source, requester, reason, instruction, state, target_id, target_scope, previous)
+                    VALUES (:id, :admin, :source, :requester, :reason, :instruction, :state, :target_id, :target_scope, :previous)""",
                     proposal)
         except (OSError, sqlite3.Error):
             # ここまでは Slack への送信前なので、夜間の評価も未処理に戻せる。
@@ -285,9 +298,13 @@ class Improvements:
                 if failed:
                     return "failed", "改善案を管理者に送れませんでした。"
                 return "unconfirmed", "改善案の送信を確認できませんでした。"
-        with self._db(write=True) as db:
-            if not db.execute("UPDATE improvements SET message_ts=? WHERE id=?", (ts, proposal["id"])).rowcount:
-                return "unconfirmed", "投稿に時間がかかり、改善案を登録できませんでした。"
+        try:
+            with self._db(write=True) as db:
+                if not db.execute("UPDATE improvements SET message_ts=? WHERE id=?", (ts, proposal["id"])).rowcount:
+                    return "unconfirmed", "投稿に時間がかかり、改善案を登録できませんでした。"
+        except (OSError, sqlite3.Error):
+            log.warning("投稿した改善案の登録を確認できませんでした")
+            return "unconfirmed", "管理チャンネルに投稿しましたが、承認ボタンの登録を確認できませんでした。"
         return "sent", ""
 
     def active(self, channel):

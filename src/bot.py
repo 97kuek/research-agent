@@ -765,7 +765,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 if linked and not can_share():
                     result, is_error = "Notion の共有範囲を確認できないため、回答を保留しました。", True
                 else:
-                    result, requests = controls.prepare_reply(client, key, ts, directory, prepared[0], result)
+                    result, requests = controls.prepare_reply(key, ts, directory, prepared[0], result)
         except Exception as e:
             usage.failed(e)
             log.error("execution failed reply_id=%s (%s)", usage.reply_id, type(e).__name__)
@@ -785,7 +785,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 save_session(session_id)
 
         try:
-            result, remaining = _deliver_answer(
+            result, figure = _deliver_answer(
                 client, key, ts, result, requests, footer, usage, status,
                 owner=owner, model=model, target=target, rows=prepared[1] if prepared else {},
             )
@@ -803,10 +803,12 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 threadstate.remember(key, scope, provider, owner, request, result, files, review=review,
                                      attachments_through=ts if not resumed and complete else None)
             upload_outbox(client, channel, thread_ts, outbox, can_share=can_share)
-            if remaining and owner in ALLOWED_USER_IDS:
-                notice = controls.submit(client, key, owner, target, remaining)
-                if notice:
-                    post_reply(client, channel, thread_ts, notice)
+            if figure and owner in ALLOWED_USER_IDS:
+                try:
+                    notice = experiments.publish_figure(client, key, owner, target, figure)
+                except ValueError as exc:
+                    notice = str(exc)
+                post_reply(client, channel, thread_ts, notice)
         except Exception:
             log.exception("failed to post reply")
             status.clear()
@@ -822,7 +824,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
 
 
 def _deliver_answer(client, key, ts, answer, requests, footer, usage, status, *, owner, model, target, rows):
-    """確認カードと一緒に表示した内容と、回答後に扱う依頼を返す。"""
+    """実際に表示した回答と、回答後に送る論文用の図の指定を返す。"""
     channel, thread = key.split(":", 1)
     shown = []
 
@@ -830,15 +832,27 @@ def _deliver_answer(client, key, ts, answer, requests, footer, usage, status, *,
         post_reply(client, channel, thread, answer, footer=footer, reply_id=usage.reply_id)
         shown.append(answer)
 
-    cards, remaining = [], []
+    cards, admin = [], []
+    figure = None
     for item in requests:
-        (cards if item["name"] in request_tools.CARD_KINDS else remaining).append(item)
-    if not cards:
-        send_answer()
-        return answer, remaining
+        if item["name"] in request_tools.ADMIN_REQUESTS:
+            admin.append(item)
+        elif item["name"] in request_tools.CARD_KINDS:
+            cards.append(item)
+        elif item["name"] == "prepare_paper_figure":
+            figure = item["arguments"]
 
     # 送信し始めた提案を、再起動時にもう一度作らない。
-    threadstate.end_turn(key, ts)
+    if admin or cards:
+        threadstate.end_turn(key, ts)
+    if admin:
+        receipts = [controls.submit_admin(client, key, owner, item) for item in admin]
+        answer = "\n\n".join(receipts + ([answer] if answer else []))
+    if admin or not cards:
+        send_answer()
+    if not cards:
+        return answer, figure
+
     current = threadstate.get(key)
     for item in cards:
         # 検査前に「開始できます」などと伝えない。検査で止まったらその理由だけを表示する。
@@ -852,7 +866,7 @@ def _deliver_answer(client, key, ts, answer, requests, footer, usage, status, *,
         elif answer is None and owner in current.get(f"{kind}_cards", {}):
             status.clear()
         shown.append(notice or text)
-    return "\n".join(shown), remaining
+    return "\n".join(shown), figure
 
 
 def resume_thread(key, turns):

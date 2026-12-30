@@ -350,34 +350,33 @@ def respond_notion(client, key, owner, message_ts, action):
     client.chat_update(channel=channel, ts=message_ts, text=text, blocks=[plain(text)])
 
 
-def prepare_reply(client, key, ts, directory, context, answer):
-    """確認カードだけで答えられるときは本文を省く。"""
+def prepare_reply(key, ts, directory, context, answer):
+    """カードや管理先への送信結果だけで答えられるときは、モデルの説明を省く。"""
     try:
         requests = {item["name"]: item for item in request_tools.read_requests(Path(directory), context)}
     except ValueError:
         return "提案の内容を読み取れなかったため、設定は変更していません。", []
     include = [item["arguments"].pop("include_answer", False) for name, item in requests.items()
-               if name in request_tools.CARD_KINDS]
+               if name in request_tools.CARD_KINDS or name in request_tools.ADMIN_REQUESTS]
     if include and len(include) == len(requests) and not any(include):
         return None, list(requests.values())
     if watch := requests.pop("set_thread_watch", None):
         if not threadstate.set_watch(key, ts, **watch["arguments"]):
             answer = "新しい依頼で指定した返信範囲を維持しています。"
-    change = requests.pop("propose_default_model", None)
-    remaining = list(requests.values())
-    if not change:
-        return answer, remaining
-    args = change["arguments"]
-    # 管理先への送信開始後に中断しても、同じ依頼を自動で再実行しない。
-    threadstate.end_turn(key, ts)
+    return answer, list(requests.values())
+
+
+def submit_admin(client, key, owner, item):
+    """管理先を設定から、依頼者と提案元を Slack の投稿から確定する。"""
+    channel, thread = key.split(":", 1)
+    args = item["arguments"]
     try:
-        status = model_updates.request(client, key.split(":", 1)[0], args.get("model"), args.get("effort"))
+        if item["name"] == "propose_improvement":
+            return improvements().propose(client, channel=channel, thread=thread, owner=owner, **args)
+        return model_updates.request(client, channel, args.get("model"), args.get("effort"))
     except Exception as exc:
-        log.warning("default model proposal unconfirmed (%s)", type(exc).__name__)
-        status = "管理チャンネルへの送信を確認できませんでした。既定は変えていません。"
-    if args.get("include_answer") or remaining:
-        status += "\n\n" + answer
-    return status, remaining
+        log.warning("%s unconfirmed (%s)", item["name"], type(exc).__name__)
+        return "管理チャンネルへの送信を確認できませんでした。"
 
 
 def offer_card(client, key, owner, model, effort, target, item, rows, *, before_card=None):
@@ -402,21 +401,3 @@ def offer_card(client, key, owner, model, effort, target, item, rows, *, before_
     except Exception as exc:
         log.warning("%s card unconfirmed (%s)", kind, type(exc).__name__)
         return "", "確認カードの送信を確認できませんでした。"
-
-
-def submit(client, key, owner, target, requests):
-    """モデルは提案のみを作る。宛先、所有者、確認済みの版は Slack の依頼から確定する。"""
-    channel, thread = key.split(":", 1)
-    notices = []
-    for item in requests:
-        args = item["arguments"]
-        if item["name"] == "prepare_paper_figure":
-            from . import experiments
-            try:
-                notices.append(experiments.publish_figure(client, key, owner, target, args))
-            except ValueError as exc:
-                notices.append(str(exc))
-        elif item["name"] == "propose_improvement":
-            if notice := improvements().propose(client, channel=channel, thread=thread, owner=owner, **args):
-                notices.append(notice)
-    return "\n".join(notices)

@@ -28,6 +28,7 @@ READERS = ("search_slack", "read_thread", "read_metrics", *FIGURE_TOOLS, *NOTION
 READER_KEY = "AGENT_READER_KEY"
 CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
               "schedule_task": "schedule", "manage_task": "schedule"}
+ADMIN_REQUESTS = ("propose_improvement", "propose_default_model")
 FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propose_improvement",),
          "notion.json": ("propose_notion_change",),
          "model.json": ("propose_default_model",),
@@ -45,7 +46,10 @@ def _text(limit):
 
 
 def _tool(name, description, properties, required, *, report=False):
-    if name in CARD_KINDS and not report:
+    if name in ADMIN_REQUESTS:
+        properties["include_answer"] = {"type": "boolean", "description":
+            "送信結果と要望は Bot が伝える。別の質問への回答や依頼された結果もあるときだけ true。"}
+    elif name in CARD_KINDS and not report:
         properties["include_answer"] = {"type": "boolean", "description":
             "提案だけなら確認カードが出る。質問への回答や実験結果も伝えるときだけ true。"}
     return {
@@ -190,15 +194,14 @@ def _tools(context):
             tools.append(_tool(
                 "propose_default_model",
                 "このチャンネルで今後使う既定のモデルやエフォートを管理者に提案する。"
-                "指定された項目だけ渡す。model は呼び名、版付きの表示名、公式 ID に対応。"
-                "別の質問にも答えるときだけ include_answer を true にする。",
-                {"model": _text(64), "effort": {"type": "string", "enum": list(EFFORTS)},
-                 "include_answer": {"type": "boolean"}}, [],
+                "指定された項目だけ渡す。model は呼び名、版付きの表示名、公式 ID に対応。",
+                {"model": _text(64), "effort": {"type": "string", "enum": list(EFFORTS)}}, [],
             ))
         tools.append(_tool(
             "propose_improvement",
             "管理者への改善案。返信や研究手順への指示で実現できれば instruction、Bot のコードやスキルの修正が必要なら code。"
-            "元の会話を知らない人にも分かるよう、instruction に次からいつ何をするか、reason に何に困ったかを平易に各1行で書く。",
+            "instruction は依頼者と管理者の両方にそのまま届く。次からいつ何をするかを短く書き、reason に困ったことを1行で書く。"
+            "元の会話の数値や固有名詞を例として載せない。",
             {"reason": _text(160), "instruction": _text(240), "kind": {"type": "string", "enum": ["instruction", "code"]}},
             ["kind", "reason", "instruction"],
         ))
@@ -454,11 +457,12 @@ def _call(directory, context, name, args, reader_key=None):
         return _result("提案を保存できませんでした。", True)
     if name == "set_thread_watch":
         return _result("このスレッドの次の投稿から適用。返信の範囲だけ一言で伝えてください。")
-    if name == "propose_improvement":
-        return _result("改善案を用意しました。bot が確認を進め、管理者が採否を決めます。まだ反映されていません。")
     if name == "propose_experiment" and context.get("report"):
         return _result("次の実験案を受け付けました。今回の実験結果を報告してください。")
-    if name in CARD_KINDS or name == "propose_default_model":
+    if name == "propose_improvement":
+        return _result("要望の内容と送信結果は Bot が自動で返信します。最終回答は、要望とは別に聞かれた質問の答えだけにしてください。"
+                       "改善案の説明や送信状況を書くと同じ返信に重複します。")
+    if name in CARD_KINDS or name in ADMIN_REQUESTS:
         return _result("候補を保存しました。確認と送信は Bot が行います。別の質問や結果があれば、その回答だけを書いてください。")
     if name == "prepare_paper_figure":
         return _result("論文用の図の指定を受け付けました。")

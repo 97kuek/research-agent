@@ -121,7 +121,8 @@ class RequestToolsTest(unittest.TestCase):
                         {"lead_minutes": 1441}, {"lead_minutes": -1}, {"job_id": "other"}, {"channel": "elsewhere"}):
             requests.append(call("schedule_task", **{**SCHEDULE, **invalid}))
         for invalid in ({"reason": "x" * 161}, {"instruction": "x" * 241}, {"reason": "a\nb"},
-                        {"reason": "https://example.org/"}, {"instruction": "<@U12345678>"}, {"instruction": 1}):
+                        {"reason": "https://example.org/"}, {"instruction": "<@U12345678>"}, {"instruction": 1},
+                        {"requester": "U42"}, {"owner": "U42"}, {"include_answer": "false"}):
             requests.append(call("propose_improvement", **{**IMPROVEMENT, **invalid}))
         replies = self.run_stdio(*requests)
         self.assertEqual(len(replies), len(requests))

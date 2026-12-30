@@ -341,18 +341,27 @@ class ControlsTest(BotTestCase):
 
     def test_improvement_requires_admin_and_applies_to_both_models(self):
         rule = "実験ごとの表を先頭に置く。"
-        self.request("propose_improvement", {"kind": "instruction", "reason": "数字を比較したい", "instruction": rule})
-        answer, card_post = self.client.chat_postMessage.call_args_list
-        self.assertEqual(answer.kwargs["channel"], "C1")
-        self.assertIn("応答", answer.kwargs["text"])
-        card = card_post.kwargs
+        args = {"kind": "instruction", "reason": "数字を比較したい", "instruction": rule}
+        self.request("propose_improvement", args)
+        card, reply = [c.kwargs for c in self.client.chat_postMessage.call_args_list]
         self.assertEqual(card["channel"], "C9")
+        self.assertIn("<@U1>さんから改善要望が届きました", card["blocks"][0]["text"]["text"])
+        self.assertEqual(card["blocks"][1]["text"]["text"], rule)
         self.assertNotIn("いつもの集計", str(card))
+        self.assertEqual((reply["channel"], reply["thread_ts"]), ("C1", "100.1"))
+        receipt = reply["blocks"][0]["text"]
+        self.assertEqual(receipt, "改善要望として受け取り、管理チャンネルに送りました。\n\n**改善要望の内容**\n" + rule)
+        self.assertIn(receipt, threadstate.get(self.KEY)["context"]["exchanges"][-1]["text"])
+        self.request("propose_improvement", args, ts="100.15")
+        self.assertEqual(self.client.chat_postMessage.call_count, 3)
+        duplicate = self.client.chat_postMessage.call_args.kwargs["text"]
+        self.assertIn("確認待ち", duplicate)
+        self.assertNotIn("送りました", duplicate)
         button = card["blocks"][-1]["elements"][0]
         self.assertEqual(button["action_id"], "improvement_source")
         for user in ("U1", "U9"):
             self.assertFalse(controls.improvements().instructions("C1"))
-            body = {"user": {"id": user}, "channel": {"id": "C9"}, "message": {"ts": "200.2"}, "actions": [button]}
+            body = {"user": {"id": user}, "channel": {"id": "C9"}, "message": {"ts": "200.1"}, "actions": [button]}
             self.bot.on_improvement(mock.Mock(), body, self.client)
         for ts, model in [("100.2", "opus"), ("100.3", "sol")]:
             self.request(None, {}, ts, model)
@@ -361,11 +370,13 @@ class ControlsTest(BotTestCase):
 
     def test_same_request_can_propose_code_without_editing_or_adding_a_rule(self):
         with mock.patch.object(feedback, "start") as start:
-            self.request("propose_improvement", {"kind": "code", "reason": "数字を比較したい",
+            self.request("propose_improvement", {"kind": "code", "reason": "数字を比較したい", "include_answer": True,
                                                   "instruction": "集計表を並べ替えるボタンを追加する。"}, model="opus")
             start.assert_not_called()
-        self.assertEqual([c.kwargs["channel"] for c in self.client.chat_postMessage.call_args_list], ["C1", "C9"])
-        card, = (c.kwargs for c in self.client.chat_postMessage.call_args_list if c.kwargs["channel"] == "C9")
+        card, reply = [c.kwargs for c in self.client.chat_postMessage.call_args_list]
+        self.assertEqual((card["channel"], reply["channel"]), ("C9", "C1"))
+        self.assertIn("<@U1>", str(card))
+        self.assertIn("集計表を並べ替えるボタンを追加する。\n\n応答", reply["text"])
         self.assertEqual([button["action_id"] for button in card["blocks"][-1]["elements"]],
                          ["improvement_code", "improvement_reject"])
         self.assertFalse(controls.improvements().instructions("C1"))
