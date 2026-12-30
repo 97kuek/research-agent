@@ -313,3 +313,44 @@ def read_thread(client, channel, allowed, thread, after=None, *, experiment=None
     if last and _more(page):
         result["next_after"] = last
     return json.dumps(result, ensure_ascii=False)
+
+
+_PAPER_ID = re.compile(
+    r"(?<![\w./:@%?=&#-])(?:"
+    r"(?:https?://(?:dx\.)?doi\.org/|doi\s*[:：]\s*)?"
+    r"(?P<doi>10\.\d{4,9}/(?:[-._()/:a-z0-9]|;(?!10\.\d{4,9}/)){1,200})(?![-._()/:])|"
+    r"(?:https?://(?:www\.)?arxiv\.org/(?:abs|pdf|html)/|arxiv\s*[:：]\s*)"
+    r"(?P<arXiv>(?:\d{4}\.\d{4,5}|[a-z.-]+/\d{7})(?:v\d+)?)|"
+    r"https?://aclanthology\.org/(?P<ACL>\d{4}\.[a-z0-9-]+\.\d+|[a-z]\d{2}-\d{4})|"
+    r"(?:https?://pubmed\.ncbi\.nlm\.nih\.gov/|pmid\s*[:：]\s*)(?P<PMID>\d{1,9})|"
+    r"https?://openreview\.net/(?:forum|pdf)\?id=(?P<OpenReview>[\w-]{1,64})"
+    r")(?![\w%])", re.ASCII | re.IGNORECASE,
+)
+
+
+def paper_history(client, channel, thread, after=None):
+    """配信先の当 Bot 投稿から文献 ID と時刻を返す。既出かどうかはモデルが照合する。"""
+    page = json.loads(read_thread(client, channel, set(), thread, after))
+    result = {key: page[key] for key in ("next_after", "incomplete") if key in page}
+    posts = []
+    for post in page["messages"]:
+        if post.get("truncated"):
+            result["truncated"] = True
+        ids = []
+        # URL 内の区切りを戻す。途中で切れた ID を別の文献として渡さない。
+        text = re.sub("%2[fF]", "/", post["text"])
+        for match in _PAPER_ID.finditer(text):
+            if post.get("truncated") and match.end() == len(text):
+                continue
+            kind = match.lastgroup
+            value = match[kind]
+            if contains_credential(value) or "//" in value:
+                continue
+            if kind == "doi":
+                value = value.lower().rstrip(".;:")
+                if value.endswith(")") and value.count(")") > value.count("("):
+                    value = value[:-1]
+            ids.append(f"{kind}:{value}")
+        if ids:
+            posts.append({"posted_at": post["posted_at"], "ids": list(dict.fromkeys(ids))})
+    return json.dumps({"posts": posts, **result}, ensure_ascii=False)

@@ -174,6 +174,35 @@ class SlackReaderTest(unittest.TestCase):
                 self.assertEqual(replies.call_args.kwargs["channel"], "C1")
                 self.assertEqual(replies.call_args.kwargs["ts"], PARENT)
 
+    def test_paper_history_returns_only_identifiers_from_our_visible_thread_posts(self):
+        replies = self.client.conversations_replies
+        ts = "1700000002.000001"
+        text = ("非公開メモ <https://doi.org/10.1000/Test|原文> DOI:10.1000/test. "
+                "https://doi.org/10.1000/one%2Fpart;10.1000/two https://doi.org/10.1000/skip%3Cx "
+                "https://arxiv.org/pdf/2401.01234v2.pdf arXiv:hep-th/9901001 "
+                "https://aclanthology.org/2025.emnlp-main.1017/ PMID:12345 "
+                "<https://openreview.net/forum?id=AbCd_09&token=hidden|リンク> "
+                "https://private.test/10.1000/secret https://doi.org/10.1000/xapp-test-token")
+        replies.side_effect = [
+            {"messages": [
+                message(PARENT, "DOI:10.1000/user"),
+                message("1700000001.000001", "DOI:10.1000/other", thread_ts=PARENT, bot_id="B9"),
+                message(ts, "DOI:10.1000/foreign", thread_ts="123.1", bot_id="BBOT"),
+                message(ts, text, thread_ts=PARENT, bot_id="BBOT"),
+                message("1700000003.000001", "文" * 12001, thread_ts=PARENT, user="UBOT"),
+            ]},
+            {"messages": [message("1700000003.000001", "文" * 12001, thread_ts=PARENT, user="UBOT")]},
+        ]
+        first = json.loads(slack_reader.paper_history(self.client, "C1", PARENT))
+        self.assertEqual(first, {"posts": [{"posted_at": "2023-11-14T22:13:22+00:00", "ids": [
+            "doi:10.1000/test", "doi:10.1000/one/part", "doi:10.1000/two",
+            "arXiv:2401.01234v2", "arXiv:hep-th/9901001", "ACL:2025.emnlp-main.1017",
+            "PMID:12345", "OpenReview:AbCd_09"]}], "next_after": ts})
+        second = json.loads(slack_reader.paper_history(self.client, "C1", PARENT, first["next_after"]))
+        self.assertEqual(second, {"posts": [], "truncated": True})
+        self.assertEqual(replies.call_args.kwargs["oldest"], ts)
+        self.client.conversations_history.assert_not_called()
+
     def test_invalid_or_foreign_thread_never_reads_messages(self):
         for thread in (f"C2:{PARENT}", "C1:invalid", "", f"C1:{PARENT}:extra",
                        "https://workspace.slack.com/archives/C2/p1700000000000001"):
