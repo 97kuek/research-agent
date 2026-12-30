@@ -9,8 +9,10 @@ import threading
 import time
 from itertools import batched
 
+from slack_sdk.errors import SlackApiError
+
 from . import config, model_catalog, profiles, slack_reader, threadstate
-from .slack_blocks import actions, labeled, posted_ts
+from .slack_blocks import actions, labeled, publish_card
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -154,6 +156,22 @@ def _message(candidate, group, token):
                                      *blocks, buttons]}
 
 
+def _card_exists(client, admin, ts):
+    """削除を確認できたときだけ False。空の履歴や権限不足では判断を保留する。"""
+    if not slack_reader.internal_channel(client, admin):
+        return None
+    try:
+        page = client.conversations_replies(channel=admin, ts=ts, limit=1)
+    except SlackApiError as exc:
+        return False if exc.response.get("error") in ("thread_not_found", "message_not_found") else None
+    except OSError:
+        return None
+    for message in page.get("messages", []):
+        if message.get("ts") == ts and message.get("channel", admin) == admin:
+            return message.get("subtype") != "tombstone"
+    return None
+
+
 def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=False):
     """同じ固定版の確認待ちの投稿には、後から届いた変更希望もまとめる。"""
     # エフォートだけの依頼は、確認待ちの新版と独立して現在のモデルで試す。
@@ -161,7 +179,7 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
     card_key = "effort_cards" if effort_only else "cards"
     model = candidate["id"]
     prior = threadstate.get(KEY).get(card_key, {})
-    verified, additions = {}, {}
+    verified, additions, existing = {}, {}, {}
     for channel, profile in targets.items():
         old, old_effort = defaults_for(channel, profile)
         requested = effort or old_effort
@@ -177,19 +195,26 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
         if requested != old_effort:
             details["old_effort"] = old_effort
         previous = prior.get(channel, {})
-        if previous.get("details") == details and (automatic or previous.get("status") == "pending"):
-            if not automatic:
-                return "管理チャンネルでこの変更を提案済みです。"
+        same = previous.get("details") == details
+        if same and automatic and previous["status"] != "pending":
             continue
         if (previous.get("status") == "pending" and previous["details"]["admin"] == admin
                 and _matches_source(previous["details"], details["workspace"], (old, old_effort))):
             if automatic and "old_effort" in previous["details"]:
                 continue
             pending = previous["details"]["model"]
-            if pending != model and not model_catalog.is_newer(model, pending):
-                if not automatic:
+            if same or (pending != model and not model_catalog.is_newer(model, pending)):
+                ts = previous["ts"]
+                if ts not in existing:
+                    existing[ts] = _card_exists(client, admin, ts)
+                if existing[ts] is not False:
+                    if automatic:
+                        continue
+                    if existing[ts] is None:
+                        return "管理チャンネルの提案を確認できませんでした。既定は変えていません。"
+                    if same:
+                        return "管理チャンネルでこの変更を提案済みです。"
                     return "別のモデルへの変更が管理チャンネルで確認待ちです。"
-                continue
         if requested not in verified:
             verified[requested] = _available(candidate, requested)
         if verified[requested]:
@@ -217,12 +242,10 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
             return
         token = secrets.token_hex(16)
         message = _message(candidate, group, token)
-        if ts:
-            posted = client.chat_update(channel=admin, ts=ts, **message)
-        else:
-            posted = client.chat_postMessage(channel=admin, unfurl_links=False, **message)
+        if existing.get(ts) is False:
+            ts = None
         try:
-            message_ts = posted_ts(posted, admin, expected=ts)
+            message_ts = publish_card(client, admin, None, ts, unfurl_links=False, **message)
         except ValueError:
             return "管理チャンネルへの通知を確認できませんでした。"
         for card in group.values():

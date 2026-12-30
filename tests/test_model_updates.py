@@ -8,6 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from slack_sdk.errors import SlackApiError
+
 from bot_case import config
 from src import model_catalog, model_updates as updates, profiles, threadstate
 
@@ -37,6 +39,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.admin = {"id": "C9", "is_member": True, "is_ext_shared": False}
         self.client.conversations_info.side_effect = lambda channel: {
             "channel": self.admin if channel == "C9" else {"id": channel, "is_member": True, "is_ext_shared": False}}
+        self.client.conversations_replies.side_effect = lambda **kw: {"messages": [{"ts": kw["ts"]}]}
         self.client.chat_postMessage.side_effect = lambda **kw: {
             "ok": True, "channel": kw["channel"], "ts": f"200.{self.client.chat_postMessage.call_count}",
         }
@@ -147,6 +150,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertNotIn(str(self.root), str(posted))
         self.clock.time.return_value += updates.DAY + 1
         updates.scan(self.client)
+        self.client.conversations_replies.assert_called_once_with(channel="C9", ts="200.1", limit=1)
         self.client.chat_update.assert_not_called()
         self.press(apply=False, select=["C2"])
         self.press(select=["C1"])
@@ -156,6 +160,34 @@ class ModelUpdateTest(unittest.TestCase):
         self.client.chat_update.assert_called_once()
         self.run.assert_called_once()
         self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
+
+    def test_only_confirmed_deletion_reopens_a_pending_request(self):
+        updates.request(self.client, "C1", "sol")
+        self.assertIn("提案済み", updates.request(self.client, "C1", "sol"))
+        self.assertIn("確認待ち", updates.request(self.client, "C1", "opus"))
+        self.client.conversations_replies.side_effect = [
+            TimeoutError(), {"messages": []}, SlackApiError("denied", {"error": "missing_scope"}),
+            SlackApiError("deleted", {"error": "thread_not_found"}),
+        ]
+        for _ in range(3):
+            self.assertIn("確認できません", updates.request(self.client, "C1", "sol"))
+        self.client.chat_postMessage.assert_called_once()
+        self.run.assert_called_once()
+        updates.request(self.client, "C1", "sol")
+        self.press(number=1)
+        self.assertEqual(self.default(), "sol")
+        self.press(number=2)
+        self.assertEqual(self.default(), SOL["id"])
+
+    def test_replacing_a_deleted_group_card_preserves_all_targets_and_requires_a_new_selection(self):
+        updates.request(self.client, "C1", "sol")
+        with patch.object(self.client, "chat_update", side_effect=SlackApiError("deleted", {"error": "message_not_found"})):
+            updates.request(self.client, "C2", "sol")
+        self.press(number=1)
+        self.press(number=2)
+        self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
+        self.press(number=2, select=["C1", "C2"])
+        self.assertEqual((self.default(), self.default("C2")), (SOL["id"], SOL["id"]))
 
     def test_only_selected_channels_change_across_checkbox_groups_and_restart(self):
         channels = [f"C{i:02}" for i in range(11)]

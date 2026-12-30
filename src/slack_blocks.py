@@ -11,7 +11,7 @@ def posted_ts(response, channel, *, expected=None):
     return ts
 
 
-def publish_card(client, channel, thread, ts, *, text, blocks):
+def publish_card(client, channel, thread, ts, *, text, blocks, **post_options):
     """確認中なら同じ投稿を更新する。削除が確認できた場合だけ新しく投稿し直す。"""
     if ts:
         try:
@@ -21,7 +21,7 @@ def publish_card(client, channel, thread, ts, *, text, blocks):
                 raise
         else:
             return posted_ts(updated, channel, expected=ts)
-    posted = client.chat_postMessage(channel=channel, thread_ts=thread, text=text, blocks=blocks)
+    posted = client.chat_postMessage(channel=channel, thread_ts=thread, text=text, blocks=blocks, **post_options)
     return posted_ts(posted, channel)
 
 
