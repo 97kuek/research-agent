@@ -519,6 +519,18 @@ class ControlsTest(BotTestCase):
         self.bot.StatusReporter.return_value.clear.assert_called_once()
         self.assertEqual(len((self.folder / "usage.jsonl").read_text().splitlines()), 2)
 
+    def test_changed_experiment_invalidates_start_even_if_another_receipt_fails_first(self):
+        args = self.experiment_args()
+        self.request("propose_experiment", args)
+        old = threadstate.get(self.KEY)["experiment_cards"][self.owner]
+        requests = [dict(name="propose_experiment", arguments={**args, "gpu_index": 0}),
+                    dict(name="propose_improvement", arguments={})]
+        with (mock.patch.object(request_tools, "read_requests", return_value=requests),
+              mock.patch.object(controls, "submit_admin", return_value="提案を送りました。"),
+              mock.patch.object(self.bot, "post_reply", side_effect=TimeoutError())):
+            self.request(None, {}, ts="100.2")
+        self.assertIsNone(controls.matching_card(self.KEY, self.owner, "experiment", old["ts"], old["token"]))
+
     def test_invalid_command_does_not_send_a_premature_answer_or_create_a_card(self):
         args = self.experiment_args()
         self.request("propose_experiment", {**args, "command": "python -c pass", "include_answer": True})

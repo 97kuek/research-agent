@@ -775,6 +775,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     result, is_error = "Notion の共有範囲を確認できないため、回答を保留しました。", True
                 else:
                     result, requests = controls.prepare_reply(key, ts, directory, prepared[0], result)
+                # 管理者への依頼など、同時に頼まれた別の操作が先に失敗する場合もある。
+                if any(item["name"] == "propose_experiment" for item in requests):
+                    experiments.withdraw_preview(client, key, owner)
         except Exception as e:
             usage.failed(e)
             log.error("execution failed reply_id=%s (%s)", usage.reply_id, type(e).__name__)

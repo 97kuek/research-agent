@@ -493,6 +493,16 @@ class ExperimentTest(unittest.TestCase):
         self.press(nonce=token)
         self.assert_not_started()
 
+    def test_busy_gpu_in_revised_proposal_disables_previous_cpu_start(self):
+        self.preview()
+        self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+        with self.assertRaises(gpu.Busy):
+            self.preview(2, command="python sum.py 6")
+        self.assertEqual(self.client.chat_update.call_args.kwargs["ts"], "200.1")
+        self.assertIn("取り下げ", self.client.chat_update.call_args.kwargs["text"])
+        self.press()
+        self.assert_not_started()
+
     def test_existing_output_is_not_reported_as_a_new_experiment(self):
         self.preview()
         token = threadstate.get(self.key)["experiment_cards"]["U1"]["token"]
@@ -565,6 +575,66 @@ class ExperimentTest(unittest.TestCase):
         self.wait_for_exit()
         self.assert_parent(2, "▶︎合計を確認")
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
+
+    def test_recovery_registers_an_already_launched_experiment_without_restarting_it(self):
+        def launch(folder, *_):
+            folder.mkdir(parents=True)
+            (folder / "runner.lock").touch()
+            (folder / "output.log").write_text("ok")
+            (folder / "returncode").write_text("0\n")
+
+        self.preview()
+        with mock.patch.object(experiment_runner, "launch", side_effect=launch) as start:
+            with mock.patch.object(sessions, "register", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                self.press()
+            self.assertFalse(sessions.is_registered(self.run_key))
+            self.poll(recover=True)
+            self.poll()
+            start.assert_called_once()
+        self.assertTrue(sessions.is_registered(self.run_key))
+        self.post.assert_called_once()
+
+    def test_busy_notebook_during_cancel_only_retries_the_provisional_record(self):
+        self.preview(2)
+        self.idle.side_effect = [self.idle.return_value, gpu.Busy(self.idle.return_value.uuid, "使用中")]
+        with mock.patch.object(experiment_runner, "launch") as start:
+            with mock.patch.object(experiment_records, "cancel_start", side_effect=experiment_records.NotebookBusy):
+                self.press()
+            due = threadstate.get(self.run_key)["experiment"]["cancel_pending"]["retry_at"]
+            with mock.patch.object(experiments.time, "time", return_value=due + 1):
+                self.poll(recover=True)
+                self.poll()
+            self.press()
+            start.assert_not_called()
+        self.assertFalse(sessions.is_registered(self.run_key))
+        self.assertNotIn("cancel_pending", threadstate.get(self.run_key)["experiment"])
+        self.turn.assert_not_called()
+        with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT status FROM experiments").fetchall(), [("not_started",)])
+
+    def test_unstarted_parent_closes_on_dismissal_replacement_or_expiry(self):
+        for reason in ("dismiss", "expire", "replace"):
+            with self.subTest(reason=reason):
+                self.idle.side_effect = None
+                self.preview(2)
+                self.idle.side_effect = [self.idle.return_value, gpu.Busy(self.idle.return_value.uuid, "使用中")]
+                self.press()
+                card = threadstate.get(self.key)["experiment_cards"]["U1"]
+                parent = card["values"]["parent_ts"]
+                key = sessions.thread_key("C1", parent)
+                self.assertFalse(sessions.is_registered(key))
+                if reason == "dismiss":
+                    self.press(dismiss=True)
+                elif reason == "replace":
+                    self.preview()
+                else:
+                    with mock.patch.object(experiments.time, "time", return_value=card["values"]["at"] + 3601):
+                        self.poll(recover=True)
+                        self.poll()
+                updates = [c.kwargs["text"] for c in self.client.chat_update.call_args_list if c.kwargs["ts"] == parent]
+                self.assertEqual(updates, ["▶︎合計を確認（未開始）"])
+                self.assertTrue(threadstate.get(key)["mentions_only"])
+                self.assert_not_started()
 
     def test_parent_post_can_only_be_retried_when_slack_did_not_accept_it(self):
         self.preview()
@@ -670,17 +740,30 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual((self.work / "started.txt").read_text(), "5\n6\n")
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["id"], folder.name)
 
-    def test_module_writes_run_specific_results_before_reporting_metrics(self):
+    def test_locked_notebook_retries_only_the_completion_for_module_output(self):
         self.script.write_text(
             "import os\nfrom pathlib import Path\n"
             "out = Path(os.environ['AGENT_EXPERIMENT_DIR'])\n"
             "(out / 'metrics.json').write_text('42')\n"
             """print('METRIC {"name":"count","value":42,"unit":"1"}')\n"""
         )
+        launch = self.enterContext(mock.patch.object(experiment_runner, "launch", wraps=experiment_runner.launch))
         folder = self.run_to_exit(command="python -m sum")
         self.assertEqual((folder / "outputs/metrics.json").read_text(), "42")
-        self.poll()
         with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
+            # 別の書き込み中は終了記録を保留し、解除後に測定値だけを取り込む。
+            db.execute("BEGIN IMMEDIATE")
+            connect = sqlite3.connect
+            with mock.patch.object(sqlite3, "connect", side_effect=lambda *a, **kw: connect(*a, timeout=0, **kw)):
+                self.poll()
+            self.turn.assert_not_called()
+            self.post.assert_not_called()
+            db.rollback()
+            self.retry_delivery()
+            launch.assert_called_once()
+            self.turn.assert_called_once()
+            self.post.assert_called_once()
+            self.assertEqual(db.execute("SELECT status FROM experiments").fetchall(), [("succeeded",)])
             self.assertEqual(db.execute("SELECT name, value FROM metrics").fetchall(), [("count", 42)])
         self.client.files_upload_v2.assert_not_called()
 

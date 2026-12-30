@@ -36,6 +36,10 @@ _MISMATCH = "実験ノートと実験の出力ログを照合できません。"
 MAX_FIGURE_POINTS = 100_000
 
 
+class NotebookBusy(ValueError):
+    """別の書き込みが終われば、同じ実験の終了記録をやり直せる。"""
+
+
 def _publish_notebook(directory, staging, path):
     """Linux の RENAME_NOREPLACE で、既存ファイルを残しつつ初回の記録を一度で公開する。"""
     rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
@@ -99,6 +103,10 @@ def _database(work_dir, *, readonly=False):
                 elif {r[0] for r in db.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL")} != set(_SCHEMA):
                     raise ValueError(_INVALID)
                 yield db
+    except sqlite3.OperationalError as exc:
+        if (getattr(exc, "sqlite_errorcode", 0) & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise NotebookBusy("実験ノートを別の処理が使用中です。") from exc
+        raise
     finally:
         os.close(directory)
 
@@ -178,8 +186,12 @@ def _experiment(db, key, run, log):
 
 def cancel_start(work_dir, key, run, folder, *, retry):
     """今回の未起動の仮記録を閉じる。GPU の空き待ちなら再試行できるよう取り消す。"""
+    if not (work_dir / "EXPERIMENTS.sqlite3").is_file():
+        raise ValueError(_INVALID)
     with _database(work_dir) as db:
         row = _experiment(db, key, run, _output_log(folder, run))
+        if not retry and (not row or row["status"] == "not_started"):
+            return  # 取消が確定してから Bot が中断した。
         if not row or row["status"] != "running" or row["output_sha256"] is not None:
             raise ValueError(_MISMATCH)
         if retry:

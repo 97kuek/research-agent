@@ -61,7 +61,24 @@ def _title(value):
     return name
 
 
-def preview(client, key, owner, model, effort, target, args, *, before_card=None):
+def _close_message(client, channel, ts, text):
+    try:
+        client.chat_update(channel=channel, ts=ts, text=text, blocks=[plain(text)])
+    except Exception as exc:
+        log.warning("could not close experiment message (%s)", type(exc).__name__)
+
+
+def _close_parent(client, run):
+    """開始の再確認をやめた場合に、先に作った親投稿だけを閉じる。"""
+    if parent := run.get("parent_ts"):
+        key = sessions.thread_key(run["channel"], parent)
+        if (record := threadstate.get(key).get("experiment")) and record["phase"] != "not_started":
+            return
+        threadstate.set_watch(key, str(time.time()), enabled=False)
+        _close_message(client, run["channel"], parent, f"▶︎{run['title']}（未開始）")
+
+
+def _prepare_preview(client, key, owner, model, effort, target, args):
     channel = key.split(":", 1)[0]
     run = dict(**args, owner=owner, channel=channel, source_thread=key,
                model=model, effort=effort, scope=target)
@@ -71,13 +88,37 @@ def preview(client, key, owner, model, effort, target, args, *, before_card=None
     run["uuid"] = device.uuid if device else None
     argv, run["digest"] = experiment_command.prepare(profile, model, args["command"], args["gpu_index"])
     run["execution"] = shlex.join(argv)
+    if device:
+        run["gpu_preview"] = device.summary
+    return run
+
+
+def withdraw_preview(client, key, owner):
+    """条件の変更を受け取ったら、古い開始権を破棄し、更新先の投稿だけ引き継ぐ。"""
     with _lock:
+        cards = controls._cards(key, "experiment")
+        old = cards.get(owner)
+        if old and old.get("token"):
+            cards[owner] = {"ts": old["ts"]}
+            threadstate.update(key, experiment_cards=cards)
+            _close_parent(client, old["values"])
+        return old and old["ts"]
+
+
+def preview(client, key, owner, model, effort, target, args, *, before_card=None):
+    with _lock:
+        # 実験終了時に届く次の提案にも同じ確認を適用する。
+        previous_ts = withdraw_preview(client, key, owner)
         previous = threadstate.get(key).get("experiment")
         if previous and previous["phase"] in ("starting", "running", "recording", "retry", "reporting", "sending"):
             raise ValueError("このスレッドの実験が進行中です。別の実験は新しいスレッドから依頼してください。")
+        try:
+            run = _prepare_preview(client, key, owner, model, effort, target, args)
+        except Exception:
+            if previous_ts:
+                _close_message(client, key.split(":", 1)[0], previous_ts, "条件が変わったため、前の案を取り下げました。")
+            raise
         run["at"] = time.time()
-        if device:
-            run["gpu_preview"] = device.summary
         text = run["title"]
         return controls.show_card(client, key, owner, "experiment", title=text, body=text, choices=_CHOICES,
                                   values=run, before_card=before_card)
@@ -191,6 +232,7 @@ def respond(client, body):
         if notice is None:
             text, block = _started_card(run)
         else:
+            _close_parent(client, run)
             text = run["title"] + "\n" + notice
             block = plain(text)
         client.chat_update(channel=channel, ts=card["ts"], text=text, blocks=[block])
@@ -262,7 +304,6 @@ def _start(client, card):
     if threadstate.get(key).get("experiment"):
         raise ValueError("このスレッドにはすでに実験があります。")
     if not reuse:
-        sessions.register(key)
         threadstate.update(key, model=run["model"], effort=run["effort"])
     try:
         link = client.chat_getPermalink(channel=run["channel"], message_ts=run["parent_ts"])
@@ -286,26 +327,59 @@ def _start(client, card):
         experiment_records.record(profile.work_dir, key, run, folder)
     except Exception:
         log.exception("could not create experiment record")
-        threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
+        threadstate.update(key, experiment={**run, "phase": "not_started"})
         raise ValueError("実験ノートに記録できません。作業場を確認してください。") from None
     try:
         # ノートの保存待ちに共有範囲、GPU の空き、実行ファイルが変わる場合がある。
         argv = checked_command(checked_resources())
         experiment_runner.launch(folder, profile.work_dir, argv, run["uuid"], config.CLI_ENV)
     except (ValueError, FileExistsError) as exc:
-        threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
+        # 取消の書き込み中に停止しても、起動や終了分析には戻さない。
+        run.update(phase="not_started", cancel_pending={})
+        threadstate.update(key, experiment=run)
         # 同じカードで再試行できるのは、起動前の仮記録を取り消せたときだけ。
         retry = isinstance(exc, _RetryStart)
-        experiment_records.cancel_start(profile.work_dir, key, run, folder, retry=retry)
-        if retry:
-            with threadstate.edit(key) as thread:
-                del thread["experiment"]
+        if not _cancel_start(client, key, run, profile=profile, retry=retry):
+            raise ValueError("実験ノートの取り消しを確認できません。") from None
         if isinstance(exc, FileExistsError):
             raise ValueError("実験の保存先に以前の記録があります。") from None
         raise
     with threadstate.edit(key) as thread:
         thread["experiment"]["phase"] = "running"
+    _register_started(key)
     return run
+
+
+def _register_started(key):
+    """返信設定の保存に失敗しても、起動した実験の記録と報告を続ける。"""
+    try:
+        sessions.register(key)
+    except (OSError, ValueError):
+        log.warning("could not register experiment thread %s", key)
+
+
+def _cancel_start(client, key, run, *, profile=None, retry=False):
+    """未起動の仮記録だけを閉じる。復旧時にはカードも開始権も復元しない。"""
+    try:
+        if profile is None:
+            if key.split(":", 1)[0] != run["channel"] or _folder(run).exists():
+                raise ValueError("未起動の実験を確認できません。")
+            profile = _profile(client, run)
+        experiment_records.cancel_start(profile.work_dir, key, run, _folder(run), retry=retry)
+    except Exception as exc:
+        if isinstance(exc, experiment_records.NotebookBusy) or slack_delivery.temporary(exc):
+            slack_delivery.defer(run["cancel_pending"], exc)
+        else:
+            log.warning("could not cancel provisional experiment (%s)", type(exc).__name__)
+            del run["cancel_pending"]
+        threadstate.update(key, experiment=run)
+        return False
+    with threadstate.edit(key) as thread:
+        if retry:
+            del thread["experiment"]
+        else:
+            del thread["experiment"]["cancel_pending"]
+    return True
 
 
 def _research_material(work_dir):
@@ -414,6 +488,8 @@ def context(key, run, owner, allowed, target, *, paper=False):
     """同じ実験の続きで参照できる実行記録と図を案内する。"""
     if not controls.readable_experiment(run, key.split(":", 1)[0], allowed, target):
         return ""
+    if run.get("phase") == "not_started":
+        return f"\n\n{run['title']} は開始前に中止した。"
     status = f"終了コード {run['code']}" if run.get("code") is not None else "終了は未確認"
     text = (f"\n\n【実験ノート {key}】{run['title']}　{status}\n{run['command']}"
             "\n実行時刻、ログの場所、測定値は作業場の EXPERIMENTS.sqlite3 で確認できる。")
@@ -595,11 +671,16 @@ def _finish(client, key, run, code, run_turn, post_reply):
         if (channel != run["channel"]
                 or code is not None and experiment_runner.inspect_run(_folder(run)) != ("finished", code)):
             raise ValueError("実験の終了記録を照合できません。")
+        if code is not None:
+            # 起動からスレッド登録までの間に停止した実験も、終了報告への返信を受け取る。
+            _register_started(key)
         points, tail = [], None
         if resumed != "reporting":
             try:
                 tail = experiment_records.record(profile.work_dir, key, run, _folder(run), code=code,
                                                  finished=True, points=points)
+            except experiment_records.NotebookBusy:
+                raise
             except Exception:
                 log.exception("could not update experiment record")
         if resumed and tail is None:
@@ -637,6 +718,9 @@ def _finish(client, key, run, code, run_turn, post_reply):
             report["image"] = proposals["image"]
         run.update(phase="sending", report=report)
         threadstate.update(key, experiment=run)
+    except experiment_records.NotebookBusy:
+        _retry(key, run)
+        return
     except Exception:
         log.exception("experiment report unconfirmed")
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
@@ -645,6 +729,14 @@ def _finish(client, key, run, code, run_turn, post_reply):
 
 
 def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
+    if run["phase"] == "not_started" and "cancel_pending" in run:
+        pending = run["cancel_pending"]
+        due = pending.get("retry_at")
+        if (recover and due is None) or (due is not None and time.time() >= due):
+            pending.pop("retry_at", None)
+            threadstate.update(key, experiment=run)
+            submit(_cancel_start, client, key, run)
+        return
     if run["phase"] == "sent":
         # 更新中の重複を避ける。再起動後は同じカードだけを再度更新できる。
         pending = run.get("result_card", {})
@@ -676,6 +768,10 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
     if run["phase"] not in ("starting", "running"):
         return
     state, code = experiment_runner.inspect_run(_folder(run))
+    if (recover and state == "running" and key.split(":", 1)[0] == run["channel"]
+            and not sessions.is_registered(key)):
+        _profile(client, run)
+        _register_started(key)
     if state != "running":
         ended = (_folder(run) / "returncode").stat().st_mtime if code is not None else time.time()
         with threadstate.edit(key) as thread:
@@ -685,14 +781,26 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
         submit(_finish, client, key, run, code, run_turn, post_reply)
 
 
+def _expire_waiting_parent(client, run, ts):
+    _close_parent(client, run)
+    _close_message(client, run["channel"], ts, f"{run['title']}\n開始の期限が切れました。")
+
+
 def poll(client, run_turn, post_reply, submit, *, recover=False):
     """監視中のモデル呼び出しはゼロ。再起動時は実行記録を確認し、成否不明な配信を繰り返さない。"""
     if not _lock.acquire(blocking=recover):
         return
     try:
-        for key, run in threadstate.experiments().items():
+        now = time.time()
+        for key, state in threadstate.experiment_threads().items():
             try:
-                _poll_one(client, key, run, run_turn, post_reply, submit, recover)
+                if run := state.get("experiment"):
+                    _poll_one(client, key, run, run_turn, post_reply, submit, recover)
+                for owner, card in state.get("experiment_cards", {}).items():
+                    pending = card.get("values", {})
+                    if (pending.get("parent_ts") and now - pending["at"] > CARD_TTL
+                            and controls.matching_card(key, owner, "experiment", card["ts"], card["token"])):
+                        submit(_expire_waiting_parent, client, pending, card["ts"])
             except Exception:
                 # 1件の記録不備で復旧全体を繰り返すと、登録済みの報告も二重に処理される。
                 log.exception("experiment poll failed for %s", key)

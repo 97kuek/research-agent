@@ -57,9 +57,14 @@ def set_watch(key, ts, *, enabled):
         return True
 
 
-def experiments():
+def experiment_threads():
+    """実行記録と、開始を待っているカードを一度に読み込む。"""
     with _lock:
-        return {key: state["experiment"] for key, state in _load().items() if state.get("experiment")}
+        return {key: state for key, state in _load().items() if state.get("experiment") or state.get("experiment_cards")}
+
+
+def experiments():
+    return {key: run for key, state in experiment_threads().items() if (run := state.get("experiment"))}
 
 
 def update(key, **fields):
