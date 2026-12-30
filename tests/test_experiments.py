@@ -499,12 +499,33 @@ class ExperimentTest(unittest.TestCase):
         self.press(nonce=token)
         self.assert_not_started()
 
-    def test_busy_gpu_in_revised_proposal_disables_previous_cpu_start(self):
+    def test_busy_gpu_in_revised_proposal_keeps_only_the_new_start(self):
         self.preview()
         self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
-        with self.assertRaises(gpu.Busy):
-            self.preview(2, command="python sum.py 6")
-        self.assertEqual(self.client.chat_update.call_args.kwargs["ts"], "200.1")
+        self.preview(2, command="python sum.py 6")
+        card = self.client.chat_update.call_args.kwargs
+        self.assertEqual(card["ts"], "200.1")
+        self.assertIn("使用中", card["text"])
+        self.assertNotIn(self.idle.return_value.uuid, card["text"])
+        token = card["blocks"][-1]["elements"][0]["value"]
+        self.press()  # 変更前の CPU のボタン
+        self.press(nonce=token, action_ts="201.1")
+        self.idle.side_effect = None
+        self.poll(recover=True)
+        self.press(nonce=token, action_ts="201.1")
+        self.assert_not_started()
+        with mock.patch.object(experiment_runner, "launch") as launch:
+            self.press(nonce=token, action_ts="201.2")
+            self.press(nonce=token, action_ts="201.3")
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[2][-1], "6")
+        self.assertEqual(launch.call_args.args[3], self.idle.return_value.uuid)
+
+    def test_unidentified_gpu_invalidates_previous_start(self):
+        self.preview()
+        self.idle.side_effect = ValueError("機器不明")
+        with self.assertRaises(ValueError):
+            self.preview(2)
         self.assertIn("取り下げ", self.client.chat_update.call_args.kwargs["text"])
         self.press()
         self.assert_not_started()

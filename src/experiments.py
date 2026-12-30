@@ -24,7 +24,7 @@ from .usage import Usage
 log = logging.getLogger(__name__)
 _lock = threading.RLock()
 CARD_TTL = 3600
-_GPU_WAIT = "GPU は使用中です。空いたらもう一度「開始」を押してください。"
+_GPU_WAIT = "GPU は使用中です。空いたら「開始」を押してください。"
 _SLACK_WAIT = "Slack との通信に失敗しました。時間をおいてもう一度「開始」を押してください。"
 _CHOICES = (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))
 
@@ -84,13 +84,21 @@ def _prepare_preview(client, key, owner, model, effort, target, args):
                model=model, effort=effort, scope=target)
     run["title"] = _title(run["title"])
     profile = _profile(client, run, starting=True)
-    device = gpu.idle_gpu(args["gpu_index"]) if args["gpu_index"] >= 0 else None
-    run["uuid"] = device.uuid if device else None
+    text = run["title"]
+    run["uuid"] = None
+    if args["gpu_index"] >= 0:
+        try:
+            device = gpu.idle_gpu(args["gpu_index"])
+            run.update(uuid=device.uuid, gpu_preview=device.summary)
+        except gpu.Busy as exc:
+            # 機器を特定できたときだけ、空き次第本人が開始できる案を残す。
+            if not exc.uuid:
+                raise
+            run.update(uuid=exc.uuid, gpu_preview=str(exc))
+            text += "\n" + _GPU_WAIT
     argv, run["digest"] = experiment_command.prepare(profile, model, args["command"], args["gpu_index"])
     run["execution"] = shlex.join(argv)
-    if device:
-        run["gpu_preview"] = device.summary
-    return run
+    return run, text
 
 
 def withdraw_preview(client, key, owner):
@@ -113,13 +121,12 @@ def preview(client, key, owner, model, effort, target, args, *, before_card=None
         if previous and previous["phase"] in ("starting", "running", "recording", "retry", "reporting", "sending"):
             raise ValueError("このスレッドの実験が進行中です。別の実験は新しいスレッドから依頼してください。")
         try:
-            run = _prepare_preview(client, key, owner, model, effort, target, args)
+            run, text = _prepare_preview(client, key, owner, model, effort, target, args)
         except Exception:
             if previous_ts:
                 _close_message(client, key.split(":", 1)[0], previous_ts, "条件が変わったため、前の案を取り下げました。")
             raise
         run["at"] = time.time()
-        text = run["title"]
         return controls.show_card(client, key, owner, "experiment", title=text, body=text, choices=_CHOICES,
                                   values=run, before_card=before_card)
 
