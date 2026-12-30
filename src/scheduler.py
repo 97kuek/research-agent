@@ -14,7 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import config, controls, experiments, jobs, model_updates, notion, profiles
-from . import request_tools, research_review, sessions, slack_delivery, weekly_report, workspace
+from . import request_tools, research_review, sessions, slack_delivery, slack_reader, weekly_report, workspace
 from .prompts import render
 from .usage import Usage
 
@@ -50,17 +50,28 @@ def _target(client, store, run, *, delivering=False):
 
 
 @contextmanager
-def _scheduled_tools(client, store, run, profile, env):
-    if not run.get("notion"):
-        yield profile
+def _scheduled_tools(client, store, run, profile, env, prompt):
+    owner, channel, grant = run["owner"], run["channel"], run.get("notion")
+    context = {}
+    if run["thread"] and profile.name == "research" and profile.guard and not profile.external:
+        context["scheduled_research"] = True
+        prompt = render("literature_digest") + "\n\n" + prompt
+    if grant:
+        binding, add = notion.grant(owner, channel, grant)
+        context["scheduled_notion"] = True
+        context["notion"] = {binding.key: {"name": binding.name, "write": add, "kind": binding.kind}}
+        profile = replace(profile, prompt=profile.prompt + "\n\n" + render("notion"))
+    if not context:
+        yield profile, prompt
         return
-    owner, channel, grant = run["owner"], run["channel"], run["notion"]
-    binding, add = notion.grant(owner, channel, grant)
-    context = {"scheduled_notion": True, "notion": {binding.key: {"name": binding.name, "write": add, "kind": binding.kind}}}
 
     def call(name, args):
         if _target(client, store, run) is None:
+            if name == "read_paper_history":
+                raise ValueError("予定や権限を確認できません。")
             raise notion.NotionError("予定や権限を確認できないため、Notion には書き込んでいません。")
+        if name == "read_paper_history":
+            return slack_reader.paper_history(client, channel, run["thread"], **args)
         return notion.tool(client, owner, channel, name, args, scheduled=grant,
                            current=lambda: _target(client, store, run) is not None)
 
@@ -69,7 +80,7 @@ def _scheduled_tools(client, store, run, profile, env):
         (root / "context.json").write_text(json.dumps(context))
         key = env[request_tools.READER_KEY] = secrets.token_hex(32)
         with request_tools.serve_reader(root, context, key, call):
-            yield replace(profile, request_dir=root, prompt=profile.prompt + "\n\n" + render("notion"))
+            yield replace(profile, request_dir=root), prompt
 
 
 def _outbox(profile, run):
@@ -102,8 +113,8 @@ def execute(client, store, run, run_turn):
         if weekly:
             prompt += "\n\n" + weekly_report.materials(run)
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
-        with _scheduled_tools(client, store, run, profile, env) as prepared:
-            result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, run["model"],
+        with _scheduled_tools(client, store, run, profile, env, prompt) as (prepared, task):
+            result, _, error = run_turn(client, run["channel"], run["thread"], task, None, run["model"],
                                         prepared, usage, env, 0)
     except Exception as exc:
         usage.failed(exc)

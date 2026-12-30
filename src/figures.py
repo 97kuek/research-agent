@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import figure_candidates
 from .guarded_shell import _result
-from .prompts import AGENTS_DIR
+from .prompts import AGENTS_DIR, skill_text
 
 SKILL = AGENTS_DIR / "skills" / "scientific-figures"
 GUIDES = {
@@ -30,9 +30,7 @@ GUIDES = {
 
 
 def instructions(topic="目的から選ぶ"):
-    text = (SKILL / GUIDES[topic]).read_text()
-    if text.startswith("---\n"):
-        text = text.split("---\n", 2)[2].strip()
+    text = skill_text(SKILL / GUIDES[topic])
     if topic == "作図と検査":
         text += f"\n\n作図用 Python は {sys.executable}、assets は {SKILL / 'assets'}。"
     return text

@@ -11,6 +11,12 @@ if not AGENTS_DIR.is_dir():
 PROFILES_DIR = AGENTS_DIR / "profiles"
 
 
+def skill_text(path):
+    """モデルが読む本文から、スキルを探すためのメタデータを除く。"""
+    text = path.read_text(encoding="utf-8")
+    return text.split("---\n", 2)[2].strip() if text.startswith("---\n") else text
+
+
 def _templates():
     return tomllib.loads((PROFILES_DIR / "turns.toml").read_text())
 
@@ -47,12 +53,14 @@ def experiment_result(run, code, tail, context, *, research=None):
 
 def interactive(context):
     """この対話で使える機能だけを案内する。予定の内容や利用者の入力は展開しない。"""
-    hints = _templates()["interactive"]
+    templates = _templates()
+    hints = templates["interactive"]
     state = "メンション時のみ" if context.get("mentions_only") else "有効"
     parts = [hints["watch"].format(state=state), hints["schedule"]]
     if context.get("weekly_report"):
         parts.append(hints["weekly_report"])
     if context["experiments"]:
+        parts.append(templates["literature"])
         parts.append(hints["experiment"])
         if context["paper"]:
             parts.append(hints["paper_figure"])

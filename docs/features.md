@@ -33,6 +33,7 @@
 | やりたいこと | 操作と結果 |
 | --- | --- |
 | 相談・調査・比較 | `@Research Agent opus high 添付した論文と前回の条件を比べて`。以降は同じスレッドでメンションを省けます。外部検索の可否は CLI の設定によります。 |
+| [先行研究を調べる](../.agents/skills/README.md#先行研究の調査) | 「何から読むべき？」「この実験と同じ比較はある？」と聞くと、論文の該当箇所と判断の理由を示します。新着の定期調査では、前に紹介した論文の重要な訂正も区別します。 |
 | モデルや深さを替える | `@Research Agent astra` でモデルだけ、`@Research Agent --low` で深さだけを変更します。設定だけならモデルは呼びません。本文を続けると、その設定で依頼も処理します。操作や修正案の確認中は先に回答してください。 |
 | 会話を引き継ぐ | 同じ CLI ならセッションを再開します。切り替え時は直前の最大6往復と添付の参照最大20件を補います。本人にだけ表示した相談は本人の会話にだけ渡します。[引き継ぎの条件](../CONTRIBUTING.md#セッションと計測) |
 | 人だけで相談する | 「ここからは呼ぶまで見なくていい」で、このスレッドの全員がメンション時のみの応答に切り替わります。単発の依頼後も設定は続きます。再開は `@Research Agent また普通に返事して`。実験の報告、予定の配信、承認ボタンは有効です。 |
@@ -115,12 +116,13 @@ Claude Code と Codex に渡す[ツールの一覧](../src/request_tools.py)を�
 | 用途 | モデルが呼び出せるツール |
 | --- | --- |
 | [Slack の履歴](../src/slack_reader.py)と[自動返信](../src/threadstate.py) | `search_slack`、`read_thread`、`set_thread_watch` |
+| [先行研究の調査](../.agents/skills/literature-review/SKILL.md) | `read_literature_guide`、定期調査の `read_paper_history` |
 | [実験開始の提案](../src/experiments.py)と[実測値の確認](../src/experiment_records.py) | `propose_experiment`、`read_metrics` |
 | [論文図の作成・確認・添付](../src/figures.py) | `read_figure_guide`、`render_figure`、`view_figure`、`attach_figure`、`prepare_paper_figure` |
 | [定期実行](../src/jobs.py) | `schedule_task`、`list_tasks`、`manage_task` |
 | [Notion の接続・検索・読み書き](../src/notion.py) | `manage_notion`、`find_notion_targets`、`notion_schema`、`search_notion`、`read_notion`、`add_notion_page`、`propose_notion_change` |
 | [改善案](../src/improvements.py)と[既定モデルの変更](../src/model_updates.py) | `propose_improvement`、`propose_default_model` |
 
-[招待時の設定](../src/onboarding.py)、[操作の承認](../src/approvals.py)、[返信の記録](../src/ratings.py)、[夜間の棚卸し](../src/research_review.py)、[予定の実行と配信](../src/scheduler.py)は Bot が管理します。返信の指示と2つのスキルの役割は[エージェントの設定](../.agents/README.md)にまとめています。
+[招待時の設定](../src/onboarding.py)、[操作の承認](../src/approvals.py)、[返信の記録](../src/ratings.py)、[夜間の棚卸し](../src/research_review.py)、[予定の実行と配信](../src/scheduler.py)は Bot が管理します。返信の指示と各スキルの役割は[エージェントの設定](../.agents/README.md)にまとめています。
 
 </details>

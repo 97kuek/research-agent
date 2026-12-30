@@ -21,11 +21,14 @@ from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
 from .model_catalog import EFFORTS
 from .notion_api import NotionError
+from .prompts import AGENTS_DIR, skill_text
 
 log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
 FIGURE_TOOLS = ("render_figure", "view_figure", "attach_figure")
-READERS = ("search_slack", "read_thread", "read_metrics", "read_usage_report", *FIGURE_TOOLS, *NOTION_TOOLS)
+READERS = ("search_slack", "read_thread", "read_paper_history", "read_metrics", "read_usage_report",
+           *FIGURE_TOOLS, *NOTION_TOOLS)
+LITERATURE = {"先行研究を調べる": "SKILL.md", "検索と検証": "references/search.md"}
 READER_KEY = "AGENT_READER_KEY"
 CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
               "schedule_task": "schedule", "manage_task": "schedule"}
@@ -36,7 +39,7 @@ FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propo
          "watch.json": ("set_thread_watch",),
          "schedule.json": ("schedule_task", "manage_task"),
          "figure.json": ("prepare_paper_figure",)}
-NAMES = (*READERS, "list_tasks", "read_figure_guide",
+NAMES = (*READERS, "list_tasks", "read_figure_guide", "read_literature_guide",
          *(name for names in FILES.values() for name in names))
 MAX_BYTES = 16 * 1024
 SOCKET_BYTES = 96 * 1024  # 8,000文字の日本語本文と列の値を一緒に渡せる大きさ。
@@ -124,7 +127,20 @@ def _tools(context):
                       {"thread_key": _text(64), "metric": _text(128),
                        "offset": {"type": "integer", "minimum": 0, "maximum": 2**53 - 1}}, ["thread_key"])]
     tools = _notion_tools(context) if "notion" in context else []
-    if context.get("scheduled_notion"):
+    if context.get("scheduled_research") or (context.get("experiments") and not context.get("report")):
+        tools.append(_tool(
+            "read_literature_guide",
+            "literature-review スキルを読む。研究の出発点、実験前の比較、新着論文の調査に使う。",
+            {"topic": {"type": "string", "enum": list(LITERATURE)}}, ["topic"],
+        ))
+    if context.get("scheduled_research"):
+        tools.append(_tool(
+            "read_paper_history",
+            "既出の論文を確認する。配信先スレッドの Bot 投稿に含まれる文献 ID と投稿日時。"
+            "続きは next_after を after に指定。incomplete や truncated は一部未取得。",
+            {"after": _text(24)}, [],
+        ))
+    if context.get("scheduled_research") or context.get("scheduled_notion"):
         return tools
     if context.get("experiments"):
         tools.append(_tool(
@@ -475,6 +491,8 @@ def _call(directory, context, name, args, reader_key=None):
             return _result("資料の読み取り依頼を完了できませんでした。", True)
     if name == "read_figure_guide":
         return _result(figures.instructions(args["topic"]))
+    if name == "read_literature_guide":
+        return _result(skill_text(AGENTS_DIR / "skills" / "literature-review" / LITERATURE[args["topic"]]))
     if name == "list_tasks":
         if context is None:
             return _result("定期実行の設定を確認できませんでした。", True)

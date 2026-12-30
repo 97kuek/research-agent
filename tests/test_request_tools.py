@@ -36,6 +36,15 @@ class RequestToolsTest(unittest.TestCase):
         )
         return [json.loads(line) for line in result.stdout.splitlines()]
 
+    def test_literature_guide_serves_only_published_topics(self):
+        main, details, invalid = self.run_stdio(*(
+            call("read_literature_guide", topic=topic)
+            for topic in ("先行研究を調べる", "検索と検証", "../../config/.env")
+        ))
+        self.assertIn("実験を提案する前", main["result"]["content"][0]["text"])
+        self.assertIn("PRISMA", details["result"]["content"][0]["text"])
+        self.assertIn("error", invalid)
+
     def test_report_can_read_guide_and_measurements_but_only_propose_a_followup_without_results(self):
         args = {"title": "条件を比較", "command": "python run.py", "gpu_index": 0}
         context = {"report": True, "experiments": True}

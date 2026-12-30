@@ -8,7 +8,7 @@ import test_scheduler
 from bot_case import discover_notion
 from src import config, notion, request_tools
 
-_READ = {"notion_schema", "search_notion", "read_notion"}
+_READ = {"notion_schema", "search_notion", "read_notion", "read_literature_guide", "read_paper_history"}
 
 
 class ScheduledNotionTest(test_scheduler.SchedulerCase):

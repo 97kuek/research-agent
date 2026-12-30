@@ -113,6 +113,7 @@ class SchedulerTest(SchedulerCase):
         self.assertEqual(data["今週反映した改善"], ["変更0", "変更1"])
         self.assertEqual(data["使用したモデル"], [{"順位": 1, "モデル": "Sol 6.2", "回数": 3}])
         self.assertNotIn("削減時間", prompt)
+        self.assertIsNone(self.turn.call_args.args[6].request_dir)
         self.deliver(self.store.take_ready(due))
         self.assertIsNone(self.post.call_args.args[2])
         self.assertTrue(sessions.is_registered("C1:200.1"))
@@ -127,7 +128,8 @@ class SchedulerTest(SchedulerCase):
         _, _, _, prompt, resume, _, profile, _, _, _ = self.turn.call_args.args
         self.assertIsNone(resume)
         self.assertNotIn("対話の内容", prompt + profile.prompt)
-        self.assertIsNone(profile.request_dir)
+        self.assertFalse(profile.request_dir.exists())
+        self.client.conversations_replies.assert_not_called()
         outbox = workspace.outbox_dir(self.profile.work_dir, f"job-{run['run_id']}")
         self.assertEqual(profile.edit_dir, outbox)
 
@@ -146,6 +148,33 @@ class SchedulerTest(SchedulerCase):
         self.assertEqual(sessions.get(key, "codex"), "manual-session")
         self.prepare(offset=86400)
         self.assertNotEqual(self.turn.call_args.args[6].edit_dir, outbox)
+
+    def test_scheduled_paper_history_is_bound_to_the_delivery_thread_and_rechecks_access(self):
+        run = self.store.claim(self.start)
+        self.client.conversations_replies.return_value = {"messages": [
+            dict(ts="101.1", thread_ts="100.1", text="前回 <https://arxiv.org/abs/2401.12345>", bot_id="B1")
+        ]}
+        env = {}
+        with scheduler._scheduled_tools(self.client, self.store, run, self.profile, env, "依頼") as (profile, task):
+            self.assertIn("read_literature_guide", task)
+            self.assertTrue(task.endswith("依頼"))
+            root = profile.request_dir
+            context = json.loads((root / "context.json").read_text())
+            self.assertEqual({t["name"] for t in request_tools._tools(context)},
+                             {"read_literature_guide", "read_paper_history"})
+            if not (root / "reader.sock").is_socket():
+                self.skipTest("ローカルソケットを作成できない環境")
+
+            def read(**options):
+                return request_tools._call(root, context, "read_paper_history", options, env[request_tools.READER_KEY])
+
+            with self.assertRaises(ValueError):
+                read(thread="200.2")
+            self.assertEqual(json.loads(read()["content"][0]["text"])["posts"][0]["ids"], ["arXiv:2401.12345"])
+            self.info["is_ext_shared"] = True
+            with self.assertLogs("src.request_tools", level="WARNING"):
+                self.assertTrue(read()["isError"])
+            self.client.conversations_replies.assert_called_once_with(channel="C1", ts="100.1", limit=100)
 
     def test_failed_turn_holds_partial_attachment(self):
         def fail(*args):
