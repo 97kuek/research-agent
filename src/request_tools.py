@@ -206,9 +206,8 @@ def _tools(context):
     if context.get("research") and context.get("paper") is True:
         tools.append(_tool(
             "prepare_paper_figure",
-            "実測値から描いた図を投稿先の掲載幅（mm）と文字サイズ（pt）で PDF に出力する。",
-            {"venue": _text(80), **FIGURE_SIZE},
-            ["venue", "width_mm", "font_pt"],
+            "実測値から描いた図を PDF に出力する。掲載幅（mm）と文字サイズ（pt）は変更する項目だけ指定する。",
+            FIGURE_SIZE, [],
         ))
     if context["improvements"] is True:
         if context.get("default_model"):
@@ -358,8 +357,6 @@ def _validate(name, args, context):
     if name == "add_notion_page" and (("title" in args) == ("properties" in args)
                                       or "title" in args and "unique_by" in args):
         raise ValueError("親ページには title、DB には properties と必要に応じて unique_by を指定してください。")
-    if name == "prepare_paper_figure" and re.search(r"[<>`\\]|://|^\s*[.~]*/", args["venue"]):
-        raise ValueError("投稿先の名前を平文で指定してください。")
     if name == "schedule_task":
         jobs.next_time(args["cron"], args["timezone"], args["lead_minutes"], time.time())
     return {"name": name, "arguments": args}

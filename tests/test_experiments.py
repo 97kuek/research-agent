@@ -397,7 +397,7 @@ class ExperimentTest(unittest.TestCase):
                 "type": "image", "mimeType": "image/png", "data": figures.thumbnail(png)})
         self.assertEqual(self.client.files_upload_v2.call_args.kwargs["file"], last)
         self.post.assert_called_once()
-        paper = {"venue": "Test", "width_mm": 120, "font_pt": 9}
+        paper = {"width_mm": 120, "font_pt": 9}
         for owner, scope in (("U2", self.scope), ("U1", "other")):
             with self.subTest(owner=owner, scope=scope), self.assertRaises(ValueError):
                 experiments.publish_figure(self.client, self.run_key, owner, scope, paper)
@@ -405,6 +405,7 @@ class ExperimentTest(unittest.TestCase):
         experiments.publish_figure(self.client, self.run_key, "U1", self.scope, paper)
         self.assertEqual(self.client.files_upload_v2.call_count, 2)
         self.assert_upload(".pdf", b"%PDF-")
+        self.assertIn("幅 120 mm、文字 9 pt", self.client.files_upload_v2.call_args.kwargs["title"])
         pdf = self.client.files_upload_v2.call_args.kwargs["file"]
         self.assertIn(b"/FontFile2", pdf)
         media = re.search(rb"/MediaBox\s*\[\s*0 0 ([\d.]+)", pdf)
@@ -417,8 +418,7 @@ class ExperimentTest(unittest.TestCase):
             changed = db.execute("UPDATE metrics SET value=999 WHERE thread_key=?", (self.run_key,))
             self.assertEqual(changed.rowcount, 6)
         with mock.patch.object(figures, "draw") as draw, self.assertRaises(ValueError):
-            experiments.publish_figure(self.client, self.run_key, "U1", self.scope,
-                                       {"venue": "Test", "width_mm": 85, "font_pt": 8})
+            experiments.publish_figure(self.client, self.run_key, "U1", self.scope, {})
         draw.assert_not_called()
         self.client.files_upload_v2.assert_called_once()
 

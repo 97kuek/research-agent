@@ -475,12 +475,15 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
         return result, footer, usage.reply_id, proposals
 
 
-def _send_figure(client, key, run, content, *, paper=False):
+def _send_figure(client, key, run, content, *, paper=None):
     channel, thread = key.split(":", 1)
     if len(content) > config.MAX_ATTACHMENT_BYTES:
         raise ValueError("図が添付サイズの上限を超えました。")
+    title = run["title"]
+    if paper:
+        title += f"（幅 {paper['width_mm']} mm、文字 {paper['font_pt']} pt）"
     response = client.files_upload_v2(channel=channel, thread_ts=thread, file=content,
-                                      filename="figure.pdf" if paper else "figure.png", title=run["title"])
+                                      filename="figure.pdf" if paper else "figure.png", title=title)
     if not response.get("ok") or not response.get("files"):
         raise ValueError("図の添付を確認できませんでした。")
 
@@ -518,14 +521,15 @@ def publish_figure(client, key, owner, target, args):
         raise ValueError("このスレッドの図と依頼者を確認できません。")
     profile = _profile(client, run)
     points = experiment_records.figure_data(profile.work_dir, key, run, _folder(run))
+    plot = run["figure"]
+    paper = {"width_mm": plot.get("width_mm", 85), "font_pt": plot.get("font_pt", 8)} | args
     try:
-        pdf, _ = figures.draw(figures.series(points), run["figure"], args)
+        pdf, _ = figures.draw(figures.series(points), plot, paper)
         _profile(client, run)
-        _send_figure(client, key, run, pdf, paper=True)
+        _send_figure(client, key, run, pdf, paper=paper)
     except Exception as exc:
         log.exception("paper figure delivery unconfirmed")
         raise ValueError("論文用の図を確認できませんでした。測定値と掲載サイズを確認してください。") from exc
-    return f"{args['venue']} 用の PDF を添付しました（幅 {args['width_mm']} mm、文字 {args['font_pt']} pt）。"
 
 
 def _retry(key, run, exc=None):

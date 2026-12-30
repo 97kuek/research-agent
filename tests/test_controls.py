@@ -635,11 +635,10 @@ class ControlsTest(BotTestCase):
         experiment = dict(channel="C1", owner=self.owner, title="比較", scope=target, phase="sent", code=0,
                           command="python train.py", figure={"code": "fig.subplots()", "source": "hash", "width_mm": 100})
         threadstate.update(self.KEY, experiment=experiment)
-        paper = {"venue": "Test", "width_mm": 85, "font_pt": 8}
         self.client.conversations_replies.return_value = {"messages": []}
         with (mock.patch.object(profiles, "for_channel", return_value=research),
-              mock.patch.object(self.bot.experiments, "publish_figure", return_value="添付しました") as publish):
-            for ts, model in [("100.1", "opus"), ("100.2", "astra")]:
+              mock.patch.object(self.bot.experiments, "publish_figure") as publish):
+            for ts, model, paper in [("100.1", "opus", {}), ("100.2", "astra", {"width_mm": 85})]:
                 self.request("prepare_paper_figure", paper, ts, model)
                 prompt, profile, context = self.runs[-1]
                 self.assertTrue(context["paper"])
@@ -649,6 +648,7 @@ class ControlsTest(BotTestCase):
                 self.assertIn("100 mm", prompt)
                 publish.assert_called_with(self.client, self.KEY, self.owner, target, paper)
             self.assertEqual(publish.call_count, 2)
+            self.assertEqual(self.client.chat_postMessage.call_count, 2)
             self.owner = "U2"
             self.request(None, {}, "100.3")
             self.assertFalse(self.runs[-1][2]["paper"])

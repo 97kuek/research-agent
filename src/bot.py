@@ -837,12 +837,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 threadstate.remember(key, scope, provider, owner, request, result, files, review=review,
                                      attachments_through=through, ts=ts)
             upload_outbox(client, channel, thread_ts, outbox, can_share=can_share)
-            if figure and owner in ALLOWED_USER_IDS:
+            if figure is not None and owner in ALLOWED_USER_IDS:
                 try:
-                    notice = experiments.publish_figure(client, key, owner, target, figure)
+                    experiments.publish_figure(client, key, owner, target, figure)
                 except ValueError as exc:
-                    notice = str(exc)
-                post_reply(client, channel, thread_ts, notice)
+                    post_reply(client, channel, thread_ts, str(exc))
         except Exception:
             log.exception("failed to post reply")
             status.clear()
