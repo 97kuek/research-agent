@@ -65,23 +65,20 @@
 
 研究の問いに合う図の選び方や誤読の点検には、Claus O. Wilke の著者公開版を参照した。[章・節別の確認範囲と反映先](figure-sources.md)は保守用。モデルには上記の各資料から必要なものだけを渡す。
 
+## スライド
+
+[slides](slides/SKILL.md) は研究発表、進捗報告、製品紹介や提案の骨子作成から、HTML の編集・点検までを扱う。論文用の図だけを頼まれたときは [scientific-figures](scientific-figures/SKILL.md) を使う。
+
+[本人の Slide Craft](https://github.com/97kuek/slide-craft/tree/d67236a60e8ff24df02421efd7a8ad0c78520640/skill/slide-craft) をクローンし、骨子・文章・図表・点検の手順を整理した。[ラボセミナーの雛形と CSS](https://github.com/97kuek/slide-craft/tree/d67236a60e8ff24df02421efd7a8ad0c78520640/templates/lab-seminar)を単体の [HTML](slides/assets/template.html) にまとめ、見本から[部品](slides/assets/components.html)、build.py から[ブラウザでの表示検査](slides/assets/check.js)を抽出した。[使い方](slides/assets/layout.md)に沿って作業場で使う。専用アプリの起動や外部への公開は不要。
+
 ## スキルを追加するとき
 
 **共通スキルは `.agents/skills/<名前>/SKILL.md` を置くだけで追加できる。** このリポジトリから動かす Bot は次の依頼から検出する。Python の登録、研究フォルダへのコピー、再起動は不要。リポジトリを直接開く場合も、Codex と Claude Code が同じフォルダを読む。Claude Code 用の `.claude/skills` はこのフォルダへのリンク。
 
-たとえば `.agents/skills/seminar-outline/SKILL.md` に次のように書く。
-
-```md
----
-name: seminar-outline
-description: ゼミで研究の進捗を発表するため、持ち時間に合わせて話す順番を決める。
----
-
-最初に参加者と決めたいことを一つ示す。判断に必要な実験と数値を選び、発表と相談の時間を分ける。
-```
+最小構成は、[スライドの例](slides/SKILL.md)のように名前と説明を冒頭の YAML に、手順を本文に書く。
 
 - `name` はフォルダ名と同じ半角英小文字・数字・区切りのハイフンで64文字以内。`description` に、どんな依頼で使うかを書く。既存のスキルを取り込むときは、利用条件を確認し、出典とライセンスを残す。
-- Bot は名前と説明を両 CLI に渡す。モデルが必要と判断したら `read_research_guide` で本文を読む。追加の資料は `references/` または `assets/` 直下の Markdown から `seminar-outline/references/example.md` のように指定する。各ファイルは UTF-8、256 KiB まで。リンクを通じた別の場所の読み込みや、スクリプトの自動実行は行わない。
+- Bot は名前と説明を両 CLI に渡す。モデルが必要と判断したら `read_research_guide` で本文を読む。追加の資料は `references/` または `assets/` 直下の Markdown から `slides/assets/layout.md` のように指定する。各ファイルは UTF-8、256 KiB まで。リンクを通じた別の場所の読み込みや、スクリプトの自動実行は行わない。
 - 既定では研究チャンネルの対話、管理者の管理チャンネルでの対話、研究スレッドの定期実行が対象。Slack での対象を絞る場合だけ、冒頭の YAML に次の項目を足す。下の例は研究の対話と実験終了報告で使える。
 
 ```yaml

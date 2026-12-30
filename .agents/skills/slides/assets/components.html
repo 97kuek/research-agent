@@ -1,0 +1,101 @@
+<!-- 部品:目次（toc。今回扱う章を li.on にする） -->
+<section class="slide"><div class="ttl">本日の内容</div><div class="lead">今回は第2章の比較実験を中心に報告する</div><div class="body"><ol class="toc"><li>背景と問い</li><li class="on">目的関数の比較実験</li><li>考察と今後の予定</li></ol><p class="note">※ 前回の指摘（評価指標の追加）への対応は第2章で扱う</p></div><div class="foot"></div></section>
+
+<!-- 部品:章扉（section。番号 .no、章名 .st、キーワード .ss） -->
+<section class="slide section"><div class="no">第1章</div><div class="st">背景と問い</div><div class="ss">拡散モデル / ノイズ予測 / 目的関数の重み</div></section>
+
+<!-- 部品:小見出し（.sh。左に紺の縦棒、紺の太字）と箇条書き（3段まで） -->
+<section class="slide"><div class="ttl">タイトルにはこのページの主張を書く</div><div class="lead"></div><div class="body">
+<div class="sh">本文の書き方</div>
+<ul>
+<li>1枚に1つの主張。箇条書きは3段まで
+<ul><li>2段目は根拠や補足を書く<ul><li>3段目は条件や例外だけにする</li></ul></li></ul></li>
+<li>強調したい語は <em>紺の文字</em> にし、太字は定義した用語に使う</li>
+<li>図や表から読み取ってほしいことは、下に結論の一文で書く</li>
+</ul>
+<div class="sh" style="margin-top:24px">章のあるタイトル</div>
+<ul><li>章番号を付けるときは <b>sec</b> で「1. 章名：」を前に置く</li></ul>
+</div><div class="foot"></div></section>
+
+<!-- 部品:図（figure.fig。図の下に figcaption。画像がまだなら .fig-ph）と段組み（.cols。比率は --cols） -->
+<section class="slide"><div class="ttl"><span class="sec">1. 背景：</span>拡散過程は画像を少しずつノイズに変える</div><div class="lead"></div><div class="body"><div class="cols mid" style="--cols:5fr 4fr">
+<ul>
+<li>入力 <math><msub><mi>x</mi><mn>0</mn></msub></math> を画像とする
+<ul><li>拡散過程は画像からノイズ <math><msub><mi>x</mi><mi>T</mi></msub></math> にする過程</li><li>逆過程はノイズから画像に戻す過程</li></ul></li>
+<li>逆過程を学習すれば、<em>ノイズから画像を生成できる</em></li>
+</ul>
+<figure class="fig"><div class="fig-ph">図：順過程と逆過程の模式図</div><figcaption>拡散過程と逆過程 [1]</figcaption></figure>
+</div></div><div class="cite">出典）Ho et al. (2020) [1]。図は [1] Figure 2 をもとに作成</div><div class="foot"></div></section>
+
+<!-- 部品:数式（.eq。大事な式は .box で囲む） -->
+<section class="slide"><div class="ttl"><span class="sec">1. 背景：</span>ノイズを予測する二乗誤差で学習する</div><div class="lead">時刻 <math><mi>t</mi></math> の画像から、加えたノイズを当てるネットワークを学習する</div><div class="body">
+<div class="eq"><math display="block"><msub><mi mathvariant="bold">x</mi><mi>t</mi></msub><mo>=</mo><msqrt><msub><mover><mi>α</mi><mo>‾</mo></mover><mi>t</mi></msub></msqrt><msub><mi mathvariant="bold">x</mi><mn>0</mn></msub><mo>+</mo><msqrt><mn>1</mn><mo>−</mo><msub><mover><mi>α</mi><mo>‾</mo></mover><mi>t</mi></msub></msqrt><mi mathvariant="bold">ϵ</mi><mo>,</mo><mspace width="1em"/><mi mathvariant="bold">ϵ</mi><mo>∼</mo><mi class="mathcal">𝒩</mi><mo>(</mo><mn mathvariant="bold">0</mn><mo>,</mo><mi mathvariant="bold">I</mi><mo>)</mo></math></div>
+<div class="box"><div class="eq"><math display="block"><mi class="mathcal">ℒ</mi><mo>(</mo><mi>θ</mi><mo>)</mo><mo>=</mo><msub><mi mathvariant="double-struck">E</mi><mrow><mi>t</mi><mo>,</mo><msub><mi mathvariant="bold">x</mi><mn>0</mn></msub><mo>,</mo><mi mathvariant="bold">ϵ</mi></mrow></msub><mrow><mo>[</mo><msup><mrow><mo>‖</mo><mi mathvariant="bold">ϵ</mi><mo>−</mo><msub><mi mathvariant="bold">ϵ</mi><mi>θ</mi></msub><mo>(</mo><msub><mi mathvariant="bold">x</mi><mi>t</mi></msub><mo>,</mo><mi>t</mi><mo>)</mo><mo>‖</mo></mrow><mn>2</mn></msup><mo>]</mo></mrow></math></div></div>
+<ul><li>時刻ごとの重みを変えると、<em>どの時刻を重く学ぶか</em> が変わる</li></ul>
+</div><div class="cite">出典）Ho et al. (2020) [1]</div><div class="foot"></div></section>
+
+<section class="slide section"><div class="no">第2章</div><div class="st">目的関数の比較実験</div><div class="ss">ノイズ予測 / データ予測 / 速度予測</div></section>
+
+<!-- 部品:標準の表（table.std。本研究の行は tr.on）と結論の一文（.key） -->
+<section class="slide"><div class="ttl"><span class="sec">2. 実験：</span>予測対象だけを変えて比べる</div><div class="lead">ネットワークと学習の手順はそろえ、予測対象と重みだけを変える</div><div class="body">
+<table class="std"><tr><th>設定</th><th>予測対象</th><th>時刻ごとの重み</th><th class="c">サンプリング</th></tr>
+<tr><td>ベースライン</td><td>ノイズ <math><mi mathvariant="bold">ϵ</mi></math></td><td>一定</td><td class="c">50 ステップ</td></tr>
+<tr><td>設定 A</td><td>データ <math><msub><mi mathvariant="bold">x</mi><mn>0</mn></msub></math></td><td>一定</td><td class="c">50 ステップ</td></tr>
+<tr class="on"><td>設定 B（本研究）</td><td>速度 <math><mi mathvariant="bold">v</mi></math></td><td>一定</td><td class="c">50 ステップ</td></tr></table>
+<div class="key">条件をそろえ、予測対象の違いだけを測る</div>
+</div><div class="foot"></div></section>
+
+<!-- 部品:成績表（table.bt。上下の罫線だけ。最良値は td.best） -->
+<section class="slide"><div class="ttl"><span class="sec">2. 実験：</span>成績表は上下の罫線だけで示す</div><div class="lead">最良値は太字にし、読み取ってほしいことを表の下に書く</div><div class="body">
+<table class="bt"><tr><th>手法</th><th class="n">FID ↓</th><th class="n">IS ↑</th><th class="n">ステップ数</th></tr>
+<tr><td>ベースライン</td><td class="n">xx.x</td><td class="n">x.xx</td><td class="n">50</td></tr>
+<tr><td>設定 A</td><td class="n">xx.x</td><td class="n">x.xx</td><td class="n">50</td></tr>
+<tr><td>設定 B（本研究）</td><td class="n best">xx.x</td><td class="n best">x.xx</td><td class="n">50</td></tr></table>
+<p class="note">※ 3 回の平均。表の値は差し替え用の仮置き</p>
+<div class="key">ここに表から言えることを1文で書く</div>
+</div><div class="foot"></div></section>
+
+<!-- 部品:擬似コード（pre.code） -->
+<section class="slide"><div class="ttl"><span class="sec">2. 実験：</span>学習の手順は擬似コードで示す</div><div class="lead"></div><div class="body"><div class="cols" style="--cols:1fr 1fr">
+<pre class="code">repeat
+  x0 ~ q(x0)
+  t  ~ Uniform({1, …, T})
+  ε  ~ N(0, I)
+  勾配降下：∇θ ‖ε − εθ(xt, t)‖²
+until converged</pre>
+<ul><li>行の頭に番号を付けず、字下げで構造を示す</li><li>実装の細部は次のページのように <em>コードで示す</em></li></ul>
+</div></div><div class="cite">出典）Ho et al. (2020) [1] Algorithm 1 を簡略化</div><div class="foot"></div></section>
+
+<!-- 部品:コード（pre.code.ln。題は data-title、印を付ける行は data-mark） -->
+<section class="slide"><div class="ttl"><span class="sec">2. 実験：</span>実装は変えた行に印を付けて示す</div><div class="lead">予測対象の切り替えは損失を計算する1行だけで済む</div><div class="body">
+<pre class="code ln" data-lang="python" data-title="train.py" data-mark="9"><code><span class="line"><span style="color:#D73A49">def</span><span style="color:#6F42C1"> training_step</span><span style="color:#24292E">(model, x0, alphas_bar, target</span><span style="color:#D73A49">=</span><span style="color:#032F62">"eps"</span><span style="color:#24292E">):</span></span>
+<span class="line"><span style="color:#24292E">    t </span><span style="color:#D73A49">=</span><span style="color:#24292E"> torch.randint(</span><span style="color:#005CC5">0</span><span style="color:#24292E">, </span><span style="color:#005CC5">len</span><span style="color:#24292E">(alphas_bar), (x0.shape[</span><span style="color:#005CC5">0</span><span style="color:#24292E">],), </span><span style="color:#E36209">device</span><span style="color:#D73A49">=</span><span style="color:#24292E">x0.device)</span></span>
+<span class="line"><span style="color:#24292E">    eps </span><span style="color:#D73A49">=</span><span style="color:#24292E"> torch.randn_like(x0)</span></span>
+<span class="line"><span style="color:#24292E">    a </span><span style="color:#D73A49">=</span><span style="color:#24292E"> alphas_bar[t].view(</span><span style="color:#D73A49">-</span><span style="color:#005CC5">1</span><span style="color:#24292E">, </span><span style="color:#005CC5">1</span><span style="color:#24292E">, </span><span style="color:#005CC5">1</span><span style="color:#24292E">, </span><span style="color:#005CC5">1</span><span style="color:#24292E">)</span></span>
+<span class="line"><span style="color:#24292E">    xt </span><span style="color:#D73A49">=</span><span style="color:#24292E"> a.sqrt() </span><span style="color:#D73A49">*</span><span style="color:#24292E"> x0 </span><span style="color:#D73A49">+</span><span style="color:#24292E"> (</span><span style="color:#005CC5">1</span><span style="color:#D73A49"> -</span><span style="color:#24292E"> a).sqrt() </span><span style="color:#D73A49">*</span><span style="color:#24292E"> eps  </span><span style="color:#6A737D"># 順過程で t までノイズを加える</span></span>
+<span class="line"></span>
+<span class="line"><span style="color:#24292E">    pred </span><span style="color:#D73A49">=</span><span style="color:#24292E"> model(xt, t)</span></span>
+<span class="line"><span style="color:#6A737D">    # 予測対象（eps / x0 / v）だけを切り替える</span></span>
+<span class="line hl"><span style="color:#24292E">    y </span><span style="color:#D73A49">=</span><span style="color:#24292E"> {</span><span style="color:#032F62">"eps"</span><span style="color:#24292E">: eps, </span><span style="color:#032F62">"x0"</span><span style="color:#24292E">: x0, </span><span style="color:#032F62">"v"</span><span style="color:#24292E">: a.sqrt() </span><span style="color:#D73A49">*</span><span style="color:#24292E"> eps </span><span style="color:#D73A49">-</span><span style="color:#24292E"> (</span><span style="color:#005CC5">1</span><span style="color:#D73A49"> -</span><span style="color:#24292E"> a).sqrt() </span><span style="color:#D73A49">*</span><span style="color:#24292E"> x0}[target]</span></span>
+<span class="line"><span style="color:#D73A49">    return</span><span style="color:#24292E"> F.mse_loss(pred, y)</span></span></code></pre>
+<p class="note">※ 変えた行は、色ではなく行の印で示す</p>
+</div><div class="foot"></div></section>
+
+<!-- 部品:まとめ（箇条書きと今後の予定） -->
+<section class="slide"><div class="ttl">まとめ</div><div class="lead"></div><div class="body">
+<ul>
+<li>拡散モデルの学習は、予測対象と時刻ごとの重みの選び方に分けて整理できる
+<ul><li>予測対象は互いに変換でき、違いは暗黙の重みに現れる</li></ul></li>
+<li>次回は、重みを変えたときのサンプル品質を比べる</li>
+</ul>
+<div class="sh" style="margin-top:24px">今後の予定</div>
+<table class="std"><tr><th>時期</th><th>内容</th></tr><tr><td>1月</td><td>重みを変えた比較実験</td></tr><tr><td>2月</td><td>論文の初稿</td></tr></table>
+</div><div class="foot"></div></section>
+
+<!-- 部品:参考文献（ol.refs） -->
+<section class="slide"><div class="ttl">参考文献</div><div class="lead"></div><div class="body"><ol class="refs">
+<li>Ho, J., Jain, A., &amp; Abbeel, P. (2020). Denoising Diffusion Probabilistic Models. NeurIPS 2020. arXiv:2006.11239.</li>
+<li>Song, J., Meng, C., &amp; Ermon, S. (2021). Denoising Diffusion Implicit Models. ICLR 2021. arXiv:2010.02502.</li>
+<li>Karras, T., Aittala, M., Aila, T., &amp; Laine, S. (2022). Elucidating the Design Space of Diffusion-Based Generative Models. NeurIPS 2022. arXiv:2206.00364.</li>
+<li>Lipman, Y., Chen, R. T. Q., Ben-Hamu, H., Nickel, M., &amp; Le, M. (2023). Flow Matching for Generative Modeling. ICLR 2023. arXiv:2210.02747.</li>
+</ol></div><div class="foot"></div></section>

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="storyboard-template" content="lab-seminar">
+<title>【題名】</title>
+<style>
+:root{
+  --ac:#14286E; --em:#1B5FC1; --tint:#E9EEF8; --ink:#1A1A1A; --sub:#666; --line:#C9CDD6; --g1:#F4F5F7;
+  --foot-text:"";
+}
+*{box-sizing:border-box}
+body{margin:0;background:#E5E5E5;font-family:"Noto Sans JP","Noto Sans CJK JP","Hiragino Sans","Yu Gothic",Arial,sans-serif;color:var(--ink)}
+.deck{display:flex;flex-direction:column;align-items:center;gap:24px;padding:24px 16px 48px;counter-reset:pg}
+.slide{width:1280px;height:720px;background:#fff;position:relative;overflow:hidden;flex:none;box-shadow:0 2px 12px rgba(0,0,0,.12);counter-increment:pg;anchor-scope:--lead}
+@media (max-width:1320px){.slide{zoom:calc((100vw - 32px)/1280px)}}
+
+/* タイトル：黒の太字、下に横いっぱいの線。章を付けるなら <span class="sec">1. 章名：</span> */
+.ttl{position:absolute;left:56px;right:56px;top:20px;height:62px;padding-bottom:8px;display:flex;align-items:flex-end;font-size:30px;font-weight:700;line-height:1.3;border-bottom:2px solid #3A3A3A}
+.ttl .sec{color:var(--ac);margin-right:4px}
+/* メッセージ：タイトルの下に置く1文（任意。空なら場所を取らない） */
+.lead{position:absolute;left:56px;right:56px;top:96px;font-size:22px;line-height:1.5;font-weight:500;anchor-name:--lead}
+.body{position:absolute;left:56px;right:56px;top:108px;bottom:72px}
+@supports (top:anchor(--lead bottom)){ .body{top:max(108px, calc(anchor(--lead bottom, 96px) + 20px))} }
+
+/* フッター：<div class="foot"></div> と空で書けば、中央にコピーライト、右下にページ番号が付く */
+.foot{position:absolute;left:0;right:0;bottom:0;height:40px;display:flex;align-items:center;justify-content:center;font-size:11px;letter-spacing:.04em;color:var(--sub)}
+.foot:empty::before{content:var(--foot-text)}
+.slide:has(> .foot)::after{content:counter(pg);position:absolute;right:28px;bottom:0;height:40px;display:flex;align-items:center;font-size:13px;color:var(--sub)}
+.cover:has(> .foot)::after{content:none}
+
+/* 出典：本文の下、フッターの上。<div class="cite">出典）著者 (年) [番号]。図は 〇〇 Figure 1 より</div> */
+.cite{position:absolute;left:56px;right:56px;bottom:42px;font-size:12.5px;line-height:1.45;color:var(--sub)}
+
+/* 表紙：<div class="ct"><div class="to">シリーズ名</div><div class="sub-t">第5回</div><div class="big">タイトル</div><div class="dt">日付　発表者</div><div class="nd">注意書き</div></div> */
+.cover .ct{position:absolute;inset:0 56px;display:flex;flex-direction:column;justify-content:center;padding-bottom:40px}
+.cover .ct .to{position:absolute;left:0;top:30px;font-size:16px;color:#333}
+.cover .ct .sub-t{font-size:22px;font-weight:700;color:var(--ac);margin-bottom:10px}
+.cover .ct .big{font-size:46px;font-weight:700;line-height:1.35;padding-bottom:16px;border-bottom:2px solid #3A3A3A}
+.cover .ct .dt{font-size:18px;color:#333;margin-top:14px;text-align:right}
+.cover .ct .nd{position:absolute;right:0;bottom:72px;border:1px solid #3A3A3A;padding:6px 14px;font-size:16px;line-height:1.4;color:#333}
+
+/* 章扉：<div class="no">第1章</div><div class="st">章名</div><div class="ss">キーワード / キーワード</div> */
+.section{display:flex;flex-direction:column;align-items:center;justify-content:center;padding-bottom:30px}
+.section .no{font-size:22px;font-weight:700;color:var(--ac);margin-bottom:12px}
+.section .st{font-size:40px;font-weight:700;line-height:1.35;text-align:center;padding:0 40px 18px;min-width:760px;border-bottom:2px solid #9A9A9A}
+.section .ss{font-size:18px;color:var(--sub);margin-top:16px;text-align:center}
+
+/* 本文：箇条書きは3段まで（22px → 18.5px → 16.5px） */
+.body ul{list-style:none;margin:0;padding:0}
+.body li{position:relative;padding-left:1.05em;font-size:22px;line-height:1.5;margin-bottom:.45em}
+.body li::before{content:"•";position:absolute;left:.1em;color:#333}
+.body li ul{margin-top:.3em}
+.body li li{font-size:18.5px;margin-bottom:.25em}
+.body li li li{font-size:16.5px}
+.body p{font-size:20px;line-height:1.6;margin:0 0 .6em}
+.body em{font-style:normal;color:var(--em);font-weight:500}
+.body b,.body strong{font-weight:700}
+/* 小見出し：紺の太字 */
+.hd{font-size:22px;font-weight:700;color:var(--ac);margin:0 0 .3em}
+.body ul + .hd,.body p + .hd{margin-top:.6em}
+/* 結論の一文：紺の太字を中央に。表や図の下に置く */
+.key{font-size:26px;font-weight:700;color:var(--ac);text-align:center;margin-top:26px;line-height:1.45}
+/* 注記：※から始まる補足 */
+.note{font-size:16px;color:var(--sub);line-height:1.5;margin-top:10px}
+
+/* 段組み：<div class="cols" style="--cols:3fr 2fr">左</div>（既定は 1:1） */
+.cols{display:grid;grid-template-columns:var(--cols,1fr 1fr);gap:40px;height:100%;align-items:start}
+.cols.mid{align-items:center}
+
+/* 図：<figure class="fig"><img src="ph:図の説明"><figcaption>説明 [Ho+ 20]</figcaption></figure>。画像がまだなら <div class="fig-ph">図の説明</div> */
+.fig{margin:0;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:center}
+.fig img{max-width:100%;max-height:var(--fig-h,440px);object-fit:contain}
+.fig figcaption{font-size:16px;color:#333;margin-top:10px;text-align:center}
+.fig-ph{width:100%;height:var(--fig-h,320px);display:flex;align-items:center;justify-content:center;border:1.5px dashed #AEB4C2;background:var(--g1);color:var(--sub);font-size:18px}
+
+/* 数式：<div class="eq"><math display="block">…</math></div>。文中は <math>…</math> */
+math{font-family:"STIX Two Math","Latin Modern Math","Cambria Math",serif}
+.eq{margin:14px 0;font-size:24px;text-align:center}
+/* 枠：大事な式や定義を囲む。.tint は塗りだけ */
+.box{border:2px solid var(--ac);padding:12px 22px;margin:12px 0}
+.box.tint{border:none;background:var(--tint)}
+
+/* 表：紺の見出し。成績表は .bt（上下の罫線だけ）。最良値は <td class="best"> */
+table{border-collapse:collapse;width:100%;font-size:18.5px;border:1px solid var(--line)}
+th,td{border-bottom:1px solid var(--line);padding:8px 12px;text-align:left;vertical-align:top;line-height:1.5}
+th{background:var(--ac);color:#fff;font-weight:700;font-size:18px}
+td.n,th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+td.c,th.c{text-align:center;white-space:nowrap}
+td.best{font-weight:700}
+tr.on td{background:var(--tint);font-weight:700}
+table.bt{border:none;border-top:2px solid #222;border-bottom:2px solid #222}
+table.bt th{background:none;color:var(--ink);border-bottom:1px solid #222}
+table.bt td{border-bottom:none;padding:6px 12px}
+
+/* 目次：<ol class="toc"><li>章名</li><li class="on">今回の章</li></ol> */
+.toc{list-style:none;margin:0;padding:0;counter-reset:toc;border-top:1px solid var(--line)}
+.body .toc li{counter-increment:toc;display:grid;grid-template-columns:72px 1fr;column-gap:18px;align-items:center;margin:0;padding:10px 16px 10px 0;font-size:22px;line-height:1.4;border:1px solid var(--line);border-top:none}
+.body .toc li::before{content:counter(toc);position:static;align-self:stretch;display:flex;align-items:center;margin:-10px 0;padding:0 18px;border-right:1px solid var(--line);color:inherit}
+.body .toc li.on{background:var(--tint);color:var(--ac);font-weight:700}
+
+/* コードと擬似コード：<pre class="code">…</pre>
+   data-lang="python" を付けて `npm run highlight -- <html>` を実行すると Shiki で色付けされる。
+   data-title でファイル名の帯、class="code ln" で行番号、data-mark="3,5-6" で行の印。 */
+.code{margin:0;padding:12px 18px;background:#F6F8FA;border:1px solid #D0D7DE;color:#24292E;font-family:"SF Mono",Menlo,Consolas,"Noto Sans JP","Noto Sans CJK JP",monospace;font-size:17px;line-height:1.55;white-space:pre-wrap;tab-size:4}
+.code code{font:inherit;counter-reset:ln}
+.code[data-title]::before{content:attr(data-title);display:block;margin:-12px -18px 10px;padding:5px 18px;background:#EAEEF2;border-bottom:1px solid #D0D7DE;font-size:16px;color:#57606A}
+.code.ln .line::before{counter-increment:ln;content:counter(ln);display:inline-block;width:1.6em;margin-right:1em;text-align:right;color:#8C959F}
+.code .line.hl{display:inline-block;width:calc(100% + 36px);margin:0 -18px;padding:0 15px;background:#FFF8C5;border-left:3px solid #D4A72C}
+
+/* 参考文献：<ol class="refs" start="9"><li>著者 (年). 題名. 会議. arXiv:…</li></ol> */
+.refs{margin:0;padding:0 0 0 3.2em;font-size:16px;line-height:1.45}
+.body .refs li{padding-left:0;font-size:16px;line-height:1.45;margin-bottom:9px}
+.body .refs li::before{content:none}
+.refs li::marker{content:"[" counter(list-item) "] "}
+
+/* ストーリーボード段階の仮の中身（完成版には残さない） */
+.sb-ph{height:calc(100% - 28px);border:1.5px dashed #AEB4C2;padding:20px 26px;color:#595959;font-size:18.5px;line-height:1.6;white-space:pre-line;background:#FBFCFE}
+.memo{display:none !important}
+
+/* 印刷・PDF（1280x720 で1枚1ページ） */
+@page{size:1280px 720px;margin:0}
+@media print{
+  body{background:#fff}
+  .deck{display:block;padding:0}
+  .slide{box-shadow:none;zoom:1 !important;page-break-after:always;break-after:page}
+  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+:root{--em:#14286E;--tint:#F2F2F2;--line:#D0D0D0;--g1:#F2F2F2}
+.slide{word-break:auto-phrase;line-break:strict}
+.body li,.body li li,.body li li li,.body p,.body .hd,.body .key,.body table,.body th,.body .eq,.toc li{font-size:22px}
+.cite,.body .note,.body sup,.body .fig figcaption,.body .fig-ph,.body .refs,.body .code{font-size:16px}
+.body sup{line-height:0}
+.body em{font-weight:700}
+.body .fig-ph{border-color:#A6A6A6}
+/* 図（svg）の文字：既定は22pxの中央揃え。s 16px、t 30px太字、b 太字、n 紺、w 白、g グレー、l 左揃え、r 右揃え、h 目盛り線の上に置くときの白い縁 */
+.body svg{display:block}
+.body svg text{font-size:22px;text-anchor:middle;fill:#1A1A1A}
+.body svg text.s{font-size:16px}
+.body svg text.t{font-size:30px;font-weight:700}
+.body svg text.b{font-weight:700}
+.body svg text.n{fill:#14286E}
+.body svg text.w{fill:#fff}
+.body svg text.g{fill:#666}
+.body svg text.l{text-anchor:start}
+.body svg text.r{text-anchor:end}
+.body svg text.h{paint-order:stroke;stroke:#fff;stroke-width:7px;stroke-linejoin:round}
+
+/* 小見出し：<div class="sh">評価の条件</div>。2つ目以降は style="margin-top:…" で上を空ける */
+.sh{display:flex;align-items:center;gap:14px;font-size:22px;font-weight:700;line-height:1.3;color:var(--ac);margin:0 0 12px}
+.sh::before{content:"";flex:none;width:8px;height:30px;background:var(--ac)}
+
+/* 標準の表（table.std）：見出し行は紺、セルは灰色の細線の格子。区分 td.g（主）と td.g.n（従）、項目 td.k、結論 td.b、推す案は .tag。行の高さは --r */
+table.std{width:100%;border-collapse:collapse;line-height:1.45}
+.std th{background:var(--ac);color:#fff;text-align:center;padding:10px 12px;border:1px solid var(--line)}
+.std td{border:1px solid var(--line);padding:10px 16px;vertical-align:middle;height:var(--r,auto)}
+.std td small{display:block;font-size:16px;font-weight:400;color:var(--sub);margin-top:2px}
+.std td.g{background:#D9D9D9;font-weight:700;text-align:center}
+.std td.g.n{background:var(--g1);color:var(--sub)}
+.std td.k,.std td.b{font-weight:700}
+.std .ev{color:var(--ac);margin-right:8px}
+.std .ev.n{color:#A6A6A6}
+.std .ln{display:block}
+.std .ln + .ln{margin-top:8px}
+.std .tag{display:inline-block;font-size:16px;font-weight:700;color:var(--ac);border:1.5px solid var(--ac);padding:0 6px;margin-left:8px;line-height:1.5}
+.lgw{display:flex;gap:22px;font-size:16px;color:var(--sub);margin-top:8px}
+.lgw b{color:var(--ac);margin-right:4px}
+/* anchor 未対応のブラウザでも主張2行分の高さを確保する。 */
+@supports not (top:anchor(--lead bottom)){
+  .slide:has(> .lead:not(:empty)) > .body{top:182px}
+}
+</style>
+</head>
+<body><div class="deck" data-color-ok>
+<section class="slide cover"><div class="ct"><div class="to"></div><div class="big">【題名】</div><div class="dt"></div></div><div class="foot"></div></section>
+<section class="slide"><div class="ttl">【見出し】</div><div class="lead">【このページで伝えること】</div><div class="body"><div class="sb-ph"></div></div><div class="foot"></div></section>
+</div></body>
+</html>
