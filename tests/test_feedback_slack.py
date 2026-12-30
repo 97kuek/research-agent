@@ -148,17 +148,32 @@ class FeedbackSlackTest(BotTestCase):
         self.assertEqual((updated["channel"], updated["ts"], updated["blocks"]), ("C9", ts, []))
         self.assertIn("feedback/test", updated["text"])
 
-    def test_short_reply_continues_the_edit_and_invalidates_the_previous_button(self):
+    def test_question_keeps_the_card_and_edit_replaces_only_the_displayed_version(self):
         self.begin()
         self.show()
-        ts = self.card()["ts"]
+        original = self.card()
         action = self.client.chat_postMessage.call_args.kwargs["blocks"][-1]["elements"][0]
         event = {"channel": "C9", "ts": "300.1", "thread_ts": "200.1", "user": "U9"}
-        self.bot.route(self.client, event, "お願いします", "astra")
-        self.assertIn("お願いします", self.handle.call_args.args[2])
+        self.bot.route(self.client, event, "影響範囲は？", "astra")
+        self.assertEqual("影響範囲は？", self.handle.call_args.args[2])
         self.assertTrue(self.handle.call_args.kwargs["feedback_mode"])
-        self.click(action, ts=ts)
+        self.show()
+        self.assertEqual(self.card(), original)
+        self.assertTrue(feedback.pending()["review"]["shown"])
+        self.client.chat_update.assert_not_called()
+
+        self.bot.route(self.client, {**event, "ts": "300.2"}, "説明も直して", "astra")
+        self.snapshot.return_value = ("new-tree", self.diff + "\n+追加の説明", [])
+        self.show()
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        diff, card = self.client.chat_update.call_args_list
+        self.assertEqual(diff.kwargs["ts"], original["diff_ts"])
+        self.assertIn("追加の説明", str(diff.kwargs["blocks"]))
+        self.assertEqual(card.kwargs["ts"], original["ts"])
+        self.click(action, ts=original["ts"])
         self.save.assert_not_called()
+        self.click(card.kwargs["blocks"][-1]["elements"][0], ts=original["ts"])
+        self.save.assert_called_once()
 
     def test_no_button_for_unconfirmed_inline_diff(self):
         for failed in (TimeoutError(), {"ts": "202.1", "channel": "C1"}):

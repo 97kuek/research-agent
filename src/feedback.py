@@ -77,21 +77,6 @@ def set_session(session_id, model, effort):
         _save(state)
 
 
-def add_request():
-    """再編集を頼まれた時点で前回の承認対象を無効にする。"""
-    with _lock:
-        state = _load()
-        _invalidate(state)
-
-
-def _invalidate(state):
-    p = state["pending"]
-    if p.get("commit"):
-        raise RuntimeError("承認済みの変更です。送信結果を確認してから再度承認ボタンまたは「やめる」を選んでください。")
-    p.pop("review", None)
-    _save(state)
-
-
 def profile(base):
     settings = base_settings()
     settings["autoMemoryEnabled"] = False
@@ -193,13 +178,20 @@ def _digest(diff):
 
 
 def proposal():
+    """提示済みのファイルと差分が同じ場合だけ、前回の確認を引き継ぐ。"""
     with _lock:
         state = _load()
-        _invalidate(state)
         p = state["pending"]
+        if p.get("commit"):
+            raise RuntimeError("承認済みの変更です。")
+        previous = p.pop("review", None)
+        if previous:
+            _save(state)  # 差分の検査中に中断しても、古いボタンで保存させない。
         tree, diff, broken = _snapshot(p)
         if diff and not broken:
-            p["review"] = {"tree": tree, "digest": _digest(diff), "shown": False}
+            digest = _digest(diff)
+            shown = previous == {"tree": tree, "digest": digest, "shown": True}
+            p["review"] = dict(tree=tree, digest=digest, shown=shown)
             _save(state)
         return diff, broken
 

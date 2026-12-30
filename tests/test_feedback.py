@@ -108,7 +108,10 @@ class FeedbackTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             feedback.approve()
         feedback.mark_shown(diff)
-        feedback.add_request()
+        feedback.proposal()
+        self.assertTrue(feedback.pending()["review"]["shown"])
+        self.write(text="value = 2\n")
+        feedback.proposal()
         with self.assertRaises(RuntimeError):
             feedback.approve()
         self.show()
