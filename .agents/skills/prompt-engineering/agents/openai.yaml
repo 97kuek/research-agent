@@ -1,4 +1,0 @@
-interface:
-  display_name: "プロンプト設計"
-  short_description: "プロンプトやスキルを設計し、例の有無で判断の質を比べる"
-  default_prompt: "$prompt-engineering を使い、この依頼を再利用できる指示にまとめ、例なしと例ありを同じ課題で比べてください。"
