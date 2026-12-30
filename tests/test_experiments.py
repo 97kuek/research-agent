@@ -639,6 +639,22 @@ class ExperimentTest(unittest.TestCase):
         with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT status FROM experiments").fetchall(), [("not_started",)])
 
+    def test_expired_cpu_and_busy_gpu_cards_close_without_starting(self):
+        for gpu_index in (-1, 2):
+            with self.subTest(gpu_index=gpu_index):
+                self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+                self.preview(gpu_index)
+                created = threadstate.get(self.key)["experiment_cards"]["U1"]["values"]["at"]
+                self.client.chat_update.reset_mock()
+                with mock.patch.object(experiments.time, "time", return_value=created + 3601):
+                    self.poll()
+                    self.poll(recover=True)
+                    self.press()
+                self.client.chat_update.assert_called_once()
+                self.assertIn("期限切れ", self.client.chat_update.call_args.kwargs["text"])
+                self.assertFalse(threadstate.get(self.key)["experiment_cards"])
+                self.assert_not_started()
+
     def test_unstarted_parent_closes_on_dismissal_replacement_or_expiry(self):
         for reason in ("dismiss", "expire", "replace"):
             with self.subTest(reason=reason):

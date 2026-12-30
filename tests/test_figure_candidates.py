@@ -1,5 +1,6 @@
 """実験が保存した図の受け渡しを、一時ディレクトリ内の合成画像だけで検証する。"""
 
+import hashlib
 import io
 import os
 import tempfile
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 from PIL import Image, PngImagePlugin
 
-from src import figure_candidates as candidates
+from src import figure_candidates as candidates, figures
 
 
 class FigureCandidatesTest(unittest.TestCase):
@@ -26,7 +27,7 @@ class FigureCandidatesTest(unittest.TestCase):
         path = self.figures / "学習率 0.01.png"
         self.image.save(path, pnginfo=info, dpi=(300, 300), icc_profile=b"private-profile")
         result = candidates.collect(self.run)
-        data = result["学習率 0.01"]
+        data = result[path.name]
         self.assertNotIn(b"private", data)
         with Image.open(io.BytesIO(data)) as image:
             self.assertEqual(image.tobytes(), self.image.tobytes())
@@ -59,12 +60,28 @@ class FigureCandidatesTest(unittest.TestCase):
             return entries
 
         with patch.object(os, "scandir", side_effect=swap):
-            self.assertEqual(candidates.collect(self.run), {"plot": original})
+            self.assertEqual(candidates.collect(self.run), {"plot.png": original})
+
+    def test_delivery_rechecks_only_the_selected_file_even_after_candidates_change(self):
+        for name in ("a.png", "b.png", "c.png", "d.PNG"):
+            self.image.save(self.figures / name)
+        with patch.object(candidates, "_png", wraps=candidates._png) as read:
+            png = candidates.collect(self.run)["d.PNG"]
+            self.image.save(self.figures / "0.png")
+            spec = {"name": "d", "filename": "d.PNG", "digest": hashlib.sha256(png).hexdigest()}
+            self.assertEqual(figures.reviewed_png(self.run, spec), png)
+            self.assertEqual(read.call_count, 5)
+        self.assertEqual(figures.reviewed_png(self.run, {"name": "d", "digest": spec["digest"]}), png)
+        Image.new("RGB", (2, 2)).save(self.figures / "d.PNG")
+        with self.assertRaises(ValueError):
+            figures.reviewed_png(self.run, spec)
+        with self.assertRaises(ValueError):
+            figures.reviewed_png(self.run, dict(spec, name="../d", filename="../d.PNG"))
 
     def test_file_bytes_pixels_and_long_edge_are_bounded(self):
         self.image.save(self.figures / "ordinary.png")
         Image.new("L", (8193, 1)).save(self.figures / "ultrawide.png")
-        self.assertEqual(list(candidates.collect(self.run)), ["ordinary"])
+        self.assertEqual(list(candidates.collect(self.run)), ["ordinary.png"])
         with patch.object(candidates, "MAX_PIXELS", 5):
             self.assertFalse(candidates.collect(self.run))
         with patch.object(candidates, "MAX_BYTES", 10), patch.object(Image, "open") as opened:

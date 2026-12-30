@@ -137,7 +137,7 @@ class Review:
             try:
                 if name == "view_figure":
                     filename, png = self.candidates[args["id"]]
-                    spec = {"name": filename}
+                    spec = {"name": filename[:-4], "filename": filename}
                 else:
                     png, source = draw(self.groups, args, preview_warnings=warnings)
                     spec = {**args, "source": source}
@@ -170,7 +170,7 @@ class Review:
 
 def reviewed_png(folder, image):
     if "name" in image:
-        png = figure_candidates.collect(folder)[image["name"]]
+        png = figure_candidates.selected(folder, image)
     else:
         fd = os.open(folder / "report.png", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as f:

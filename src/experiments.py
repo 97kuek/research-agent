@@ -510,7 +510,9 @@ def context(key, run, owner, allowed, target, *, paper=False):
     elif run.get("figure") and run["owner"] == owner and not run["figure"].get("code"):
         text += "\n以前の図は作図コードがないため、元の測定値から改めて作図する。"
     elif run.get("artifact") and run["owner"] == owner:
-        text += f"\n実験が生成した図（資料）　{run['artifact']['name']}.png　出所は同じ実験の出力ログを参照。"
+        image = run["artifact"]
+        filename = image.get("filename") or image["name"] + ".png"
+        text += f"\n実験が生成した図（資料）　{filename}　出所は同じ実験の出力ログを参照。"
     return text
 
 
@@ -796,9 +798,9 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
         submit(_finish, client, key, run, code, run_turn, post_reply)
 
 
-def _expire_waiting_parent(client, run, ts):
+def _expire_card(client, run, ts):
     _close_parent(client, run)
-    _close_message(client, run["channel"], ts, f"{run['title']}\n開始の期限が切れました。")
+    _close_message(client, run["channel"], ts, f"{run['title']}\n期限切れ")
 
 
 def poll(client, run_turn, post_reply, submit, *, recover=False):
@@ -813,9 +815,10 @@ def poll(client, run_turn, post_reply, submit, *, recover=False):
                     _poll_one(client, key, run, run_turn, post_reply, submit, recover)
                 for owner, card in state.get("experiment_cards", {}).items():
                     pending = card.get("values", {})
-                    if (pending.get("parent_ts") and now - pending["at"] > CARD_TTL
+                    if (pending and now - pending["at"] > CARD_TTL
+                            and pending["channel"] == key.split(":", 1)[0] and pending["owner"] == owner
                             and controls.matching_card(key, owner, "experiment", card["ts"], card["token"])):
-                        submit(_expire_waiting_parent, client, pending, card["ts"])
+                        submit(_expire_card, client, pending, card["ts"])
             except Exception:
                 # 1件の記録不備で復旧全体を繰り返すと、登録済みの報告も二重に処理される。
                 log.exception("experiment poll failed for %s", key)

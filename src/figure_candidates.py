@@ -73,6 +73,27 @@ def clean_png(data, limit=MAX_BYTES):
             return output.getvalue()
 
 
+def _valid_name(name):
+    stem = name[:-4]
+    return (name.lower().endswith(".png") and 1 <= len(stem) <= 64 and stem.isprintable()
+            and stem == stem.strip() and not stem.startswith(".") and not any(c in stem for c in "/\\<>`@|:"))
+
+
+def selected(folder, image):
+    """選択後に別の候補が増えても、確認した1枚だけを同じ条件で読み直す。"""
+    with _figures(folder) as directory:
+        filename = image.get("filename")
+        if filename is None:
+            # 旧版の送信待ちには拡張子を除いた名前だけがある。
+            with os.scandir(directory) as entries:
+                filename = next((f for f in sorted(e.name for e in islice(entries, 32))
+                                 if f[:-4] == image["name"] and _valid_name(f)), None)
+        if filename and _valid_name(filename) and filename[:-4] == image["name"]:
+            if data := _png(directory, filename, MAX_BYTES):
+                return data
+    raise ValueError("確認した画像を読み取れません。")
+
+
 def collect(folder: Path) -> dict[str, bytes]:
     """実験ごとの候補名と、メタデータを除いた画像を返す。読めない候補は個別に見送る。"""
     result = {}
@@ -82,17 +103,14 @@ def collect(folder: Path) -> dict[str, bytes]:
             with os.scandir(directory) as entries:
                 names = sorted(entry.name for entry in islice(entries, 32))
             for name in names:
-                stem = name[:-4]
-                if (not name.lower().endswith(".png") or not 1 <= len(stem) <= 64 or not stem.isprintable()
-                        or stem != stem.strip() or stem.startswith(".") or stem in result
-                        or any(c in stem for c in "/\\<>`@|:")):
+                if not _valid_name(name) or any(name[:-4] == other[:-4] for other in result):
                     continue
                 try:
                     data = _png(directory, name, min(MAX_BYTES, remaining))
                 except (OSError, ValueError, SyntaxError, struct.error, Image.DecompressionBombError):
                     continue
                 if data:
-                    result[stem] = data
+                    result[name] = data
                     remaining -= len(data)
                     if len(result) == MAX_FILES:
                         break
