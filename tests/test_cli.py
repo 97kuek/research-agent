@@ -35,12 +35,15 @@ print(json.dumps({k: os.getenv(k) for k in
             runner.write_text("""#!/usr/bin/env python3
 import sys, json
 assert sys.argv[sys.argv.index('--resume') + 1] == 's1'
-assert sys.stdin.read() == 'request'
+request = sys.stdin.read()
+assert request.splitlines()[0] == 'request'
+assert request.count('outbox/reply-C1-102.2') == 1
 print(json.dumps({'type':'system', 'session_id':'s1'}))
 print(json.dumps({'type':'result', 'result':'ok'}))
 """)
             runner.chmod(0o700)
             profile = profiles.Profile("default", "instructions", "{}", Path(tmp))
+            profile = profiles.with_outbox(profile, Path(tmp, "outbox", "reply-C1-102.2"))
             events = []
             with patch.object(claude, "CLAUDE_BIN", str(runner)):
                 reply = claude.run_claude("request", "s1", "haiku", profile, events.append)

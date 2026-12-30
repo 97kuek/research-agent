@@ -52,6 +52,11 @@ class Profile:
     external: bool = False  # 外部共有または共有範囲が分からないチャンネル
     request_dir: Path | None = None  # この依頼だけで使う MCP ツールの受け渡し先
     experiments: bool = True  # Bot の開始カードによる新規実験だけを切り替える。
+    outbox_hint: str = ""
+
+    def turn_input(self, text):
+        """再開時にも、今回の添付先は依頼本文と一緒に渡す。"""
+        return f"{text}\n\n{self.outbox_hint}" if self.outbox_hint else text
 
     @property
     def research(self) -> bool:
@@ -199,4 +204,4 @@ def allow_edit(profile, folder):
 
 def with_outbox(profile, folder):
     """対話と定期実行で、添付先の書き込み権限と案内を一致させる。"""
-    return replace(allow_edit(profile, folder), prompt=profile.prompt + "\n\n" + render("outbox", dir=folder))
+    return replace(allow_edit(profile, folder), outbox_hint=render("outbox", dir=folder))

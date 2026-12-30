@@ -31,6 +31,7 @@ class CodexTest(unittest.TestCase):
             self.assertIn('model_reasoning_effort="medium"', cmd)
             self.assertNotIn("非公開", str(cmd))
             self.assertIn("非公開", text)
+            self.assertEqual(text.count("outbox/reply-C1-102.2"), 1)
             self.assertIn(self.profile.prompt, text)
             self.assertEqual(cwd, self.work)
             receive({"type": "thread.started", "thread_id": SESSION})
@@ -39,6 +40,7 @@ class CodexTest(unittest.TestCase):
             receive({"type": "turn.completed"})
             return 0
 
+        self.profile = profiles.with_outbox(self.profile, self.work / "outbox" / "reply-C1-102.2")
         with patch.object(codex, "stream", stream):
             result = codex.run_codex("非公開", SESSION, "gpt-6.3-astra", self.profile, events.append)
         self.assertEqual(result, ("結果", SESSION, False))

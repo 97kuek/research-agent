@@ -46,8 +46,8 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         instructions.flush()
         cmd += ["--append-system-prompt-file", instructions.name]
         options = {"timeout": 25} if profile.name == "onboarding" else {}
-        code = stream(cmd, prompt, profile.work_dir, {"MCP_CONNECTION_NONBLOCKING": "0", **(env or {})}, receive,
-                      **options)
+        code = stream(cmd, profile.turn_input(prompt), profile.work_dir,
+                      {"MCP_CONNECTION_NONBLOCKING": "0", **(env or {})}, receive, **options)
     if result is None:
         return f"Claude Code が結果を返さずに終了しました (exit {code})。", session_id, True
     return result.get("result") or "(返答なし)", session_id, bool(code or result.get("is_error"))
