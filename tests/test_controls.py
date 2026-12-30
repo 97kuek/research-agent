@@ -381,6 +381,27 @@ class ControlsTest(BotTestCase):
                          ["improvement_code", "improvement_reject"])
         self.assertFalse(controls.improvements().instructions("C1"))
 
+    def test_codex_can_finish_with_just_a_proposal_but_a_failed_turn_never_sends_it(self):
+        args = dict(kind="instruction", reason="数値を比較したい。", instruction="単位をそろえる。")
+
+        def stream(cmd, prompt, cwd, env, receive, **options):
+            directory = self.bot.run_codex.call_args.args[3].request_dir
+            context = json.loads((directory / "context.json").read_text())
+            self.assertFalse(request_tools._call(directory, context, "propose_improvement", args)["isError"])
+            receive({"type": event})
+            return 0
+
+        with (mock.patch("src.codex.stream", stream), mock.patch("src.codex.CODEX_BIN", "/bin/true"),
+              mock.patch.object(self.bot, "run_codex", wraps=self.bot.run_codex)):
+            for event, ts in (("turn.failed", "100.1"), ("turn.completed", "100.2")):
+                self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts,
+                                     "text": "<@BOT> sol 今後は単位をそろえてほしい"}, self.client)
+        error, card, reply = [c.kwargs for c in self.client.chat_postMessage.call_args_list]
+        self.assertEqual((error["channel"], card["channel"], reply["channel"]), ("C1", "C9", "C1"))
+        self.assertNotIn("送りました", error["text"])
+        self.assertIn("送りました", reply["text"])
+        self.assertNotIn("取得できません", reply["text"])
+
     def experiment_args(self):
         research = profiles.load("research", {"work_dir": str(self.folder)})
         self.enterContext(mock.patch.object(profiles, "for_channel", return_value=research))

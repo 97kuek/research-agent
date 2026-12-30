@@ -364,6 +364,12 @@ def read_requests(directory: Path, context: dict) -> list[dict]:
     return requests
 
 
+def has_proposal(directory: Path) -> bool:
+    """本文なしで終了したときの手掛かり。配信前に Bot が必ず内容と権限を再検査する。"""
+    return any((directory / filename).is_file() for filename, names in FILES.items()
+               if any(name in CARD_KINDS or name in ADMIN_REQUESTS for name in names))
+
+
 @contextmanager
 def serve_reader(directory, context, key, read):
     """認証情報を渡さず、依頼ごとの一時ソケットで Bot に資料の取得や Notion の操作を依頼する。"""

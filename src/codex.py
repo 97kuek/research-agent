@@ -121,6 +121,11 @@ def run_codex(prompt, session_id, model, profile, on_event, env=None):
 
     options = {"timeout": 25} if profile.name == "onboarding" else {}
     code = stream(cmd, text, profile.work_dir, env, receive, **options)
+    # ツールが提案を保存したターンでは、本文を返さず正常終了することがある。
+    if not reply and not code and completed and not failed and profile.request_dir and profile.name != "experiment-report":
+        from .request_tools import has_proposal
+        if has_proposal(profile.request_dir):
+            return "追加の回答を取得できませんでした。", session_id, False
     if code or failed or not completed or not reply:
         log.warning("Codex turn incomplete (model=%s exit=%d completed=%s)", model, code, completed)
         return f"Codex から最終回答を受け取れませんでした。CLI のログインと {model} の利用可否を確認してください。", session_id, True
