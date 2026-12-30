@@ -606,11 +606,15 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if saved_scope is not None and scope != saved_scope:
         post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
-    default_model, default_effort = _thread_settings(channel, profile, selected)
-    model = model or default_model
-    effort = effort or default_effort
-    if not feedback_mode and ("model" not in selected or "effort" not in selected):
-        threadstate.update(key, model=model, effort=effort)
+    if feedback_mode:
+        # 提案を話し合ったスレッドでの一時的な指定は、管理者が始める修正に持ち込まない。
+        model, effort, resume = feedback.session(*model_updates.defaults_for(channel, profile))
+    else:
+        default_model, default_effort = _thread_settings(channel, profile, selected)
+        model = model or default_model
+        effort = effort or default_effort
+        if "model" not in selected or "effort" not in selected:
+            threadstate.update(key, model=model, effort=effort)
     target = controls.scope(profile)
 
     def operation_scope(context):
@@ -732,7 +736,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 prompt += "\n前の添付ファイル\n" + "\n".join(prior)
             files_for_cli = [*map(Path, prior), *files]
         else:
-            resume = feedback.session()
             files_for_cli = files
         profile = replace(profile, attachments=tuple(dict.fromkeys(files_for_cli)))
         pending = {} if feedback_mode or approved_scopes else pending_commands(key, scope_for, owner)
@@ -777,7 +780,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             return
         if session_id:
             if feedback_mode:
-                feedback.set_session(session_id)
+                feedback.set_session(session_id, model, effort)
             else:
                 save_session(session_id)
 

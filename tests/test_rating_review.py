@@ -72,7 +72,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(self.night(1), "skipped")
         self.turn.assert_called_once()
         _, channel, _, body, resume, model, profile, _, _, continues = self.turn.call_args.args
-        self.assertEqual((channel, resume, model, profile.name, continues), ("C1", None, "astra", "nightly-review", 0))
+        self.assertEqual((channel, resume, model, profile.name, continues), ("C1", None, "opus", "nightly-review", 0))
         self.assertFalse(profile.work_dir.exists())
         self.assertIsNone(profile.request_dir)
         self.assertIn("架空の結果", body)
@@ -121,7 +121,7 @@ class ReviewTest(unittest.TestCase):
                                  (json.dumps({"proposal": IDEA | dict(kind="code", basis="inferred")}), None, False)]
         self.assertEqual(self.night(), "sent")
         first, second = self.turn.call_args_list
-        self.assertEqual((first.args[5], second.args[5]), ("astra", "opus"))
+        self.assertEqual((first.args[5], second.args[5]), ("opus", "opus"))
         self.assertNotIn("非公開の回答C9", first.args[3])
         self.assertNotIn("非公開の回答C1", second.args[3])
         self.client.chat_postMessage.assert_called_once()

@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -122,7 +123,16 @@ MODELS = {
     "luna": {"label": "Codex · Luna", "provider": "codex", "id": "gpt-6-luna"},
     "terra": {"label": "Codex · Terra", "provider": "codex", "id": "gpt-6.1-terra"},
 }
-DEFAULT_MODEL = "sonnet"
+
+
+def _initial_models():
+    """起動時は実行ファイルだけを調べる。モデルの応答は招待時の案内で確認する。"""
+    if not shutil.which(CODEX_BIN) and shutil.which(CLAUDE_BIN):
+        return "opus", "opus"
+    return "sol", "astra"
+
+
+DEFAULT_MODEL, ADMIN_MODEL = _initial_models()
 DEFAULT_EFFORT = "medium"
 # 単語として置いた "--max" などでエフォートを選ぶ（"--maxで" も拾う）。iPhone は -- を — に変えるので、ダッシュも受ける
 EFFORT_PATTERN = re.compile(rf"(?<!\S)(?:--|－－|[—–])({'|'.join(EFFORTS)})(?![A-Za-z0-9_-])", re.IGNORECASE)

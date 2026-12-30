@@ -25,7 +25,10 @@ class ModelUpdateTest(unittest.TestCase):
         self.enterContext(patch.multiple(config, ADMIN_USER_IDS={"U9"}, ADMIN_CHANNEL_ID="C9", CLI_ENV={}))
         self.profile = profiles.Profile("research", "private", "{}", self.root / "work",
                                         guard=True, model="sol", effort="high")
-        self.profile_for = self.enterContext(patch.object(profiles, "from_info", return_value=self.profile))
+        self.admin_profile = replace(self.profile, name="default", guard=False, model=None, effort="medium")
+        self.enterContext(patch.object(config, "ADMIN_MODEL", "astra"))
+        self.profile_for = self.enterContext(patch.object(profiles, "from_info", side_effect=lambda info:
+                                            self.admin_profile if info["id"] == "C9" else self.profile))
         self.discover = self.enterContext(patch.object(model_catalog, "discover", return_value={"sol": SOL, "opus": OPUS}))
         self.run = self.enterContext(patch.object(subprocess, "run", return_value=Mock(returncode=0, stdout=CODEX_REPLY)))
         self.clock = self.enterContext(patch.object(updates, "time"))
@@ -58,9 +61,40 @@ class ModelUpdateTest(unittest.TestCase):
     def default(self, channel="C1"):
         return updates.defaults_for(channel, self.profile)[0]
 
+    def test_initial_models_respect_installed_clis_explicit_settings_and_previous_approvals(self):
+        study = replace(self.profile, model=None, effort="medium")
+        threadstate.update(updates.KEY, channels={"C2": dict(id="haiku", base="sonnet",
+                                                             effort="high", base_effort="medium")})
+        for binaries, expected in [({"codex"}, ("sol", "astra")), ({"claude"}, ("opus", "opus")),
+                                   ({"codex", "claude"}, ("sol", "astra"))]:
+            with (self.subTest(binaries=binaries), patch.multiple(config, CODEX_BIN="codex", CLAUDE_BIN="claude"),
+                  patch("shutil.which", side_effect=binaries.__contains__)):
+                research_model, admin_model = config._initial_models()
+                with patch.multiple(config, DEFAULT_MODEL=research_model, ADMIN_MODEL=admin_model):
+                    self.assertEqual(updates.defaults_for("C1", study), (expected[0], "medium"))
+                    self.assertEqual(updates.defaults_for("C9", self.admin_profile), (expected[1], "medium"))
+                    self.assertEqual(updates.defaults_for("C2", study), ("haiku", "high"))
+                    self.assertEqual(updates.defaults_for("C9", self.profile), ("sol", "high"))
+
+    def test_admin_default_changes_only_after_confirmation_and_survives_restart(self):
+        admin = self.admin_profile
+        self.assertEqual(updates.defaults_for("C9", admin), ("astra", "medium"))
+        updates.request(self.client, "C9", "Sol")
+        self.assertIn("修正案", self.client.chat_postMessage.call_args.kwargs["text"])
+        self.press(user="U1")
+        self.assertEqual(updates.defaults_for("C9", admin), ("astra", "medium"))
+        self.press()
+        self.assertIn("棚卸し", self.client.chat_update.call_args.kwargs["text"])
+        config.MODELS.pop(SOL["id"])
+        updates.restore()
+        self.assertEqual(updates.defaults_for("C9", admin), (SOL["id"], "medium"))
+        self.assertEqual(self.default(), "sol")
+        self.admin["is_ext_shared"] = True
+        updates.request(self.client, "C9", effort="high")
+        self.client.chat_postMessage.assert_called_once()
+
     def test_effort_only_preserves_claude_alias_and_checks_the_actual_family(self):
         self.profile = replace(self.profile, model="sonnet", effort="medium")
-        self.profile_for.return_value = self.profile
         for name in ("claude-opus-5-5", "claude-sonnet-5-5"):
             self.run.return_value = Mock(returncode=0, stdout=json.dumps({"result": "OK", "modelUsage": {name: {}}}))
             updates.request(self.client, "C1", effort="high")

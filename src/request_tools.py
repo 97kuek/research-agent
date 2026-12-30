@@ -186,7 +186,7 @@ def _tools(context):
             ["venue", "width_mm", "font_pt"],
         ))
     if context["improvements"] is True:
-        if context.get("experiments"):
+        if context.get("default_model"):
             tools.append(_tool(
                 "propose_default_model",
                 "このチャンネルで今後使う既定のモデルやエフォートを管理者に提案する。"

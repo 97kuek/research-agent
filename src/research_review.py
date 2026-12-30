@@ -131,7 +131,15 @@ def _parse(text, materials, ids):
 def _analyze(client, run, run_turn, channel, profile, materials, active):
     ids = {f"G{i}": key for i, key in enumerate(active, 1)}
     materials["管理者の指示"] = {label: active[key] for label, key in ids.items()}
-    model, effort = model_updates.defaults_for(channel, profile)
+    # 管理者向けの改善を含む棚卸しは管理先のモデルで行う。資料と結果は研究ごとに分ける。
+    if materials["管理者に提案可能"]:
+        admin = run["channel"]
+        admin_profile = profiles.current(client, admin)
+        if not admin_profile or admin_profile.external:
+            raise ValueError("管理チャンネルの設定を確認できません。")
+        model, effort = model_updates.defaults_for(admin, admin_profile)
+    else:
+        model, effort = model_updates.defaults_for(channel, profile)
     key = f"nightly-review:{run['run_id']}"
     usage = Usage(key, model, effort, None, False, review=True)
     error = True

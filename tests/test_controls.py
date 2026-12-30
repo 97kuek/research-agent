@@ -380,6 +380,26 @@ class ControlsTest(BotTestCase):
         self.assertNotIn("private", notice["text"])
         self.assertNotIn("experiment_cards", threadstate.get(self.KEY))
 
+    def test_admin_can_request_a_known_model_without_enabling_research_tools(self):
+        updates = controls.model_updates
+        with (mock.patch.multiple(config, ADMIN_CHANNEL_ID="C1", ADMIN_MODEL="astra"),
+              mock.patch.object(profiles, "current", return_value=self.profile),
+              mock.patch.object(updates.model_catalog, "discover", return_value={}),
+              mock.patch.object(updates, "_available", return_value=True) as check):
+            self.request("propose_default_model", {"model": "Sol"})
+            _, profile, context = self.runs[-1]
+            self.assertIn("propose_default_model", profile.prompt)
+            self.assertFalse(context["experiments"])
+            check.assert_called_once_with(config.MODELS["sol"], "medium")
+            card = self.client.chat_postMessage.call_args_list[0].kwargs
+            self.assertEqual(card["channel"], "C1")
+            self.assertEqual(updates.defaults_for("C1", self.profile), ("astra", "medium"))
+            updates.respond(self.client, {
+                "user": {"id": "U9"}, "channel": {"id": "C1"}, "message": {"ts": "200.1"},
+                "actions": [card["blocks"][-1]["elements"][0]],
+            })
+            self.assertEqual(updates.defaults_for("C1", self.profile), (config.MODELS["sol"]["id"], "medium"))
+
     def test_default_effort_uses_the_channel_model_and_leaves_old_threads_untouched(self):
         research = profiles.load("research", {"work_dir": str(self.folder), "model": "opus"})
         self.client.conversations_replies.return_value = {"messages": []}

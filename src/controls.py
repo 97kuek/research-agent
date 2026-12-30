@@ -59,6 +59,7 @@ def prepare(directory, owner, channel, thread, target, *, experiments=False, pap
     context = {
         "mentions_only": mentions_only,
         "improvements": bool(not external and config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS),
+        "default_model": experiments or channel == config.ADMIN_CHANNEL_ID,
         "experiments": experiments,
         "paper": paper,
         "jobs": [{k: row[k] for k in ("id", "active", *fields)} for row in rows],

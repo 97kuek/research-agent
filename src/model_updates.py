@@ -29,8 +29,9 @@ def restore():
 
 
 def defaults_for(channel, profile):
-    base = profile.model or config.DEFAULT_MODEL
-    if profile.name != "research":
+    admin = channel == config.ADMIN_CHANNEL_ID
+    base = profile.model or (config.ADMIN_MODEL if admin else config.DEFAULT_MODEL)
+    if profile.external or not (admin or profile.name == "research"):
         return base, profile.effort
     with _lock:
         data = threadstate.get(KEY)
@@ -39,7 +40,10 @@ def defaults_for(channel, profile):
             channels[channel] = {}
             threadstate.update(KEY, channels=channels)
         choice = channels.get(channel, {})
-        if choice.get("base") == base and choice.get("id") in config.MODELS:
+        # 旧版は設定ファイルで未指定のときも sonnet を保存していた。
+        # CLI の追加や初期値の変更で、管理者が承認した版を上書きしない。
+        same_base = choice.get("base") == profile.model or (not profile.model and choice.get("base") == "sonnet")
+        if same_base and choice.get("id") in config.MODELS:
             effort = choice.get("effort") if choice.get("base_effort") == profile.effort else None
             return choice["id"], effort if effort in config.EFFORTS else profile.effort
     return base, profile.effort
@@ -47,7 +51,10 @@ def defaults_for(channel, profile):
 
 def _profile(client, channel):
     profile = profiles.current(client, channel)
-    return profile if profile and not profile.external and profile.name == "research" and profile.guard else None
+    if profile and not profile.external and (channel == config.ADMIN_CHANNEL_ID
+                                             or (profile.name == "research" and profile.guard)):
+        return profile
+    return None
 
 
 def _available(candidate, effort):
@@ -104,6 +111,12 @@ def _matches_source(info, workspace, settings):
             and (info["old"], info.get("old_effort", info["effort"])) == settings)
 
 
+def _effect(channels):
+    if config.ADMIN_CHANNEL_ID in channels:
+        return "\n管理チャンネルの既定を変えると、次の修正案と毎晩の棚卸しにも反映されます。"
+    return ""
+
+
 def _message(candidate, group, token):
     """選択肢とボタンを同じ投稿に置き、適用を押したときの選択だけを使う。"""
     model = candidate["id"]
@@ -136,6 +149,7 @@ def _message(candidate, group, token):
             blocks.append({"type": "actions", "block_id": block_id, "elements": [
                 {"type": "checkboxes", "action_id": "model_targets", "options": options},
             ]})
+    text += _effect(group)
     buttons = actions("model", token, zip(("apply", "dismiss"), labels))
     return {"text": text, "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}},
                                      *blocks, buttons]}
@@ -224,7 +238,7 @@ def request(client, channel, model=None, effort=None):
     """会話で指定した版を別の版に読み替えない。送信先と対象は Bot が決める。"""
     profile = _profile(client, channel)
     if not profile or not config.ADMIN_CHANNEL_ID or not config.ADMIN_USER_IDS:
-        return "管理チャンネルと研究の作業場を確認してください。"
+        return "管理チャンネルと変更先のチャンネルの設定を確認してください。"
     if effort is not None and effort not in config.EFFORTS:
         return "エフォートを確認してください。"
     if not model:
@@ -238,6 +252,9 @@ def request(client, channel, model=None, effort=None):
     if family not in config.MODELS:
         return "モデル名とバージョンを確認してください。"
     candidate = model_catalog.discover().get(family)
+    # 一覧の取得に失敗しても、登録済みの呼び名なら通常のメンションと同じ版で応答を確認できる。
+    if not candidate and model == family:
+        candidate = config.MODELS[family]
     if not candidate or model not in (family, candidate["id"]):
         return "その版を公式情報と CLI で確認できません。既定は変えていません。"
     return _offer(client, {channel: profile}, candidate, automatic=False, effort=effort)
@@ -273,7 +290,8 @@ def _validated(client, model, group, selected, effort_only):
         if effort_only:
             candidate = config.MODELS.get(expired[0]["old"])
         else:
-            candidate = model_catalog.discover().get(model_catalog.family(model))
+            family = model_catalog.family(model) or model
+            candidate = model_catalog.discover().get(family) or config.MODELS.get(family)
         efforts = {info["effort"] for info in expired}
         if (not candidate or candidate["id"] != model
                 or not all(_available(candidate, effort) for effort in efforts)):
@@ -286,7 +304,7 @@ def _validated(client, model, group, selected, effort_only):
         if (not profile or not _matches_source(info, str(profile.work_dir.resolve()), defaults_for(channel, profile))
                 or (effort_only and config.MODELS[old]["id"] != model)):
             return None
-        changes[channel] = dict(id=old if effort_only else model, base=profile.model or config.DEFAULT_MODEL,
+        changes[channel] = dict(id=old if effort_only else model, base=profile.model,
                                 effort=info["effort"], base_effort=profile.effort)
     return changes
 
@@ -345,24 +363,25 @@ def respond(client, body):
             restore()
     if changes:
         names = "、".join(f"<#{ch}>（{changes[ch]['effort']}）" for ch in sorted(changes))
-        text = f"新しいスレッドで {model} を使います。\n{names}"
+        text = f"新しいスレッドで {model} を使います。\n{names}{_effect(changes)}"
     else:
         text = f"{model} の設定変更を見送りました。"
     client.chat_update(channel=admin, ts=ts, text=text, blocks=[])
 
 
 def scan(client):
-    """利用中の研究チャンネルの既定と同じ系統だけを調べる。通知は固定版ごとにまとめる。"""
+    """管理・研究チャンネルの既定と同じ系統だけを調べる。通知は固定版ごとにまとめる。"""
     if not config.ADMIN_CHANNEL_ID or not config.ADMIN_USER_IDS:
         return
     with _lock:
         data = threadstate.get(KEY)
-        if not data.get("channels") or time.time() - data.get("scanned", 0) < DAY:
+        if time.time() - data.get("scanned", 0) < DAY:
             return
         threadstate.update(KEY, scanned=time.time())
     catalog = model_catalog.discover()
     groups = {}
-    for channel in data["channels"]:
+    # 旧版で設定済みの管理先も、最初のメンションを待たずに確認する。
+    for channel in dict.fromkeys([config.ADMIN_CHANNEL_ID, *data.get("channels", {})]):
         try:
             if profile := _profile(client, channel):
                 model, _ = defaults_for(channel, profile)

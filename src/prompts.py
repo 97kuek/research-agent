@@ -61,6 +61,6 @@ def interactive(context):
             parts.append("Notion を使う依頼では manage_notion で本人に初回設定を案内する。")
     if context["improvements"]:
         parts.append(hints["improvement"])
-        if context["experiments"]:
+        if context.get("default_model"):
             parts.append(hints["default_model"])
     return "\n".join(parts)

@@ -43,17 +43,30 @@ def _research(info):
     return folder
 
 
+def _connection_help(admin, model=None, failure=None):
+    """CLI の出力や例外には機密情報が含まれ得るため、確認できた状態だけ伝える。"""
+    role = "管理" if admin else "研究"
+    spec = config.MODELS.get(model, {})
+    cli = {"claude": "Claude Code", "codex": "Codex CLI"}.get(spec.get("provider"), "CLI")
+    label = spec.get("label", "モデル")
+    if failure == "unavailable":
+        reason = f"{cli} が見つかりません。"
+    elif failure == "timeout":
+        reason = f"{label} の応答が時間内に届きませんでした。"
+    else:
+        reason = f"{label} の応答を確認できませんでした。"
+    return (f"ここが{role}チャンネルです。{reason}\n"
+            f"サーバーで {cli} のインストールとログインを確認し、このスレッドに質問を送ってください。")
+
+
 def _opening(client, info, key, admin, run_turn):
     """初回は接続先や研究資料を開かず、チャンネルの情報だけで声をかける。"""
     channel, ts = key.split(":", 1)
-    fallback = ("ここが管理チャンネルです。改善案はここに届きます。研究ごとのチャンネルにも招待してください。"
-                "\nまず、どんな仕事を手伝いましょうか？" if admin else
-                "この研究はすでに進めていますか？ これからなら、気になるテーマから一緒に考えましょう。")
-    usage = None
+    model = usage = None
     try:
         profile = profiles.from_info(info)
         if not profile or not run_turn:
-            return fallback, None, None
+            return _connection_help(admin), None, None
         model, effort = model_updates.defaults_for(channel, profile)
         details = {"用途": "管理" if admin else "研究", "チャンネル名": info["name"]}
         if not admin:
@@ -68,8 +81,12 @@ def _opening(client, info, key, admin, run_turn):
             text, _, failed = run_turn(client, channel, ts, json.dumps(details, ensure_ascii=False), None, model,
                                        isolated, usage, {"AGENT_THREAD": key}, 0)
         text = text.strip()
-        if failed or not text or text == "(返答なし)" or len(text) > 240 or slack_reader.contains_private_text(text):
+        if failed or not text or text == "(返答なし)":
             raise ValueError("初回の案内を確認できません。")
+        if len(text) > 240 or slack_reader.contains_private_text(text):
+            usage.finish(True)
+            question = "ここが管理チャンネルです。何を試しますか？" if admin else "この研究で何を確かめたいですか？"
+            return f"{config.MODELS[model]['label']} から応答がありました。\n{question}", None, None
         return text, usage.finish(False), usage.reply_id
     except Exception as exc:
         log.warning("welcome generation failed (%s)", type(exc).__name__)
@@ -77,7 +94,7 @@ def _opening(client, info, key, admin, run_turn):
             if not usage.failure:
                 usage.failed(exc)
             usage.finish(True)
-        return fallback, None, None
+        return _connection_help(admin, model, usage.failure if usage else None), None, None
 
 
 def _greet(client, info, ts, inviter, admin, run_turn):
@@ -91,7 +108,7 @@ def _greet(client, info, ts, inviter, admin, run_turn):
     state = threadstate.get(key)
     if state.get("turns") or state.get("context") or state.get("mentions_only"):
         return
-    hello = f"こんにちは、<@{inviter}> さん！"
+    hello = f"こんにちは、<@{inviter}> さん！" if footer else f"<@{inviter}> さん、Slack に接続しました。"
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": hello, "verbatim": True}}, plain(message)]
     if footer:
         blocks.extend([{"type": "context", "elements": [{"type": "plain_text", "text": footer}]}, ratings.buttons()])

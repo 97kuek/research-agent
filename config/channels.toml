@@ -1,7 +1,7 @@
 # Slack チャンネル名 = 使うプロファイル（.agents/profiles/<名前>/）
 # 作業場を分けるチャンネルは表で書く: "チャンネル名" = { profile = "名前", work_dir = "~/…" }
 #   work_dir  両 CLI を動かすディレクトリ（書かなければ runtime/workspace）。ガードのあるプロファイルでは、このリポジトリの外を指定する
-#   model     スレッドで未指定のときのモデル（sonnet・opus・haiku・astra・sol・luna・terra。既定は sonnet）
+#   model     sonnet・opus・haiku・astra・sol・luna・terra。省略時は研究用 sol、管理用 astra。Claude Code だけなら両方 opus
 #   effort    スレッドで未指定のときのエフォート（low・medium・high・xhigh・max。書かなければ medium）
 # 初期設定済みの研究はチャンネル ID で対応付ける。既存の研究は招待前に channels.local.toml に設定する。
 # "research" = { profile = "research", work_dir = "~/research-workspace", model = "sonnet", effort = "medium" }

@@ -16,6 +16,7 @@ class InvitationTest(BotTestCase):
         super().setUp()
         runtime = self.folder / "runtime"
         self.enterContext(patch.multiple(config, RUNTIME_DIR=runtime, RESEARCH_ROOT=self.folder / "research",
+                                         DEFAULT_MODEL="sol", ADMIN_MODEL="astra",
                                          ADMIN_CHANNEL_ID="C9", ALLOWED_USER_IDS={"U1"}, ADMIN_USER_IDS={"U1"}))
         self.enterContext(patch.multiple(self.bot, ALLOWED_USER_IDS={"U1"}, StatusReporter=MagicMock()))
         self.enterContext(patch.object(profiles, "CHANNELS_FILE", self.folder / "channels.toml"))
@@ -26,7 +27,8 @@ class InvitationTest(BotTestCase):
         self.client.conversations_replies.return_value = {"messages": []}
         self.context = SimpleNamespace(bot_user_id="UBOT")
         self.opening = "この研究はもう進めていますか？"
-        self.generation = self.enterContext(patch.object(self.bot, "run_claude", return_value=(self.opening, None, False)))
+        self.generation = self.enterContext(patch.object(self.bot, "run_codex", return_value=(self.opening, None, False)))
+        self.claude = self.enterContext(patch.object(self.bot, "run_claude", return_value=(self.opening, None, False)))
 
     def test_bolt_passes_own_joins_but_filters_own_replies(self):
         manifest = yaml.safe_load((config.CONFIG_DIR / "slack-manifest.yaml").read_text())
@@ -55,6 +57,8 @@ class InvitationTest(BotTestCase):
         self.bot.on_join({**info, "type": "member_joined_channel"}, self.client, self.context)
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.generation.assert_called_once()
+        self.assertEqual(self.generation.call_args.args[2], config.MODELS["sol"]["id"])
+        self.assertEqual(self.generation.call_args.args[3].effort, "medium")
         self.assertEqual(self.client.chat_postMessage.call_args_list[0].kwargs["text"], "▶︎オンボーディング")
         greeting = self.client.chat_postMessage.call_args.kwargs
         self.assertIn(self.opening, greeting["text"])
@@ -79,8 +83,10 @@ class InvitationTest(BotTestCase):
         self.generation.return_value = ("管理チャンネルです。何を試しますか？", None, False)
         self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
         self.assertEqual(json.loads(self.generation.call_args.args[0])["用途"], "管理")
+        self.assertEqual(self.generation.call_args.args[2], config.MODELS["astra"]["id"])
+        self.assertEqual(self.generation.call_args.args[3].effort, "medium")
         self.assertTrue(sessions.is_registered(self.KEY))
-        with (patch.object(self.bot, "post_reply"), patch.object(self.bot, "run_claude",
+        with (patch.object(self.bot, "post_reply"), patch.object(self.bot, "run_codex",
                                                                 return_value=("まず", None, False)) as turn):
             self.bot.on_thread_message({"channel": "C1", "thread_ts": "100.1", "ts": "100.3",
                                         "user": "U1", "text": "何ができる？"}, self.client, self.context)
@@ -92,11 +98,11 @@ class InvitationTest(BotTestCase):
         info["purpose"] = {"creator": "U1", "value": "既存の比較を追試する"}
         # 親投稿にすぐ回答されても、挨拶用の一時セッションで会話の累積値を消さない。
         threadstate.update(self.KEY, codex_usage={"session": "conversation"})
-        with (patch.object(onboarding.model_updates, "defaults_for", return_value=("astra", "medium")),
-              patch.object(self.bot, "run_codex", return_value=("どの比較を追試しますか？", None, False)) as run):
+        with patch.object(onboarding.model_updates, "defaults_for", return_value=("astra", "medium")):
+            self.generation.return_value = ("どの比較を追試しますか？", None, False)
             self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
-        self.generation.assert_not_called()
-        data, resume, _, profile, _, env = run.call_args.args
+        self.claude.assert_not_called()
+        data, resume, _, profile, _, env = self.generation.call_args.args
         self.assertEqual(json.loads(data)["チャンネルの目的"], "既存の比較を追試する")
         self.assertIsNone(resume)
         self.assertIsNone(profile.request_dir)
@@ -106,6 +112,39 @@ class InvitationTest(BotTestCase):
         self.assertTrue(json.loads((self.folder / "usage.jsonl").read_text())["onboarding"])
         self.assertEqual(set(env), {"AGENT_THREAD"})
         self.assertIn("どの比較を", self.client.chat_postMessage.call_args.kwargs["text"])
+
+    def test_failed_opening_explains_how_to_retry_without_publishing_cli_output(self):
+        secret = "ntn_" + "x" * 32
+        self.generation.side_effect = FileNotFoundError(secret)
+        self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        greeting = self.client.chat_postMessage.call_args.kwargs
+        for part in ("Slack に接続", "Codex CLI が見つかりません", "ログイン", "このスレッド"):
+            self.assertIn(part, greeting["text"])
+        self.assertNotIn(secret, str(greeting))
+        self.assertNotIn(secret, threadstate.get(self.KEY)["opening"])
+        self.assertFalse(json.loads((self.folder / "usage.jsonl").read_text())["success"])
+        self.generation.side_effect = None
+        with patch.object(self.bot, "post_reply"):
+            self.bot.on_thread_message({"channel": "C1", "thread_ts": "100.1", "ts": "100.2",
+                                        "user": "U1", "text": "次に何を試す？"}, self.client, self.context)
+        self.assertEqual(self.generation.call_count, 2)
+        self.assertIn("次に何を試す？", self.generation.call_args.args[0])
+
+    def test_failed_turn_and_unpublishable_response_are_distinguished(self):
+        info = self.client.conversations_info.return_value["channel"]
+        secret = "ntn_" + "x" * 32
+        with patch.object(onboarding.model_updates, "defaults_for", return_value=("opus", "medium")):
+            for text, failed, expected in [(secret, True, "Claude Code のインストール"),
+                                           ("(返答なし)", False, "応答を確認できません"),
+                                           (secret, False, "応答がありました"),
+                                           ("長" * 241, False, "応答がありました")]:
+                with self.subTest(failed=failed, expected=expected):
+                    self.claude.return_value = (text, None, failed)
+                    message, footer, reply_id = onboarding._opening(self.client, info, self.KEY, False, self.bot.run_turn)
+                    self.assertIn(expected, message)
+                    self.assertNotIn(text, message)
+                    self.assertEqual((footer, reply_id), (None, None))
 
     def test_do_not_greet_if_channel_became_external_during_generation(self):
         def share(*args):

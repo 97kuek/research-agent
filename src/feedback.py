@@ -62,14 +62,18 @@ def start(thread, permalink):
     return None
 
 
-def session():
-    return pending().get("session")
+def session(model, effort):
+    """確認中の修正は開始時と同じ CLI で続ける。旧版の出所不明な ID は再利用しない。"""
+    current = pending()
+    if current.get("session") and current.get("model"):
+        return current["model"], current["effort"], current["session"]
+    return model, effort, None
 
 
-def set_session(session_id):
+def set_session(session_id, model, effort):
     with _lock:
         state = _load()
-        state["pending"]["session"] = session_id
+        state["pending"].update(session=session_id, model=model, effort=effort)
         _save(state)
 
 

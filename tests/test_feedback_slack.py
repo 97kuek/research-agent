@@ -3,7 +3,7 @@
 from unittest import mock
 
 from bot_case import BotTestCase
-from src import config, controls, feedback, sessions, threadstate
+from src import config, controls, feedback, profiles, sessions, threadstate
 
 
 class FeedbackSlackTest(BotTestCase):
@@ -25,6 +25,7 @@ class FeedbackSlackTest(BotTestCase):
         self.client.chat_postMessage.side_effect = lambda **kw: {"ok": True, "ts": f"200.{self.client.chat_postMessage.call_count}"}
         self.client.chat_getPermalink.return_value = {"permalink": "https://example.org/card"}
         self.client.chat_update.side_effect = lambda **kw: {"ok": True, "channel": kw["channel"], "ts": kw["ts"]}
+        self.handle_request = self.bot.handle_request
         self.handle = self.enterContext(mock.patch.object(self.bot, "handle_request"))
         self.start = self.enterContext(mock.patch.object(feedback, "start", side_effect=self.begin))
         self.save = self.enterContext(mock.patch.object(feedback, "approve", return_value={
@@ -47,6 +48,27 @@ class FeedbackSlackTest(BotTestCase):
         handler(ack, {"user": {"id": user}, "channel": {"id": channel}, "message": message,
                       "actions": [action]}, self.client)
         ack.assert_called_once()
+
+    def test_edits_keep_the_original_session_and_new_proposals_use_the_new_admin_default(self):
+        self.begin()
+        event = {"channel": "C9", "ts": "200.1", "user": "U9"}
+        profile = profiles.load("default", {"work_dir": str(self.folder)})
+        threadstate.update(self.KEY, model="haiku", effort="low")
+        with (mock.patch.object(config, "ADMIN_MODEL", "astra"),
+              mock.patch.object(profiles, "for_channel", return_value=profile),
+              mock.patch.multiple(self.bot, post_proposal=mock.Mock(), post_reply=mock.Mock(),
+                                  StatusReporter=mock.Mock(), run_claude=mock.Mock(side_effect=AssertionError)),
+              mock.patch.object(self.bot, "run_codex", return_value=("差分", "session-1", False)) as run):
+            self.handle_request(self.client, event, "修正して", None, feedback_mode=True)
+            config.ADMIN_MODEL = "sol"
+            self.handle_request(self.client, event, "手直しして", None, feedback_mode=True)
+            self.begin()
+            self.handle_request(self.client, event, "新しい案", None, feedback_mode=True)
+            self.assertEqual([(c.args[1], c.args[2], c.args[3].effort) for c in run.call_args_list], [
+                (None, config.MODELS["astra"]["id"], "medium"),
+                ("session-1", config.MODELS["astra"]["id"], "medium"),
+                (None, config.MODELS["sol"]["id"], "medium")])
+            self.assertEqual(threadstate.get(self.KEY)["model"], "haiku")
 
     def test_code_proposal_starts_only_on_the_original_admin_card_once(self):
         controls.improvements().propose(self.client, channel="C1", thread="123.4", owner="U1", kind="code",
