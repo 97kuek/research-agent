@@ -95,8 +95,6 @@ GITHUB_REPO = os.environ.get("GITHUB_REPO", "")  # owner/name
 FEEDBACK_DIR = RUNTIME_DIR / "feedback"
 GIT_AUTHOR = ("research-agent", "research-agent@localhost")
 DIFF_MAX_LEN = 3000
-# 差分を表示できずボタンがないときも、管理者が修正案を閉じられるようにする。
-CANCEL_PATTERN = re.compile(r"^(やめる|やめて|やめます|キャンセル|中止|cancel)[\s!。.]*$", re.IGNORECASE)
 # 承認の依頼に付けるボタン（bot.approval_buttons）
 APPROVE_ACTION = "approval_approve"
 REJECT_ACTION = "approval_reject"

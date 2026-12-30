@@ -119,9 +119,11 @@ class FeedbackSlackTest(BotTestCase):
     def test_only_the_current_button_can_save_the_displayed_change_once(self):
         self.begin()
         self.show()
-        diff, controls_post = self.client.chat_postMessage.call_args_list
-        block = diff.kwargs["blocks"][0]["text"]
+        controls_post, = self.client.chat_postMessage.call_args_list
+        block = controls_post.kwargs["blocks"][0]["text"]
         self.assertEqual((block["type"], block["text"]), ("plain_text", self.diff))
+        self.assertNotIn(self.diff, controls_post.kwargs["text"])
+        self.assertIn("修正案を破棄", str(controls_post.kwargs["blocks"][-1]))
         self.assertIn("保存先\nローカルの修正用リポジトリ\n\nブランチ\nfeedback/test", controls_post.kwargs["text"])
         action = controls_post.kwargs["blocks"][-1]["elements"][0]
         ts = self.card()["ts"]
@@ -139,13 +141,16 @@ class FeedbackSlackTest(BotTestCase):
         self.bot.route(self.client, event, "承認", "astra")
         self.handle.assert_not_called()
         self.save.assert_not_called()
+        self.save.return_value["diff"] = self.diff
         self.click(action, ts=ts)
         self.click(action, ts=ts)
         self.save.assert_called_once()
         self.assertIsNone(self.card())
         self.client.chat_update.assert_called_once()
         updated = self.client.chat_update.call_args.kwargs
-        self.assertEqual((updated["channel"], updated["ts"], updated["blocks"]), ("C9", ts, []))
+        self.assertEqual((updated["channel"], updated["ts"]), ("C9", ts))
+        self.assertEqual(updated["blocks"][0]["text"]["text"], self.diff)
+        self.assertNotIn("actions", [b["type"] for b in updated["blocks"]])
         self.assertIn("feedback/test", updated["text"])
 
     def test_question_keeps_the_card_and_edit_replaces_only_the_displayed_version(self):
@@ -165,29 +170,136 @@ class FeedbackSlackTest(BotTestCase):
         self.bot.route(self.client, {**event, "ts": "300.2"}, "説明も直して", "astra")
         self.snapshot.return_value = ("new-tree", self.diff + "\n+追加の説明", [])
         self.show()
-        self.assertEqual(self.client.chat_postMessage.call_count, 2)
-        diff, card = self.client.chat_update.call_args_list
-        self.assertEqual(diff.kwargs["ts"], original["diff_ts"])
-        self.assertIn("追加の説明", str(diff.kwargs["blocks"]))
+        self.client.chat_postMessage.assert_called_once()
+        card, = self.client.chat_update.call_args_list
+        self.assertIn("追加の説明", str(card.kwargs["blocks"]))
         self.assertEqual(card.kwargs["ts"], original["ts"])
         self.click(action, ts=original["ts"])
+        self.click({**action, "action_id": "feedback_reject"}, ts=original["ts"])
         self.save.assert_not_called()
+        self.assertTrue(feedback.pending())
         self.click(card.kwargs["blocks"][-1]["elements"][0], ts=original["ts"])
         self.save.assert_called_once()
 
-    def test_no_button_for_unconfirmed_inline_diff(self):
-        for failed in (TimeoutError(), {"ts": "202.1", "channel": "C1"}):
-            with self.subTest(response=failed):
-                self.begin()
-                self.client.chat_postMessage.side_effect = [failed, {"ok": True, "ts": "203.1"}]
-                self.show()
-                self.assertFalse(feedback.pending()["review"]["shown"])
-                self.assertIsNone(self.card())
-                self.client.chat_postMessage.side_effect = [{"ok": True, "ts": "300.2"}]
-                event = {"channel": "C9", "ts": "300.1", "thread_ts": "200.1", "user": "U9"}
-                self.bot.route(self.client, event, "やめる", "astra")
-                self.assertIsNone(feedback.pending())
-                self.save.assert_not_called()
+    def test_unconfirmed_pr_can_be_closed_only_by_the_approver_with_the_new_button(self):
+        def interrupted(*, owner):
+            feedback._save({"pending": {**feedback.pending(), "commit": "abc", "approved_by": owner}})
+            raise TimeoutError()
+
+        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"U8", "U9"}))
+        feedback._git.side_effect = ["abc"]
+        self.save.side_effect = interrupted
+        self.begin(remote=True)
+        self.show()
+        ts = self.card()["ts"]
+        approve, reject = self.client.chat_postMessage.call_args.kwargs["blocks"][-1]["elements"]
+        self.click(approve, ts=ts)
+        retry, close = self.client.chat_update.call_args.kwargs["blocks"][-1]["elements"]
+        self.assertEqual((retry["action_id"], close["action_id"]), ("feedback_approve", "feedback_close"))
+        self.assertIn("ブランチを残して", close["text"]["text"])
+        self.click(reject, ts=ts)
+        self.click({**reject, "action_id": "feedback_close"}, ts=ts)
+        self.click(close, ts=ts, user="U8")
+        self.assertEqual(feedback.pending()["commit"], "abc")
+        with mock.patch.object(self.client, "chat_update", side_effect=TimeoutError()):
+            self.click(close, ts=ts)
+        self.assertIsNone(feedback.pending())
+        self.click(close, ts=ts)
+        self.assertIsNone(self.card())
+        self.assertIn("feedback/test", self.client.chat_update.call_args.kwargs["text"])
+        self.save.assert_called_once_with(owner="U9")
+        feedback._api.assert_not_called()
+
+    def test_retry_after_slack_outage_only_displays_the_finished_pr(self):
+        self.begin(remote=True)
+        self.show()
+        ts = self.card()["ts"]
+        action = self.client.chat_postMessage.call_args.kwargs["blocks"][-1]["elements"][0]
+        self.save.return_value = {"url": "https://example.org/pr/7", "number": 7, "diff": self.diff}
+        with mock.patch.object(self.client, "chat_update", side_effect=TimeoutError()) as failed:
+            self.click(action, ts=ts)
+        self.assertIn("結果の表示だけ", self.client.chat_postEphemeral.call_args.kwargs["text"])
+        feedback._save({})
+        self.click(action, ts=ts)
+        self.click(action, ts=ts)
+        self.save.assert_called_once()
+        self.client.chat_update.assert_called_once_with(**failed.call_args.kwargs)
+        self.assertIn("https://example.org/pr/7", failed.call_args.kwargs["text"])
+        self.assertIsNone(self.card())
+
+    def test_failed_inspection_can_only_be_discarded_by_a_current_button(self):
+        self.begin()
+        self.show()
+        original = self.client.chat_postMessage.call_args.kwargs["blocks"][-1]["elements"]
+        event = {"channel": "C9", "ts": "300.1", "thread_ts": "200.1", "user": "U9"}
+        self.bot.route(self.client, event, "やめて", "astra")
+        self.assertTrue(self.handle.call_args.kwargs["feedback_mode"])
+        self.assertTrue(feedback.pending())
+        self.snapshot.side_effect = RuntimeError("非公開の検査結果")
+        self.show()
+        card = self.client.chat_update.call_args.kwargs
+        self.assertNotIn("非公開", str(card))
+        retry, discard = card["blocks"][-1]["elements"]
+        self.assertEqual((retry["action_id"], discard["action_id"]), ("feedback_retry", "feedback_reject"))
+        for old in original:
+            self.click(old, ts=card["ts"])
+        self.click({**discard, "action_id": "feedback_approve"}, ts=card["ts"])
+        self.assertTrue(feedback.pending())
+        self.save.assert_not_called()
+        self.click(discard, ts=card["ts"])
+        self.assertIsNone(feedback.pending())
+        self.assertIsNone(self.card())
+
+    def test_unconfirmed_inline_diff_requires_a_fresh_card_and_new_approval(self):
+        self.begin()
+        self.client.chat_postMessage.side_effect = [TimeoutError(), {"ok": True, "ts": "203.1"}]
+        self.show()
+        self.assertFalse(feedback.pending()["review"]["shown"])
+        first, recovery = self.client.chat_postMessage.call_args_list
+        retry, discard = recovery.kwargs["blocks"][-1]["elements"]
+        self.click(retry, ts="203.1")
+        self.click(discard, ts="203.1")
+        self.click(first.kwargs["blocks"][-1]["elements"][0], ts="203.1")
+        self.save.assert_not_called()
+        self.assertTrue(feedback.pending()["review"]["shown"])
+        current = self.client.chat_update.call_args.kwargs
+        self.click(current["blocks"][-1]["elements"][0], ts="203.1")
+        self.save.assert_called_once()
+
+    def test_missing_recovery_buttons_can_be_redisplayed_without_editing(self):
+        self.begin()
+        self.client.chat_postMessage.side_effect = [
+            {"ts": "202.1", "channel": "C1"}, TimeoutError(), {"ts": "203.1"}, {"ts": "204.1"},
+        ]
+        self.show()
+        self.assertNotIn("token", self.card() or {})
+        self.assertIn("差分を再表示", self.client.chat_postMessage.call_args.kwargs["text"])
+        event = {"channel": "C9", "ts": "300.1", "thread_ts": "200.1", "user": "U9"}
+        self.bot.route(self.client, event, "差分を再表示", "astra")
+        self.handle.assert_not_called()
+        self.assertTrue(feedback.pending()["review"]["shown"])
+        self.click(self.client.chat_postMessage.call_args.kwargs["blocks"][-1]["elements"][1], ts="204.1")
+        self.assertIsNone(feedback.pending())
+
+    def test_interrupted_edit_never_becomes_approvable_just_by_redisplaying(self):
+        self.begin()
+        self.show()
+        previous = self.client.chat_postMessage.call_args.kwargs["blocks"][-1]["elements"]
+        ts = self.card()["ts"]
+        self.snapshot.return_value = ("partial", self.diff + "\n+変更の途中", [])
+        with mock.patch.object(self.client, "chat_update", side_effect=TimeoutError()):
+            self.bot.post_proposal(self.client, "C9", "200.1", True)
+        for button in previous:
+            self.click(button, ts=ts)
+        self.save.assert_not_called()
+        self.assertTrue(feedback.pending())
+        event = {"channel": "C9", "ts": "300.1", "thread_ts": "200.1", "user": "U9"}
+        self.bot.route(self.client, event, "差分を再表示", "astra")
+        latest = self.client.chat_update.call_args.kwargs
+        discard, = latest["blocks"][-1]["elements"]
+        self.assertEqual(discard["action_id"], "feedback_reject")
+        self.click(discard, ts=ts)
+        self.assertIsNone(feedback.pending())
 
     def test_even_a_matching_token_must_still_refer_to_the_same_branch_and_diff(self):
         self.begin()
@@ -212,6 +324,8 @@ class FeedbackSlackTest(BotTestCase):
         self.assertEqual((upload["channel"], upload["thread_ts"], upload["content"]), ("C9", "200.1", diff))
         posted = self.client.chat_postMessage.call_args.kwargs
         self.assertIn("team/bot", posted["text"])
+        self.assertIn(upload["filename"], posted["text"])
+        self.assertNotIn(diff, str(posted))
         action = posted["blocks"][-1]["elements"][0]
         self.save.assert_not_called()
         self.save.return_value = {"url": "https://example.org/pr/7", "number": 7}
@@ -231,5 +345,6 @@ class FeedbackSlackTest(BotTestCase):
                 self.begin()
                 self.client.files_upload_v2.side_effect = [failure]
                 self.show()
-                self.assertIsNone(self.card())
+                self.assertIsNone(self.card()["digest"])
+                self.assertNotIn("feedback_approve", str(self.client.method_calls))
                 self.assertFalse(feedback.pending()["review"]["shown"])

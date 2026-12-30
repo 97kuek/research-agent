@@ -207,25 +207,31 @@ def mark_shown(diff):
         _save(state)
 
 
-def approve():
+def _reviewed(p):
+    review = p.get("review")
+    if not review or not review["shown"]:
+        raise RuntimeError("全文を提示した有効な差分がありません。")
+    tree, diff, broken = _snapshot(p)
+    if broken or tree != review["tree"] or _digest(diff) != review["digest"]:
+        raise RuntimeError("提示後に変更がありました。差分を再確認してください。")
+    return tree, diff
+
+
+def approve(*, owner=None):
     with _lock:
         state = _load()
         p = state["pending"]
-        review = p.get("review")
-        if not review or not review["shown"]:
-            raise RuntimeError("全文を提示した有効な差分がありません。")
-        tree, diff, broken = _snapshot(p)
-        if broken or tree != review["tree"] or _digest(diff) != review["digest"]:
-            raise RuntimeError("提示後に変更がありました。差分を再確認してください。")
+        tree, diff = _reviewed(p)
         if GITHUB_REPO != p["destination"] or enabled() != p["remote"] or bool(GITHUB_REPO) != bool(GITHUB_TOKEN):
             raise RuntimeError("GitHub の設定が不完全か変更されました。破棄してやり直してください。")
         if enabled():
             _check_remote(p)
         if not p.get("commit"):
             p["commit"] = _git(REPOSITORY, "commit-tree", tree, "-p", p["base"], "-m", "Update Research Agent")
+            _git(REPOSITORY, "update-ref", f"refs/heads/{p['branch']}", p["commit"])
+            p["approved_by"] = owner
             _save(state)
-        _git(REPOSITORY, "update-ref", f"refs/heads/{p['branch']}", p["commit"])
-        result = {"branch": p["branch"], "commit": p["commit"]}
+        result = {"branch": p["branch"], "commit": p["commit"], "diff": diff}
         if enabled():
             result.update(_publish(p))
         _save({})
@@ -261,8 +267,26 @@ def _publish(p):
     return {"number": pr["number"], "url": pr["html_url"]}
 
 
-def discard():
+def discard(*, reviewed=False):
     with _lock:
+        p = pending()
+        if not p or p.get("commit"):
+            raise RuntimeError("破棄できる修正案を確認できません。")
+        if reviewed:
+            _reviewed(p)
+        if WORKTREE.exists():
+            _remove()
+        _save({})
+
+
+def close_saved(commit, owner):
+    """PR の結果が不明な依頼を閉じる。保存済みのブランチと GitHub には触れない。"""
+    with _lock:
+        p = pending()
+        if (not p or not commit or p.get("commit") != commit or not p["remote"]
+                or p.get("approved_by") not in (None, owner)
+                or _git(REPOSITORY, "rev-parse", "--verify", f"refs/heads/{p['branch']}") != commit):
+            raise RuntimeError("保存したブランチか承認者を確認できません。")
         if WORKTREE.exists():
             _remove()
         _save({})

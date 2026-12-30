@@ -38,7 +38,6 @@ from .codex import run_codex
 from .config import (
     ALLOWED_USER_IDS,
     APPROVE_ACTION,
-    CANCEL_PATTERN,
     DIFF_MAX_LEN,
     EFFORT_PATTERN,
     EFFORTS,
@@ -200,12 +199,15 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
         if admin and (draft := feedback.pending()) and draft.get("thread") == key:
             if not slack_reader.internal_channel(client, channel):
                 return
-            if CANCEL_PATTERN.match(answer):
-                finish_feedback(client, key, approve=False)
-            elif answer == "承認":
-                post_reply(client, channel, thread_ts, "差分を確認し、ボタンで承認してください。")
+            if draft.get("commit") and draft["remote"] and answer == "差分を再表示":
+                show_saved_feedback(client, key, draft)
             elif draft.get("commit"):
-                post_reply(client, channel, thread_ts, "保存済みです。送信結果を確認してください。")
+                hint = "操作ボタンが見当たらない場合は「差分を再表示」と返信してください。" if draft["remote"] else ""
+                post_reply(client, channel, thread_ts, "保存済みです。" + hint)
+            elif answer == "差分を再表示":
+                post_proposal(client, channel, thread_ts, False, refresh=True)
+            elif answer == "承認":
+                post_reply(client, channel, thread_ts, "差分を確認し、ボタンで承認してください。見当たらない場合は「差分を再表示」と返信してください。")
             else:
                 handle_request(client, event, prompt, model, effort, feedback_mode=True)
             return
@@ -227,11 +229,11 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
         handle_request(client, event, prompt, model, effort, automatic=automatic, profile=profile)
 
 
-def post_proposal(client, channel, thread_ts, is_error):
-    """全文を提示した版だけを承認対象にする。編集や配信に失敗した案は再編集できる。"""
+def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
+    """差分と操作を同じ投稿に置く。管理者が確認できた版だけを保存できるようにする。"""
     key = sessions.thread_key(channel, thread_ts)
     pending = feedback.pending()
-    if not pending or pending["thread"] != key:
+    if not pending or pending["thread"] != key or pending.get("commit"):
         return
     if channel != config.ADMIN_CHANNEL_ID or not slack_reader.internal_channel(client, channel):
         return
@@ -239,77 +241,121 @@ def post_proposal(client, channel, thread_ts, is_error):
     if card.get("branch") != pending["branch"]:
         card = {}
 
-    def stop(text):
-        if card:
-            threadstate.update(key, feedback_card=None)
-            publish_card(client, channel, thread_ts, card["ts"], text=text, blocks=[])
-        else:
-            post_reply(client, channel, thread_ts, text)
+    interrupted = card.pop("editing", False)
+    if refresh:
+        is_error = interrupted or card.get("incomplete", False)
 
+    def publish(text, *, diff="", review=None, retry=False):
+        token = secrets.token_hex(16)
+        choices = []
+        if review:
+            choices.append(("approve", "PR を作成" if pending["remote"] else "ブランチに保存"))
+        elif retry:
+            choices.append(("retry", "差分を再表示"))
+        choices.append(("reject", "修正案を破棄"))
+        blocks = [plain(diff)] if diff and len(diff) <= DIFF_MAX_LEN else []
+        blocks.extend([plain(text), actions("feedback", token, choices)])
+        ts = publish_card(client, channel, thread_ts, card.get("ts"), text=text, blocks=blocks)
+        if review:
+            feedback.mark_shown(diff)
+        threadstate.update(key, feedback_card=dict(ts=ts, token=token, branch=pending["branch"],
+                                                   digest=review["digest"] if review else None,
+                                                   incomplete=is_error, retry=retry))
+
+    # Slack の応答が途切れても、以前の投稿から変更後の案を破棄・保存させない。
+    if card.get("token") or is_error or interrupted:
+        threadstate.update(key, feedback_card=dict(ts=card.get("ts"), branch=pending["branch"], incomplete=is_error))
     try:
         diff, broken = feedback.proposal()
-        if not diff:
-            feedback.discard()
-            stop("差分がないため、修正案を閉じました。")
+        if is_error or broken or not diff:
+            problem = "編集が途中で止まりました。" if is_error else "保存する変更はありません。"
+            if broken:
+                problem = labeled("構文エラー", "、".join(broken)[:1000])
+            publish(problem + "\n\n修正する内容をこのスレッドに返信できます。", diff=diff)
             return
-        review = feedback.pending().get("review", {})
-        if review.get("shown") and card.get("digest") == review["digest"]:
+        review = feedback.pending()["review"]
+        if not refresh and review["shown"] and card.get("digest") == review["digest"]:
+            threadstate.update(key, feedback_card=card)
             return
-        diff_ts = card.get("diff_ts")
+        destination = pending["destination"] if pending["remote"] else "ローカルの修正用リポジトリ"
+        lines = [labeled("保存先", destination), labeled("ブランチ", pending["branch"])]
         if len(diff) > DIFF_MAX_LEN:
+            filename = f"changes-{review['digest'][:8]}.patch"
             uploaded = client.files_upload_v2(channel=channel, thread_ts=thread_ts, content=diff,
-                                               filename="changes.patch", title="変更内容の全文")
+                                               filename=filename, title=filename)
             if not uploaded.get("ok") or not uploaded.get("files"):
                 raise RuntimeError("差分を添付できませんでした。")
-            if diff_ts:
-                publish_card(client, channel, thread_ts, diff_ts, text="最新の差分は添付の changes.patch にあります。", blocks=[])
-                diff_ts = None
-        else:
-            diff_ts = publish_card(client, channel, thread_ts, diff_ts, text="変更内容の全文", blocks=[plain(diff)])
-        if broken or is_error:
-            problem = labeled("構文エラー", "、".join(broken)) if broken else "編集が途中で止まりました。"
-            stop(problem + "\n\n修正内容を返信するか「やめる」で閉じてください。")
-            return
-        feedback.mark_shown(diff)
-        token = secrets.token_hex(16)
-        remote = pending["remote"]
-        label = "PR を作成" if remote else "ブランチに保存"
-        destination = pending["destination"] if remote else "ローカルの修正用リポジトリ"
-        text = "\n\n".join((
-            labeled("保存先", destination), labeled("ブランチ", pending["branch"]),
-            "更新した差分を確認してください。" if card else "追加の修正は、このスレッドに返信してください。",
-        ))
-        buttons = actions("feedback", token, (("approve", label), ("reject", "却下")))
-        ts = publish_card(client, channel, thread_ts, card.get("ts"), text=text, blocks=[plain(text), buttons])
-        threadstate.update(key, feedback_card=dict(ts=ts, token=token, branch=pending["branch"],
-                                                   digest=review["digest"], diff_ts=diff_ts))
+            lines.insert(0, labeled("差分の全文", filename))
+        publish("\n\n".join(lines), diff=diff, review=review)
     except Exception:
         log.exception("failed to post proposal")
-        stop("差分の検査か表示に失敗しました。修正を依頼するか「やめる」で閉じてください。")
+        try:
+            publish("差分の検査か表示に失敗しました。修正する内容をこのスレッドに返信できます。", retry=not is_error)
+        except Exception:
+            log.exception("failed to post recovery controls")
+            post_reply(client, channel, thread_ts, "修正案を表示できませんでした。「差分を再表示」と返信してください。")
 
 
-def finish_feedback(client, key, approve):
+def show_saved_feedback(client, key, pending):
+    """提出済みの可能性があるため、再試行と受付の終了を明示的に選んでもらう。"""
     channel, thread_ts = key.split(":", 1)
-    card = threadstate.get(key).get("feedback_card")
+    previous = threadstate.get(key).get("feedback_card") or {}
+    token = secrets.token_hex(16)
+    text = (f"PR の作成を確認できません。\n\n保存済みのブランチ\n{pending['branch']}\n\n"
+            "承認した管理者が次の操作を選べます。依頼を閉じてもブランチと作成済みの PR は残ります。")
+    choices = (("approve", "PR 作成を再試行"), ("close", "ブランチを残して依頼を閉じる"))
     try:
-        if approve:
-            saved = feedback.approve()
+        ts = publish_card(client, channel, thread_ts, previous.get("ts"), text=text,
+                          blocks=[plain(text), actions("feedback", token, choices)])
+    except Exception:
+        post_reply(client, channel, thread_ts, "保存済みの依頼を表示できません。「差分を再表示」と返信してください。")
+        return
+    threadstate.update(key, feedback_card=dict(ts=ts, token=token, branch=pending["branch"],
+                                               digest=pending["review"]["digest"], commit=pending["commit"]))
+
+
+def show_feedback_result(client, key, card):
+    channel, thread_ts = key.split(":", 1)
+    try:
+        publish_card(client, channel, thread_ts, card["ts"], **card["result"])
+    except Exception:
+        client.chat_postEphemeral(channel=channel, thread_ts=thread_ts, user=card["owner"],
+                                  text="処理は完了しました。同じボタンを押すと結果の表示だけを再試行します。")
+    else:
+        threadstate.update(key, feedback_card=None)
+
+
+def finish_feedback(client, key, card, action, user):
+    channel, thread_ts = key.split(":", 1)
+    blocks = []
+    try:
+        if action == "feedback_approve":
+            saved = feedback.approve(owner=user)
             if saved.get("url"):
                 text = f"<{saved['url']}|PR #{saved['number']}> 作成済み\n反映は管理者が行います。"
             else:
                 text = labeled("ローカルに保存済み", f"`{saved['branch']}`")
+            if (diff := saved.get("diff")) and len(diff) <= DIFF_MAX_LEN:
+                blocks = [plain(diff), {"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+        elif action == "feedback_close":
+            feedback.close_saved(card["commit"], user)
+            text = f"依頼を閉じました。保存済みのブランチと作成済みの PR は残ります。\n\nブランチ\n{card['branch']}"
         else:
-            feedback.discard()
+            feedback.discard(reviewed=bool(card["digest"]))
             text = "修正案を破棄しました。"
-        threadstate.update(key, feedback_card=None)
     except Exception:
         log.exception("failed to finish feedback")
-        post_reply(client, channel, thread_ts, "処理の完了を確認できません。保存先と差分を確認してください。")
+        pending = feedback.pending() or {}
+        if pending.get("branch") == card["branch"] and pending.get("commit") and pending["remote"]:
+            return show_saved_feedback(client, key, pending)
+        post_reply(client, channel, thread_ts, "処理の完了を確認できません。保存先を確認し、変更があれば「差分を再表示」と返信してください。")
         return
-    publish_card(client, channel, thread_ts, card["ts"] if card else None, text=text, blocks=[])
+    card.update(owner=user, result=dict(text=text, blocks=blocks))
+    threadstate.update(key, feedback_card=card)
+    show_feedback_result(client, key, card)
 
 
-@app.action(re.compile(r"^feedback_(approve|reject)$"))
+@app.action(re.compile(r"^feedback_(approve|reject|retry|close)$"))
 def on_feedback(ack, body, client):
     ack()
     user, channel = body["user"]["id"], body["channel"]["id"]
@@ -319,14 +365,28 @@ def on_feedback(ack, body, client):
     key = sessions.thread_key(channel, message.get("thread_ts", ""))
     with thread_locks[key]:
         card = threadstate.get(key).get("feedback_card")
+        if (not card or not card.get("token") or card.get("editing") or card["ts"] != message.get("ts")
+                or card["token"] != action.get("value") or not slack_reader.internal_channel(client, channel)):
+            return
+        if "result" in card:
+            if user == card["owner"]:
+                show_feedback_result(client, key, card)
+            return
         pending = feedback.pending() or {}
         review = pending.get("review") or {}
-        if (not card or pending.get("thread") != key or card["ts"] != message.get("ts")
-                or card["token"] != action.get("value") or card["branch"] != pending.get("branch")
-                or not review.get("shown") or card["digest"] != review.get("digest")):
+        if (pending.get("thread") != key or card["branch"] != pending.get("branch")
+                or pending.get("approved_by") not in (None, user)
+                or card["digest"] and (not review.get("shown") or card["digest"] != review.get("digest"))):
             return
-        if slack_reader.internal_channel(client, channel):
-            finish_feedback(client, key, approve=action["action_id"] == "feedback_approve")
+        name = action["action_id"]
+        if pending.get("commit") and pending["remote"] and card.get("commit") != pending["commit"]:
+            show_saved_feedback(client, key, pending)
+        elif name == "feedback_retry" and card.get("retry"):
+            post_proposal(client, channel, message["thread_ts"], False, refresh=True)
+        elif (name == "feedback_approve" and card["digest"]
+              or name == "feedback_reject" and not pending.get("commit")
+              or name == "feedback_close" and card.get("commit") and card["commit"] == pending.get("commit")):
+            finish_feedback(client, key, card, name, user)
 
 
 def _posted_approvals(state, event):
@@ -774,6 +834,15 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if not approvals.approve(key, approval_ids, owner=owner, button=True):
                 return
             clear_approval_messages(client, channel, key, approval_ids)
+        if feedback_mode:
+            # 編集中の停止・権限変更で再検査に至らなくても、前のボタンは使わせない。
+            draft = feedback.pending()
+            if not draft or draft["thread"] != key:
+                return
+            previous = current.get("feedback_card") or {}
+            if previous.get("branch") != draft["branch"]:
+                previous = {"branch": draft["branch"]}
+            threadstate.update(key, feedback_card=dict(previous, editing=True))
         status = StatusReporter(client, channel, thread_ts)
         status.start()
         requests = []
@@ -818,14 +887,17 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 if not replies.deliver(client, key, ts, reply, ALLOWED_USER_IDS, post_reply, upload_outbox):
                     status.clear()
                 return
+            if feedback_mode:
+                try:
+                    post_reply(client, channel, thread_ts, result, footer=footer, reply_id=usage.reply_id)
+                finally:
+                    post_proposal(client, channel, thread_ts, is_error)
+                return
             result, figure = _deliver_answer(
                 client, key, ts, result, requests, footer, usage, status,
                 owner=owner, model=model, schedule_selection=schedule_selection,
                 target=target, rows=prepared[1] if prepared else {},
             )
-            if feedback_mode:
-                post_proposal(client, channel, thread_ts, is_error)
-                return
             # 配信後に記録や添付が失敗しても、完了済みの CLI を再実行しない。
             threadstate.end_turn(key, ts)
             if is_error:

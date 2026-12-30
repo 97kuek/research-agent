@@ -118,6 +118,8 @@ class FeedbackTest(unittest.TestCase):
         self.write(text="value = 42\n")
         with self.assertRaisesRegex(RuntimeError, "提示後"):
             feedback.approve()
+        with self.assertRaisesRegex(RuntimeError, "提示後"):
+            feedback.discard(reviewed=True)
         self.assertFalse(git(self.repo, "branch", "--list"))
         feedback.discard()
         self.assertFalse(self.work.exists())
@@ -201,4 +203,27 @@ class FeedbackTest(unittest.TestCase):
             {"number": 7, "html_url": "pr", "head": {"sha": sha}, "base": {"ref": "main"}}
         ]]
         self.assertEqual(feedback.approve()["commit"], sha)
+        self.assertEqual(len(self.pushes), 1)
+
+    def test_owner_can_close_an_unconfirmed_pr_after_main_moves_and_keep_the_branch(self):
+        self.start(remote=True)
+        self.write()
+        self.show()
+        self.api.side_effect = [self.private, {"sha": self.base}, [], TimeoutError(), self.private, {"sha": "new"}]
+        with self.assertRaises(TimeoutError):
+            feedback.approve(owner="U9")
+        saved = feedback.pending()
+        with self.assertRaisesRegex(RuntimeError, "基点"):
+            feedback.approve(owner="U9")
+        self.api.reset_mock()
+        with self.assertRaises(RuntimeError):
+            feedback.discard()
+        for commit, owner in ((saved["commit"], "U2"), ("other", "U9")):
+            with self.assertRaises(RuntimeError):
+                feedback.close_saved(commit, owner)
+        feedback.close_saved(saved["commit"], "U9")
+        self.assertEqual(git(self.repo, "rev-parse", saved["branch"]), saved["commit"])
+        self.assertFalse(self.work.exists())
+        self.assertIsNone(feedback.start("C2:2", ""))
+        self.api.assert_not_called()
         self.assertEqual(len(self.pushes), 1)
