@@ -203,13 +203,7 @@ class CardDeliveryError(ValueError):
 
 
 def _cards(key, kind):
-    state = threadstate.get(key)
-    cards = state.get(f"{kind}_cards", {})
-    # 更新前に提案した実験も同じ投稿とボタンで引き継ぐ。
-    if kind == "experiment" and (run := state.get("experiment_card")):
-        cards[run["owner"]] = dict(ts=run.pop("card"), token=run.pop("id"), values=run)
-        threadstate.update(key, experiment_card=None, experiment_cards=cards)
-    return cards
+    return threadstate.get(key).get(f"{kind}_cards", {})
 
 
 def show_card(client, key, owner, kind, *, title, body, choices, values, action=None, before_card=None,

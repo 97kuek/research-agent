@@ -40,6 +40,29 @@ def get(key):
         return _load().get(key, {})
 
 
+def migrate_experiment_cards():
+    """起動時に旧カードを本人用の欄へ移す。同じ人の新しい提案や取り下げを優先する。"""
+    with _lock:
+        state = _load()
+        changed = False
+        for key, thread in state.items():
+            run = thread.get("experiment_card")
+            if not isinstance(run, dict) or type(run.get("at")) not in (int, float):
+                continue
+            if not all(isinstance(run.get(k), str) and run[k] for k in ("owner", "scope", "card", "id", "title")):
+                continue
+            if run.get("channel") != key.split(":", 1)[0] or run.get("source_thread", key) != key:
+                continue
+            cards = thread.setdefault("experiment_cards", {})
+            del thread["experiment_card"]
+            ts, token = run.pop("card"), run.pop("id")
+            if not any(card.get("ts") == ts or card.get("token") == token for card in cards.values()):
+                cards.setdefault(run["owner"], dict(ts=ts, token=token, values=run))
+            changed = True
+        if changed:
+            state_file.write(THREADS_FILE, state)
+
+
 def _after_watch_change(state, ts):
     since = state.get("watch_since")
     return not since or Decimal(ts) > Decimal(since)

@@ -1286,6 +1286,8 @@ def main():
     # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
     approvals.expire_grants()
+    sessions.migrate_legacy_ids()
+    threadstate.migrate_experiment_cards()
     onboarding.restore()
     if config.notion_tokens() or (RUNTIME_DIR / "notion" / "bindings.sqlite3").exists():
         notion.account()  # 削除・変更された鍵に紐づく連携を無効にする。

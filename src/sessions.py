@@ -20,17 +20,19 @@ def is_registered(key):
     return key in load()
 
 
-def _by_provider(value):
-    # 旧形式では ID だけを保存していた。旧 ID を Codex に渡さない。
-    if isinstance(value, str):
-        return {"claude": {"id": value}}
-    return value or {}
+def migrate_legacy_ids():
+    """起動時に旧 Claude ID を移す。記録にない作業場や権限は補わない。"""
+    with _lock:
+        sessions = load()
+        legacy = {key: {"claude": {"id": value}} for key, value in sessions.items() if isinstance(value, str)}
+        if legacy:
+            state_file.write(SESSIONS_FILE, sessions | legacy)
 
 
 def for_turn(key, provider, scope, owner, target, *, review, prior_review):
     """本人だけに見せた相談を含む CLI の履歴は、以後も本人だけが再開する。"""
     personal = [*scope, {"owner": owner, "target": target}]
-    record = _by_provider(load().get(key)).get(provider, {})
+    record = (load().get(key) or {}).get(provider, {})
     if record.get("scope") == personal:
         return record["id"], personal
     if prior_review:
@@ -46,7 +48,7 @@ def for_turn(key, provider, scope, owner, target, *, review, prior_review):
 def save(key, session_id, provider="claude", scope=None):
     with _lock:
         sessions = load()
-        current = _by_provider(sessions.get(key))
+        current = sessions.get(key) or {}
         record = {"id": session_id}
         if scope is not None:
             record["scope"] = scope
