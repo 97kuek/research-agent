@@ -118,7 +118,12 @@ def _parse(text, materials, ids):
         raise ValueError("実験の出典が一致しません。")
     local, admin = {}, None
     if "proposal" in data:
-        local, admin = _proposal(data.pop("proposal"), materials, ids)
+        try:
+            local, admin = _proposal(data.pop("proposal"), materials, ids)
+        except (KeyError, TypeError, ValueError):
+            if not selected and not data.get("question"):
+                raise
+            log.warning("変更案を確認できなかったため、照合済みの実測値と相談だけを残します。")
     for line in data.values():
         if (not isinstance(line, str) or len(line) > 120 or not line.isprintable()
                 or slack_reader.contains_private_text(line) or any(ch in line for ch in "<>`")):

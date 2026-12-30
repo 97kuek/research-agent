@@ -56,7 +56,7 @@ def _profile(client, run, *, starting=False):
 
 def _title(value):
     name = " ".join(value.split()).lstrip("▶︎️ ").strip()
-    if not name or len(name) > 50 or any(c in name for c in "<>@"):
+    if not name or len(name) > 50 or any(c in name for c in "<>") or slack_reader.contains_private_text(name):
         raise ValueError("実験名はメンションやリンクを含めず、50文字以内で簡潔に書いてください。")
     return name
 

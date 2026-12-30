@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bot_case import config
-from src import controls, experiment_records, profiles, registry, request_tools
+from src import controls, experiment_records, experiments, profiles, registry, request_tools
 from src import research_memory, research_review, scheduler, threadstate
 
 MIDNIGHT = 1_800_025_200
@@ -164,16 +164,21 @@ class ResearchReviewTest(unittest.TestCase):
 
     def test_one_review_uses_experiment_conversation_and_existing_lesson_together(self):
         self.agents.write_text("## 合意した教訓\n- 全例で評価する。\n")
-        self.evidence()
+        self.paper.write_text("task-specific と risk-based の手法を比較する。")
+        self.assertIn("task-specific", experiments.research_context(self.work))
+        self.evidence(metrics=[("Hit@1", 85)])
         research_review.track("C1", "U1", self.scope, "3.1", str(MIDNIGHT - 40))
         self.client.auth_test.return_value = {"bot_id": "B1", "user_id": "UB"}
         self.client.conversations_replies.return_value = {"messages": [
             {"thread_ts": "3.1", "ts": f"{MIDNIGHT - 40}.1", "user": "U1", "text": "本比較のみ全例で。"}]}
         self.turn.return_value = (json.dumps(dict(evidence=["m1"], proposal=dict(
             kind="lesson", action="edit", target="L1", subject="評価の対象", reason="試作を早めるため。",
-            instruction="本比較のみ全例で評価する。"))), None, False)
+            instruction="本比較のみ全例の Hit@1 と Recall@5 を示す。"))), None, False)
         item = self.night()["pending"]
         data = json.loads(self.turn.call_args.args[3])
+        self.assertIn("risk-based", data["研究の資料"]["RESEARCH.md"])
+        self.assertIn("Recall@5", item["lesson"])
+        self.assertIn("Hit@1", self.paper.read_text())
         self.assertIn("本比較のみ", data["会話"][0]["会話"][0]["本文"])
         self.assertEqual(data["教訓"]["L1"], item["before"])
         self.assertEqual(item["action"], "edit")
@@ -188,6 +193,17 @@ class ResearchReviewTest(unittest.TestCase):
         self.assertNotIn("本比較のみ", self.agents.read_text())
         self.night(1)
         self.turn.assert_called_once()
+
+    def test_unsafe_proposal_does_not_discard_measurements_or_question(self):
+        self.evidence()
+        question = "次も Hit@1 を比較しますか？"
+        self.turn.return_value = (json.dumps(dict(evidence=["m1"], question=question, proposal=dict(
+            kind="lesson", action="add", instruction="通知先は @here", reason="全員に知らせる。"))), None, False)
+        with self.assertLogs(research_review.log, "WARNING"):
+            item = self.night()["pending"]
+        self.assertEqual(item["question"], question)
+        self.assertNotIn("lesson", item)
+        self.assertIn("accuracy", self.paper.read_text())
 
     def test_unwritable_progress_does_not_repeat_the_same_analysis(self):
         self.evidence()

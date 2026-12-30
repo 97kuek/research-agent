@@ -48,7 +48,7 @@ class ImprovementTest(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_reject_invalid_text_and_disabled_review_without_posting(self):
-        for text in ("https://team.slack.com/archives/x", "@here", "rm -rf ./sample"):
+        for text in ("https://team.slack.com/archives/x", "@", "@here", "a@1例.jp", "a@example.org", "rm -rf ./sample"):
             self.propose(instruction=text)
         self.propose(instruction="接続先を確認する ntn_" + "a" * 32)
         self.propose(kind="code", reason="例のキー ghp_" + "x" * 35)

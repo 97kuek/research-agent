@@ -63,16 +63,18 @@ class SlackReaderTest(unittest.TestCase):
                           reply(2, "非公開", user="U2"), reply(3, "他のアプリ", bot_id="B9"),
                           reply(4, "別の投稿") | {"thread_ts": "123.1"}, reply(5, "別の場所", channel="C2"),
                           reply(6, "未確定", edited={"ts": "1700000009.1"}),
-                          reply(7, "比較 <@U9> https://example.test", files=[{"title": "添付"}]),
+                          reply(7, "Hit@1とRecall@5 <@U9> a@1.org https://example.test", files=[{"title": "添付"}]),
                           reply(8, "精度 API_KEY=hidden", user="UBOT", bot_id="BBOT"), reply(9, "翌日")]},
         ]
         result = slack_reader.nightly_conversations(
             self.client, "C1", self.allowed, [("1.2", "U9"), ("2.2", "U1"), (PARENT, "U1")],
             after=1700000001.000001, until=1700000008.000001)
-        self.assertEqual(result, [{"会話": [{"発言者": "依頼者", "本文": "比較 ［省略］ ［省略］"},
+        self.assertEqual(result, [{"会話": [{"発言者": "依頼者", "本文": "Hit@1とRecall@5 ［省略］ ［省略］ ［省略］"},
                                         {"発言者": "Research Agent", "本文": "精度 ［省略］"}]}])
         self.assertEqual([call.kwargs["ts"] for call in replies.call_args_list], ["2.2", PARENT])
         self.client.conversations_history.assert_not_called()
+        for value in ("sk-example", "値はsk-example", "export API_KEY=example"):
+            self.assertTrue(slack_reader.contains_credential(value))
 
     def test_nightly_conversations_only_read_bounded_samples_in_internal_channels(self):
         threads = [(f"{i}.1", "U1") for i in range(1, 9)]

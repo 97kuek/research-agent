@@ -26,7 +26,7 @@ _STATUS = {"pending": "確認待ち", "proposed": "確認待ち", "code": "差�
            "deleted": "削除済み", "superseded": "変更済み", "stale": "対象の指示が変わったため無効",
            "reject": "却下済み", "undo": "取り消し済み", "duplicate": "同じ指示がすでに適用されています"}
 _UNSAFE_TEXT = re.compile(
-    r"[<>`@$|\\{};=&]|(?i:slack\.com/)"
+    r"[<>`$|\\{};=&]|(?i:slack\.com/)"
     r"|(?i:\b(?:sudo|bash|curl|wget|rm|exec|eval|import|python3?|sh)\s)|[a-zA-Z_]\w*\("
 )
 

@@ -26,7 +26,7 @@ _lock = threading.Lock()
 _CREDENTIAL = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?:xox[baprs]|xapp)-[\w-]{12,}|ntn_[\w-]{20,}|"
     r"github_pat_\w{20,}|gh[pousr]_\w{20,}|(?i:authorization[\s:]+bearer\s+[\w./+-]{8,})|"
-    r"sk-[\w-]{20,}|AKIA[A-Z0-9]{16}|https?://[^/\s]+:[^/\s]+@|hooks\.slack\.com/services/"
+    r"(?<![A-Za-z])sk-[\w-]{20,}|AKIA[A-Z0-9]{16}|https?://[^/\s]+:[^/\s]+@|hooks\.slack\.com/services/"
 )
 _SECRET = re.compile(
     _CREDENTIAL.pattern + "|"

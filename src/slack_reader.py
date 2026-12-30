@@ -104,15 +104,18 @@ def report_message(client, channel, thread, metadata):
 
 
 _CREDENTIAL = re.compile(
-    r"(?:xox[a-z]-|xapp-|github_pat_|gh[pousr]_|sk-)[\w-]+|ntn_[\w-]{20,}|AKIA[A-Z0-9]{16}|"
+    r"(?:xox[a-z]-|xapp-|github_pat_|gh[pousr]_|(?<![A-Za-z])sk-)[\w-]+|ntn_[\w-]{20,}|AKIA[A-Z0-9]{16}|"
     r"(?i:(?:token|password|secret|api[_-]?key)['\"]?\s*[:=]\s*|bearer\s+)[^\n]+|"
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*"
 )
 
 
+# Hit@1 や Recall@5 の順位だけは残す。数値で始まるドメインはメールとして扱う。
+_RANK = r"(?<=[A-Za-z])@(?![\w-]+\.[^\W\d_])[0-9]+(?![A-Za-z0-9_-]|\.\w)"
+_UNSAFE_AT = r"(?<![\w.+-])[\w.+-]*(?!" + _RANK + r")@[\w.-]*"
 _PRIVATE = re.compile(
-    r"<(?:[@#!]|[a-z]+:)[^<>]*>|(?i:https?://|www\.)\S+|(?<![\w.+-])[\w.+-]*@[\w.-]+|[UWCGABDT][A-Z0-9]{8,}|"
-    + _CREDENTIAL.pattern
+    r"<(?:[@#!]|[a-z]+:)[^<>]*>|(?i:https?://|www\.)\S+|" + _UNSAFE_AT
+    + r"|[UWCGABDT][A-Z0-9]{8,}|" + _CREDENTIAL.pattern
 )
 
 

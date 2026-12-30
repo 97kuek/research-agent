@@ -450,7 +450,7 @@ class ControlsTest(BotTestCase):
         return dict(title="二つの設定の精度を比較", command="python compare.py", gpu_index=-1)
 
     def test_experiment_alone_delivers_only_the_card_and_remembers_its_title(self):
-        args = self.experiment_args()
+        args = {**self.experiment_args(), "title": "Hit@1を比較"}
         for ts, model, delivery in (("100.1", "astra", self.client.chat_postMessage),
                                     ("100.2", "opus", self.client.chat_update)):
             with self.subTest(model=model), mock.patch.object(self.bot.ratings, "register") as rate:
