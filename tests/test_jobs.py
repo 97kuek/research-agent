@@ -8,7 +8,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from src.jobs import Store, next_time
+from src.jobs import PendingDelivery, Store, next_time
 
 
 def at(iso):
@@ -99,10 +99,16 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(self.store.claim(now))
         self.assertNotEqual(self.store.claim(now + 86400)["run_id"], run["run_id"])
 
-    def test_edit_during_preparation_discards_output_and_blocks_overlap(self):
+    def test_edit_during_preparation_needs_consent_and_blocks_overlap(self):
         run = self.store.claim(self.start)
-        self.store.save(**self.params, job_id=self.job["id"], revision=1)
+        edit = dict(self.params, job_id=self.job["id"], revision=1)
+        for due in (None, self.due + 86400):
+            with self.assertRaises(PendingDelivery):
+                self.store.save(**edit, cancel_due_at=due)
+            self.assertTrue(self.store.current(run["run_id"]))
+        self.store.save(**edit, cancel_due_at=self.due)
         self.assertFalse(self.store.current(run["run_id"]))
+        self.assertEqual(self.store.list(*self.identity)[0]["last_status"], "cancelled")
         self.assertIsNone(self.store.claim(self.start))
         self.store.complete(run["run_id"], "{}", self.start)
         self.assertIsNone(self.store.take_ready(self.due))
@@ -127,13 +133,16 @@ class StoreTest(unittest.TestCase):
         store.recover()
         self.assertEqual(store.take_ready(self.due)["run_id"], prepared)
 
-    def test_schedule_edit_during_delivery_cannot_requeue_or_block_next_revision(self):
+    def test_schedule_edit_waits_for_delivery_even_after_cancellation_preview(self):
         prepared = self.prepare()
         self.store.take_ready(self.due)
-        self.store.save(**self.params, job_id=self.job["id"], revision=1)
-        self.assertFalse(self.store.save_delivery(prepared, "{}", retry=True))
-        self.assertIsNone(self.store.take_ready(self.due))
-        self.assertEqual(self.store.claim(self.due)["revision"], 2)
+        with self.assertRaises(PendingDelivery):
+            self.store.change(self.job["id"], 1, *self.identity, "delete", self.due, cancel_due_at=self.due)
+        self.assertTrue(self.store.save_delivery(prepared, "{}", retry=True))
+        self.assertEqual(self.store.take_ready(self.due)["run_id"], prepared)
+        self.store.finish(prepared, "sent")
+        self.store.change(self.job["id"], 1, *self.identity, "delete", self.due)
+        self.assertFalse(self.store.list(*self.identity))
 
     def test_competing_workers_claim_and_send_only_once(self):
         with ThreadPoolExecutor(max_workers=4) as pool:

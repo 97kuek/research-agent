@@ -21,9 +21,9 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
         self.api.search.return_value = {"items": []}
         self.papers = discover_notion(notion.account(), "論文")
 
-    def schedule(self, permission):
+    def schedule(self, permission, *, cancel_due_at=None):
         self.job = self.store.save(**self.params, notion=permission,
-                                   job_id=self.job["id"], revision=self.job["revision"])
+                                   job_id=self.job["id"], revision=self.job["revision"], cancel_due_at=cancel_due_at)
 
     def exercise(self, check):
         # テスト中の失敗が CLI の失敗として処理されないよう、実行が終わってから報告する。
@@ -82,7 +82,7 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
             with self.assertRaises(ValueError):
                 call("add_notion_page", properties=props, page=str(uuid4()))
             self.assertFalse(call("add_notion_page", properties=props, unique_by="DOI")["isError"])
-            self.schedule("read:" + self.papers.key)
+            self.schedule("read:" + self.papers.key, cancel_due_at=self.due)
             denied = call("add_notion_page", properties=props)
             self.assertTrue(denied["isError"])
             self.assertIn("書き込んでいません", denied["content"][0]["text"])

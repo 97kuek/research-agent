@@ -135,7 +135,9 @@ class Store:
     def list(self, owner, channel, thread):
         with self._db() as db:
             rows = db.execute("""
-                SELECT j.*, r.status AS last_status, r.due_at AS last_due_at FROM jobs j
+                SELECT j.*, r.due_at AS last_due_at,
+                    CASE WHEN r.status='running' AND r.revision!=j.revision THEN 'cancelled'
+                         ELSE r.status END AS last_status FROM jobs j
                 LEFT JOIN runs r ON r.run_id=(
                     SELECT run_id FROM runs WHERE job_id=j.id ORDER BY started_at DESC, rowid DESC LIMIT 1
                 )
@@ -154,14 +156,16 @@ class Store:
             raise ValueError("この予定は変更できません。元のスレッドで最新の一覧を確認してください。")
         if action == "resume" and row["active"]:
             raise ValueError("この予定はすでに稼働中です。")
-        # 予定・版・配信時刻で1回の実行を特定する。確認後に準備できた別の結果は取り消さない。
-        pending = db.execute("SELECT due_at FROM runs WHERE job_id=? AND revision=? AND status='ready'",
-                             (job_id, revision)).fetchone()
+        # 同じ回の準備が終わっても確認は有効。送信に入ったら途中で打ち切らない。
+        pending = db.execute("""SELECT due_at, status FROM runs WHERE job_id=? AND revision=?
+                                AND status IN ('running','ready','sending')""", (job_id, revision)).fetchone()
         if pending:
-            if pending["due_at"] != cancel_due_at:
-                raise PendingDelivery("配信待ちの結果があります。予定は変更していません。")
-            db.execute("UPDATE runs SET status='cancelled', result=NULL WHERE job_id=? AND revision=? AND due_at=?",
-                       (job_id, revision, cancel_due_at))
+            if pending["status"] == "sending" or pending["due_at"] != cancel_due_at:
+                raise PendingDelivery("今回の配信を確認してください。予定は変更していません。")
+            # 準備中の処理は complete で終了するまで重複実行を防ぐ。
+            if pending["status"] == "ready":
+                db.execute("UPDATE runs SET status='cancelled', result=NULL WHERE job_id=? AND revision=? AND due_at=?",
+                           (job_id, revision, cancel_due_at))
         return dict(row)
 
     def save(self, *, owner, channel, thread, task, cron, timezone, lead_minutes=0, model, effort,

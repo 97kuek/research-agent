@@ -233,18 +233,21 @@ class ControlsTest(BotTestCase):
                 self.assertIsNone(store.take_ready(run["due_at"]))
 
     def test_schedule_edit_reconfirms_the_specific_delivery_prepared_after_preview(self):
-        self.request("schedule_task", self.schedule)
+        self.request("schedule_task", {**self.schedule, "notion": "add:" + self.connect_notion().key})
         self.press()
         job, = self.tasks()
         self.request("schedule_task", {"job_id": job["id"], "cron": "0 10 * * *"}, "100.2")
         original = self.posted_card()
         store = controls.store()
         run = store.claim(job["next_at"])
-        store.complete(run["run_id"], "{}", run["due_at"])
         self.press(original)
         revised = self.client.chat_update.call_args.kwargs
         self.assertEqual(revised["ts"], original["ts"])
-        self.assertIn("08:00（日本時間）の結果が配信待ち", revised["blocks"][0]["text"]["text"])
+        body = revised["blocks"][0]["text"]["text"]
+        self.assertIn("08:00（日本時間）の結果を準備中", body)
+        self.assertIn("Notion に追加済みのページは残ります", body)
+        self.assertIn("今回の配信を取り消して変更", revised["blocks"][-1]["elements"][0]["text"]["text"])
+        store.complete(run["run_id"], "{}", run["due_at"])
         self.press(original)
         self.assertEqual(self.tasks()[0]["revision"], job["revision"])
         self.assertEqual(store.take_ready(run["due_at"])["run_id"], run["run_id"])
@@ -255,6 +258,7 @@ class ControlsTest(BotTestCase):
         store.complete(later["run_id"], "{}", later["due_at"])
         self.press(revised)
         self.assertTrue(store.current(later["run_id"]))
+        self.assertIn("08:00（日本時間）の結果が配信待ち", self.client.chat_update.call_args.kwargs["text"])
         self.press(self.client.chat_update.call_args.kwargs)
         self.assertEqual(self.tasks()[0]["cron"], "0 10 * * *")
         self.assertIsNone(store.take_ready(later["due_at"]))

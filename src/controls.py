@@ -271,15 +271,22 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
         text += "\n\n" + ("一時停止中" if paused else labeled("次回予定", _when(due, values["timezone"])))
     else:
         text = _description(previous)
-        if action != "resume":
-            text += "\n\n今後の実行を止めます。すでに開始した処理は続きます。"
     label = _ACTIONS[action]
     title = f"この定期実行を{label}しますか？"
-    if previous and previous.get("last_status") == "ready":
+    confirm = "予定を" + label
+    status = previous and previous.get("last_status")
+    if status in ("running", "ready"):
         values["cancel_due_at"] = previous["last_due_at"]
         when = _when(previous["last_due_at"], previous["timezone"])
-        title += f"\n\n{when}（{_zone(previous['timezone'])}）の結果が配信待ちです。\n今{label}すると、この結果は届きません。"
-    choices = (("confirm", "予定を" + label), ("dismiss", "この案を見送る"))
+        progress = "の結果を準備中です。" if status == "running" else "の結果が配信待ちです。"
+        title += f"\n\n{when}（{_zone(previous['timezone'])}）{progress}\n今{label}すると、この結果は届きません。"
+        if previous["notion"].startswith("add:"):
+            title += "\nNotion に追加済みのページは残ります。"
+        title += f"\n結果を受け取る場合は、配信後に{label}してください。"
+        confirm = "今回の配信を取り消して" + label
+    elif status == "sending":
+        title += f"\n\n現在、結果を配信中です。配信後に「{confirm}」を押してください。"
+    choices = (("confirm", confirm), ("dismiss", "この案を見送る"))
     return show_card(client, key, owner, "schedule", title=title, body=title + "\n\n" + text,
                      choices=choices, values=values, action=action, before_card=before_card, replace_ts=replace_ts)
 
