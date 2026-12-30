@@ -347,23 +347,22 @@ def finish_approval(client, event, model, effort, approve, ids, message_ts):
         cards = _posted_approvals(threadstate.get(key), event)
         if not any(card["ts"][-1] == message_ts and card["ids"] == ids for card in cards):
             return
-        items = (approvals.approve(key, ids, owner=owner, button=True) if approve
-                 else approvals.withdraw(key, ids, owner=owner))
-        if not items:
-            return
-        # ボタンの照合から実行完了まで同じスレッドの別の依頼に許可を渡さない。
-        try:
-            clear_approval_messages(client, event["channel"], key, ids)
-            if not approve:
+        if not approve:
+            if approvals.withdraw(key, ids, owner=owner):
+                clear_approval_messages(client, event["channel"], key, ids)
                 handle_request(client, event, render("rejected"), model, effort, rejected=True)
-                return
-            waited = int((time.time() - min(item["at"] for item in items)) // 60)
-            commands = "\n".join(f"```\n{item['command']}\n```" for item in items)
-            prompt = render("approved", now=time.strftime("%H:%M"), waited=waited, commands=commands)
-            handle_request(client, event, prompt, model, effort, approved_scopes={item.get("scope") for item in items})
+            return
+        # 照会中は承認待ちを保つ。許可を出すのは作業場と権限を確認した後。
+        items = [item for item in approvals.pending(key) if item["owner"] == owner and item["id"] in ids]
+        if len(items) != len(ids):
+            return
+        waited = int((time.time() - min(item["at"] for item in items)) // 60)
+        commands = "\n".join(f"```\n{item['command']}\n```" for item in items)
+        prompt = render("approved", now=time.strftime("%H:%M"), waited=waited, commands=commands)
+        try:
+            handle_request(client, event, prompt, model, effort, approval=items)
         finally:
-            if approve:
-                approvals.revoke_unused(key, items)
+            approvals.revoke_unused(key, items)
 
 
 def approval_buttons(ids):
@@ -559,10 +558,12 @@ def run_turn(client, channel, thread_ts, prompt, resume, model, profile, usage, 
     return TIMEOUT_GIVE_UP.format(minutes=minutes, times=continues + 1), session, True
 
 
-def _request_profile(client, channel, thread_ts):
+def _request_profile(client, channel, thread_ts, *, approving=False):
     profile = profiles.for_channel(client, channel)
     if profile is None:
-        post_reply(client, channel, thread_ts, "チャンネルと作業場を確認できません。時間をおいてもう一度お試しください。")
+        message = ("実行先を確認できず、操作はまだ始まっていません。少し待って同じ承認ボタンを押してください。"
+                   if approving else "チャンネルと作業場を確認できません。時間をおいてもう一度お試しください。")
+        post_reply(client, channel, thread_ts, message)
     return profile
 
 
@@ -575,7 +576,7 @@ def _thread_settings(defaults, profile, selected):
 
 
 def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False,
-                   saved_scope=None, saved_files=(), approved_scopes=None, *, automatic=False, profile=None,
+                   saved_scope=None, saved_files=(), *, approval=(), automatic=False, profile=None,
                    rejected=False, schedule_selection=None):
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
@@ -593,7 +594,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if automatic and not threadstate.accepts_reply(selected, ts):
         return
     # 同じ投稿のモデル指定で照合済みなら、Slack に続けて問い合わせない。
-    profile = profile or _request_profile(client, channel, thread_ts)
+    profile = profile or _request_profile(client, channel, thread_ts, approving=bool(approval))
     if profile is None:
         return
     # CLI の履歴には以前許可されていた人の投稿や添付もある。利用者の範囲が変わったら再開しない。
@@ -639,7 +640,15 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         connection = notion.connection(user) if use_notion else None
         return operation_scope(session_scope(user, connection))
 
-    if approved_scopes is not None and approved_scopes != {approval_scope}:
+    approval_ids = [item["id"] for item in approval]
+
+    def cancel_approval():
+        if approval_ids:
+            approvals.withdraw(key, approval_ids, owner=owner)
+            clear_approval_messages(client, channel, key, approval_ids)
+
+    if any(item.get("scope") != approval_scope for item in approval):
+        cancel_approval()
         post_reply(client, channel, thread_ts, "実行先、権限、モデルのいずれかが変わったため、承認した操作を再開しませんでした。")
         return
     provider = MODELS[model]["provider"]
@@ -677,7 +686,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         turn = threadstate.turn(
             key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort,
             schedule_selection=schedule_selection,
-            automatic=automatic, resumed=resumed, approved=bool(approved_scopes), rejected=rejected,
+            automatic=automatic, resumed=resumed, approved=bool(approval), rejected=rejected,
             scope=scope, files=[str(path) for path in files],
         )
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
@@ -688,19 +697,21 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             return
         # 添付の取得中や、同じスレッドの依頼を待つ間に作業場が変わったら実行しない。
         if not feedback_mode and (selected.get("turns") or files):
-            latest = _request_profile(client, channel, thread_ts)
+            latest = _request_profile(client, channel, thread_ts, approving=bool(approval))
             if latest is None:
                 return
             if controls.scope(latest) != target:
+                cancel_approval()
                 post_reply(client, channel, thread_ts, "待機中に作業場か権限が変わりました。改めて依頼してください。")
                 return
         if linked and notion.connection(owner) != linked:
+            cancel_approval()
             post_reply(client, channel, thread_ts, "Notion の接続が変わりました。もう一度依頼してください。")
             return
         prepared = None
         reader = nullcontext()
         run = current.get("experiment") if not feedback_mode else None
-        if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
+        if not feedback_mode and not approval and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts, target,
                                         mentions_only=current.get("mentions_only", False),
                                         research=profile.research, experiments=profile.experiments,
@@ -736,7 +747,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     extra += "\n\n" + render("review_question", question=text)
                 elif not rejected:
                     review_card.show(client, channel, thread_ts, owner, target)
-        pending = {} if feedback_mode or approved_scopes else pending_commands(key, scope_for, owner)
+        pending = {} if feedback_mode or approval else pending_commands(key, scope_for, owner)
         if pending:
             extra += "\n\n" + render("pending_review", commands=json.dumps(pending, ensure_ascii=False))
         usage = Usage(key, model, profile.effort, resume, feedback_mode)
@@ -757,6 +768,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             return run_turn(client, channel, thread_ts, prompt + history + extra, session, model, inputs, usage, env,
                             0 if feedback_mode else TIMEOUT_CONTINUES, on_session=None if feedback_mode else save_session)
 
+        if approval:
+            if not approvals.approve(key, approval_ids, owner=owner, button=True):
+                return
+            clear_approval_messages(client, channel, key, approval_ids)
         status = StatusReporter(client, channel, thread_ts)
         status.start()
         requests = []
