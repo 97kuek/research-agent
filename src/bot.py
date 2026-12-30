@@ -833,7 +833,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 return
             if owner in ALLOWED_USER_IDS:
                 if research:
-                    research_review.track(channel, owner, target, thread_ts)
+                    research_review.track(channel, owner, target, thread_ts, request_ts=ts)
                 threadstate.remember(key, scope, provider, owner, request, result, files, review=review,
                                      attachments_through=through, ts=ts)
             upload_outbox(client, channel, thread_ts, outbox, can_share=can_share)

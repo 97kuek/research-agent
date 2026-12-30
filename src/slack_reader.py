@@ -141,7 +141,7 @@ def _context_page(client, channel, thread, **options):
         raise
 
 
-def nightly_conversations(client, channel, allowed, threads, *, after, until):
+def nightly_conversations(client, channel, allowed, threads, *, after, until, earlier=None, reviewed=None):
     """新しい順に指定された最大6スレッドで、対象期間の本人と当 Bot の発言だけを抜粋する。"""
     targets = [(ts, owner) for ts, owner in threads[:6] if owner in allowed]
     if not targets or until <= after or not internal_channel(client, channel):
@@ -149,23 +149,38 @@ def nightly_conversations(client, channel, allowed, threads, *, after, until):
     bot = client.auth_test()
     samples = []
     for thread, owner in targets:
-        page = _context_page(client, channel, _timestamp(thread), oldest=f"{after:.6f}",
-                             latest=f"{until:.6f}", inclusive=True)
-        if page is None:
-            continue
         posts = deque(maxlen=6)
-        for message in page["messages"]:
-            ts = message["ts"]
-            if (message.get("channel", channel) != channel or (message.get("thread_ts") or ts) != thread
-                    or not after < float(_timestamp(ts)) <= until
-                    or float((message.get("edited") or {}).get("ts", ts)) > until):
-                continue
-            post = _post(message, {owner}, bot)
-            if post:
-                author = "依頼者" if post["user"] == owner else "Research Agent"
-                posts.append({"発言者": author, "本文": _excerpt(post["text"], 400)})
+        # 前日分は期間を広げず、返信が翌日になった依頼の投稿 ID だけを指定する。
+        for request in [None, *reversed((earlier or {}).get(thread, []))]:
+            if len(posts) == posts.maxlen:
+                break
+            page = _context_page(client, channel, _timestamp(thread), oldest=request or f"{after:.6f}",
+                                 latest=request or f"{until:.6f}", inclusive=True)
+            if page is None:
+                break
+            for message in page["messages"]:
+                ts = message["ts"]
+                if (message.get("channel", channel) != channel or (message.get("thread_ts") or ts) != thread
+                        or float((message.get("edited") or {}).get("ts", ts)) > until):
+                    continue
+                if request:
+                    if ts != request:
+                        continue
+                elif not after < float(_timestamp(ts)) <= until:
+                    continue
+                post = _post(message, {owner}, bot)
+                if not post:
+                    continue
+                if not request:
+                    posts.append(post)
+                elif post["user"] == owner:
+                    posts.appendleft(post)
+                    break
         if posts:
-            samples.append({"会話": list(posts)})
+            if reviewed is not None:
+                reviewed.update(p["ts"] for p in posts if p["user"] == owner)
+            samples.append({"会話": [{"発言者": "依頼者" if p["user"] == owner else "Research Agent",
+                                    "本文": _excerpt(p["text"], 400)} for p in posts]})
     return samples
 
 

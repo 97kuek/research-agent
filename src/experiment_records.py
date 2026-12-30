@@ -397,6 +397,10 @@ def nightly_evidence(work_dir: Path, channel: str, *, after: float, until: float
             if experiment_runner.inspect_run(folder) != ("finished", run["code"]):
                 raise ValueError(_MISMATCH)
             metrics, invalid = _review_metrics(work_dir, key, run, folder)
+        except NotebookBusy:
+            # 確認済みの範囲は時刻で保存する。同時刻の実験もまとめて次回に回す。
+            logger.warning("実験ノートを使用中のため、未確認の実験は次回の棚卸しで照合します。")
+            return [item for item in evidence if item["ended_at"] < ended], math.nextafter(ended, -math.inf)
         except ValueError:
             logger.warning("夜間の照合に失敗した実験を除外しました。")
             continue

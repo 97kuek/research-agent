@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 INLINE_METRICS_BYTES = 96 * 1024
 
 
-def track(channel, owner, target, thread=None, ts=None):
+def track(channel, owner, target, thread=None, ts=None, *, request_ts=None):
     """Slack の本文は保存せず、Bot とやりとりしたスレッドを次の棚卸しで読み直す。"""
     with threadstate.edit("_research_review:" + channel) as state:
         if state.get("scope") != target:
@@ -27,8 +27,14 @@ def track(channel, owner, target, thread=None, ts=None):
         state.update(owner=owner, scope=target)
         if thread:
             recent = state.setdefault("recent", {})
-            recent[thread] = [time.time() if ts is None else float(ts), owner]
-            state["recent"] = dict(sorted(recent.items(), key=lambda x: x[1], reverse=True)[:12])
+            replied = time.time() if ts is None else float(ts)
+            previous = recent.get(thread, [])
+            # 依頼と返信の間に棚卸しが走っても、同じ人の未確認の依頼だけを補えるようにする。
+            requests = previous[2] if len(previous) > 2 and previous[1] == owner else {}
+            if request_ts and replied - 86400 < float(request_ts) <= replied:
+                requests[request_ts] = replied
+            recent[thread] = [replied, owner, dict(list(requests.items())[-6:])]
+            state["recent"] = dict(sorted(recent.items(), key=lambda x: x[1][0], reverse=True)[:12])
 
 
 def _materials(docs, evidence):
@@ -221,10 +227,20 @@ def _channel(client, store, run, run_turn, channel, state):
     docs = research_memory.documents(profile.work_dir)
     written = research_memory.written_documents(docs)
     changed = bool(written) and state.get("fingerprint") != fingerprint(docs)
-    recent = [(thread, user) for thread, (ts, user) in state.get("recent", {}).items()
-              if ts <= due and user in config.ALLOWED_USER_IDS]
+    recent, earlier = [], {}
+    reviewed = set()
+    # 同じスレッドを前夜にも読んだ場合、そのとき既に渡した発言は繰り返さない。
+    previous = set(state.get("reviewed_requests", []))
+    for thread, entry in state.get("recent", {}).items():
+        ts, user = entry[:2]
+        if not chat_after < ts <= due or user not in config.ALLOWED_USER_IDS:
+            continue
+        recent.append((thread, user))
+        if len(entry) > 2:
+            earlier[thread] = [request for request, replied in entry[2].items()
+                               if float(request) <= chat_after < replied and request not in previous]
     chats = slack_reader.nightly_conversations(client, channel, config.ALLOWED_USER_IDS, recent,
-                                              after=chat_after, until=due)
+                                              after=chat_after, until=due, earlier=earlier, reviewed=reviewed)
 
     selected, result = [], {}
     status = "skipped"
@@ -262,7 +278,7 @@ def _channel(client, store, run, run_turn, channel, state):
             docs, latest["progress"] = research_memory.update_progress(
                 profile.work_dir, fingerprint(docs), note, latest.get("progress"))
         signature = fingerprint(docs)
-        latest.update(through=through, chat_through=due, fingerprint=signature)
+        latest.update(through=through, chat_through=due, fingerprint=signature, reviewed_requests=sorted(reviewed))
         for thread, pair in state.get("recent", {}).items():
             if pair[0] <= due and latest.get("recent", {}).get(thread) == pair:
                 latest["recent"].pop(thread)

@@ -1,14 +1,16 @@
 """0時の予定から研究の現在地まで。架空の実験、Slack とモデルを使う。"""
 
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bot_case import config
 from src import controls, experiment_records, experiments, profiles, registry, request_tools
-from src import research_memory, research_review, scheduler, threadstate
+from src import replies, research_memory, research_review, scheduler, threadstate
 
 MIDNIGHT = 1_800_025_200
 
@@ -161,6 +163,67 @@ class ResearchReviewTest(unittest.TestCase):
         self.night(3)
         self.turn.assert_called_once()
         self.assertIn("基準は90%以上。", self.turn.call_args.args[3])
+
+    def test_locked_notebook_is_reviewed_once_after_release(self):
+        self.evidence()
+        notebook = self.work / "EXPERIMENTS.sqlite3"
+        before = notebook.read_bytes()
+        with closing(sqlite3.connect(notebook)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            connect = sqlite3.connect
+            with (patch.object(sqlite3, "connect", side_effect=lambda *a, **kw: connect(*a, timeout=0, **kw)),
+                  self.assertLogs(experiment_records.logger, "WARNING")):
+                self.assertLess(self.night()["through"], MIDNIGHT - 60)
+            self.turn.assert_not_called()
+        self.night(1)
+        self.night(2)
+        self.turn.assert_called_once()
+        self.assertIn("C1:9.0", self.paper.read_text())
+        self.assertEqual(notebook.read_bytes(), before)
+
+    def test_delayed_reply_includes_just_the_missing_request_from_before_midnight(self):
+        research_review.track("C1", "U1", self.scope)
+        self.night()
+        request = f"{MIDNIGHT - 20}.000001"
+        answer = f"{MIDNIGHT + 15}.000001"
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        self.client.conversations_replies.return_value = {"messages": [
+            dict(thread_ts="3.1", ts=request, user="U1", text="次から秒も付けて"),
+            dict(thread_ts="3.1", ts=f"{MIDNIGHT - 10}.1", user="U1", text="無関係な会話"),
+            dict(thread_ts="3.1", ts=answer, bot_id="B1", text="分かりました"),
+        ]}
+        allowed = config.ALLOWED_USER_IDS
+        reply = dict(owner="U1", scope=[str(self.work)], target=self.scope, members=replies.members(allowed),
+                     linked=None, text="分かりました", error=False, footer="", reply_id="r1", provider="claude",
+                     research=True, request="次から秒も付けて", summary="分かりました", files=[], review=None,
+                     through=request)
+        with patch.object(research_review.time, "time", return_value=float(answer)):
+            replies.deliver(self.client, "C1:3.1", request, reply, allowed, Mock(return_value=answer), Mock())
+        # 同じスレッドに次の依頼があっても、前夜をまたいだ依頼が消えない。
+        research_review.track("C1", "U1", self.scope, "3.1", MIDNIGHT + 120, request_ts=f"{MIDNIGHT + 60}.1")
+        self.turn.return_value = ("{}", None, False)
+        self.night(1)
+        self.night(2)
+        self.turn.assert_called_once()
+        posts = json.loads(self.turn.call_args.args[3])["会話"][0]["会話"]
+        self.assertEqual([p["本文"] for p in posts], ["次から秒も付けて", "分かりました"])
+        calls = self.client.conversations_replies.call_args_list
+        self.assertEqual([(c.kwargs["oldest"], c.kwargs["latest"]) for c in calls],
+                         [(f"{MIDNIGHT:.6f}", f"{MIDNIGHT + 86400:.6f}"), (request, request)])
+
+    def test_reviewed_or_expired_requests_do_not_extend_the_next_night(self):
+        request = f"{MIDNIGHT - 20}.1"
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        self.client.conversations_replies.return_value = {"messages": [
+            dict(thread_ts="3.1", ts=request, user="U1", text="既に棚卸しで確認した依頼")]}
+        self.turn.return_value = ("{}", None, False)
+        research_review.track("C1", "U1", self.scope, "3.1", MIDNIGHT - 40)
+        self.night()
+        for ts in (request, f"{MIDNIGHT - 86400}.1"):
+            research_review.track("C1", "U1", self.scope, "3.1", MIDNIGHT + 15, request_ts=ts)
+        self.night(1)
+        self.turn.assert_called_once()
+        self.assertEqual(self.client.conversations_replies.call_count, 2)
 
     def test_one_review_uses_experiment_conversation_and_existing_lesson_together(self):
         self.agents.write_text("## 合意した教訓\n- 全例で評価する。\n")

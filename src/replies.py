@@ -72,7 +72,7 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
         current = threadstate.remember(key, reply["scope"], reply["provider"], owner, reply["request"], reply["summary"],
                                        reply["files"], review=reply["review"], attachments_through=reply["through"], ts=ts)
         if current and reply["research"]:
-            research_review.track(channel, owner, target, thread)
+            research_review.track(channel, owner, target, thread, request_ts=ts)
 
     # 添付を始める前に配信待ちを閉じる。送信途中で止まったファイルは自動で再送しない。
     with threadstate.edit(key) as state:
