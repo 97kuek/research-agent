@@ -51,17 +51,19 @@ def scope(profile):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
-def prepare(directory, owner, channel, thread, target, *, experiments=False, paper=False, mentions_only=False,
+def prepare(directory, owner, channel, thread, target, *, research=False, experiments=False, paper=False, mentions_only=False,
             notion_access=None, external=False):
     """実行先や権限を決める情報は Bot 側に残す。本人の予定のうち週報はチャンネル内で管理する。"""
     rows = [row for row in store().list(owner, channel, thread) if row["scope"] == target]
     by_id = {row["id"]: row for row in rows}
     fields = ("task", "cron", "timezone", "lead_minutes", "model", "effort")
+    research = research and not external
     context = {
         "mentions_only": mentions_only,
         "improvements": bool(not external and config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS),
-        "default_model": experiments or channel == config.ADMIN_CHANNEL_ID,
-        "experiments": experiments,
+        "default_model": research or channel == config.ADMIN_CHANNEL_ID,
+        "research": research,
+        "experiments": research and experiments,
         "paper": paper,
         "jobs": [{k: row[k] for k in ("id", "active", *fields)} for row in rows],
         "timezone": config.SCHEDULE_TIMEZONE,
@@ -71,7 +73,7 @@ def prepare(directory, owner, channel, thread, target, *, experiments=False, pap
         context["notion"] = {}
         context["notion_search"] = notion_access
     for job, row in zip(context["jobs"], rows):
-        if experiments and not external and row["id"] == jobs.weekly_id(channel):
+        if research and row["id"] == jobs.weekly_id(channel):
             context["weekly_report"] = True
         if not row["thread"]:
             job["destination"] = "このチャンネルの新しい親投稿"
@@ -119,7 +121,7 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *, 
             from . import weekly_report
 
             profile = profiles.current(client, channel)
-            if not profile or profile.external or not profile.guard or profile.name != "research" or scope(profile) != target:
+            if not profile or not profile.research or scope(profile) != target:
                 raise ValueError("週報の対象を確認できません。")
             report = weekly_report.on_demand(store(), owner, channel, target)
             context["weekly_read"] = True

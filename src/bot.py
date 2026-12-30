@@ -675,11 +675,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if not feedback_mode and not approved_scopes and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts, target,
                                         mentions_only=current.get("mentions_only", False),
-                                        experiments=profile.name == "research" and profile.guard,
+                                        research=profile.research, experiments=profile.experiments,
                                         notion_access=bool(linked) if use_notion else None, external=profile.external,
                                         paper=experiments.can_publish(run, event["user"], channel, target))
             tool_context = prepared[0]
-            if tool_context["experiments"] or use_notion:
+            if tool_context["research"] or use_notion:
                 reader = controls.reader(client, channel, event["user"], ALLOWED_USER_IDS, target,
                                          Path(directory), tool_context, env, connection=linked)
             profile = replace(profile, request_dir=Path(directory),
@@ -687,7 +687,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         review = None
         extra = ""
         if not feedback_mode:
-            research = prepared and prepared[0]["experiments"] and not profile.external
+            research = prepared and prepared[0]["research"]
             if research and not rejected:
                 review = review_card.question_for(current, owner, ts, target)
             previous = current.get("context", {})

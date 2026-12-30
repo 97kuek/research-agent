@@ -16,8 +16,7 @@ log = logging.getLogger(__name__)
 
 
 def register(store, channel, owner, profile):
-    if (owner not in config.ALLOWED_USER_IDS or not profile or profile.external
-            or profile.name != "research" or not profile.guard):
+    if owner not in config.ALLOWED_USER_IDS or not profile or not profile.research:
         return False
     model, effort = config.schedule_defaults()
     return store.ensure_weekly(owner=owner, channel=channel, task=render("weekly_task").strip(),

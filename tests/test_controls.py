@@ -129,7 +129,10 @@ class ControlsTest(BotTestCase):
         self.client.conversations_replies.return_value = {"messages": [{"user": "U1", "ts": "100.1", "text": "計測"}]}
         run = dict(owner=self.owner, channel="C1", scope=scope, question="精度の下限は93%", source_thread="C1:90.1")
         threadstate.update(self.KEY, experiment=run)
-        context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", scope, experiments=True)
+        context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", scope, research=True)
+        tools = {t["name"] for t in request_tools._tools(context)}
+        self.assertTrue({"read_thread", "search_slack", "read_research_guide"} <= tools)
+        self.assertNotIn("propose_experiment", tools)
         env = {}
         with controls.reader(self.client, "C1", self.owner, self.bot.ALLOWED_USER_IDS, scope, self.folder, context, env):
             if not (self.folder / "reader.sock").is_socket():
@@ -537,7 +540,7 @@ class ControlsTest(BotTestCase):
             self.assertEqual(context(key, run, self.owner, members, target), "")
 
     def test_both_providers_can_finish_the_same_figure_in_its_original_thread(self):
-        research = profiles.load("research", {"work_dir": str(self.folder)})
+        research = profiles.load("research", {"work_dir": str(self.folder), "experiments": False})
         target = controls.scope(research)
         experiment = dict(channel="C1", owner=self.owner, title="比較", scope=target, phase="sent", code=0,
                           command="python train.py", figure={"code": "fig.subplots()", "source": "hash", "width_mm": 100})
@@ -550,6 +553,8 @@ class ControlsTest(BotTestCase):
                 self.request("prepare_paper_figure", paper, ts, model)
                 prompt, profile, context = self.runs[-1]
                 self.assertTrue(context["paper"])
+                self.assertFalse(context["experiments"])
+                self.assertNotIn("propose_experiment", profile.prompt)
                 self.assertIn("prepare_paper_figure", profile.prompt)
                 self.assertIn("100 mm", prompt)
                 publish.assert_called_with(self.client, self.KEY, self.owner, target, paper)

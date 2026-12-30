@@ -13,7 +13,7 @@ from src.request_tools import read_requests
 SCHEDULE = {"task": "公開論文を調べる", "cron": "0 9 * * 1-5"}
 IMPROVEMENT = {"kind": "instruction", "reason": "結果をすぐ比べたい", "instruction": "比較には短い表を添える。"}
 JOB = {**SCHEDULE, "id": "job1", "timezone": "UTC", "lead_minutes": 10, "active": True}
-CONTEXT = {"improvements": True, "experiments": True, "jobs": [JOB], "timezone": "Asia/Tokyo"}
+CONTEXT = {"improvements": True, "research": True, "experiments": True, "jobs": [JOB], "timezone": "Asia/Tokyo"}
 LIST = {"method": "tools/list"}
 
 

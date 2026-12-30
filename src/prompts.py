@@ -47,7 +47,7 @@ def experiment_result(run, code, tail, context, *, research=None):
     record["出力の末尾"] = tail
     return templates["experiment_result"].format(
         figure_hint=hint, failure_hint="\n" + templates["experiment_failure"] if code != 0 else "",
-        followup=templates["followup"],
+        followup=templates["followup"] if context.get("experiments") else templates["no_start"],
         record=json.dumps(record, ensure_ascii=False),
     )
 
@@ -59,9 +59,9 @@ def interactive(context):
     parts = [hints["watch"].format(state=state), hints["schedule"]]
     if context.get("weekly_report"):
         parts.append(hints["weekly_report"])
-    if context["experiments"]:
+    if context["research"]:
         parts.append(hints["research"])
-        parts.append(hints["experiment"])
+        parts.append(hints["experiment"] if context["experiments"] else render("no_start"))
         if context["paper"]:
             parts.append(hints["paper_figure"])
     if "notion" in context:

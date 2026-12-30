@@ -51,6 +51,11 @@ class Profile:
     attachments: tuple[Path, ...] = ()
     external: bool = False  # 外部共有または共有範囲が分からないチャンネル
     request_dir: Path | None = None  # この依頼だけで使う MCP ツールの受け渡し先
+    experiments: bool = True  # Bot の開始カードによる新規実験だけを切り替える。
+
+    @property
+    def research(self) -> bool:
+        return self.name == "research" and self.guard and not self.external
 
 
 def workspace_key(profile):
@@ -118,7 +123,10 @@ def from_info(info):
     if folder := registry.lookup(info.get("id")):
         if info.get("is_ext_shared") is not False:
             return None
-        return load("research", {"work_dir": folder})
+        # 自動作成した研究は改名後も同じ ID で設定する。作業場は登録済みの場所を保つ。
+        options = _mapping().get(info["id"], {})
+        enabled = options.get("experiments", True) if isinstance(options, dict) else True
+        return load("research", {"work_dir": folder, "experiments": enabled})
     if entry := configured(info):
         if entry["profile"] == "research" and info.get("is_ext_shared") is not False:
             return None
@@ -141,7 +149,7 @@ def persona():
 
 
 def load(name, channel=None):
-    """プロファイルを読む。channel は channels.toml のそのチャンネルの表（work_dir・model・effort）。"""
+    """プロファイルを読む。channel はそのチャンネルの作業場・モデル・実験の設定。"""
     channel = channel or {}
     settings = base_settings()
     prompt = [persona()]
@@ -178,6 +186,7 @@ def load(name, channel=None):
         guard,
         model,
         effort,
+        experiments=channel.get("experiments", True) is True,
     )
 
 

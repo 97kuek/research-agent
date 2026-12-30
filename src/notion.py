@@ -21,8 +21,7 @@ def connection(owner):
 
 
 def supported(profile, channel):
-    return profile and ((profile.name == "research" and profile.guard)
-                        or (profile.name == "default" and channel == config.ADMIN_CHANNEL_ID))
+    return profile and (profile.research or (profile.name == "default" and channel == config.ADMIN_CHANNEL_ID))
 
 
 def checked_channel(client, owner, channel):

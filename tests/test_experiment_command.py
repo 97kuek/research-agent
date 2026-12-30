@@ -99,7 +99,8 @@ class ExperimentCommandTest(unittest.TestCase):
                 self.prepare("python train.py " + option, gpu=3)
 
     def test_profiles_and_independent_guard_rules(self):
-        for override in ({"guard": False}, {"settings": '{"permissions":{"allow":["Bash"],"deny":["Bash"]}}'}):
+        for override in ({"guard": False}, {"experiments": False},
+                         {"settings": '{"permissions":{"allow":["Bash"],"deny":["Bash"]}}'}):
             with self.subTest(**override), self.assertRaises(ValueError):
                 commands.prepare(replace(self.profile, **override), "astra", "python train.py", -1)
         gpu = {"name": "gpu", "action": "deny", "pattern": "train"}

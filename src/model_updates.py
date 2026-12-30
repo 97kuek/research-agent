@@ -51,8 +51,7 @@ def defaults_for(channel, profile):
 
 def _profile(client, channel):
     profile = profiles.current(client, channel)
-    if profile and not profile.external and (channel == config.ADMIN_CHANNEL_ID
-                                             or (profile.name == "research" and profile.guard)):
+    if profile and not profile.external and (channel == config.ADMIN_CHANNEL_ID or profile.research):
         return profile
     return None
 

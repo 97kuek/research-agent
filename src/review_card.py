@@ -10,7 +10,7 @@ log = logging.getLogger(__name__)
 
 
 def _current(profile, item):
-    if (not profile or profile.name != "research" or not profile.guard or profile.external
+    if (not profile or not profile.research
             or controls.scope(profile) != item["scope"] or item["owner"] not in config.ALLOWED_USER_IDS):
         return False
     try:

@@ -43,8 +43,7 @@ def _target(client, store, run, *, delivering=False):
         profile = profiles.current(client, run["channel"])
     if profile is None or controls.scope(profile) != run["scope"] or not store.current(run["run_id"]):
         return None
-    if not run["thread"] and (run["id"] != jobs.weekly_id(run["channel"]) or profile.external
-                              or profile.name != "research" or not profile.guard):
+    if not run["thread"] and (run["id"] != jobs.weekly_id(run["channel"]) or not profile.research):
         return None
     return profile
 
@@ -53,7 +52,7 @@ def _target(client, store, run, *, delivering=False):
 def _scheduled_tools(client, store, run, profile, env):
     owner, channel, grant = run["owner"], run["channel"], run.get("notion")
     context = {}
-    if run["thread"] and profile.name == "research" and profile.guard and not profile.external:
+    if run["thread"] and profile.research:
         context["scheduled_research"] = True
     if grant:
         binding, add = notion.grant(owner, channel, grant)

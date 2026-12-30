@@ -41,14 +41,16 @@ def capture_report_settings(thread):
         run["report_settings"] = {name: thread.get(name) or run[name] for name in ("model", "effort")}
 
 
-def _profile(client, run):
+def _profile(client, run, *, starting=False):
     if run["owner"] not in config.ALLOWED_USER_IDS:
         raise ValueError("依頼者の権限を確認できません。")
     profile = profiles.current(client, run["channel"])
     if profile is None:
         raise ValueError("研究チャンネルを確認できません。")
-    if profile.name != "research" or not profile.guard or controls.scope(profile) != run["scope"]:
+    if not profile.research or controls.scope(profile) != run["scope"]:
         raise ValueError("作業場または権限が変わりました。実験を改めて確認してください。")
+    if starting and not profile.experiments:
+        raise ValueError("このチャンネルでは新しい実験の開始が無効です。")
     return profile
 
 
@@ -64,7 +66,7 @@ def preview(client, key, owner, model, effort, target, args, *, before_card=None
     run = dict(**args, owner=owner, channel=channel, source_thread=key,
                model=model, effort=effort, scope=target)
     run["title"] = _title(run["title"])
-    profile = _profile(client, run)
+    profile = _profile(client, run, starting=True)
     device = gpu.idle_gpu(args["gpu_index"]) if args["gpu_index"] >= 0 else None
     run["uuid"] = device.uuid if device else None
     argv, run["digest"] = experiment_command.prepare(profile, model, args["command"], args["gpu_index"])
@@ -212,7 +214,7 @@ def _start(client, card):
 
     def checked_profile():
         try:
-            return _profile(client, run)
+            return _profile(client, run, starting=True)
         except ValueError:
             raise
         except Exception as exc:
@@ -304,7 +306,7 @@ def _start(client, card):
 
 
 def _research_material(work_dir):
-    """実験を提案できるターンで、冒頭の問いと末尾の現在地を最新の記録から渡す。"""
+    """研究の冒頭の問いと末尾の現在地を最新の記録から渡す。"""
     try:
         documents = research_memory.documents(work_dir)
     except (OSError, ValueError):
@@ -331,7 +333,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
     """終了記録を資料として渡す。対話のセッションや承認、予定の変更権限は引き継がない。"""
     channel, thread = key.split(":", 1)
     choice = run.get("report_settings", run)
-    ctx = {"experiments": True, "report": True}
+    ctx = {"experiments": profile.experiments, "report": True}
     profile = controls.improved(profile, channel)
     if code == 0 and (groups or candidates):
         profile = replace(profile, prompt=profile.prompt + "\n\n" + figures.instructions())
@@ -569,7 +571,8 @@ def _after_report(client, key, run, post_reply):
                                         run["scope"], item, {})
         if notice:
             try:
-                _profile(client, run)
+                if not _profile(client, run).experiments:
+                    return
             except Exception as exc:
                 log.warning("experiment followup unavailable (%s)", type(exc).__name__)
                 return

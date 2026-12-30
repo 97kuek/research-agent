@@ -215,7 +215,7 @@ def _channel(client, store, run, run_turn, channel, state, votes):
             return "access_changed"
         votes = []  # 管理先に共有できない評価は保留。研究内の整理は続ける。
     profile = profiles.current(client, channel)
-    if not profile or profile.external or profile.name != "research" or not profile.guard:
+    if not profile or not profile.research:
         return "access_changed"
     target = controls.scope(profile)
     if state.get("scope", target) != target:

@@ -120,7 +120,7 @@ def _guide_topics(context):
     """通常の対話、定期実行、実験報告で参照先を限定する。"""
     if context.get("scheduled_research"):
         return list(LITERATURE)
-    if not (context.get("experiments") or context.get("report")):
+    if not (context.get("research") or context.get("report")):
         return []
     topics = list(figures.GUIDES) if context.get("report") else [*LITERATURE, *figures.GUIDES]
     if context.get("experiments"):
@@ -200,7 +200,7 @@ def _tools(context):
                 {"id": _text(64)}, ["id"],
             ))
         return tools
-    if context.get("experiments"):
+    if context.get("research"):
         tools.extend([
             _tool("search_slack",
                   "この研究チャンネルの親投稿と返信を語句で検索。本文の抜粋と thread_key を返す。"
@@ -218,7 +218,7 @@ def _tools(context):
             "直近7日間の実験・利用モデル・改善の集計を取得する。予定の変更や別投稿はしない。",
             {}, [],
         ))
-    if context.get("experiments") and context.get("paper") is True:
+    if context.get("research") and context.get("paper") is True:
         tools.append(_tool(
             "prepare_paper_figure",
             "実測値から描いた図を投稿先の掲載幅（mm）と文字サイズ（pt）で PDF に出力する。",

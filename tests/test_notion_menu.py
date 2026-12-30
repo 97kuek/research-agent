@@ -4,7 +4,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from dotenv import dotenv_values
@@ -23,7 +22,7 @@ class NotionMenuTest(unittest.TestCase):
         self.enterContext(patch.multiple(config, RUNTIME_DIR=root, ENV_FILE=root / ".env",
                                          NOTION_TOKENS=self.tokens, ADMIN_CHANNEL_ID="C9",
                                          ALLOWED_USER_IDS={"U1", "U2", "U3"}))
-        self.profile = SimpleNamespace(name="research", guard=True)
+        self.profile = notion.profiles.Profile("research", "", "{}", guard=True, experiments=False)
         self.enterContext(patch.object(notion.profiles, "from_info", return_value=self.profile))
         self.client = Mock(spec=["conversations_info", "chat_postEphemeral", "chat_postMessage"])
         self.info = {"is_member": True, "is_ext_shared": False}

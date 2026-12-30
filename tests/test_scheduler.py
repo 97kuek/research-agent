@@ -87,7 +87,7 @@ class SchedulerTest(SchedulerCase):
                               VALUES (?,'C9',?,'確認',?,?,?)""", (str(i), source, f"変更{i}", due - 10, state))
         self.enterContext(mock.patch.object(weekly_report.usage_report, "weekly_models", return_value=[("gpt-6.2-sol", 3)]))
         with mock.patch.object(weekly_report.time, "time", return_value=due):
-            context, _ = controls.prepare(self.root, "U1", "C1", "100.3", scope, experiments=True)
+            context, _ = controls.prepare(self.root, "U1", "C1", "100.3", scope, research=True)
             env = {}
             with controls.reader(self.client, "C1", "U1", {"U1"}, scope, self.root, context, env):
                 def read():
@@ -99,9 +99,9 @@ class SchedulerTest(SchedulerCase):
                 self.assertTrue(read()["isError"])
                 self.info["is_ext_shared"] = False
             self.assertEqual(self.store.list("U1", "C1", "100.3"), [job])
-            self.assertNotIn("weekly_report", controls.prepare(self.root, "U2", "C1", "100.3", scope, experiments=True)[0])
+            self.assertNotIn("weekly_report", controls.prepare(self.root, "U2", "C1", "100.3", scope, research=True)[0])
             self.assertNotIn("weekly_report", controls.prepare(self.root, "U1", "C1", "100.3", scope,
-                                                               external=True, experiments=True)[0])
+                                                               external=True, research=True)[0])
             scheduler.execute(self.client, self.store, self.store.claim(due), self.turn)
         prompt = self.turn.call_args.args[3]
         reply = manual["content"][0]["text"]

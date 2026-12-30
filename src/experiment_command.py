@@ -119,8 +119,10 @@ def prepare(profile, model: str, command: str, gpu_index: int) -> tuple[list[str
         raise ValueError("実験の開始では uv run を使えません。環境を準備してから python で指定してください。")
     if not parts:
         raise ValueError(_INVALID)
-    if profile.name != "research" or not profile.guard:
+    if not profile.research:
         raise ValueError("実験には研究用のガードが必要です。")
+    if not profile.experiments:
+        raise ValueError("このチャンネルでは新しい実験の開始が無効です。")
     try:
         permissions = json.loads(profile.settings)["permissions"]
         rules = guard.load_rules(PROFILES_DIR / profile.name / "guard.toml")

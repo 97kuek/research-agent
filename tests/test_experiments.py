@@ -140,6 +140,21 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(parent["text"], expected)
         self.assertEqual(self.client.chat_postMessage.call_count, number)
 
+    def test_disabling_new_experiments_blocks_pending_cards_and_keeps_the_current_report(self):
+        with self.running_experiment():
+            self.preview(index=0, key="C1:101.1")
+            self.idle.reset_mock()
+            profiles.CHANNELS_FILE.write_text(
+                f'lab = {{profile = "research", work_dir = "{self.work}", experiments = false}}\n')
+            self.press()
+            with self.assertRaisesRegex(ValueError, "開始が無効"):
+                self.preview(index=0)
+            self.idle.assert_not_called()
+            self.assertEqual(list(threadstate.experiments()), [self.run_key])
+        self.poll()
+        self.post.assert_called_once()
+        self.assertNotIn("propose_experiment", self.turn.call_args.args[3])
+
     def test_only_the_owner_and_matching_button_can_view_details_or_start_once(self):
         self.preview(title="▶︎合計を確認")
         for override in (dict(owner="U2"), dict(thread="101.1"), dict(channel="C2"),
@@ -286,7 +301,7 @@ class ExperimentTest(unittest.TestCase):
             ctx = json.loads((root / "context.json").read_text())
             token = env[request_tools.READER_KEY]
             # CLI が手元のツール定義を書き換えても、依頼元の別スレッドは選べない。
-            chat = dict(ctx, report=False, improvements=False, timezone="UTC")
+            chat = dict(ctx, report=False, research=True, improvements=False, timezone="UTC")
             responses.append(request_tools._call(root, chat, "read_thread", {"thread": self.key}, token))
             responses.append(request_tools._call(root, ctx, "read_thread", {}, token))
             with mock.patch.object(config, "ALLOWED_USER_IDS", {"U2"}):

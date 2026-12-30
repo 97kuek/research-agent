@@ -196,7 +196,7 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
             log.warning("welcome unconfirmed for %s (%s)", channel, type(exc).__name__)
             return
         _register(channel, ts, sent)
-        if not admin and (profile := profiles.from_info(info)) and profile.name == "research" and profile.guard:
+        if not admin and (profile := profiles.from_info(info)) and profile.research:
             research_review.track(channel, inviter, controls.scope(profile))
             try:
                 weekly_report.register(controls.store(), channel, inviter, profile)
@@ -209,8 +209,10 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
         log.warning("welcome reply unconfirmed for %s (%s)", channel, type(exc).__name__)
 
 
-def _guide(admin):
+def _guide(admin, profile):
     if not admin:
+        if not profile.experiments:
+            return labeled("例", "@Research Agent この研究で最初に読むとよい論文を教えて")
         return (labeled("例", "@Research Agent 検索精度を比べたい。最初に何を試せばいい？")
                 + "\n\n実験案の「開始」を押すと、専用スレッドに結果が届きます。")
     if not config.ADMIN_USER_IDS:
@@ -241,12 +243,12 @@ def help_menu(client, channel, owner, *, welcome=None):
         return False
     profile = profiles.from_info(info)
     admin = channel == config.ADMIN_CHANNEL_ID
-    research = profile and profile.name == "research" and profile.guard
+    research = profile and profile.research
     choices = []
     if admin or research:
         if welcome:
             _recover_welcome(channel, welcome)
-        text = _guide(admin) + "\n\n初回案内のスレッドではメンションを省けます。"
+        text = _guide(admin, profile) + "\n\n初回案内のスレッドではメンションを省けます。"
         if research:
             choices.append(("files", "記録の場所"))
         if notion.supported(profile, channel):
@@ -286,12 +288,13 @@ def respond(client, body, *, run_turn=None):
         return
     info = slack_reader.internal_channel(client, channel)
     profile = profiles.from_info(info) if info else None
-    if not profile or profile.name != "research" or not profile.guard:
+    if not profile or not profile.research:
         return
     text = "\n\n".join((
         labeled("研究フォルダ", profile.work_dir),
         labeled("RESEARCH.md", "研究の目的と問い、判断の目安、方針と理由、現在地"),
         labeled("AGENTS.md", "固有の前提、制約、合意した教訓"),
-        labeled("実験ノート", "条件と測定値は最初の実験から EXPERIMENTS.sqlite3 に自動記録"),
+        labeled("実験ノート", "条件と測定値は最初の実験から EXPERIMENTS.sqlite3 に自動記録"
+                if profile.experiments else "新規の開始は無効です。過去の記録は引き続き参照できます。"),
     ))
     client.chat_postEphemeral(user=owner, channel=channel, text=text, blocks=[plain(text)])

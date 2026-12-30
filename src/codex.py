@@ -73,8 +73,7 @@ def command(model_id, profile, session_id):
         args += ["--ephemeral", "-c", 'web_search="disabled"']
     if profile.guard or profile.name in ("experiment-report", "nightly-review", "onboarding"):
         args += ["--disable", "shell_tool", "--disable", "unified_exec"]
-    research = profile.guard and profile.name == "research"
-    if research:
+    if profile.research:
         # 研究用コマンドだけ、ガードを通した後で Claude と同じ作業場から実行する。
         # 値を CLI の引数に記録しないよう、引き継ぐ環境変数の名前だけを指定する。
         server = python_server("src.guarded_shell", profile.work_dir.resolve())
@@ -84,7 +83,7 @@ def command(model_id, profile, session_id):
         args += ["-c", _mcp_config("research", server, ["run_command"])]
     if profile.request_dir:
         server, tools = request_server(profile.request_dir)
-        if research or profile.name == "experiment-report" or (profile.request_dir / "reader.sock").is_socket():
+        if profile.research or profile.name == "experiment-report" or (profile.request_dir / "reader.sock").is_socket():
             from .request_tools import READER_KEY
             server["env_vars"] = [READER_KEY]
         args += ["-c", _mcp_config("requests", server, tools)]
@@ -97,7 +96,7 @@ def run_codex(prompt, session_id, model, profile, on_event, env=None):
     """同じ Slack スレッドで保存した ID だけを再開する。途中報告やエラーの生データは送らない。"""
     cmd = command(model, profile, session_id)
     instructions = profile.prompt
-    if profile.guard and profile.name == "research":
+    if profile.research:
         instructions += "\n" + (PROFILES_DIR / "codex.md").read_text()
     text = f"{instructions}\n\n## 今回の入力\n\n{prompt}"
     reply = None
