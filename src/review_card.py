@@ -3,7 +3,7 @@
 import logging
 
 from . import config, controls, profiles, research_memory, slack_delivery, threadstate
-from .slack_blocks import actions, plain, proposal_blocks
+from .slack_blocks import actions, labeled, plain, proposal_blocks
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +35,33 @@ def _shareable(item):
     return item.get("action", "add") == "add" and item.get("shareable", "action" not in item) is True
 
 
+def _card(item, can_share):
+    """操作する決まりとボタンをひとまとまりにし、研究方針の相談をその下に分ける。"""
+    blocks, choices = [], []
+    action = item.get("action", "add")
+    if item.get("lesson") or action == "delete":
+        title, label = {
+            "add": ("この研究の決まりに追加しますか？", "この研究に追加"),
+            "edit": ("この研究の決まりを変更しますか？", item.get("subject", "この決まり") + "を変更"),
+            "delete": ("この決まりを削除しますか？", "この決まりを削除"),
+        }[action]
+        blocks = proposal_blocks(title, item["lesson"], item["reason"], item.get("before"))
+        choices.append(("keep", label))
+        if can_share:
+            choices.append(("share", "管理者に提案"))
+            blocks.append(plain(labeled("管理者に提案する場合",
+                                        "この研究には保存せず、案と理由、チャンネルIDを管理チャンネルに送ります。")))
+        choices.append(("skip", "この案を見送る"))
+        blocks.append(actions("research_review", item["token"], choices))
+    if question := item.get("question"):
+        if choices:
+            blocks.append({"type": "divider"})
+            question = labeled("研究方針の相談（スレッドで回答）", question)
+        blocks.append(plain(question))
+    text = "\n\n".join(b["text"]["text"] for b in blocks if "text" in b)
+    return {"text": text, "blocks": blocks}, [name for name, _ in choices]
+
+
 def show(client, channel, thread, owner, target):
     key = "_research_review:" + channel
     item = threadstate.get(key).get("pending")
@@ -43,35 +70,16 @@ def show(client, channel, thread, owner, target):
     try:
         if not _current(profiles.current(client, channel), item):
             return
-        blocks = [plain(item["question"])] if item.get("question") else []
-        choices = []
-        action = item.get("action", "add")
-        if item.get("lesson") or action == "delete":
-            title, label = {
-                "add": ("この研究の決まりに追加しますか？", "この研究に追加"),
-                "edit": ("この研究の進め方を変更しますか？", "変更する"),
-                "delete": ("この決まりを削除しますか？", "削除する"),
-            }[action]
-            if blocks:
-                blocks.append({"type": "divider"})
-            blocks.extend(proposal_blocks(title, item["lesson"], item["reason"], item.get("before")))
-            choices.append(("keep", label))
-            if (_shareable(item) and config.ADMIN_USER_IDS and config.ADMIN_CHANNEL_ID
-                    and config.ADMIN_CHANNEL_ID == item["admin"]
-                    and controls.improvements().proposal_source(client, channel)):
-                choices.append(("share", "管理者に提案"))
-                blocks.append(plain("「管理者に提案」は、この研究には保存せず、案と理由、チャンネルIDを管理チャンネルに送ります。"))
-            choices.append(("skip", "見送る"))
-        text = "\n".join(block["text"]["text"] for block in blocks if "text" in block)
-        shown = None
-        if choices:
-            blocks.append(actions("research_review", item["token"], choices))
-            shown = dict(item, shown=thread, choices=[name for name, _ in choices])
+        can_share = (item.get("lesson") and _shareable(item) and config.ADMIN_USER_IDS
+                     and config.ADMIN_CHANNEL_ID and config.ADMIN_CHANNEL_ID == item["admin"]
+                     and controls.improvements().proposal_source(client, channel))
+        card, choices = _card(item, can_share)
+        shown = dict(item, shown=thread, choices=choices) if choices else None
         if not _replace(key, item, shown):
             return
         try:
             slack_delivery.without_retries(client).chat_postEphemeral(
-                channel=channel, thread_ts=thread, user=owner, text=text, blocks=blocks)
+                channel=channel, thread_ts=thread, user=owner, **card)
         except Exception as exc:
             # 一時カードは配信履歴を照合できない。未送信と分かるときだけ次の会話で再試行する。
             if slack_delivery.not_sent(exc):

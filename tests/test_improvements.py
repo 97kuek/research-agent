@@ -182,9 +182,7 @@ class ImprovementTest(unittest.TestCase):
         self.assertEqual(submit(), "sent")
         *body, buttons = self.client.chat_postMessage.call_args.kwargs["blocks"]
         lines = [b["text"]["text"] for b in body if b["type"] == "section" and b["text"]["type"] == "plain_text"]
-        self.assertEqual(lines[0], new)
-        self.assertIn(RULE, lines[1])
-        self.assertIn(reason, lines[2])
+        self.assertEqual(lines, ["これまで\n" + RULE, "これから\n" + new, "理由\n" + reason])
         self.assertIn("<#C3>", str(body))
         self.assertEqual([b["action_id"] for b in buttons["elements"]], ["improvement_source", "improvement_reject"])
         self.assertEqual(submit(action="delete", instruction=""), "sent")

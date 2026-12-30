@@ -70,7 +70,7 @@ def _note(facts, selected, result):
 def _proposal(change, materials, ids):
     """変更前の原文と承認先は、モデルが選んだ候補の ID から引き直す。"""
     if not isinstance(change, dict) or change.keys() - {
-        "kind", "action", "target", "instruction", "reason", "basis", "shareable"
+        "kind", "action", "target", "instruction", "reason", "basis", "shareable", "subject"
     }:
         raise ValueError("変更案の形式を確認できません。")
     kind, action = change["kind"], change["action"]
@@ -90,8 +90,15 @@ def _proposal(change, materials, ids):
         before = materials["教訓"][target] if target else ""
         if not (before or action == "add") or text in materials["教訓"].values():
             raise ValueError("教訓が重複しているか、対象が不明です。")
-        return dict(action=action, before=before, lesson=text, reason=reason,
-                    shareable=action == "add" and change.get("shareable") is True), None
+        local = dict(action=action, before=before, lesson=text, reason=reason,
+                     shareable=action == "add" and change.get("shareable") is True)
+        if action == "edit" and "subject" in change:
+            try:
+                local["subject"] = plain_instruction(change["subject"], 12)
+            except ValueError:
+                # 表示名だけが不適切なら、カードには共通のボタン名を使う。
+                pass
+        return local, None
 
     # 研究資料の文を管理先に直接引用しない。対象の指示は管理先で既に承認済み。
     source = json.dumps({k: v for k, v in materials.items() if k != "管理者の指示"}, ensure_ascii=False)

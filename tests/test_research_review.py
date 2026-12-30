@@ -136,7 +136,7 @@ class ResearchReviewTest(unittest.TestCase):
                             actions=[dict(action_id="rate_reply", value="down", action_ts="10.1")]),
                        "B1", config.ALLOWED_USER_IDS)
         self.turn.return_value = (json.dumps(dict(evidence=["m1"], proposal=dict(
-            kind="lesson", action="edit", target="L1", reason="試作を早めるため。",
+            kind="lesson", action="edit", target="L1", subject="評価の対象", reason="試作を早めるため。",
             instruction="本比較のみ全例で評価する。"))), None, False)
         item = self.night()["pending"]
         data = json.loads(self.turn.call_args.args[3])
@@ -144,6 +144,13 @@ class ResearchReviewTest(unittest.TestCase):
         self.assertIn("本比較のみ", data["会話"][0]["会話"][0]["本文"])
         self.assertEqual(data["教訓"]["L1"], item["before"])
         self.assertEqual(item["action"], "edit")
+        self.assertEqual(item["subject"], "評価の対象")
+        # 表示用の名前が不正でも、承認する本文は変わらず、名前はボタンに出さない。
+        unsafe = dict(kind="lesson", action="edit", target="L1", subject="<@U1>",
+                      instruction=item["lesson"], reason=item["reason"])
+        fallback, _ = research_review._proposal(unsafe, data, {})
+        self.assertNotIn("subject", fallback)
+        self.assertEqual(fallback["lesson"], item["lesson"])
         self.assertIn("C1:9.0", self.paper.read_text())
         self.assertNotIn("本比較のみ", self.agents.read_text())
         self.assertEqual(ratings.pending(), [])

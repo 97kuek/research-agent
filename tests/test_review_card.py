@@ -67,8 +67,9 @@ class ReviewCardTest(unittest.TestCase):
         self.client.chat_postEphemeral.assert_called_once()
         shown = self.client.chat_postEphemeral.call_args.kwargs
         self.assertEqual(shown["user"], "U1")
-        self.assertEqual(shown["blocks"][0]["text"]["text"], self.pending["question"])
-        self.assertEqual(shown["blocks"][1]["type"], "divider")
+        buttons, divider, question = shown["blocks"][-3:]
+        self.assertEqual((buttons["type"], divider["type"]), ("actions", "divider"))
+        self.assertIn("スレッドで回答）\n" + self.pending["question"], question["text"]["text"])
         self.assertIn("チャンネルID", shown["text"])
         self.press("share", owner="U2")
         self.press("share", token="previous")
@@ -108,11 +109,20 @@ class ReviewCardTest(unittest.TestCase):
             docs = research_memory.documents(self.work)
             proposal = self.pending | dict(action=action, before=before, lesson=after, token=action,
                                            shareable=action != "add", fingerprint=research_memory.fingerprint(docs))
+            if action == "edit":
+                proposal["subject"] = "報告方法"
             threadstate.update(self.key, pending=proposal)
             self.show()
             card = self.client.chat_postEphemeral.call_args.kwargs
             for text in (label, before, after, proposal["reason"]):
                 self.assertIn(text, card["text"])
+            if action == "edit":
+                *change, buttons, divider, question = card["blocks"]
+                self.assertEqual([b["text"]["text"] for b in change[1:]],
+                                 ["これまで\n" + before, "これから\n" + after, "理由\n" + proposal["reason"]])
+                self.assertEqual(buttons["elements"][0]["text"]["text"], "報告方法を変更")
+                self.assertEqual(divider["type"], "divider")
+                self.assertIn(proposal["question"], question["text"]["text"])
             self.assertEqual(threadstate.get(self.key)["pending"]["choices"], ["keep", "skip"])
             self.press("share", token=action)
             self.press("keep", owner="U2", token=action)
@@ -121,6 +131,7 @@ class ReviewCardTest(unittest.TestCase):
             self.press("keep", token=action)
             current = research_memory.documents(self.work)
             self.assertEqual(research_memory.lessons(current), {"L1": after} if after else {})
+            self.assertNotIn(proposal["question"], current["AGENTS.md"])
             self.assertTrue(current["AGENTS.md"].endswith("\r\n## その他\r\n- 手書き"))
             self.assertNotIn("\n", current["AGENTS.md"].replace("\r\n", ""))
         self.client.chat_postMessage.assert_not_called()

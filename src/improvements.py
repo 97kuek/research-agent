@@ -11,7 +11,7 @@ from pathlib import Path
 from slack_sdk.errors import SlackApiError
 
 from . import slack_delivery, slack_reader
-from .slack_blocks import actions, plain, posted_ts, proposal_blocks
+from .slack_blocks import actions, labeled, plain, posted_ts, proposal_blocks
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ def _card(proposal, notice=""):
     labels = _LABELS
     if state in ("source", "all"):
         title = f"✅ {_STATUS[state]}"
-        source = f"　<#{proposal['source']}>" if state == "source" else ""
+        source = f"\n<#{proposal['source']}>" if state == "source" else ""
         # 書式を使うのは見出しだけ。承認した指示はそのまま表示する。
         blocks = [
             {"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*{source}", "verbatim": True}},
@@ -63,13 +63,13 @@ def _card(proposal, notice=""):
         ]
     else:
         source = f"<#{proposal['source']}>"
-        detail = f"提案元　{source}"
+        detail = labeled("提案元", source)
         if proposal["target_id"]:
             change = "変更" if proposal["instruction"] else "削除"
             scope = proposal["target_scope"]
-            detail = "対象　全チャンネル" if scope == "all" else f"対象　{source} のみ"
+            detail = labeled("対象", "全チャンネル" if scope == "all" else f"{source} のみ")
             title = f"指示を{change}しますか？" if state == "pending" else f"指示　{_STATUS[state]}"
-            labels = {**labels, scope: change + "を承認"}
+            labels = {**labels, scope: f"指示の{change}を承認"}
         elif state == "pending":
             title = "この指示をどこに適用しますか？"
         elif state == "proposed":
@@ -348,4 +348,4 @@ class Improvements:
                 raise
             log.warning("修正依頼を受け付けましたが、提案の表示を更新できませんでした。")
         if create:
-            return f"{row['instruction']}\n理由　{row['reason']}"
+            return f"{row['instruction']}\n理由\n{row['reason']}"
