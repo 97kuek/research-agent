@@ -23,7 +23,7 @@ Slack で研究の問いを相談し、実験を始め、結果を確かめる�
 | 自分だけに使い方を表示 | `@Research Agent` |
 | このスレッドでモデルと考える深さを指定 | `@Research Agent opus high 結果を検討して` |
 | 続きを Codex に依頼 | `@Research Agent astra medium 先週の実験と比べて` |
-| [週報](docs/operations.md#毎週の利用レポート)を変更 | `@Research Agent 金曜19時の週報を17時に変更して` |
+| [週報](docs/operations.md#毎週の利用レポート)を今見る | `@Research Agent 利用レポートをお願い` |
 | 定期実行を依頼 | `@Research Agent 毎週月曜の朝9時に、新着論文を調べて` |
 
 [モデルの指定と会話の引き継ぎ](docs/features.md#会話とモデル) · [研究の記録](docs/research-memory.md) · [Notion 連携](docs/notion.md)

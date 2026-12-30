@@ -71,6 +71,8 @@ def prepare(directory, owner, channel, thread, target, *, experiments=False, pap
         context["notion"] = {}
         context["notion_search"] = notion_access
     for job, row in zip(context["jobs"], rows):
+        if experiments and not external and row["id"] == jobs.weekly_id(channel):
+            context["weekly_report"] = True
         if not row["thread"]:
             job["destination"] = "このチャンネルの新しい親投稿"
         if row["active"]:
@@ -113,6 +115,15 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *, 
     def read(name, args):
         if owner not in allowed:
             raise ValueError("依頼者の権限を確認できません。")
+        if name == "read_usage_report":
+            from . import weekly_report
+
+            profile = profiles.current(client, channel)
+            if not profile or profile.external or not profile.guard or profile.name != "research" or scope(profile) != target:
+                raise ValueError("週報の対象を確認できません。")
+            report = weekly_report.on_demand(store(), owner, channel, target)
+            context["weekly_read"] = True
+            return report
         if name in request_tools.NOTION_TOOLS:
             def current():
                 profile = profiles.current(client, channel)

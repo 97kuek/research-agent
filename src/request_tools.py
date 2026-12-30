@@ -25,7 +25,7 @@ from .notion_api import NotionError
 log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
 FIGURE_TOOLS = ("render_figure", "view_figure", "attach_figure")
-READERS = ("search_slack", "read_thread", "read_metrics", *FIGURE_TOOLS, *NOTION_TOOLS)
+READERS = ("search_slack", "read_thread", "read_metrics", "read_usage_report", *FIGURE_TOOLS, *NOTION_TOOLS)
 READER_KEY = "AGENT_READER_KEY"
 CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
               "schedule_task": "schedule", "manage_task": "schedule"}
@@ -190,6 +190,13 @@ def _tools(context):
                   "thread に実験ノートの thread_key、親投稿の時刻または Slack リンク。続きは next_after を after に指定。",
                   {"thread": _text(1024), "after": _text(24)}, ["thread"]),
         ])
+    if context.get("weekly_report"):
+        tools.append(_tool(
+            "read_usage_report",
+            "Research Agent 利用レポート（週報）を今このスレッドで答えるため、登録済みの形式と"
+            "直近7日間の実験・利用モデル・改善の集計を取得する。予定の変更や別投稿はしない。",
+            {}, [],
+        ))
     if context.get("experiments") and context.get("paper") is True:
         tools.append(_tool(
             "prepare_paper_figure",

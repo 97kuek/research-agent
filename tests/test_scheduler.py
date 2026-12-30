@@ -13,7 +13,7 @@ from unittest import mock
 from slack_sdk.errors import SlackApiError
 
 from bot_case import config
-from src import controls, profiles, scheduler, sessions, threadstate, weekly_report, workspace
+from src import controls, profiles, request_tools, scheduler, sessions, threadstate, weekly_report, workspace
 
 
 class SchedulerCase(unittest.TestCase):
@@ -85,9 +85,28 @@ class SchedulerTest(SchedulerCase):
                                                  ("undo", "C1"), ("code", "C1")]):
                 db.execute("""INSERT INTO improvements (id,admin,source,reason,instruction,reviewed,state)
                               VALUES (?,'C9',?,'確認',?,?,?)""", (str(i), source, f"変更{i}", due - 10, state))
-        with mock.patch.object(weekly_report.usage_report, "weekly_models", return_value=[("gpt-6.2-sol", 3)]):
+        self.enterContext(mock.patch.object(weekly_report.usage_report, "weekly_models", return_value=[("gpt-6.2-sol", 3)]))
+        with mock.patch.object(weekly_report.time, "time", return_value=due):
+            context, _ = controls.prepare(self.root, "U1", "C1", "100.3", scope, experiments=True)
+            env = {}
+            with controls.reader(self.client, "C1", "U1", {"U1"}, scope, self.root, context, env):
+                def read():
+                    return request_tools._call(self.root, context, "read_usage_report", {}, env[request_tools.READER_KEY])
+                manual = read()
+                self.assertFalse(manual["isError"])
+                self.assertTrue(context["weekly_read"])
+                self.info["is_ext_shared"] = True
+                self.assertTrue(read()["isError"])
+                self.info["is_ext_shared"] = False
+            self.assertEqual(self.store.list("U1", "C1", "100.3"), [job])
+            self.assertNotIn("weekly_report", controls.prepare(self.root, "U2", "C1", "100.3", scope, experiments=True)[0])
+            self.assertNotIn("weekly_report", controls.prepare(self.root, "U1", "C1", "100.3", scope,
+                                                               external=True, experiments=True)[0])
             scheduler.execute(self.client, self.store, self.store.claim(due), self.turn)
         prompt = self.turn.call_args.args[3]
+        reply = manual["content"][0]["text"]
+        self.assertIn(job["task"], reply)
+        self.assertEqual(reply[reply.index(job["task"]):], prompt[prompt.index(job["task"]):])
         data = json.loads(prompt.splitlines()[-1])
         self.assertEqual(data["終了した実験"], {"合計": 2, "成功": 1, "失敗": 1})
         self.assertEqual({r["リンク"] for r in data["実験"]}, {"https://test/0", "https://test/1"})

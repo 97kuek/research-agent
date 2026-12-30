@@ -56,6 +56,14 @@ def updated_skills(start, end):
     return sorted(name for name in names if (config.AGENTS_DIR / "skills" / name / "SKILL.md").is_file())
 
 
+def on_demand(store, owner, channel, scope):
+    """依頼者自身の週報を、次回の配信や実行履歴を動かさずに読み直す。"""
+    for job in store.list(owner, channel, ""):
+        if job["id"] == jobs.weekly_id(channel) and job["scope"] == scope:
+            return render("weekly_now", task=job["task"]) + "\n\n" + materials({**job, "due_at": time.time()})
+    raise ValueError("この研究の週報を確認できません。")
+
+
 def materials(run):
     """配信を基準とする直近7日間。早めに準備したときは準備開始までの記録を使う。"""
     channel = run["channel"]

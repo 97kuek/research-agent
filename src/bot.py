@@ -749,6 +749,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             result, session_id, is_error = f"実行エラー（{MODELS[model]['label']}）。CLI と作業場の設定を確認してください。", None, True
         finally:
             status.stop()
+        if prepared and prepared[0].get("weekly_read"):
+            usage.weekly = True
         footer = usage.finish(is_error)
         if not can_share():
             status.clear()
