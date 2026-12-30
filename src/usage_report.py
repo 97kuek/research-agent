@@ -136,8 +136,8 @@ def _lines(key, stats):
         tokens = f"{total:,}（入力 {incoming:,}、出力 {outgoing:,}、キャッシュ {cache:,}）"
     yield f"  トークン {tokens}　計測 {stats['measured']}/{n}件"
     if task not in ("probe", "review"):
-        yield (f"  評価済み {stats['rated']}件（👍 {stats['up']}票、👎 {stats['down']}票）"
-               f"　未評価 {stats['unrated']}件　照合なし {stats['unmatched']}件")
+        yield (f"  ボタン評価 {stats['rated']}件（👍 {stats['up']}票、👎 {stats['down']}票）"
+               f"　票なし {stats['unrated']}件　照合なし {stats['unmatched']}件")
 
 
 def report(runtime):

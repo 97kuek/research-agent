@@ -87,7 +87,7 @@ def send_chunk(client, channel, thread, report, post_reply, save):
             report["checks"] = report.get("checks", 0) + 1
             raise ReceiptPending()
         ts = message["ts"]
-        if not rest and any(b.get("type") in ("actions", "context_actions") for b in message.get("blocks", [])):
+        if not rest and report.get("reply_id"):
             ratings.register(channel, thread, ts, report.get("reply_id"))
         log.info("reply confirmed reply_id=%s", report.get("reply_id"))
     report.setdefault("first_ts", ts)

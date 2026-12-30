@@ -1,4 +1,4 @@
-"""Slack の最終回答ごとに、人が選んだ最新の評価だけを保存する。本文は保存しない。"""
+"""Slack の返信を実行記録に結び付ける。過去の投稿に付けた評価ボタンも引き続き受け付ける。"""
 
 import logging
 import re
@@ -6,38 +6,11 @@ import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 
-from slack_sdk.models.blocks import SectionBlock
-
 from . import threadstate
 
 log = logging.getLogger(__name__)
 ACTION = "rate_reply"
 ACTION_PATTERN = re.compile(rf"^{ACTION}(?:_up|_down)?$")
-
-
-def buttons():
-    def button(text, value, label):
-        return {"text": {"type": "plain_text", "text": text}, "value": value, "accessibility_label": label}
-
-    return {"type": "context_actions", "elements": [{
-        "type": "feedback_buttons", "action_id": ACTION,
-        "positive_button": button("👍", "up", "この回答は役に立った"),
-        "negative_button": button("👎", "down", "この回答は役に立たなかった"),
-    }]}
-
-
-def plain_blocks(text):
-    """Markdown や評価専用ブロックを使えないときも、同じ投稿の末尾で評価できるようにする。"""
-    size = SectionBlock.text_max_length
-    blocks = [{"type": "section", "text": {"type": "plain_text", "text": text[i:i + size]}}
-              for i in range(0, len(text), size)]
-    # 通常のボタンは同じ actions 内で action_id が重複しないようにする。
-    blocks.append({"type": "actions", "elements": [
-        {"type": "button", "text": {"type": "plain_text", "text": label},
-         "action_id": f"{ACTION}_{value}", "value": value}
-        for value, label in (("up", "👍"), ("down", "👎"))
-    ]})
-    return blocks
 
 
 @dataclass(frozen=True)
@@ -78,7 +51,7 @@ def _write(sql, params):
             return db.execute(sql, params).rowcount == 1
     except (OSError, sqlite3.Error):
         # 返信は既に届いている。記録の失敗で配信や実験をやり直さない。
-        log.exception("could not save reply rating")
+        log.exception("could not save reply or rating")
         return False
 
 
@@ -117,7 +90,7 @@ def retry_review(votes):
 
 
 def register(channel, thread, ts, reply_id=None):
-    """送信先を確認し、評価ボタンを付けた最後の投稿だけを登録する。"""
+    """本文を保存せず、回答の最後の投稿と実行記録の ID を照合できるようにする。"""
     return _write("INSERT OR IGNORE INTO replies (channel, thread_ts, message_ts, reply_id) VALUES (?, ?, ?, ?)",
                   (channel, thread or ts, ts, reply_id))
 

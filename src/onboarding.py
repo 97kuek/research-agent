@@ -6,8 +6,6 @@ import tempfile
 import threading
 from pathlib import Path
 
-from slack_sdk.errors import SlackApiError
-
 from . import config, controls, model_updates, notion, profiles, ratings, registry, scheduler, sessions
 from . import research_review, slack_delivery, slack_reader, threadstate, weekly_report
 from .prompts import render
@@ -111,17 +109,10 @@ def _greet(client, info, ts, inviter, admin, run_turn):
     hello = f"こんにちは、<@{inviter}> さん！" if footer else f"<@{inviter}> さん、Slack に接続しました。"
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": hello, "verbatim": True}}, plain(message)]
     if footer:
-        blocks.extend([{"type": "context", "elements": [{"type": "plain_text", "text": footer}]}, ratings.buttons()])
+        blocks.append({"type": "context", "elements": [{"type": "plain_text", "text": footer}]})
     client = slack_delivery.without_retries(client)
-    payload = dict(channel=channel, thread_ts=ts, text=hello + "\n" + message, mrkdwn=False,
-                   unfurl_links=False, unfurl_media=False)
-    try:
-        response = client.chat_postMessage(**payload, blocks=blocks)
-    except SlackApiError as exc:
-        if not footer or exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
-            raise
-        # 一部のワークスペースで評価用のブロックを使えなくても、質問を届ける。
-        response = client.chat_postMessage(**payload, blocks=ratings.plain_blocks(payload["text"] + "\n\n" + footer))
+    response = client.chat_postMessage(channel=channel, thread_ts=ts, text=hello + "\n" + message, mrkdwn=False,
+                                       unfurl_links=False, unfurl_media=False, blocks=blocks)
     reply_ts = posted_ts(response, channel)
     threadstate.update(key, opening=message)
     if reply_id:

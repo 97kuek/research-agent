@@ -74,7 +74,7 @@ class UsageReportTest(unittest.TestCase):
         result = report(self.root)
         self.assertEqual(self.db.read_bytes(), before)
         for part in ("成功 2/3件", "トークン 126", "計測 2/3件",
-                     "評価済み 1件（👍 1票、👎 1票）", "未評価 1件", "照合なし 1件", "実行記録を照合できない回答 1件"):
+                     "ボタン評価 1件（👍 1票、👎 1票）", "票なし 1件", "照合なし 1件", "実行記録を照合できない回答 1件"):
             self.assertIn(part, result)
         for private in ("first", "second", "third", "非公開", "C123", "U123", "U456"):
             self.assertNotIn(private, result)

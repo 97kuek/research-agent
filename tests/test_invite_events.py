@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import yaml
-from slack_sdk.errors import SlackApiError
 from bot_case import BotTestCase
 from src import config, onboarding, profiles, sessions, threadstate
 
@@ -63,7 +62,7 @@ class InvitationTest(BotTestCase):
         greeting = self.client.chat_postMessage.call_args.kwargs
         self.assertIn(self.opening, greeting["text"])
         self.assertEqual(greeting["thread_ts"], "100.1")
-        self.assertEqual(greeting["blocks"][-1]["type"], "context_actions")
+        self.assertEqual([b["type"] for b in greeting["blocks"]], ["section", "section", "context"])
         self.assertTrue(threadstate.get(self.KEY)["research_intro"])
         for suffix, engine, model in [(2, "run_claude", "sonnet"), (3, "run_codex", "astra")]:
             threadstate.update(self.KEY, model=model)
@@ -155,12 +154,13 @@ class InvitationTest(BotTestCase):
         self.client.chat_postMessage.assert_called_once()
         self.assertNotIn("opening", threadstate.get(self.KEY))
 
-    def test_unsupported_feedback_block_falls_back_without_sending_a_private_purpose(self):
+    def test_invitation_keeps_a_private_purpose_out_of_the_prompt_and_links_usage(self):
         purpose = {"creator": "U1", "value": "ntn_" + "x" * 32}
         self.client.conversations_info.return_value["channel"]["purpose"] = purpose
-        self.client.chat_postMessage.side_effect = [
-            {"ts": "100.1"}, SlackApiError("拒否", {"error": "invalid_blocks"}), {"ts": "100.2"}]
-        self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
+        self.client.chat_postMessage.side_effect = [{"ts": "100.1"}, {"ts": "100.2"}]
+        with patch.object(onboarding.ratings, "register") as register:
+            self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
+        record = json.loads((self.folder / "usage.jsonl").read_text())
+        register.assert_called_once_with("C1", "100.1", "100.2", record["reply_id"])
         self.assertNotIn("チャンネルの目的", self.generation.call_args.args[0])
-        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["blocks"][-1]["type"], "actions")
         self.assertEqual(threadstate.get(self.KEY)["opening"], self.opening)

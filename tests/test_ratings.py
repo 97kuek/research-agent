@@ -1,4 +1,4 @@
-"""Slack の評価は最終回答に一つ。本文も操作の権限も引き継がない。"""
+"""新しい返信の記録と、以前に投稿したボタンからの評価を確かめる。"""
 
 import json
 import sqlite3
@@ -32,26 +32,26 @@ class RatingsTest(BotTestCase):
         self.bot.on_rating(ack, payload, SimpleNamespace(bot_id="B1"))
         ack.assert_called_once_with()
 
-    def test_only_the_last_chunk_has_buttons_and_starts_unrated(self):
+    def test_only_the_last_chunk_has_usage_and_no_rating_buttons_are_sent(self):
         self.bot.post_reply(self.client, "C1", "100.1", "通知")
-        ts = self.bot.post_reply(self.client, "C1", "100.1", "x" * (self.bot.SLACK_CHUNK + 1), footer="1s")
+        ts = self.bot.post_reply(self.client, "C1", "100.1", "x" * (self.bot.SLACK_CHUNK + 1),
+                                 footer="1s", reply_id="example")
         notice, first, last = self.client.chat_postMessage.call_args_list
         for call in (notice, first):
             self.assertEqual([b["type"] for b in call.kwargs["blocks"]], ["markdown"])
-        buttons, = last.kwargs["blocks"][-1]["elements"]
-        self.assertEqual(buttons["positive_button"]["value"], "up")
-        self.assertEqual(buttons["negative_button"]["value"], "down")
-        self.assertEqual(self.rows("SELECT channel,thread_ts,message_ts FROM replies"), [("C1", "100.1", ts)])
+        self.assertEqual([b["type"] for b in last.kwargs["blocks"]], ["markdown", "context"])
+        self.assertEqual(self.rows("SELECT channel,thread_ts,message_ts,reply_id FROM replies"),
+                         [("C1", "100.1", ts, "example")])
         self.assertEqual(self.rows(), [])
         self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
 
-    def test_latest_choice_per_person_survives_retries_and_late_delivery(self):
-        self.bot.post_reply(self.client, "C1", "100.1", "本文は保存しない", footer=None)
+    def test_legacy_buttons_accept_the_latest_choice_per_person(self):
+        self.bot.ratings.register("C1", "100.1", "200.1")
         with (mock.patch.object(self.bot, "run_turn") as run,
               mock.patch.object(self.bot, "finish_approval") as approve,
               mock.patch.object(self.bot.feedback, "start") as start):
             self.press("up", "300.1")
-            self.press("down", "300.2")
+            self.press("down", "300.2", action="rate_reply_down")
             self.press("down", "300.2")
             self.press("up", "300.1")
             self.press("up", "300.3", user="U2")
@@ -62,18 +62,17 @@ class RatingsTest(BotTestCase):
             run.assert_not_called()
             approve.assert_not_called()
             start.assert_not_called()
-        self.assertNotIn("本文は保存しない".encode(), self.db.read_bytes())
-        self.client.chat_postMessage.assert_called_once()
+        self.client.chat_postMessage.assert_not_called()
 
     def test_only_allowed_people_can_rate_that_bot_reply_in_its_original_thread(self):
-        self.bot.post_reply(self.client, "C1", "100.1", "回答", footer="1s")
+        self.bot.ratings.register("C1", "100.1", "200.1")
         for override in ({"user": "U3"}, {"channel": "C2"}, {"thread": "100.2"}, {"ts": "200.2"},
-                         {"bot": "another"}, {"bot": None}, {"action": "approval_approve"},
+                         {"bot": "another"}, {"bot": None}, {"action": "approval_approve"}, {"action": "rate_reply_down"},
                          {"container": {"channel_id": "C1", "message_ts": "200.2"}}):
             self.press("up", "300.1", **override)
         self.assertEqual(self.rows(), [])
 
-    def test_rejected_markdown_keeps_rating_and_links_it_to_usage_without_text(self):
+    def test_plain_fallback_links_reply_to_usage_without_storing_text(self):
         self.client.chat_postMessage.side_effect = [
             self.bot.SlackApiError("Slack", {"error": "invalid_blocks"}), {"ts": "200.1"}]
         usage = self.bot.Usage("C1:100.1", "opus", "high", None, False)
@@ -84,13 +83,9 @@ class RatingsTest(BotTestCase):
         last = self.client.chat_postMessage.call_args.kwargs
         self.assertNotIn(usage.reply_id, str(last))
         self.assertEqual(last["text"], text + "\n\n" + footer)
-        up, down = last["blocks"][-1]["elements"]
-        self.press(down["value"], "300.1", action=up["action_id"])
-        self.assertFalse(self.rows())
-        self.press(down["value"], "300.3", action=down["action_id"])
+        self.assertNotIn("blocks", last)
         record = json.loads((self.folder / "usage.jsonl").read_text())
-        self.assertEqual(self.rows("SELECT reply_id,value FROM replies JOIN ratings USING(channel,message_ts)"),
-                         [(record["reply_id"], "down")])
+        self.assertEqual(self.rows("SELECT reply_id FROM replies"), [(record["reply_id"],)])
         self.assertNotIn("本文", str(record))
         self.assertNotIn("本文".encode(), self.db.read_bytes())
 
@@ -152,6 +147,6 @@ class RatingsTest(BotTestCase):
 
     def test_storage_failure_does_not_repeat_a_delivered_reply(self):
         self.db.mkdir()
-        ts = self.bot.post_reply(self.client, "C1", "100.1", "結果", footer="1s")
+        ts = self.bot.post_reply(self.client, "C1", "100.1", "結果", reply_id="example")
         self.assertEqual(ts, "200.1")
         self.client.chat_postMessage.assert_called_once()

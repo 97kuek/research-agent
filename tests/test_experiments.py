@@ -750,7 +750,7 @@ class ExperimentTest(unittest.TestCase):
         metadata = self.post.call_args.kwargs["metadata"]
         self.client.auth_test.return_value = {"bot_id": "B1"}
         message = {"ts": "300.1", "thread_ts": "200.2", "bot_id": "B1", "channel": "C1",
-                   "metadata": metadata, "blocks": [{"type": "context_actions"}]}
+                   "metadata": metadata}
         wrong = [message | {"ts": "299.1"} | change for change in (
             {"thread_ts": "100.1"}, {"channel": "C2"}, {"bot_id": "B2"}, {"metadata": {}})]
         self.client.conversations_replies.side_effect = [

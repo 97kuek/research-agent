@@ -108,8 +108,7 @@ def pick_effort(prompt, *, after_model=False):
     return None, prompt
 
 
-def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *, rate=False, reply_id=None,
-                metadata=None):
+def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *, metadata=None):
     """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
 
     last_blocks は最後のメッセージに足すブロック（ボタンなど）。
@@ -129,51 +128,33 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
             if footer:
                 blocks.append({"type": "context", "elements": [{"type": "plain_text", "text": footer}]})
                 chunk += "\n\n" + footer  # 通知、読み上げ、プレーンテキストでの再送にも残す
-            if rate:
-                blocks.append(ratings.buttons())
-        variants = [blocks]
-        if last and rate:
-            variants.append(ratings.plain_blocks(chunk))
-        for variant in variants:
-            try:
-                res = client.chat_postMessage(**destination, text=chunk, blocks=variant)
-            except SlackApiError as exc:
-                # タイムアウトなど成否不明のときに、同じ返信を二重に投稿しない。
-                if exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
-                    raise
-                continue
-            break
-        else:
-            # どのブロックも使えなければ本文だけ届け、押せないボタンの評価は登録しない。
+        try:
+            res = client.chat_postMessage(**destination, text=chunk, blocks=blocks)
+        except SlackApiError as exc:
+            # Slack がブロックを拒否したときだけ本文を再送する。承認ボタンは別の投稿に残す。
+            if exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
+                raise
             res = client.chat_postMessage(**destination, text=chunk)
             if last_blocks and last:
                 posted.append(posted_ts(res, channel))
                 res = client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                                text="直前のコマンドを確認してください。", blocks=list(last_blocks))
-            variant = None
-        ts = posted_ts(res, channel)
-        if last and rate:
-            status = "no_buttons"
-            if variant is not None:
-                status = "registered" if ratings.register(channel, thread_ts, ts, reply_id) else "unconfirmed"
-            log.info("reply sent reply_id=%s ratings=%s", reply_id, status)
-        posted.append(ts)
+        posted.append(posted_ts(res, channel))
     return posted
 
 
-_NOTICE = object()
-
-
-def post_reply(client, channel, thread_ts, text, footer=_NOTICE, *, reply_id=None, metadata=None):
-    """通常・実験・定期の最終回答は footer を渡す（計測不能なら None）。通知には評価を付けない。"""
-    final = footer is not _NOTICE
+def post_reply(client, channel, thread_ts, text, footer=None, *, reply_id=None, metadata=None):
+    """最後の投稿と実行記録を結び付ける。通知には reply_id を渡さない。"""
     try:
-        return post_chunks(client, channel, thread_ts, text, footer=footer if final else None,
-                           rate=final, reply_id=reply_id, metadata=metadata)[-1]
+        ts = post_chunks(client, channel, thread_ts, text, footer=footer, metadata=metadata)[-1]
     except Exception:
         if reply_id:
             log.warning("reply unconfirmed reply_id=%s", reply_id)
         raise
+    if reply_id:
+        recorded = ratings.register(channel, thread_ts, ts, reply_id)
+        log.info("reply sent reply_id=%s recorded=%s", reply_id, recorded)
+    return ts
 
 
 def accept(event):

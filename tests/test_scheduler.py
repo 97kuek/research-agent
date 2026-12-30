@@ -219,7 +219,7 @@ class SchedulerTest(SchedulerCase):
         self.interrupt_delivery(self.post)
         self.defer_delivery(self.due)
         message = {"metadata": self.post.call_args.kwargs["metadata"], "bot_id": "B1", "thread_ts": "100.1",
-                   "ts": "201.1", "blocks": [{"type": "context_actions"}]}
+                   "ts": "201.1"}
         self.client.conversations_replies.return_value = {"messages": [message]}
         with mock.patch("src.ratings.register") as register:
             self.deliver(self.store.take_ready(self.due + 30))
