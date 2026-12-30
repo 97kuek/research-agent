@@ -11,9 +11,8 @@ import os
 import sqlite3
 import stat
 import tempfile
-from collections import deque
+from collections import defaultdict, deque
 from contextlib import closing, contextmanager
-from itertools import islice
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -249,8 +248,8 @@ def read_metrics(work_dir: Path, key: str, run: dict, folder: Path, *,
     return json.dumps(result, ensure_ascii=False, allow_nan=False)
 
 
-def verified_output(work_dir: Path, key: str, run: dict, folder: Path, *, report=False):
-    """再分析と再作図で全測定行・ログを照合する。失敗した実験の出力は再分析に限る。"""
+def _verify(work_dir, key, run, folder, collect, *, report):
+    """ログと実験ノートの全行を照合する。呼び出し元は照合が終わってから集計を使う。"""
     code = run["code"] if report else 0
     try:
         log = _output_log(folder, run)
@@ -263,25 +262,36 @@ def verified_output(work_dir: Path, key: str, run: dict, folder: Path, *, report
             rows = db.execute("""
                 SELECT line_no, name, value, unit, raw_line FROM metrics WHERE thread_key=? ORDER BY line_no
             """, (key,))
-            points = []
 
             def verify(row):
                 if next(rows, None) != row:
                     raise ValueError(_MISMATCH)
-                if code == 0 and len(points) <= MAX_FIGURE_POINTS:
-                    points.append(row[:4])
+                if code == 0:
+                    collect(row[:4])
 
             digest, invalid, tail = _measurements(log, verify)
             if ((digest, invalid) != (experiment["output_sha256"], experiment["invalid_metrics"])
                     or next(rows, None) is not None):
                 raise ValueError(_MISMATCH)
-            if invalid or len(points) > MAX_FIGURE_POINTS:
-                if not report:
-                    raise ValueError("測定行を読み取れないか、作図できる点数の上限を超えています。")
-                points.clear()
-            return tail, points
+            return tail, invalid
     except (OSError, sqlite3.Error, RuntimeError) as exc:
         raise ValueError(_MISMATCH) from exc
+
+
+def verified_output(work_dir: Path, key: str, run: dict, folder: Path, *, report=False):
+    """再分析と再作図で全測定行・ログを照合する。失敗した実験の出力は再分析に限る。"""
+    points = []
+
+    def collect(point):
+        if len(points) <= MAX_FIGURE_POINTS:
+            points.append(point)
+
+    tail, invalid = _verify(work_dir, key, run, folder, collect, report=report)
+    if invalid or len(points) > MAX_FIGURE_POINTS:
+        if not report:
+            raise ValueError("測定行を読み取れないか、作図できる点数の上限を超えています。")
+        points.clear()
+    return tail, points
 
 
 def figure_data(work_dir: Path, key: str, run: dict, folder: Path) -> list[tuple]:
@@ -289,9 +299,53 @@ def figure_data(work_dir: Path, key: str, run: dict, folder: Path) -> list[tuple
     return verified_output(work_dir, key, run, folder)[1]
 
 
+class _ReviewSeries:
+    """同じ指標・単位で繰り返した測定だけを要約する。値と出典の行番号は常に組にする。"""
+
+    FULL_COUNT = 12
+
+    def __init__(self):
+        self.count = 0
+        self.samples = []
+
+    def add(self, line, value):
+        self.count += 1
+        point = (line, value)
+        if self.count <= self.FULL_COUNT:
+            self.samples.append(point)
+        if self.count == 1 or value < self.low[1]:
+            self.low = point
+        if self.count == 1 or value > self.high[1]:
+            self.high = point
+        self.last = point
+
+    def measurements(self, name, unit):
+        if self.count <= self.FULL_COUNT:
+            for line, value in self.samples:
+                yield dict(line_no=line, name=name, value=value, unit=unit)
+            return
+        # 最初・最後の行が極値でも同じ行を二重に渡さない。
+        points = {self.low: "min", self.high: "max", self.samples[0]: "first", self.last: "last"}
+        for (line, value), label in sorted(points.items()):
+            yield dict(line_no=line, name=name, value=value, unit=unit, statistic=label, count=self.count)
+
+
+def _review_metrics(work_dir, key, run, folder):
+    groups = defaultdict(_ReviewSeries)
+
+    def collect(point):
+        line, name, value, unit = point
+        groups[name, unit].add(line, value)
+
+    _, invalid = _verify(work_dir, key, run, folder, collect, report=True)
+    if invalid:
+        return [], invalid
+    return [point for (name, unit), series in groups.items() for point in series.measurements(name, unit)], 0
+
+
 def nightly_evidence(work_dir: Path, channel: str, *, after: float, until: float, allowed, scope):
     """前回以降に完了した同じ研究の実験と、次回の開始位置を返す。時刻は Unix 秒。"""
-    from . import controls, experiment_runner, figures, threadstate
+    from . import controls, experiment_runner, threadstate
 
     if until <= after:
         return [], after
@@ -323,30 +377,21 @@ def nightly_evidence(work_dir: Path, channel: str, *, after: float, until: float
         elif run.get("code") is not None:
             pending.append((ended, key, folder, run))
 
-    # 同時刻の実験は同じ回にまとめ、残りは次回に回す。
-    pending.sort()
-    if len(pending) > 6:
-        until = min(until, pending[5][0])
     evidence = []
-    for ended, key, folder, run in pending:
+    for ended, key, folder, run in sorted(pending):
         if ended > until:
             break
         try:
             if experiment_runner.inspect_run(folder) != ("finished", run["code"]):
                 raise ValueError(_MISMATCH)
-            _, points = verified_output(work_dir, key, run, folder, report=True)
+            metrics, invalid = _review_metrics(work_dir, key, run, folder)
         except ValueError:
             logger.warning("夜間の照合に失敗した実験を除外しました。")
             continue
         item = dict(thread_key=key, title=run["title"], question=run.get("question", ""), ended_at=ended,
                     status="succeeded" if run["code"] == 0 else "failed",
-                    device="CPU" if run["gpu_index"] < 0 else "GPU")
-        if len(points) <= 12:
-            item["metrics"] = [dict(line_no=line, name=name, value=value, unit=unit)
-                               for line, name, value, unit in points]
-        else:
-            groups = figures.series(points)
-            item["metric_count"] = len(groups)
-            item["metric_summary"] = list(figures.summary(dict(islice(groups.items(), 8))).values())
+                    device="CPU" if run["gpu_index"] < 0 else "GPU", metrics=metrics)
+        if invalid:
+            item["測定を除外した理由"] = f"読み取れない測定行が{invalid}件"
         evidence.append(item)
     return evidence, until

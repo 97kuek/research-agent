@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from itertools import islice
 from pathlib import Path
 from uuid import UUID
 
@@ -115,6 +116,12 @@ def _tools(context):
     listing = _tool("list_tasks", "このスレッドで本人が登録した予定と ID、次回予定、実行・配信状態、確認待ちの案（pending）を見る。", {}, [])
     if context is None:
         return [listing]
+    if "nightly_metrics" in context:
+        return [_tool("read_metrics",
+                      "今回の棚卸しの実験を thread_key で指定して測定 ID と値を読む。"
+                      "必要なら指標名の一部で絞り、続きは next_offset を offset に渡す。",
+                      {"thread_key": _text(64), "metric": _text(128),
+                       "offset": {"type": "integer", "minimum": 0, "maximum": 2**53 - 1}}, ["thread_key"])]
     tools = _notion_tools(context) if "notion" in context else []
     if context.get("scheduled_notion"):
         return tools
@@ -427,8 +434,22 @@ def serve_reader(directory, context, key, read):
             worker.join()
 
 
+def _nightly_metrics(experiments, thread_key, metric="", offset=0):
+    points = experiments.get(thread_key)
+    if points is None:
+        return _result("今回の棚卸しで測定値を参照できる実験を指定してください。", True)
+    query = metric.casefold()
+    matches = ((key, point) for key, point in points.items() if query in point["name"].casefold())
+    result = {"測定": dict(islice(matches, offset, offset + 40))}
+    if next(matches, None) is not None:
+        result["next_offset"] = offset + 40
+    return _result(json.dumps(result, ensure_ascii=False))
+
+
 def _call(directory, context, name, args, reader_key=None):
     item = _validate(name, args, context)
+    if name == "read_metrics" and "nightly_metrics" in context:
+        return _nightly_metrics(context["nightly_metrics"], **args)
     if name in READERS:
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:

@@ -7,7 +7,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bot_case import config
-from src import controls, experiment_records, profiles, ratings, registry, research_memory, research_review, scheduler, threadstate
+from src import controls, experiment_records, profiles, ratings, registry, request_tools
+from src import research_memory, research_review, scheduler, threadstate
 
 MIDNIGHT = 1_800_025_200
 
@@ -34,19 +35,58 @@ class ResearchReviewTest(unittest.TestCase):
                                                                     reason="差の解釈に必要。"))),
                                        None, False))
 
-    def evidence(self, day=0):
+    def evidence(self, day=0, metrics=None):
         key, rid = f"C1:9.{day}", f"run{day}"
         folder = threadstate.THREADS_FILE.parent / "experiments" / rid
         folder.mkdir(parents=True)
         (folder / "runner.lock").touch()
         (folder / "returncode").write_text("0\n")
-        (folder / "output.log").write_text('非公開の本文\nMETRIC {"name":"accuracy","value":91,"unit":"%"}\n')
+        rows = [json.dumps(dict(name=name, value=value, unit="%")) for name, value in
+                (metrics if metrics is not None else [("accuracy", 91)])]
+        (folder / "output.log").write_text("非公開の本文\n" + "".join(f"METRIC {row}\n" for row in rows))
         ended = MIDNIGHT + 86400 * day - 60
         run = dict(id=rid, title="正解率を確認", command="python train.py", digest="0" * 64, uuid=None,
                    gpu_index=-1, channel="C1", owner="U1", scope=self.scope, phase="sent",
                    started=ended - 10, code=0, ended=ended, question="正解率は90%以上か")
         experiment_records.record(self.work, key, run, folder, code=0, finished=True)
         threadstate.update(key, experiment=run)
+
+    def test_night_preserves_late_comparisons_and_sources_even_when_metrics_need_paging(self):
+        rows = [(f"score_{i}", i) for i in range(75)] + [("baseline", 80), ("variant", 87), ("TOP5ACCURACY", 2)]
+        rows += [("curve", value) for value in [10, 2, 99] + [12] * 100]
+        self.evidence(metrics=rows)
+        with patch.object(experiment_records, "MAX_FIGURE_POINTS", 10):
+            runs, _ = experiment_records.nightly_evidence(self.work, "C1", after=0, until=MIDNIGHT,
+                                                         allowed={"U1"}, scope=self.scope)
+        materials, facts = research_review._materials({}, runs)
+        self.assertEqual(len(facts), 81)
+        self.assertEqual([p["value"] for _, p in facts.values() if p["name"] == "curve"], [10, 2, 99, 12])
+        self.assertNotIn("TOP5ACCURACY", str(materials))
+        self.assertNotIn("statistic", facts["m77"][1])
+
+        def review(client, channel, thread, prompt, session, model, profile, *args):
+            self.assertIn("read_metrics", prompt)
+            context = json.loads((profile.request_dir / "context.json").read_text())
+            self.assertEqual([t["name"] for t in request_tools._tools(context)], ["read_metrics"])
+            self.assertNotIn("非公開の本文", str(context))
+
+            def read(**args):
+                reply = request_tools._call(profile.request_dir, context, "read_metrics", args)
+                return json.loads(reply["content"][0]["text"])
+
+            first = read(thread_key="C1:9.0")
+            page = read(thread_key="C1:9.0", offset=first["next_offset"])
+            self.assertEqual(page["測定"]["m77"]["value"], 87)
+            self.assertEqual(list(read(thread_key="C1:9.0", metric="base")["測定"]), ["m76"])
+            self.assertTrue(request_tools._call(profile.request_dir, context, "read_metrics",
+                                                {"thread_key": "C2:9.0"})["isError"])
+            return '{"evidence":["m76","m77"]}', None, False
+
+        self.turn.side_effect = review
+        with patch.object(research_review, "INLINE_METRICS_BYTES", 1):
+            self.night()
+        self.assertIn("variant　87 %（実験ノート C1:9.0、ログ 78 行目）", self.paper.read_text())
+        self.assertFalse(self.turn.call_args.args[6].request_dir.exists())
 
     def night(self, day=0):
         run = self.store.claim(MIDNIGHT + 86400 * day)
@@ -65,7 +105,9 @@ class ResearchReviewTest(unittest.TestCase):
         self.paper.chmod(0o640)
         agents = self.agents.read_text()
         self.evidence(1)
-        state = self.night(1)
+        # 最後に会話した U2 が離れても、U1 の実験は U1 に引き継ぐ。
+        with patch.object(config, "ALLOWED_USER_IDS", {"U1"}):
+            state = self.night(1)
         self.assertEqual(state["pending"]["owner"], "U1")
         self.assertNotIn("非公開の本文", self.turn.call_args.args[3])
         self.assertEqual(self.agents.read_text(), agents)

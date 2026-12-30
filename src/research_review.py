@@ -16,6 +16,9 @@ from .usage import Usage
 
 log = logging.getLogger(__name__)
 
+# 実験資料が大きいときは、問いと成否を一覧にして測定値を必要に応じて読む。
+INLINE_METRICS_BYTES = 96 * 1024
+
 
 def track(channel, owner, target, thread=None, ts=None):
     """Slack の本文は保存せず、Bot とやりとりしたスレッドを次の棚卸しで読み直す。"""
@@ -34,13 +37,8 @@ def _materials(docs, evidence):
     facts, experiments = {}, []
     for run in evidence:
         item = dict(run)
-        points = item.pop("metrics", [])
-        for metric in item.get("metric_summary", []):
-            for bound in ("min", "max"):
-                points.append(dict(name=metric["name"], unit=metric["unit"], value=metric[bound],
-                                   line_no=metric[f"first_{bound}_line"], statistic=bound))
         item["測定"] = {}
-        for point in points:
+        for point in item.pop("metrics"):
             # モデルが選んだ後で転記に失敗し、同じ改善案を再送するのを防ぐ。
             label = point["name"] + " " + point["unit"]
             if slack_reader.contains_private_text(label) or any(c in label for c in "<>`"):
@@ -59,7 +57,8 @@ def _note(facts, selected, result):
     for key in selected:
         thread, point = facts[key]
         name, unit = point["name"], point["unit"]
-        label = {"min": "の最小値", "max": "の最大値"}.get(point.get("statistic"), "")
+        label = {"min": "の最小値", "max": "の最大値", "first": "の初回値", "last": "の最終値"}.get(
+            point.get("statistic"), "")
         display = "" if unit == "1" else " " + unit
         lines.append(f"- {name}{label}　{point['value']}{display}（実験ノート {thread}、ログ {point['line_no']} 行目）")
     if result.get("open"):
@@ -128,6 +127,18 @@ def _parse(text, materials, ids):
     return list(dict.fromkeys(selected)), data | local, admin
 
 
+def _review_input(materials, folder):
+    """一時フォルダには照合・公開範囲の確認を済ませた今回の測定値だけを置く。"""
+    measurements = {run["thread_key"]: run["測定"] for run in materials["実験"] if run["測定"]}
+    encoded = json.dumps({"nightly_metrics": measurements}, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode()) <= INLINE_METRICS_BYTES:
+        return materials, None
+    (folder / "context.json").write_text(encoded, encoding="utf-8")
+    experiments = [{**run, "測定": len(run["測定"])} for run in materials["実験"]]
+    return {**materials, "実験": experiments,
+            "測定の参照": "測定欄は件数。判断に必要な値を read_metrics で確認し、根拠にする測定 ID を選ぶ。"}, folder
+
+
 def _analyze(client, run, run_turn, channel, profile, materials, active):
     ids = {f"G{i}": key for i, key in enumerate(active, 1)}
     materials["管理者の指示"] = {label: active[key] for label, key in ids.items()}
@@ -146,10 +157,12 @@ def _analyze(client, run, run_turn, channel, profile, materials, active):
     try:
         with tempfile.TemporaryDirectory() as folder:
             prompt = (config.PROFILES_DIR / "research/nightly.md").read_text()
+            inputs, request_dir = _review_input(materials, Path(folder))
             isolated = profiles.Profile("nightly-review", prompt, '{"autoMemoryEnabled":false}',
-                                        work_dir=Path(folder), effort=effort)
-            text, _, failed = run_turn(client, channel, None, json.dumps(materials, ensure_ascii=False), None,
-                                       model, isolated, usage, {"AGENT_THREAD": key}, 0)
+                                        work_dir=Path(folder), effort=effort, request_dir=request_dir)
+            payload = json.dumps(inputs, ensure_ascii=False, separators=(",", ":"))
+            text, _, failed = run_turn(client, channel, None, payload, None, model, isolated, usage,
+                                       {"AGENT_THREAD": key}, 0)
         if failed:
             raise RuntimeError("棚卸しに失敗しました。")
         result = _parse(text, materials, ids)
@@ -205,25 +218,28 @@ def _channel(client, store, run, run_turn, channel, state, votes):
     if not profile or profile.external or profile.name != "research" or not profile.guard:
         return "access_changed"
     target = controls.scope(profile)
-    owner = state.get("owner") or votes[0].user_id
-    if owner not in config.ALLOWED_USER_IDS or state.get("scope", target) != target:
+    if state.get("scope", target) != target:
         return "access_changed"
 
+    # 最後に会話した人が離れていても、利用中の人が終了した実験はその依頼者に引き継ぐ。
+    owner = state.get("owner") if state else votes[0].user_id
     # 以前に評価だけ記録されたチャンネルでは、フォルダの照合が済むまで評価だけを扱う。
     samples, votes = _feedback(client, channel, votes)
     docs, evidence, recent, chats = {}, [], [], []
     changed = False
     if state:
-        docs = research_memory.documents(profile.work_dir)
         period = dict(after=after, until=due, allowed=config.ALLOWED_USER_IDS, scope=target)
         evidence, through = experiment_records.nightly_evidence(profile.work_dir, channel, **period)
-        changed = state.get("fingerprint") != fingerprint(docs) and any(
-            text.strip() and text != (registry.TEMPLATES / name).read_text() for name, text in docs.items())
         if evidence:
             last = threadstate.get(evidence[-1]["thread_key"]).get("experiment", {})
             if not controls.readable_experiment(last, channel, config.ALLOWED_USER_IDS, target):
                 return "access_changed"
             owner = last["owner"]
+        if owner not in config.ALLOWED_USER_IDS:
+            return "access_changed"
+        docs = research_memory.documents(profile.work_dir)
+        changed = state.get("fingerprint") != fingerprint(docs) and any(
+            text.strip() and text != (registry.TEMPLATES / name).read_text() for name, text in docs.items())
         recent = [(thread, user) for thread, (ts, user) in state.get("recent", {}).items()
                   if ts <= due and user in config.ALLOWED_USER_IDS and not any(v.thread_ts == thread for v in votes)]
         chats = slack_reader.nightly_conversations(client, channel, config.ALLOWED_USER_IDS, recent,

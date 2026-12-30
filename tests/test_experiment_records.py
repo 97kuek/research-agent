@@ -154,7 +154,7 @@ class ExperimentRecordsTest(unittest.TestCase):
     def night(self, after=10, until=100):
         return nightly_evidence(self.work, "C1", after=after, until=until, allowed={"U1"}, scope="here")
 
-    def finish(self, n, ended, *, code=0, rows=1, **settings):
+    def finish(self, n, ended, *, code=0, rows=1, extra="", **settings):
         key = f"C1:200.{n}"
         run = dict(self.run, id=f"run{n}", channel="C1", owner="U1", scope="here", phase="sent",
                    code=code, ended=ended, question="精度は90%以上か")
@@ -163,7 +163,7 @@ class ExperimentRecordsTest(unittest.TestCase):
         folder.mkdir()
         (folder / "runner.lock").touch()
         (folder / "returncode").write_text(f"{code}\n")
-        (folder / "output.log").write_text("実行中の私的な情報\n" + (METRIC + "\n") * rows)
+        (folder / "output.log").write_text("実行中の私的な情報\n" + (METRIC + "\n") * rows + extra)
         record(self.work, key, run, folder, code=code, finished=True)
         threadstate.update(key, experiment=run)
         return folder
@@ -180,28 +180,29 @@ class ExperimentRecordsTest(unittest.TestCase):
         self.finish(9, 95)
         with threadstate.edit("C1:200.9") as state:
             state["experiment"]["id"] = "run4"
+        self.finish(10, 99, extra="METRIC {\n")
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("UPDATE metrics SET value=99 WHERE thread_key='C1:200.8'")
         with self.assertLogs("src.experiment_records", level="WARNING"):
             records, until = self.night()
-        self.assertEqual([r["thread_key"] for r in records], ["C1:200.4", "C1:200.5"])
+        self.assertEqual([r["thread_key"] for r in records], ["C1:200.4", "C1:200.5", "C1:200.10"])
         self.assertEqual(records[0]["metrics"], [dict(line_no=2, name="accuracy", value=91.2, unit="%")])
         self.assertEqual((records[1]["status"], records[1]["metrics"]), ("failed", []))
+        self.assertEqual(records[2]["metrics"], [])
+        self.assertIn("1件", records[2]["測定を除外した理由"])
         for secret in (self.run["command"], self.run["summary"], "実行中の私的な情報", "U1"):
             self.assertNotIn(secret, str(records))
         self.assertEqual(until, 100)
 
-    def test_night_keeps_ties_and_unfinished_records_for_the_next_batch(self):
+    def test_night_covers_all_finished_runs_and_waits_for_unfinished_records(self):
         for n, ended in enumerate((11, 20, 30, 40, 50, 60, 60, 61), 1):
             self.finish(n, ended, rows=13)
         self.finish(9, 80, phase="recording")
         first, boundary = self.night()
-        self.assertEqual((len(first), boundary), (7, 60))
-        summary = first[0]["metric_summary"][0]
-        self.assertEqual((summary["name"], summary["count"]), ("accuracy", 13))
-        self.assertEqual((summary["first_min_line"], summary["first_max_line"]), (2, 2))
-        second, boundary = self.night(boundary)
-        self.assertEqual([r["ended_at"] for r in second], [61])
+        self.assertEqual([r["ended_at"] for r in first], [11, 20, 30, 40, 50, 60, 60, 61])
+        self.assertEqual([(p["line_no"], p["statistic"], p["count"]) for p in first[0]["metrics"]],
+                         [(2, "first", 13), (14, "last", 13)])
+        self.assertEqual(self.night(boundary), ([], boundary))
         self.assertLess(boundary, 80)
         with threadstate.edit("C1:200.9") as state:
             state["experiment"]["phase"] = "sent"
