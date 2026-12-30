@@ -160,16 +160,21 @@ class ControlsTest(BotTestCase):
         self.assertTrue(request_tools._call(self.folder, context, "read_thread", {"thread": self.KEY}, key)["isError"])
 
     def test_only_owner_can_confirm_the_exact_card_once(self):
-        self.request("schedule_task", self.schedule)
+        task = "新しい論文を3本紹介する。\n・既出の論文は除く。\n・題名と出典を添える。"
+        self.request("schedule_task", {**self.schedule, "task": task})
         self.client.chat_postMessage.assert_called_once()
         self.assertIn("いつもの集計", self.runs[0][0])
-        self.assertIn("月〜金曜 8:00", str(self.client.chat_postMessage.call_args))
+        text = self.posted_card()["blocks"][0]["text"]["text"]
+        self.assertIn(task, text)
+        self.assertIn("月〜金曜 8:00に配信予定（日本時間）\n・準備は10分前に開始", text)
         for kwargs in [{"owner": "U2"}, {"owner": "U9"}, {"thread": "101.1"}, {"channel": "C2"}, {"token": "wrong"}]:
             self.press(**kwargs)
         self.assertFalse(self.tasks())
         self.press()
         self.press()
         job, = self.tasks()
+        self.assertEqual(job["task"], task)
+        self.assertIn(task, self.client.chat_update.call_args.kwargs["text"])
         self.assertEqual((job["model"], job["timezone"], job["lead_minutes"]), ("astra", "Asia/Tokyo", 10))
         self.client.chat_update.assert_called_once()
 
@@ -204,6 +209,7 @@ class ControlsTest(BotTestCase):
         self.assertIn("これまでの時刻\n月〜金曜 8:00", body)
         self.assertIn("これからの時刻\n毎週月曜 10:00", body)
         self.assertIn("次回予定\n", body)
+        self.assertNotIn("配信待ち", body)
         labels = [b["text"]["text"] for b in self.posted_card()["blocks"][-1]["elements"]]
         self.assertEqual(labels, ["予定を変更", "この案を見送る"])
         self.assertEqual(self.tasks()[0]["cron"], self.schedule["cron"])
@@ -211,12 +217,47 @@ class ControlsTest(BotTestCase):
         self.assertEqual(self.tasks()[0]["model"], "astra")
         self.assertEqual(self.tasks()[0]["cron"], "0 10 * * 1")
         self.assertIn("次回予定\n", self.client.chat_update.call_args.kwargs["text"])
+        store = controls.store()
         for i, action in enumerate(("pause", "resume", "delete"), 3):
+            if action != "resume":
+                run = store.claim(self.tasks()[0]["next_at"])
+                store.complete(run["run_id"], "{}", run["due_at"])
             self.request("manage_task", {"job_id": job, "action": action}, f"100.{i}")
             self.assertEqual(self.client.chat_postMessage.call_count, i)
             self.assertEqual("next_due_at" in self.runs[-1][2]["jobs"][0], action != "resume")
+            body = self.posted_card()["blocks"][0]["text"]["text"]
+            self.assertEqual("この結果は届きません" in body, action != "resume")
             self.press()
             self.assertEqual([r["active"] for r in self.tasks()], [] if action == "delete" else [int(action == "resume")])
+            if action != "resume":
+                self.assertIsNone(store.take_ready(run["due_at"]))
+
+    def test_schedule_edit_reconfirms_the_specific_delivery_prepared_after_preview(self):
+        self.request("schedule_task", self.schedule)
+        self.press()
+        job, = self.tasks()
+        self.request("schedule_task", {"job_id": job["id"], "cron": "0 10 * * *"}, "100.2")
+        original = self.posted_card()
+        store = controls.store()
+        run = store.claim(job["next_at"])
+        store.complete(run["run_id"], "{}", run["due_at"])
+        self.press(original)
+        revised = self.client.chat_update.call_args.kwargs
+        self.assertEqual(revised["ts"], original["ts"])
+        self.assertIn("08:00（日本時間）の結果が配信待ち", revised["blocks"][0]["text"]["text"])
+        self.press(original)
+        self.assertEqual(self.tasks()[0]["revision"], job["revision"])
+        self.assertEqual(store.take_ready(run["due_at"])["run_id"], run["run_id"])
+        store.finish(run["run_id"], "sent")
+
+        # さらに次の回の結果が待っているとき、先ほどの確認で取り消してはいけない。
+        later = store.claim(run["next_at"])
+        store.complete(later["run_id"], "{}", later["due_at"])
+        self.press(revised)
+        self.assertTrue(store.current(later["run_id"]))
+        self.press(self.client.chat_update.call_args.kwargs)
+        self.assertEqual(self.tasks()[0]["cron"], "0 10 * * *")
+        self.assertIsNone(store.take_ready(later["due_at"]))
 
     def test_schedule_keeps_unspecified_settings_across_conversations(self):
         args = {**self.schedule, "timezone": "UTC", "effort": "high"}
@@ -244,12 +285,15 @@ class ControlsTest(BotTestCase):
                          ("opus", "medium", changes["cron"], changes["task"]))
 
     def test_pending_schedule_time_change_keeps_settings_until_confirmation(self):
-        args = {**self.schedule, "timezone": "UTC", "effort": "high"}
+        task = "論文を紹介する（対象は予測。手法は問わない）。出典を確認する。既出は除く。"
+        args = {**self.schedule, "task": task, "timezone": "UTC", "effort": "high"}
         self.request("schedule_task", args)
         original = self.posted_card()
         self.request("schedule_task", {"task": args["task"], "cron": "0 9 * * 1-5"}, "100.2", "opus")
         revised = self.client.chat_update.call_args.kwargs
         self.assertEqual(revised["ts"], original["ts"])
+        self.assertIn("（対象は予測。手法は問わない）。\n・出典を確認する。\n・既出は除く。",
+                      revised["blocks"][0]["text"]["text"])
         self.client.chat_postMessage.assert_called_once()
         self.bot.StatusReporter.return_value.clear.assert_called_once()
         history = threadstate.get(self.KEY)["context"]["exchanges"][-1]["text"]
@@ -260,6 +304,7 @@ class ControlsTest(BotTestCase):
         self.assertFalse(self.tasks())
         self.press(revised)
         job, = self.tasks()
+        self.assertEqual(job["task"], task)
         self.assertEqual((job["cron"], job["timezone"], job["lead_minutes"], job["model"], job["effort"]),
                          ("0 9 * * 1-5", "UTC", 10, "astra", "high"))
 

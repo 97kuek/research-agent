@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import re
 import secrets
 import time
 from dataclasses import replace
@@ -132,13 +133,26 @@ def _when(timestamp, timezone):
     return datetime.fromtimestamp(timestamp, ZoneInfo(timezone)).strftime("%Y/%m/%d %H:%M")
 
 
+def _zone(timezone):
+    return "日本時間" if timezone == "Asia/Tokyo" else timezone
+
+
+def _task_text(task):
+    """改行のない従来の依頼は、表示時だけ文を分ける。括弧や引用の中は保つ。"""
+    if "\n" in task:
+        return task
+    return re.sub(r"（[^（）]*）|「[^「」]*」|。(?=\S)",
+                  lambda m: "。\n・" if m[0] == "。" else m[0], task, count=24)
+
+
 def _schedule_fields(values, *, identify_target):
     timing = jobs.describe(values["cron"])
     lead = values["lead_minutes"]
-    note = f"に配信予定、{lead}分前に開始" if lead else "に開始"
+    zone = _zone(values["timezone"])
+    note = f"に配信予定（{zone}）\n・準備は{lead}分前に開始" if lead else f"に開始（{zone}）"
     fields = {
-        "作業内容": values["task"],
-        "時刻": f"{timing}{note}（{values['timezone']}）",
+        "作業内容": _task_text(values["task"]),
+        "時刻": f"{timing}{note}",
         "モデル": f"{config.MODELS[values['model']]['label']}（{values['effort']}）",
     }
     if values.get("notion"):
@@ -183,11 +197,12 @@ def _cards(key, kind):
     return cards
 
 
-def show_card(client, key, owner, kind, *, title, body, choices, values, action=None, before_card=None):
+def show_card(client, key, owner, kind, *, title, body, choices, values, action=None, before_card=None,
+              replace_ts=None):
     """呼び出し側で同じ種類の提案とボタン操作を直列化する。"""
     channel, thread = key.split(":", 1)
     cards = _cards(key, kind)
-    ts = cards.get(owner, {}).get("ts")
+    ts = replace_ts or cards.get(owner, {}).get("ts")
     token = secrets.token_hex(16)
     blocks = [plain(body), actions(kind, token, choices)]
     if before_card:
@@ -230,7 +245,6 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
         effort = args.get("effort", (previous or {}).get("effort") or effort).lower()
         if model not in config.MODELS or effort not in config.EFFORTS:
             raise ValueError("モデル名とエフォートを確認してください。")
-        due = jobs.next_time(args["cron"], args["timezone"], args["lead_minutes"], time.time())
         values.update(**{k: args[k] for k in ("cron", "timezone", "lead_minutes", "task")},
                       model=model, effort=effort)
         if args.get("notion", "none") != "none":
@@ -238,6 +252,20 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
             values["notion"] = args["notion"]
         elif previous and previous.get("notion"):
             values["notion"] = ""
+    return _schedule_card(client, key, owner, values, action, before_card=before_card)
+
+
+def _schedule_card(client, key, owner, values, action, *, before_card=None, replace_ts=None):
+    previous = None
+    if "job_id" in values:
+        # モデルが提案を作る間に、結果の準備や配信が終わることがある。
+        rows = store().list(owner, values["channel"], values["thread"])
+        previous = next((r for r in rows if r["id"] == values["job_id"] and r["revision"] == values["revision"]), None)
+        if not previous:
+            raise ValueError("この予定は変更済みです。最新の一覧を確認してください。")
+        values.pop("cancel_due_at", None)
+    if action in ("save", "update"):
+        due = jobs.next_time(values["cron"], values["timezone"], values["lead_minutes"], time.time())
         text = _description(values, previous)
         paused = previous and not previous["active"]
         text += "\n\n" + ("一時停止中" if paused else labeled("次回予定", _when(due, values["timezone"])))
@@ -247,9 +275,13 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
             text += "\n\n今後の実行を止めます。すでに開始した処理は続きます。"
     label = _ACTIONS[action]
     title = f"この定期実行を{label}しますか？"
+    if previous and previous.get("last_status") == "ready":
+        values["cancel_due_at"] = previous["last_due_at"]
+        when = _when(previous["last_due_at"], previous["timezone"])
+        title += f"\n\n{when}（{_zone(previous['timezone'])}）の結果が配信待ちです。\n今{label}すると、この結果は届きません。"
     choices = (("confirm", "予定を" + label), ("dismiss", "この案を見送る"))
     return show_card(client, key, owner, "schedule", title=title, body=title + "\n\n" + text,
-                     choices=choices, values=values, action=action, before_card=before_card)
+                     choices=choices, values=values, action=action, before_card=before_card, replace_ts=replace_ts)
 
 
 def respond(client, key, owner, message_ts, action):
@@ -279,13 +311,19 @@ def respond(client, key, owner, message_ts, action):
                     notion.grant(owner, channel, values["notion"])
                 row = store().save(**values, now=time.time())
             else:
-                values.pop("scope")
-                row = store().change(**values, action=operation, now=time.time())
+                row = store().change(**{k: v for k, v in values.items() if k != "scope"},
+                                     action=operation, now=time.time())
             text = f"定期実行を{_ACTIONS[operation]}しました。\n\n{_description(row)}"
             if row["active"]:
                 text += "\n\n" + labeled("次回予定", _when(row["next_at"], row["timezone"]))
             elif operation != "delete":
                 text += "\n\n一時停止中"
+        except jobs.PendingDelivery:
+            # 古いボタンは使用済み。提案内容を保ち、同じ投稿で新しい結果の取り消しを確認する。
+            try:
+                return _schedule_card(client, key, owner, values, operation, replace_ts=message_ts)
+            except ValueError as exc:
+                text = str(exc)
         except ValueError as exc:
             text = str(exc)
     client.chat_update(channel=values["channel"], ts=message_ts, text=text, blocks=[plain(text)])

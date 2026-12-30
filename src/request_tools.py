@@ -227,7 +227,10 @@ def _tools(context):
             f"cron は分・時・日・月・曜日の数値5項目。新規の既定は {context['timezone']}、"
             "lead_minutes は開始時刻なら0、配信時刻なら10程度。",
             {
-                "task": _text(800), "cron": _text(100),
+                "task": {**_text(800), "description":
+                         "承認カードに全文を表示し、毎回実行する依頼文。最初の1行は何をいくつ届けるか短く書く。"
+                         "条件・参照先・届ける内容は「・」で1項目ずつ改行する。必要な背景だけ残し、時刻とモデルは専用欄に書く。"},
+                "cron": _text(100),
                 **({"job_id": _text(64)} if has_jobs else {}),
                 "timezone": _text(64),
                 "lead_minutes": {"type": "integer", "minimum": 0, "maximum": 1440},

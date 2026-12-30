@@ -18,6 +18,10 @@ _CURRENT = """
 """
 
 
+class PendingDelivery(ValueError):
+    """確認カードに載っていなかった配信があるため、変更前にもう一度確認する。"""
+
+
 def _schedule(cron, timezone, now):
     fields = cron.split() if isinstance(cron, str) else []
     if len(fields) != 5 or any("," in f and "*" in f for f in fields) or not all(
@@ -141,7 +145,7 @@ class Store:
                     for row in rows]
 
     @staticmethod
-    def _edit(db, job_id, revision, owner, channel, thread, *, action=None):
+    def _edit(db, job_id, revision, owner, channel, thread, cancel_due_at, *, action=None):
         row = db.execute(
             "SELECT * FROM jobs WHERE id=? AND revision=? AND owner=? AND channel=? AND thread=?",
             (job_id, revision, owner, channel, thread),
@@ -150,11 +154,18 @@ class Store:
             raise ValueError("この予定は変更できません。元のスレッドで最新の一覧を確認してください。")
         if action == "resume" and row["active"]:
             raise ValueError("この予定はすでに稼働中です。")
-        db.execute("UPDATE runs SET status='cancelled', result=NULL WHERE job_id=? AND status='ready'", (job_id,))
+        # 予定・版・配信時刻で1回の実行を特定する。確認後に準備できた別の結果は取り消さない。
+        pending = db.execute("SELECT due_at FROM runs WHERE job_id=? AND revision=? AND status='ready'",
+                             (job_id, revision)).fetchone()
+        if pending:
+            if pending["due_at"] != cancel_due_at:
+                raise PendingDelivery("配信待ちの結果があります。予定は変更していません。")
+            db.execute("UPDATE runs SET status='cancelled', result=NULL WHERE job_id=? AND revision=? AND due_at=?",
+                       (job_id, revision, cancel_due_at))
         return dict(row)
 
     def save(self, *, owner, channel, thread, task, cron, timezone, lead_minutes=0, model, effort,
-             scope, now, job_id=None, revision=None, notion=""):
+             scope, now, job_id=None, revision=None, notion="", cancel_due_at=None):
         if not all(isinstance(v, str) and v.strip() for v in (owner, channel, thread, task, scope)):
             raise ValueError("予定の内容、依頼者、スレッド、作業場を確認してください。")
         due = next_time(cron, timezone, lead_minutes, now)
@@ -164,17 +175,17 @@ class Store:
                 db.execute("INSERT INTO jobs VALUES (?,1,1,?,?,?,?,?,?,?,?,?,?,?,?)",
                            (job_id, owner, channel, thread, task, cron, timezone, lead_minutes, model, effort, scope, due, notion))
             else:
-                self._edit(db, job_id, revision, owner, channel, thread)
+                self._edit(db, job_id, revision, owner, channel, thread, cancel_due_at)
                 db.execute("""UPDATE jobs SET revision=revision+1, task=?, cron=?, timezone=?,
                               lead_minutes=?, model=?, effort=?, scope=?, next_at=?, notion=? WHERE id=?""",
                            (task, cron, timezone, lead_minutes, model, effort, scope, due, notion, job_id))
             return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
 
-    def change(self, job_id, revision, owner, channel, thread, action, now):
+    def change(self, job_id, revision, owner, channel, thread, action, now, *, cancel_due_at=None):
         if action not in ("pause", "resume", "delete"):
             raise ValueError("予定の操作は休止、再開、削除から選んでください。")
         with self._db(write=True) as db:
-            job = self._edit(db, job_id, revision, owner, channel, thread, action=action)
+            job = self._edit(db, job_id, revision, owner, channel, thread, cancel_due_at, action=action)
             job.update(active=int(action == "resume"), revision=job["revision"] + 1)
             if action == "delete":
                 db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
