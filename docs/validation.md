@@ -20,6 +20,13 @@
 
 紹介履歴の取得は別に、[手動](../tests/test_controls.py)・[定期](../tests/test_scheduler.py)・[実験終了時](../tests/test_experiments.py)に架空の Slack 投稿から確認した。[履歴のテスト](../tests/test_slack_reader.py)では返信の途中でページが変わる場合、外部と共有された場合、取得できない場合も扱った。
 
+## 論文冒頭のモデル構成図
+
+「このモデルの仕組みを論文の冒頭に置ける図にして」と、架空の2入力のモデル実装を Claude Code（Sonnet 5.5、medium）に渡した。手順と参考資料を同梱し、ツールを無効にして返った作図コードを点検後、外部通信を切って描いた。改訂前と初稿で成功した図を各1枚確認した。
+
+- どちらも2入力、加算する2本の経路、反復範囲を描けた。改訂初稿では各層の重みが異なることも明示したが、出力層の文字が枠に触れた。この試行だけで優劣は決められない。
+- 短いラベル、箱の余白、分岐直後の矢じりの確認を[手順](../.agents/skills/scientific-figures/references/architecture.md)に加えた。[作図例](../.agents/skills/scientific-figures/assets/architecture-example.png)は同じ架空モデルを英語の1段幅で別途描き直したもの。PDF の幅85 mm、フォントの埋め込み、図中の画像埋め込みが0件であることを確認した。
+
 ## 長いメモと実験の途中の値
 
 Claude Code の Opus と Codex の Sol を medium で使い、約7,000字の架空の研究資料で各条件を1回ずつ試した。最初の抜粋には採用基準が入らない。両モデルとも `read_research_note` で「判断の目安」を読み直した。新方式の正答数は、どの条件も100問中94問。

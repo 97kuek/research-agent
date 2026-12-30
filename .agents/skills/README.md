@@ -62,6 +62,7 @@
 | 箱ひげ・誤差棒・ヒストグラム・バイオリン | [分布とばらつき](scientific-figures/references/distributions.md)。個々の値と要約の重ね方、反復数に応じた統計量を含む。 |
 | 配色、文字、余白、図の検査 | [掲載用の設定と実行例](scientific-figures/assets/DESIGN.md) と [描画ライブラリ](scientific-figures/assets/paper/) を同梱。日本語フォント、背景との明暗差の計算、誤差棒の見分けやすさの検査を加えた。 |
 | 投稿先と強調の決定 | 寸法は対象年の公式資料で確かめる。強調する対象は問いに合わせ、提案手法の優位を仮定しない。 |
+| 構成図と処理の流れ | [アーキテクチャ図](scientific-figures/references/architecture.md)に原著8本の例をまとめた。手法の資料から描き、各経路を実装と照合する。[Marshall らの設計指針](https://arxiv.org/pdf/2008.12566#page=47)も参照した。 |
 | Research Agent での追加 | [論文の図表](scientific-figures/references/communication.md) で手法図、比較例、キャプションも扱う。[実験終了時](../../docs/operations.md#実験の図を論文に使う)は実験が作った図を確認して選ぶか、実測値から直接描く。 |
 
 更新時は元の [描画テスト](https://github.com/bigohofone/paper-figure-skill/blob/c814b23db96e8bdbd83b676b04f95fc227083137/test_paper.py) と [作図例](https://github.com/bigohofone/paper-figure-skill/tree/c814b23db96e8bdbd83b676b04f95fc227083137/examples/chart-types) を同じ環境で比べる。警告文の照合は日本語に合わせる。モデルの評価では図の見た目に加え、必要な資料を参照できたか、比較した値と分母が合うかを確かめる。
