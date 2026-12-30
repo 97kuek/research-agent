@@ -316,6 +316,26 @@ class Improvements:
                 ORDER BY state, rowid""", (self.admin_channel, channel))
             return {row["id"]: dict(scope=row["state"], instruction=row["instruction"]) for row in rows}
 
+    def pending_for(self, channel):
+        """同じ研究から管理先に届いた未承認の案だけを、依頼者や投稿情報を除いて渡す。"""
+        if not self.admin_channel or not self.admins or not self.path.exists():
+            return []
+        pending = []
+        with self._db() as db:
+            rows = db.execute("""SELECT * FROM improvements WHERE admin=? AND source=?
+                AND state IN ('pending', 'proposed') AND message_ts IS NOT NULL ORDER BY rowid DESC LIMIT 12""",
+                (self.admin_channel, channel))
+            for row in rows:
+                previous = dict(row).get("previous")
+                action = "削除" if not row["instruction"] else "変更" if previous else "追加"
+                try:
+                    reason, change = validate_improvement(row["reason"], row["instruction"] or previous)
+                except ValueError:
+                    continue
+                pending.append(dict(種類="コード・スキル" if row["state"] == "proposed" else "指示",
+                                    操作=action, 内容=change, 理由=reason))
+        return pending
+
     def instructions(self, channel) -> str:
         return "\n".join(dict.fromkeys(row["instruction"] for row in self.active(channel).values()))
 

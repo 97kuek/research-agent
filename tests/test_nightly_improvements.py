@@ -124,12 +124,43 @@ class NightlyImprovementsTest(unittest.TestCase):
         self.assertIn("AIの推測", str(card))
         self.assertEqual(card["blocks"][-1]["elements"][0]["action_id"], "improvement_code")
 
+    def test_pending_changes_are_comparison_material_only_for_their_source_and_visible_admin(self):
+        self.track()
+        rule = "図と表にはそれぞれ測定に使った単位を明記する。"
+        with controls.improvements()._db(write=True) as db:
+            db.executemany("""INSERT INTO improvements
+                (id,admin,source,state,message_ts,instruction,reason,requester)
+                VALUES (?,?,?,?,?,?,'読み比べるため。','U2')""", [
+                ("first", "C9", "C1", "pending", "1.1", rule),
+                ("second", "C9", "C1", "proposed", "1.2", "図を保存できるようにする。"),
+                ("other", "C9", "C2", "pending", "1.3", "別研究の要望"),
+                ("old", "C8", "C1", "pending", "1.4", "旧管理先への要望"),
+                ("rejected", "C9", "C1", "reject", "1.5", "却下済み"),
+                ("unsafe", "C9", "C1", "pending", "1.6", "通知先は @here"),
+                ("unsent", "C9", "C1", "pending", None, "送信未確認"),
+            ])
+        # 同じ文言を含んでいても、新しい判断材料を加えた別の変更案を送れる。
+        self.turn.return_value = (json.dumps({"proposal": IDEA | {
+            "instruction": rule + "換算した場合は元の単位も併記する。"}}), None, False)
+        self.assertEqual(self.night(), "sent")
+        payload = json.loads(self.turn.call_args.args[3])
+        pending = payload["管理者の確認待ち"]
+        self.assertEqual([p["内容"] for p in pending], ["図を保存できるようにする。", rule])
+        self.assertNotIn("U2", str(pending))
+        self.assertFalse(payload["管理者の指示"])
+        self.assertIn("換算した場合", str(self.client.chat_postMessage.call_args))
+        self.assertFalse(controls.improvements().active("C1"))
+
     def test_private_research_can_review_locally_without_sharing(self):
+        with controls.improvements()._db(write=True) as db:
+            db.execute("""INSERT INTO improvements(id,admin,source,state,message_ts,instruction,reason)
+                          VALUES ('first','C9','C1','pending','1.1','共有済みの提案','当時は公開')""")
         self.info["C1"]["is_private"] = True
         self.track()
         self.assertEqual(self.night(), "reviewed")
         self.assertEqual(self.turn.call_args.args[5], "astra")
         self.assertFalse(json.loads(self.turn.call_args.args[3])["管理者に提案可能"])
+        self.assertNotIn("共有済みの提案", self.turn.call_args.args[3])
         self.client.chat_postMessage.assert_not_called()
 
     def test_access_checked_before_analysis_and_again_before_posting(self):

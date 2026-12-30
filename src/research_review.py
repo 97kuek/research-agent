@@ -105,7 +105,8 @@ def _proposal(change, materials, ids):
         return local, None
 
     # 研究資料の文を管理先に直接引用しない。対象の指示は管理先で既に承認済み。
-    source = json.dumps({k: v for k, v in materials.items() if k != "管理者の指示"}, ensure_ascii=False)
+    source = json.dumps({k: v for k, v in materials.items() if k not in ("管理者の指示", "管理者の確認待ち")},
+                        ensure_ascii=False)
     for field in (reason, text):
         if any(field[i:i + 16] in source for i in range(len(field) - 15)):
             raise ValueError("資料の転記を含む改善案です。")
@@ -248,6 +249,8 @@ def _channel(client, store, run, run_turn, channel, state):
         materials, facts = _materials(written, evidence)
         materials.update(教訓=research_memory.lessons(docs), 会話=chats, 管理者に提案可能=can_share)
         active = manager.active(channel)
+        if can_share and (pending := manager.pending_for(channel)):
+            materials["管理者の確認待ち"] = pending
         selected, result, admin = _analyze(client, run, run_turn, channel, profile, materials, active)
 
         def check_access(source=None):
