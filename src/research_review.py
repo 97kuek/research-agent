@@ -55,7 +55,7 @@ def _materials(docs, evidence):
 
 
 def _note(facts, selected, result):
-    lines = []
+    lines = ["**実測値**", ""]
     for key in selected:
         thread, point = facts[key]
         name, unit = point["name"], point["unit"]
@@ -63,7 +63,7 @@ def _note(facts, selected, result):
         display = "" if unit == "1" else " " + unit
         lines.append(f"- {name}{label}　{point['value']}{display}（実験ノート {thread}、ログ {point['line_no']} 行目）")
     if result.get("open"):
-        lines.append("- 未解決　" + result["open"])
+        lines.extend(["", "**まだ分からないこと**", "", result["open"]])
     return "\n".join(lines)
 
 
@@ -85,6 +85,8 @@ def _proposal(change, materials, ids):
         text = plain_instruction(text, 240)
     reason = plain_instruction(change["reason"], 120)
     if kind == "lesson":
+        if change.get("basis") == "inferred":
+            reason += "（AIの推測）"
         before = materials["教訓"][target] if target else ""
         if not (before or action == "add") or text in materials["教訓"].values():
             raise ValueError("教訓が重複しているか、対象が不明です。")
@@ -96,12 +98,9 @@ def _proposal(change, materials, ids):
     for field in (reason, text):
         if any(field[i:i + 16] in source for i in range(len(field) - 15)):
             raise ValueError("資料の転記を含む改善案です。")
-    basis = {"explicit": "本人の説明", "inferred": "モデルの推測"}[change["basis"]]
-    samples = materials["評価"]
-    up = sum(row["評価"] == "👍" for row in samples)
-    counts = f" 👍{up} 👎{len(samples) - up}" if samples else ""
+    basis = {"explicit": "本人の説明", "inferred": "AIの推測"}[change["basis"]]
     return {}, dict(kind=kind, action=action, target_id=ids[target] if target is not None else None,
-                    instruction=text, reason=f"夜間の棚卸し{counts}（{basis}）{reason}")
+                    instruction=text, reason=f"{reason}（{basis}）")
 
 
 def _parse(text, materials, ids):

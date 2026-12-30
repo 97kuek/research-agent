@@ -197,7 +197,8 @@ def _tools(context):
             ))
         tools.append(_tool(
             "propose_improvement",
-            "管理者への改善案。返信や研究手順への指示で実現できれば instruction、Bot のコードやスキルの修正が必要なら code。選んだ理由と変更内容を各1行で示す。",
+            "管理者への改善案。返信や研究手順への指示で実現できれば instruction、Bot のコードやスキルの修正が必要なら code。"
+            "元の会話を知らない人にも分かるよう、instruction に次からいつ何をするか、reason に何に困ったかを平易に各1行で書く。",
             {"reason": _text(160), "instruction": _text(240), "kind": {"type": "string", "enum": ["instruction", "code"]}},
             ["kind", "reason", "instruction"],
         ))

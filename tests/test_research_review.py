@@ -74,6 +74,7 @@ class ResearchReviewTest(unittest.TestCase):
         self.assertTrue(text.startswith(goal))
         for part in ("未評価", "accuracy", "91", "C1:9.1", "ログ 2 行目", "別の標本"):
             self.assertIn(part, text)
+        self.assertLess(text.index("実測値"), text.index("まだ分からないこと"))
         self.night(2)
         self.turn.assert_called_once()
         self.evidence(3)
