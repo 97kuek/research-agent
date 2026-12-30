@@ -20,17 +20,22 @@
 | 「この実験と同じ比較をした人はいる？」 | 最も近い研究の方法や結果表、比較相手と条件の差、追加実験が必要か |
 | 「毎朝、新しい論文を3本まで紹介して」 | 期間内の初出と未紹介の区別、重要な訂正、現在の計画への影響 |
 
-定期実行は[通常の予定](../../docs/operations.md#実行の条件)を使う。Bot が配信先のスレッドに投稿した文献 ID は `read_paper_history` で確認する。検索や候補選びの段階では紹介済みの記録を作らない。
+[通常の予定](../../docs/operations.md#実行の条件)と手動の調査、実験終了時の報告で同じスキルを使う。研究全体の紹介履歴は `read_paper_history` の `scope="channel"` で、同じチャンネルの Bot 投稿から文献 ID を取得する。候補を検索しただけでは履歴に残らない。
 
-### 土台にした手順と変更点
+### K-Dense との照合
 
-[K-Dense の literature-review](https://github.com/K-Dense-AI/scientific-agent-skills/tree/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review) をクローンし、[MIT ライセンス](literature-review/LICENSE)を同梱した。
+[K-Dense の literature-review](https://github.com/K-Dense-AI/scientific-agent-skills/tree/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review) の12ファイルを確認し、[MIT ライセンス](literature-review/LICENSE)を同梱した。普段は[基本手順](literature-review/SKILL.md)を読み、必要に応じて[検索と検証](literature-review/references/search.md)と[回答例](literature-review/references/examples.md)を参照する。
 
-| クローン元の範囲 | 反映先 |
+| 元のファイル | 取り込んだ判断と、用途に合わせた変更 |
 | --- | --- |
-| 問いと選定基準、書誌と主張の検証、版の照合、テーマ別の整理 | [基本手順](literature-review/SKILL.md)。Slack では読む順と実験への影響を先に示す。 |
-| 検索先の使い分け、本文の採否、偏りの確認、系統的レビューの記録 | [検索と検証](literature-review/references/search.md)。詳しい調査で追加する。 |
-| 検索結果を加工するスクリプト、DOI 確認、PDF や模式図の生成 | 収録は手順に絞った。検索と原文の確認には各 CLI で使える手段を使い、図は作図スキルが扱う。 |
+| [SKILL.md](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/SKILL.md) | 読む順を決め、論点ごとに経緯、相反する結果、残る問いをまとめる手順を補った。 |
+| [database_strategies.md](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/references/database_strategies.md) | 分野別の検索先、検索式の調整、初出と登録日の区別を補った。採否は研究の条件と設計で判断する。 |
+| [core_workflow.md](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/references/core_workflow.md) | 同じ研究の別報告を追い、書誌・報告・研究を分ける。系統的レビューでの独立判定と、結果ごとの確かさの確認を補った。 |
+| [search_and_citation.md](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/references/search_and_citation.md) | 引用元と後続研究の両方をたどる。文献の実在、版、主張を別々に確認する。 |
+| [citation_styles.md](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/references/citation_styles.md) | 投稿時に本文と文献一覧を相互に照合する。書式は投稿先の規定を参照する。 |
+| [example_workflow.md](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/references/example_workflow.md)・[review_template.md](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/assets/review_template.md) | 調査範囲、採否の件数、限界、出典を残す。長い報告書のひな型は、件数の計算例と短い回答例に置き換えた。 |
+| [search_databases.py](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/scripts/search_databases.py)・[verify_citations.py](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/scripts/verify_citations.py) | 検索の記録、件数上限、DOI 照会失敗の扱いを反映した。検索先ごとの接続コードは増やさず、利用可能な検索手段を使う。 |
+| [generate_pdf.py](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/scripts/generate_pdf.py)・[generate_schematic.py](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/scripts/generate_schematic.py)・[generate_schematic_ai.py](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review/scripts/generate_schematic_ai.py) | PDF 作成、外部の画像生成サービス、AI による図の採点は移植対象外。必要な論文図は[作図スキル](scientific-figures/SKILL.md)を使う。 |
 
 実験前に条件を照合する手順は、[Microsoft ResearchStudio の scoop-check](https://github.com/microsoft/ResearchStudio/blob/main/ResearchStudio-Idea/skills/scoop_check/SKILL.md) も参考にした。新規性を点数にせず、確認した条件と残る違いを示す。
 

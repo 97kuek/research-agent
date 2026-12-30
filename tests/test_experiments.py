@@ -48,7 +48,8 @@ class ExperimentTest(unittest.TestCase):
         self.info = {"id": "C1", "name": "lab", "is_member": True, "is_ext_shared": False}
         self.scope = controls.scope(profiles.from_info(self.info))
         self.client = mock.Mock(spec=["chat_postMessage", "chat_postEphemeral", "chat_update", "chat_getPermalink",
-                                      "conversations_info", "conversations_replies", "auth_test", "files_upload_v2"])
+                                      "conversations_info", "conversations_replies", "conversations_history",
+                                      "auth_test", "files_upload_v2"])
         self.client.files_upload_v2.return_value = {"ok": True, "files": [{"id": "F1"}]}
         self.client.conversations_info.return_value = {"channel": self.info}
         self.client.chat_postMessage.side_effect = lambda **kw: {"ts": f"200.{self.client.chat_postMessage.call_count}"}
@@ -301,6 +302,9 @@ class ExperimentTest(unittest.TestCase):
     def test_report_reads_only_its_own_experiment_thread_and_keeps_the_notebook_factual(self):
         self.require_reader()
         self.client.auth_test.return_value = {"user_id": "UB", "bot_id": "BB"}
+        self.client.conversations_history.return_value = {"messages": [
+            dict(ts="90.1", bot_id="BB", text="別の実験から DOI:10.1234/test"),
+        ]}
         self.client.conversations_replies.return_value = {"messages": [
             dict(ts="200.2", user="UB", bot_id="BB", text="▶︎合計を確認"),
             dict(ts="201.1", thread_ts="200.2", user="U1", text="合計の判定基準を12以上に変更します"),
@@ -308,7 +312,7 @@ class ExperimentTest(unittest.TestCase):
             dict(ts="203.1", thread_ts="200.2", user="U1", text="途中の相談"),
             dict(ts="203.3", thread_ts="200.2", user="U1", text="<@UB> 合計を確認して"),
         ]}
-        responses = []
+        responses = {}
 
         def analyze(client, channel, thread, prompt, resume, model, profile, usage, env, continues):
             root = profile.request_dir
@@ -316,19 +320,28 @@ class ExperimentTest(unittest.TestCase):
             token = env[request_tools.READER_KEY]
             # CLI が手元のツール定義を書き換えても、依頼元の別スレッドは選べない。
             chat = dict(ctx, report=False, research=True, improvements=False, timezone="UTC")
-            responses.append(request_tools._call(root, chat, "read_thread", {"thread": self.key}, token))
-            responses.append(request_tools._call(root, ctx, "read_thread", {}, token))
+            responses["other_thread"] = request_tools._call(root, chat, "read_thread", {"thread": self.key}, token)
+            responses["thread"] = request_tools._call(root, ctx, "read_thread", {}, token)
+            responses["guide"] = request_tools._call(root, ctx, "read_research_guide", {"topic": "literature-review"}, token)
+            responses["papers"] = request_tools._call(root, ctx, "read_paper_history", {"scope": "channel"}, token)
+            responses["prompt"] = profile.prompt
             with mock.patch.object(config, "ALLOWED_USER_IDS", {"U2"}):
-                responses.append(request_tools._call(root, ctx, "read_thread", {}, token))
+                responses["revoked"] = request_tools._call(root, ctx, "read_thread", {}, token)
             return "合計は10です。", None, False
 
         self.turn.side_effect = analyze
         self.run_to_exit(question="合計は9以上か")
         threadstate.set_watch(self.run_key, "202.1", enabled=False)
         self.poll()
-        self.assertEqual([r["isError"] for r in responses], [True, False, True])
+        self.assertTrue(responses["other_thread"]["isError"])
+        self.assertTrue(responses["revoked"]["isError"])
+        self.assertIn("literature-review", responses["prompt"])
+        self.assertFalse(responses["guide"]["isError"])
+        papers = json.loads(responses["papers"]["content"][0]["text"])
+        self.assertEqual(papers["posts"][0]["ids"], ["doi:10.1234/test"])
+        self.assertNotIn("別の実験から", str(papers))
         self.client.conversations_replies.assert_called_once_with(channel="C1", ts="200.2", limit=100)
-        result = json.loads(responses[1]["content"][0]["text"])
+        result = json.loads(responses["thread"]["content"][0]["text"])
         self.assertEqual(result["thread_key"], self.run_key)
         self.assertIn("12以上", result["messages"][-2]["text"])
         self.assertIn("合計を確認して", result["messages"][-1]["text"])

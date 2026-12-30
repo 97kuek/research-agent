@@ -418,6 +418,8 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
     channel, thread = key.split(":", 1)
     choice = run.get("report_settings", run)
     ctx = {"experiments": profile.experiments, "report": True}
+    if profile.research:
+        ctx["paper_thread"] = thread
     profile = controls.improved(profile, channel)
     if groups:
         ctx["metrics"] = figures.summary(groups)
@@ -447,6 +449,9 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
                 return plots.call(name, args)
             if name == "read_research_note":
                 return research_memory.read_note(notes, **args)
+            if name == "read_paper_history":
+                _profile(client, run)
+                return slack_reader.paper_history(client, channel, thread, **args)
             if name == "read_thread":
                 return slack_reader.read_thread(client, channel, config.ALLOWED_USER_IDS, thread,
                                                 after=args.get("after"), requester=run["owner"])
