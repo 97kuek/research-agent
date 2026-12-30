@@ -13,6 +13,16 @@ from .prompts import render
 from .usage import model_name
 
 log = logging.getLogger(__name__)
+_INVITERS = "_weekly_inviters"
+
+
+def remember_inviter(channel, owner, scope):
+    """週報の登録前に停止しても、棚卸しの直近の利用者に登録者を替えない。"""
+    with threadstate.edit(_INVITERS) as inviters:
+        if channel in inviters:
+            return False
+        inviters[channel] = {"owner": owner, "scope": scope}
+    return True
 
 
 def register(store, channel, owner, profile):
@@ -27,6 +37,8 @@ def register(store, channel, owner, profile):
 def sync(client, store):
     """既存の研究と、招待時に登録できなかった研究を補う。停止・削除した予定には触れない。"""
     targets = threadstate.review_targets()
+    # 招待者の記録がない旧版の研究だけ、従来の棚卸し対象から週報を作る。
+    targets.update(threadstate.get(_INVITERS))
     for channel in targets.keys() - store.weekly_defaults():
         try:
             state = targets[channel]

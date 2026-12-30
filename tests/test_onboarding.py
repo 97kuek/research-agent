@@ -164,20 +164,47 @@ class OnboardingTest(unittest.TestCase):
         self.client.chat_postMessage.side_effect = TimeoutError()
         with self.assertLogs(onboarding.log, "WARNING"):
             self.join("C2")
-        self.join("C2", subtype="channel_join")
+        self.join("C2", inviter="U2", subtype="channel_join")
         self.client.chat_postMessage.assert_called_once()
         self.assertFalse(sessions.load())
+        store = controls.store()
+        weekly, = store.list("U1", "C2", "any")
+        self.assertEqual(weekly["id"], jobs.weekly_id("C2"))
         self.assertTrue(onboarding.help_menu(self.client, "C2", "U1"))
         # Slack からの応答だけが欠けていた場合、実物のボタンを押せば会話を始められる。
         post = self.client.chat_postMessage.call_args.kwargs
-        body = {"user": {"id": "U1"}, "channel": {"id": "C2"}, "actions": [post["blocks"][-1]["elements"][0]],
+        body = {"user": {"id": "U2"}, "channel": {"id": "C2"}, "actions": [post["blocks"][-1]["elements"][0]],
                 "message": {"text": post["text"], "ts": "101.2"}}
         onboarding.respond(self.client, body)
         body["message"]["ts"] = "102.3"
         onboarding.respond(self.client, body)
         self.assertEqual(sessions.load(), {"C2:101.2": None})
         self.assertTrue(threadstate.get("C2:101.2")["research_intro"])
+        self.assertEqual(threadstate.review_targets()["C2"]["owner"], "U1")
+        onboarding.weekly_report.sync(self.client, store)
+        self.assertEqual(store.list("U1", "C2", "any"), [weekly])
+        self.assertFalse(store.list("U2", "C2", "any"))
         self.client.chat_postMessage.assert_called_once()
+
+    def test_weekly_retry_retains_first_inviter_and_workspace_after_other_members_join_and_talk(self):
+        config.ADMIN_CHANNEL_ID = "C1"
+        with (patch.object(controls, "store", side_effect=OSError()),
+              patch.object(self.client, "chat_postMessage", side_effect=ConnectionRefusedError()),
+              self.assertLogs(onboarding.log, "WARNING")):
+            self.join("C2", inviter="U1")
+        self.join("C2", inviter="U2")
+        store = controls.store()
+        scope = controls.scope(profiles.current(self.client, "C2"))
+        with patch.object(controls, "scope", return_value="other"):
+            onboarding.research_review.track("C2", "U2", "other", "100.1")
+            onboarding.weekly_report.sync(self.client, store)
+        self.assertFalse(store.weekly_defaults())
+        onboarding.research_review.track("C2", "U2", scope, "100.2")
+        onboarding.weekly_report.sync(self.client, store)
+        weekly, = store.list("U1", "C2", "any")
+        self.assertEqual((weekly["id"], weekly["scope"]), (jobs.weekly_id("C2"), scope))
+        self.assertFalse(store.list("U2", "C2", "any"))
+        self.assertEqual(threadstate.review_targets()["C2"]["owner"], "U2")
 
     def test_unregistered_existing_folder_cannot_fall_back_to_shared_workspace(self):
         config.ADMIN_CHANNEL_ID = "C1"

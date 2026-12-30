@@ -181,6 +181,15 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
                 "研究フォルダを作成できません。既存フォルダを使う場合は管理者が config/channels.local.toml に"
                 "接続先を設定してください。設定後に Research Agent をメンションしてください。"))
             return
+        # 招待者が週報の登録者。案内の送信結果や、後で案内を開いた人には依存しない。
+        if not admin and (profile := profiles.from_info(info)) and profile.research:
+            scope = controls.scope(profile)
+            if weekly_report.remember_inviter(channel, inviter, scope):
+                research_review.track(channel, inviter, scope)
+                try:
+                    weekly_report.register(controls.store(), channel, inviter, profile)
+                except Exception as exc:
+                    log.warning("週報は次の定期確認で登録します (%s)", type(exc).__name__)
         # 成否が分からない投稿の再送を避ける。案内はメンションだけで再表示できる。
         sent[channel] = None
         threadstate.update(_KEY, welcome=sent)
@@ -196,12 +205,6 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
             log.warning("welcome unconfirmed for %s (%s)", channel, type(exc).__name__)
             return
         _register(channel, ts, sent)
-        if not admin and (profile := profiles.from_info(info)) and profile.research:
-            research_review.track(channel, inviter, controls.scope(profile))
-            try:
-                weekly_report.register(controls.store(), channel, inviter, profile)
-            except Exception as exc:
-                log.warning("週報は次の定期確認で登録します (%s)", type(exc).__name__)
     # モデルや Slack を待っている間に、別のチャンネルの招待も受け付ける。
     try:
         _greet(client, info, ts, inviter, admin, run_turn)
