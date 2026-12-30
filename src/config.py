@@ -102,7 +102,6 @@ APPROVE_PATTERN = re.compile(
     r"^(承認|承認します|ok|okay|おk|おけ|おっけー|オッケー|はい|yes|実行して(ください)?|お願い(します)?|おねがい(します)?)[\s!。.]*$",
     re.IGNORECASE,
 )
-REJECT_PATTERN = re.compile(r"^(却下|やめる|やめて|やめます|キャンセル|中止|いいえ|no|cancel)[\s!。.]*$", re.IGNORECASE)
 # 承認の依頼に付けるボタン（bot.approval_buttons）
 APPROVE_ACTION = "approval_approve"
 REJECT_ACTION = "approval_reject"

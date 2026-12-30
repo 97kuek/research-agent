@@ -144,7 +144,7 @@ def revoke_unused(thread, items):
 
 
 def withdraw(thread, ids, *, owner=None):
-    """却下時はボタンや返信の利用者、CLI からの取り下げ時は現在の依頼者を照合する。"""
+    """却下時はボタンを押した人、CLI からの取り下げ時は現在の依頼者を照合する。"""
     if owner is None:
         owner = os.environ.get("AGENT_OWNER")
     with _entry(thread) as entry:

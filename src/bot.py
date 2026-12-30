@@ -49,7 +49,6 @@ from .config import (
     MAX_UPLOADS,
     MODELS,
     REJECT_ACTION,
-    REJECT_PATTERN,
     RESTART_GIVE_UP,
     RESTART_NOTICE,
     RUNTIME_DIR,
@@ -229,15 +228,20 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
                 threadstate.update(key, feedback_card=None)
                 handle_request(client, event, f"【修正の依頼】{prompt}", model, effort, feedback_mode=True)
             return
-        # 相談の返事を、同じスレッドで待っている別の操作への返答と取り違えない。
-        if pending and (approve or REJECT_PATTERN.match(answer)):
-            question = review_card.question_for(threadstate.get(key), event.get("user"), event["ts"])
+        # 文字での承認にはボタンを案内する。相談への返事や取り消しの意図は会話中のモデルに渡す。
+        if pending and approve:
+            state = threadstate.get(key)
+            question = review_card.question_for(state, event.get("user"), event["ts"])
             if question and profile is None:
                 profile = _request_profile(client, channel, thread_ts)
                 if profile is None:
                     return
             if not question or question["scope"] != controls.scope(profile):
-                finish_approval(client, event, model, effort, approve=bool(approve))
+                if _posted_approvals(state, event):
+                    post_reply(client, channel, thread_ts, "コマンドを確認し、承認ボタンを押してください。")
+                else:
+                    client.chat_postEphemeral(channel=channel, thread_ts=thread_ts, user=event["user"],
+                                              text="この投稿より前に、あなたが回答できる承認依頼はありません。")
                 return
         handle_request(client, event, prompt, model, effort, automatic=automatic, profile=profile)
 
@@ -329,42 +333,33 @@ def on_feedback(ack, body, client):
             finish_feedback(client, key, approve=action["action_id"] == "feedback_approve")
 
 
-def finish_approval(client, event, model, effort, approve, ids=None, message_ts=None):
+def _posted_approvals(state, event):
+    """返信やボタン操作より前に、本人にコマンド全文を掲示したカードだけを返す。"""
+    return [card for card in state.get("approval_messages", [])
+            if card.get("owner") == event["user"] and Decimal(card["ts"][-1]) < Decimal(event["ts"])]
+
+
+def finish_approval(client, event, model, effort, approve, ids, message_ts):
     """承認待ちの操作を閉じ、結果を伝えて CLI に続きをさせる。承認なら、同じコマンドが 1 回だけ通るようになる。
 
     実行できるのは、ボタンを押したメッセージに全文を掲示した分だけ。
     もう答えが出ていたら、何もしない（ボタンの 2 度押しなど）。
     """
     owner = event.get("user")
-    if owner not in ALLOWED_USER_IDS:
+    if owner not in ALLOWED_USER_IDS or not ids or not message_ts:
         return
     key = sessions.thread_key(event["channel"], event.get("thread_ts") or event["ts"])
-    # 長い依頼は最後の投稿まで届いて初めて承認できる。ターン終了を待つ間に届いた依頼も対象外。
     with thread_locks[key]:
-        shown = []
-        for request in threadstate.get(key).get("approval_messages", []):
-            if request.get("owner") != owner:
-                continue
-            last_ts = request["ts"][-1]
-            if Decimal(last_ts) >= Decimal(event["ts"]):
-                continue
-            if ids is None or (last_ts == message_ts and request["ids"] == ids):
-                shown.extend(request["ids"])
-        if not shown:
-            if ids is None:
-                client.chat_postEphemeral(channel=event["channel"], thread_ts=key.split(":", 1)[1], user=owner,
-                                          text="この投稿より前に、あなたが回答できる承認依頼はありません。")
+        cards = _posted_approvals(threadstate.get(key), event)
+        if not any(card["ts"][-1] == message_ts and card["ids"] == ids for card in cards):
             return
-        if approve and (ids is None or not message_ts):
-            post_reply(client, event["channel"], event.get("thread_ts") or event["ts"], "コマンドを確認し、承認ボタンを押してください。")
-            return
-        items = (approvals.approve(key, shown, owner=owner, button=True) if approve
-                 else approvals.withdraw(key, shown, owner=owner))
+        items = (approvals.approve(key, ids, owner=owner, button=True) if approve
+                 else approvals.withdraw(key, ids, owner=owner))
         if not items:
             return
         # ボタンの照合から実行完了まで同じスレッドの別の依頼に許可を渡さない。
         try:
-            clear_approval_messages(client, event["channel"], key, shown)
+            clear_approval_messages(client, event["channel"], key, ids)
             if not approve:
                 handle_request(client, event, render("rejected"), model, effort, rejected=True)
                 return
@@ -438,14 +433,14 @@ def post_approval_requests(client, channel, thread_ts, key, *, can_share=None):
         threadstate.update(key, approval_messages=threadstate.get(key).get("approval_messages", []) + [card])
 
 
-def clear_approval_messages(client, channel, key, ids=None):
-    """答えが出たか、取り下げた承認の依頼のメッセージを消す。スマホで読むときに邪魔になるため。ids を渡すと、その承認 ID のメッセージだけ。
+def clear_approval_messages(client, channel, key, ids):
+    """回答済みか、取り下げた承認 ID を含むメッセージだけを消す。
 
     CLI はこのメッセージを読んでいない（コマンドはガードの返事と【承認】の依頼で受け取る）ので、消しても文脈は変わらない。
     何を承認したかは guard.log に残る。
     """
     requests = threadstate.get(key).get("approval_messages", [])
-    answered = [request for request in requests if ids is None or set(request["ids"]) & set(ids)]
+    answered = [request for request in requests if set(request["ids"]).intersection(ids)]
     for request in answered:
         for ts in request["ts"]:
             try:

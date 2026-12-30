@@ -36,7 +36,7 @@ class TurnsInAThreadTest(BotTestCase):
 
 
 class ApprovalMessagesTest(BotTestCase):
-    """承認には確認付きのボタンが必要。却下は返信でも受け付ける。"""
+    """承認・却下は本人が押したボタンの対象に限る。"""
 
     def setUp(self):
         super().setUp()
@@ -183,12 +183,20 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertIn("confirm", approve)
         self.assertNotIn("confirm", reject)
 
-    def test_reject_button_runs_nothing(self):
+    def test_negative_reply_defers_to_model_and_reject_button_closes_only_its_card(self):
         self.ask()
+        self.ask("git push origin topic")
+        before = approvals.pending(self.KEY)
+        self.reply("いいえ")
+        self.assertEqual(self.handle.call_args.args[2], "いいえ")
+        self.assertEqual(approvals.pending(self.KEY), before)
+        self.client.chat_delete.assert_not_called()
         self.press(self.bot.REJECT_ACTION, "201.1")
         self.assertEqual(self.deleted(), ["201.1"])
         self.assertTrue(self.handle.call_args.args[2].startswith("【却下】"))
         self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
+        self.assertEqual(approvals.pending(self.KEY), before[1:])
+        self.approve_and_run("202.1", "git push origin topic")
 
     def test_pressing_twice_runs_once(self):
         self.ask()
@@ -206,7 +214,6 @@ class ApprovalMessagesTest(BotTestCase):
                     self.press(action, "201.1", user=user)
                     self.handle.assert_not_called()
                     self.assertTrue(approvals.pending(self.KEY))
-        self.reply("却下", user="peer")
         self.reply("承認", user="peer")
         self.handle.assert_not_called()
         self.client.chat_delete.assert_not_called()
@@ -221,6 +228,9 @@ class ApprovalMessagesTest(BotTestCase):
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.reply("却下", user="peer")
+        self.assertEqual(self.handle.call_args.args[2], "却下")
+        self.client.chat_delete.assert_not_called()
+        self.press(self.bot.REJECT_ACTION, "202.1", user="peer")
         self.assertEqual(self.deleted(), ["202.1"])
         self.assertEqual([item["id"] for item in approvals.pending(self.KEY)], [first])
         self.approve_and_run("201.1", "git push")
