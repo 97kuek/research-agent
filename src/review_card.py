@@ -1,8 +1,9 @@
 """夜間の確認事項を、次に研究者が話しかけたとき本人にだけ見せる。"""
 
 import logging
+from decimal import Decimal
 
-from . import config, controls, profiles, research_memory, slack_delivery, threadstate
+from . import config, controls, profiles, research_memory, sessions, slack_delivery, threadstate
 from .slack_blocks import actions, labeled, plain, proposal_blocks
 
 log = logging.getLogger(__name__)
@@ -62,6 +63,13 @@ def _card(item, can_share):
     return {"text": text, "blocks": blocks}, [name for name, _ in choices]
 
 
+def question_for(state, owner, ts, target=None):
+    """表示より先に投稿され、処理を待っていた発言には質問を添えない。"""
+    question = state.get("review_questions", {}).get(owner)
+    if question and (target is None or question["scope"] == target) and Decimal(ts) > Decimal(question["ts"]):
+        return question
+
+
 def show(client, channel, thread, owner, target):
     key = "_research_review:" + channel
     item = threadstate.get(key).get("pending")
@@ -78,13 +86,22 @@ def show(client, channel, thread, owner, target):
         if not _replace(key, item, shown):
             return
         try:
-            slack_delivery.without_retries(client).chat_postEphemeral(
+            response = slack_delivery.without_retries(client).chat_postEphemeral(
                 channel=channel, thread_ts=thread, user=owner, **card)
         except Exception as exc:
             # 一時カードは配信履歴を照合できない。未送信と分かるときだけ次の会話で再試行する。
             if slack_delivery.not_sent(exc):
                 _replace(key, shown, item)
             raise
+        # 一時メッセージはスレッドの履歴から読み直せない。教訓のボタンとは別に質問を残す。
+        if item.get("question") and response.get("ok") is True:
+            ts = response["message_ts"]
+            if not isinstance(ts, str) or not Decimal(ts).is_finite():
+                raise ValueError("質問の表示時刻を確認できませんでした。")
+            with threadstate.edit(sessions.thread_key(channel, thread)) as state:
+                state.setdefault("review_questions", {})[owner] = {
+                    "scope": target, "ts": ts, "question": item["question"],
+                }
     except Exception as exc:
         log.warning("夜間の確認案を表示できませんでした (%s)", type(exc).__name__)
 

@@ -26,6 +26,7 @@ class ReviewCardTest(unittest.TestCase):
         self.info = {c: dict(id=c, name=n, is_member=True, is_private=False, is_ext_shared=False)
                      for c, n in (("C1", "lab"), ("C9", "admin"))}
         self.client = Mock()
+        self.client.chat_postEphemeral.return_value = {"ok": True, "message_ts": "2.1"}
         self.client.conversations_info.side_effect = lambda channel: {"channel": self.info[channel]}
         self.client.chat_postMessage.return_value = {"channel": "C9", "ts": "4.2"}
         self.scope = controls.scope(profiles.from_info(self.info["C1"]))
@@ -57,6 +58,9 @@ class ReviewCardTest(unittest.TestCase):
         self.assertTrue(remaining["replace_original"])
         self.assertEqual(remaining["text"], self.pending["question"])
         self.assertNotIn(self.pending["lesson"], str(remaining))
+        question = review_card.question_for(threadstate.get("C1:1.1"), "U1", "3.1")
+        self.assertEqual(question["question"], self.pending["question"])
+        self.assertNotIn("lesson", question)
 
     def test_only_owner_can_request_an_anonymized_proposal_once(self):
         threadstate.update(self.key, pending=self.pending | dict(action="add", before="", shareable=True))
@@ -157,9 +161,10 @@ class ReviewCardTest(unittest.TestCase):
 
     def test_question_only_retries_failed_display_and_never_edits_the_workspace(self):
         threadstate.update(self.key, pending=self.pending | dict(lesson=""))
-        self.client.chat_postEphemeral.side_effect = [ConnectionRefusedError(), {"ok": True}]
+        self.client.chat_postEphemeral.side_effect = [ConnectionRefusedError(), {"ok": True, "message_ts": "2.1"}]
         with self.assertLogs(review_card.log, "WARNING"):
             self.show()
+        self.assertNotIn("review_questions", threadstate.get("C1:1.1"))
         self.show()
         self.show()
         self.assertEqual(self.client.chat_postEphemeral.call_count, 2)
@@ -181,6 +186,7 @@ class ReviewCardTest(unittest.TestCase):
             self.show()
         self.show()
         self.client.chat_postEphemeral.assert_called_once()
+        self.assertNotIn("review_questions", threadstate.get("C1:1.1"))
         self.press("skip")
         self.press("keep")
         self.assertNotIn("pending", threadstate.get(self.key))

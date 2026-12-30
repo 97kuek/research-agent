@@ -229,9 +229,16 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
                 threadstate.update(key, feedback_card=None)
                 handle_request(client, event, f"【修正の依頼】{prompt}", model, effort, feedback_mode=True)
             return
+        # 相談の返事を、同じスレッドで待っている別の操作への返答と取り違えない。
         if pending and (approve or REJECT_PATTERN.match(answer)):
-            finish_approval(client, event, model, effort, approve=bool(approve))
-            return
+            question = review_card.question_for(threadstate.get(key), event.get("user"), event["ts"])
+            if question and profile is None:
+                profile = _request_profile(client, channel, thread_ts)
+                if profile is None:
+                    return
+            if not question or question["scope"] != controls.scope(profile):
+                finish_approval(client, event, model, effort, approve=bool(approve))
+                return
         handle_request(client, event, prompt, model, effort, automatic=automatic, profile=profile)
 
 
@@ -359,7 +366,7 @@ def finish_approval(client, event, model, effort, approve, ids=None, message_ts=
         try:
             clear_approval_messages(client, event["channel"], key, shown)
             if not approve:
-                handle_request(client, event, render("rejected"), model, effort)
+                handle_request(client, event, render("rejected"), model, effort, rejected=True)
                 return
             waited = int((time.time() - min(item["at"] for item in items)) // 60)
             commands = "\n".join(f"```\n{item['command']}\n```" for item in items)
@@ -562,7 +569,8 @@ def _thread_settings(channel, profile, selected):
 
 
 def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False,
-                   saved_scope=None, saved_files=(), approved_scopes=None, *, automatic=False, profile=None):
+                   saved_scope=None, saved_files=(), approved_scopes=None, *, automatic=False, profile=None,
+                   rejected=False):
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
@@ -658,7 +666,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         # 順番待ちのあいだも記録する。CLI に届く前に止まっても続けられるよう、依頼の文も残す
         turn = threadstate.turn(
             key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort,
-            automatic=automatic, resumed=resumed, approved=bool(approved_scopes),
+            automatic=automatic, resumed=resumed, approved=bool(approved_scopes), rejected=rejected,
             scope=scope, files=[str(path) for path in files],
         )
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
@@ -693,34 +701,48 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                                          Path(directory), tool_context, env, connection=linked)
             profile = replace(profile, request_dir=Path(directory),
                               prompt=profile.prompt + "\n\n" + interactive(tool_context))
+        review = None
         if not feedback_mode:
+            research = prepared and prepared[0]["experiments"] and not profile.external
+            if research and not rejected:
+                review = review_card.question_for(current, owner, ts, target)
+            previous = current.get("context", {})
+            prior_review = previous.get("scope") == scope and any(
+                threadstate.personal_review(row, owner, target) for row in previous.get("exchanges", []))
+            resume, cli_scope = sessions.for_turn(key, provider, scope, owner, target,
+                                                  review=review, prior_review=prior_review)
             if profile.guard:
                 prompt += "\n\n" + thread_brief(client, channel, thread_ts, key)
             if introduction := onboarding.intro(current, channel, profile):
                 prompt += "\n\n" + introduction
-            history, prior = threadstate.handoff(key, scope, provider, ALLOWED_USER_IDS)
+            history, prior = threadstate.handoff(key, scope, provider if resume else None, ALLOWED_USER_IDS,
+                                                 owner=owner, target=target)
             # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。
             prompt += history
             prompt += experiments.context(key, run, event.get("user"), ALLOWED_USER_IDS, target,
                                           paper=prepared and prepared[0]["paper"])
-            if prepared and prepared[0]["experiments"] and not profile.external:
+            if research:
                 prompt += experiments.research_context(profile.work_dir)
-                review_card.show(client, channel, thread_ts, owner, target)
+                if review:
+                    text = json.dumps(review["question"], ensure_ascii=False)
+                    prompt += "\n\n" + render("review_question", question=text)
+                elif not rejected:
+                    review_card.show(client, channel, thread_ts, owner, target)
             if prior and history:
                 prompt += "\n前の添付ファイル\n" + "\n".join(prior)
             files_for_cli = [*map(Path, prior), *files]
         else:
+            resume = feedback.session()
             files_for_cli = files
         profile = replace(profile, attachments=tuple(dict.fromkeys(files_for_cli)))
         pending = {} if feedback_mode or approved_scopes else pending_commands(key, scope_for, owner)
         if pending:
             prompt += "\n\n" + render("pending_review", commands=json.dumps(pending, ensure_ascii=False))
-        resume = feedback.session() if feedback_mode else sessions.get(key, provider, scope)
         usage = Usage(key, model, profile.effort, resume, feedback_mode)
 
         def save_session(session):
             # 中断時に同じセッションで再開できるよう、新しい ID が分かった時点で残す。
-            sessions.save(key, session, provider, scope)
+            sessions.save(key, session, provider, cli_scope)
 
         def execute(session):
             return run_turn(client, channel, thread_ts, prompt, session, model, profile, usage, env,
@@ -757,7 +779,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if feedback_mode:
                 feedback.set_session(session_id)
             else:
-                sessions.save(key, session_id, provider, scope)
+                save_session(session_id)
 
         try:
             result, remaining = _deliver_answer(
@@ -773,9 +795,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 workspace.hold(outbox)
                 return
             if owner in ALLOWED_USER_IDS:
-                if prepared and prepared[0]["experiments"] and not profile.external:
+                if research:
                     research_review.track(channel, owner, target, thread_ts)
-                threadstate.remember(key, scope, provider, owner, request, result, files,
+                threadstate.remember(key, scope, provider, owner, request, result, files, review=review,
                                      attachments_through=ts if not resumed and complete else None)
             upload_outbox(client, channel, thread_ts, outbox, can_share=can_share)
             if remaining and owner in ALLOWED_USER_IDS:
@@ -861,6 +883,7 @@ def resume_thread(key, turns):
         try:
             handle_request(
                 client, event, prompt, turn["model"], turn.get("effort"), resumed=True,
+                rejected=turn.get("rejected", False),
                 saved_scope=turn.get("scope"), saved_files=turn.get("files", ()), automatic=turn.get("automatic", False),
             )
         except Exception:

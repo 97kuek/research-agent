@@ -2,6 +2,7 @@
 
 1 つのスレッドで研究を進めると、ターン（Slack の依頼を処理する単位）がいくつも続く。ターンをまたいで要るものをここに置く。
 - brief: スレッドの題と URL（bot.thread_brief）
+- review_questions: 本人にだけ表示した棚卸しの質問と時刻。通常の会話とは分けて持つ。
 - mentions_only, watch_since: メンション限定か、最後に返信範囲を指定した投稿の時刻
 - turns: 受けたのに、まだ終わっていない依頼（順番待ちも含む）。bot が途中で止まるとここに残り、次の起動で続きをさせる（bot.resume_thread）
 - approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、エージェントが取り下げたときに消す（bot.clear_approval_messages）
@@ -103,23 +104,41 @@ def take_unfinished_turns():
         return unfinished
 
 
-def handoff(key, scope, provider, allowed):
-    """別の CLI の担当中に増えた会話だけを、作業場と発言者を照合して返す。"""
+def personal_review(exchange, owner, target):
+    review = exchange.get("review")
+    if review and exchange["user"] == owner and review["scope"] == target:
+        return review
+
+
+def handoff(key, scope, provider, allowed, *, owner=None, target=None):
+    """再開する CLI が知らない会話を渡す。本人にだけ見せた質問は回答と一緒に本人にだけ渡す。"""
     context = get(key).get("context", {})
     if context.get("scope") != scope:
         return "", []
     files = [path for path, user in context.get("files", []) if user in allowed]
     if context.get("provider") == provider:
         return "", files
-    lines = [exchange["text"] for exchange in context["exchanges"] if exchange["user"] in allowed]
+    lines = []
+    for exchange in context["exchanges"]:
+        if exchange["user"] not in allowed:
+            continue
+        if review := personal_review(exchange, owner, target):
+            lines.append("この投稿の前に本人にだけ表示した相談: " + review["question"])
+        lines.append(exchange["text"])
     if not lines:
         return "", files
     return "\n\n" + render("handoff") + "\n" + "\n".join(lines), files
 
 
-def remember(key, scope, provider, user, request, reply, files, *, attachments_through=None):
-    """Slack に返した会話だけを短く保持する。引き継ぎ文自体や CLI の内部イベントは残さない。"""
+def remember(key, scope, provider, user, request, reply, files, *, attachments_through=None, review=None):
+    """Slack での会話を短く保持する。本人だけに見せた相談は共有する本文と分ける。"""
     with edit(key) as thread:
+        # 応答を届けるまでは再開に備えて残し、同じターンで新たに表示した相談は消さない。
+        questions = thread.get("review_questions", {})
+        if review and questions.get(user) == review:
+            del questions[user]
+            if not questions:
+                del thread["review_questions"]
         context = thread.get("context", {})
         if context.get("scope") != scope:
             context = {"scope": scope}
@@ -127,6 +146,8 @@ def remember(key, scope, provider, user, request, reply, files, *, attachments_t
             context.update(provider=provider, exchanges=[])
         exchanges = context["exchanges"]
         exchanges.append({"user": user, "text": f"依頼: {request[:1000]}\n回答: {reply[:3000]}"})
+        if review:
+            exchanges[-1]["review"] = review
         context["exchanges"] = exchanges[-6:]
         known = dict(context.get("files", []))
         known.update((str(path), user) for path in files)

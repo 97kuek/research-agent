@@ -34,6 +34,22 @@ def get(key, provider="claude", scope=None):
     return record.get("id")
 
 
+def for_turn(key, provider, scope, owner, target, *, review, prior_review):
+    """本人だけに見せた相談を含む CLI の履歴は、以後も本人だけが再開する。"""
+    personal = [*scope, {"owner": owner, "target": target}]
+    record = _by_provider(load().get(key)).get(provider, {})
+    if record.get("scope") == personal:
+        return record["id"], personal
+    if prior_review:
+        # 他の参加者が同じ CLI を使った後は、本人の相談も含めた直近の会話から再開する。
+        return None, personal
+    session = record.get("id") if record.get("scope") == scope else None
+    if review and session:
+        # CLI に質問を渡した直後に中断しても、他の参加者が同じ履歴を開かないよう先に保存する。
+        save(key, session, provider, personal)
+    return session, personal if review else scope
+
+
 def save(key, session_id, provider="claude", scope=None):
     with _lock:
         sessions = load()

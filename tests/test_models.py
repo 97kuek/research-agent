@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from bot_case import BotTestCase
-from src import approvals, profiles, request_tools, sessions, threadstate
+from src import approvals, config, controls, profiles, request_tools, research_memory, sessions, threadstate
 
 
 class ModelSelectionTest(BotTestCase):
@@ -154,6 +154,85 @@ class ModelSelectionTest(BotTestCase):
         self.assertTrue(self.codex.call_args_list[0].args[0].startswith("$literature-review 調査"))
         self.mention("100.6", "sol 続き")
         self.assertEqual([c.args[1] for c in self.codex.call_args_list], [None, "X", "X"])
+
+    def show_review(self, question):
+        self.bot.ALLOWED_USER_IDS.add("U2")
+        self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", self.bot.ALLOWED_USER_IDS))
+        self.profile = profiles.load("research", {"work_dir": str(self.folder)})
+        self.lookup.return_value = self.profile
+        self.enterContext(mock.patch.object(profiles, "current", return_value=self.profile))
+        self.client.conversations_replies.return_value = {"messages": []}
+        self.client.chat_postEphemeral.return_value = {"ok": True, "message_ts": "101.000003"}
+        threadstate.update("_research_review:C1", pending=dict(
+            owner="U1", scope=controls.scope(self.profile), question=question, token="review",
+            fingerprint=research_memory.fingerprint(research_memory.documents(self.folder))))
+        self.mention("100.1", "astra 今日の結果は？", thread=None)
+        self.assertIn(question, self.client.chat_postEphemeral.call_args.kwargs["text"])
+        self.assertNotIn(question, self.codex.call_args.args[0])
+
+    def test_only_later_replies_by_the_recipient_get_the_question_even_after_switching_models(self):
+        question = "正答数は同じでした。検索は5件に戻しますか？"
+        self.show_review(question)
+        self.reply("101.000002", "表示前の投稿")
+        self.assertNotIn(question, self.codex.call_args.args[0])
+        self.mention("101.1", "別の人", user="U2")
+        self.assertNotIn(question, self.codex.call_args.args[0])
+        self.mention("101.2", "astra 別の実験", thread=None)
+        self.assertNotIn(question, self.codex.call_args.args[0])
+        self.lookup.return_value = replace(self.profile, work_dir=self.folder / "other")
+        self.reply("101.25", "別の作業場")
+        self.assertNotIn(question, self.codex.call_args.args[0])
+        self.lookup.return_value = self.profile
+        self.mention("101.3", "opus")
+        self.claude.return_value = ("一時的な失敗", None, True)
+        self.reply("101.4", "そうして")
+        prompt = self.claude.call_args.args[0]
+        self.assertEqual(prompt.splitlines()[0], "そうして")
+        self.assertIn(question, prompt)
+        self.claude.return_value = ("回答", "C", False)
+        with mock.patch.object(self.bot, "post_reply", side_effect=TimeoutError()):
+            self.reply("101.45", "もう一度")
+        self.assertIn(question, self.claude.call_args.args[0])
+        self.reply("101.5", "じゃあ7件なら？")
+        self.assertIn(question, self.claude.call_args.args[0])
+        self.assertNotIn("review_questions", threadstate.get(self.KEY))
+        self.reply("101.6", "続き")
+        self.assertEqual(self.claude.call_args.args[1], "C")
+        self.assertNotIn(question, self.claude.call_args.args[0])
+        self.mention("101.7", "別の参加者の質問", user="U2")
+        prompt, resume = self.claude.call_args.args[:2]
+        self.assertIsNone(resume)
+        self.assertIn("じゃあ7件なら？", prompt)
+        self.assertNotIn(question, prompt)
+        self.mention("101.8", "元の相談に戻ろう")
+        self.assertIn(question, self.claude.call_args.args[0])
+        self.mention("101.85", "astra その続き")
+        self.assertIn(question, self.codex.call_args.args[0])
+        self.mention("101.9", "別の人の続き", user="U2")
+        self.assertIsNone(self.codex.call_args.args[1])
+        self.assertNotIn(question, self.codex.call_args.args[0])
+
+    def test_review_reply_does_not_reject_a_pending_command_and_buttons_do_not_consume_the_question(self):
+        question = "評価の対象を増やしますか？"
+        self.show_review(question)
+        self.client.chat_postMessage.side_effect = [{"ts": "102.1"}, {"ts": "102.2"}]
+        with mock.patch.dict(os.environ, self.codex.call_args.args[-1]):
+            first = approvals.request(self.KEY, "git push origin first", "送信")
+            self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+            second = approvals.request(self.KEY, "git push origin second", "送信")
+            self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        event = {"channel": "C1", "ts": "103.1", "user": "U1", "thread_ts": "100.1"}
+        self.bot.finish_approval(self.client, event, None, None, False, [first], "102.1")
+        self.assertNotIn(question, self.codex.call_args.args[0])
+        self.reply("103.2", "いいえ")
+        prompt, resume = self.codex.call_args.args[:2]
+        self.assertEqual(resume, "X")
+        self.assertEqual(prompt.splitlines()[0], "いいえ")
+        self.assertIn(question, prompt)
+        self.assertEqual([a["id"] for a in approvals.pending(self.KEY)], [second])
+        self.mention("103.3", "他の人", user="U2")
+        self.assertIsNone(self.codex.call_args.args[1])
+        self.assertNotIn(question, self.codex.call_args.args[0])
 
     def test_both_engines_keep_questions_pending_and_replace_changed_pushes(self):
         self.client.chat_postMessage.side_effect = lambda **kw: {"ts": f"200.{self.client.chat_postMessage.call_count}"}
