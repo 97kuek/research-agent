@@ -113,6 +113,35 @@ class RatingsTest(BotTestCase):
         self.client.conversations_history.assert_not_called()
         self.assertEqual(self.rows("SELECT thread_ts,message_ts,reply_id FROM replies"), [("200.1", "201.1", "weekly")])
 
+    def test_report_recovery_consumes_the_confirmed_length_across_splitter_changes(self):
+        from src import slack_delivery
+
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        prefix = "文" * (self.bot.SLACK_CHUNK - len(" 10.1234/abc")) + " "
+        text = prefix + "10.1234/abc.test-123"
+        report = dict(text=text, footer="1s")
+        self.client.chat_postMessage.side_effect = KeyboardInterrupt()
+        saved = []
+
+        def send():
+            return slack_delivery.send_chunk(self.client, "C1", "100.1", report, self.bot.post_reply,
+                                             lambda: saved.append(json.dumps(report)))
+
+        with self.assertRaises(KeyboardInterrupt):
+            send()
+        first = self.client.chat_postMessage.call_args.kwargs
+        self.assertEqual(first["text"], prefix)
+        for sent in (prefix, text[:self.bot.SLACK_CHUNK]):
+            report = json.loads(saved[0])
+            if sent != prefix:
+                # 旧版は文献 ID の途中まで送信済み。保存済みの文字数を優先する。
+                report["chunk_size"] = len(sent)
+            self.client.conversations_replies.return_value = {"messages": [
+                {**first, "text": sent, "bot_id": "B1", "ts": "200.1"}]}
+            self.assertFalse(send())
+            self.assertEqual(sent + report["text"], text)
+        self.client.chat_postMessage.assert_called_once()
+
     def test_storage_failure_does_not_repeat_a_delivered_reply(self):
         self.db.mkdir()
         ts = self.bot.post_reply(self.client, "C1", "100.1", "結果", reply_id="example")

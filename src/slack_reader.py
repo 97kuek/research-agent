@@ -276,6 +276,22 @@ def read_thread(client, channel, allowed, thread, after=None, *, experiment=None
     return json.dumps(result, ensure_ascii=False)
 
 
+_REFERENCE = re.compile(
+    r"<?https?://[^\s<>]+>?|(?:(?:doi|arxiv|pmid)\s*[:：]\s*|10\.\d{4,9}(?:/|%2f))\S+",
+    re.IGNORECASE,
+)
+
+
+def chunk_size(text, limit):
+    """URL や文献 ID は次の投稿にまとめる。履歴で別の回答とつなぐ必要がなくなる。"""
+    if len(text) <= limit:
+        return len(text)
+    for ref in _REFERENCE.finditer(text, 0, limit * 2):
+        if 0 < ref.start() < limit < ref.end():
+            return ref.start()
+    return limit
+
+
 _PAPER_ID = re.compile(
     r"(?<![\w./:@%?=&#-])(?:"
     r"(?:https?://(?:dx\.)?doi\.org/|doi\s*[:：]\s*)?"

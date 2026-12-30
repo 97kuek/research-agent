@@ -158,6 +158,27 @@ class SlackReaderTest(unittest.TestCase):
         self.assertEqual(replies.call_args.kwargs["oldest"], ts)
         self.client.conversations_history.assert_not_called()
 
+    def test_paper_history_keeps_identifiers_at_every_split_and_separates_other_replies(self):
+        from bot_case import config
+
+        for ref, expected in (
+            ("10.1234/abc.test-123", "doi:10.1234/abc.test-123"),
+            ("<https://doi.org/10.1234%2Fab%2Fc|論文>", "doi:10.1234/ab/c"),
+            ("https://arxiv.org/pdf/2401.01234v2.pdf", "arXiv:2401.01234v2"),
+            ("PMID: 123456", "PMID:123456"),
+            ("https://openreview.net/forum?id=AbCd_09", "OpenReview:AbCd_09"),
+        ):
+            for offset in range(1, len(ref)):
+                prefix = "文" * (config.SLACK_CHUNK - offset - 1) + " "
+                text = prefix + ref
+                size = slack_reader.chunk_size(text, config.SLACK_CHUNK)
+                self.client.conversations_replies.return_value = {"messages": [
+                    message(f"170000000{i}.000001", chunk, thread_ts=PARENT, bot_id="BBOT")
+                    for i, chunk in enumerate((text[:size], text[size:], "unrelated"), 1)
+                ]}
+                result = json.loads(slack_reader.paper_history(self.client, "C1", PARENT))
+                self.assertEqual([post["ids"] for post in result["posts"]], [[expected]], (ref, offset))
+
     def test_invalid_or_foreign_thread_never_reads_messages(self):
         for thread in (f"C2:{PARENT}", "C1:invalid", "", f"C1:{PARENT}:extra",
                        "https://workspace.slack.com/archives/C2/p1700000000000001"):

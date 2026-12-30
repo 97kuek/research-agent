@@ -66,7 +66,8 @@ def send_chunk(client, channel, thread, report, post_reply, save):
         thread = report.get("first_ts")
     check = bool(report.get("receipt"))
     # 中断前の投稿を履歴と照合するときは、当時送った文字数だけを消費する。
-    size = report.get("chunk_size", config.SLACK_CHUNK) if check else config.SLACK_CHUNK
+    size = (report.get("chunk_size", config.SLACK_CHUNK) if check
+            else slack_reader.chunk_size(report["text"], config.SLACK_CHUNK))
     chunk, rest = report["text"][:size], report["text"][size:]
     if not check:
         report["receipt"] = secrets.token_hex(16)

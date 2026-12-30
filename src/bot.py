@@ -112,15 +112,16 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
     last_blocks は最後のメッセージに足すブロック（ボタンなど）。
     """
     posted = []
-    chunks = [text[i : i + SLACK_CHUNK] for i in range(0, len(text), SLACK_CHUNK)] or [""]
-    if metadata and len(chunks) != 1:
+    if metadata and len(text) > SLACK_CHUNK:
         raise ValueError("送信を照合する投稿は1件ずつ渡してください。")
     destination = {"channel": channel, "thread_ts": thread_ts}
     if metadata:
         destination["metadata"] = metadata
-    for index, chunk in enumerate(chunks):
+    while True:
+        size = slack_reader.chunk_size(text, SLACK_CHUNK)
+        chunk, text = text[:size], text[size:]
         blocks = [{"type": "markdown", "text": chunk}]
-        last = index == len(chunks) - 1
+        last = not text
         if last:
             blocks.extend(last_blocks)
             if footer:
@@ -138,7 +139,8 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
                 res = client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                                text="直前のコマンドを確認してください。", blocks=list(last_blocks))
         posted.append(posted_ts(res, channel))
-    return posted
+        if last:
+            return posted
 
 
 def post_reply(client, channel, thread_ts, text, footer=None, *, reply_id=None, metadata=None):
