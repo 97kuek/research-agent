@@ -55,9 +55,9 @@
 | 保存先 | 内容と照合先 |
 | --- | --- |
 | `research-folders.json` | 自動作成した研究フォルダとチャンネル ID の対応。手動設定は [チャンネル設定](research-memory.md#既存フォルダを使うときとチャンネル名を変えるとき) を参照 |
-| `threads.json` | チャンネル ID と親投稿の時刻を組にしたキーで、会話、実行中の依頼、配信待ち、カード、実験の進行を管理。招待、研究ごとの棚卸し、モデル設定にも専用のキーがある |
+| `threads.json` | チャンネル ID と親投稿の時刻を組にしたキーで、会話、実行中の依頼、配信待ち、カード、実験の進行を管理。週報の招待者と作業場の照合情報、棚卸しで確認した投稿 ID、モデル設定はチャンネルごとに記録 |
 | `sessions.json` | スレッドごとの登録状態と、CLI ごとのセッション ID・再開できる範囲 |
-| `approvals.json` | [approvals.py](../src/approvals.py) が管理する保留中のコマンドと一度限りの許可。再起動時は実行許可を失効させる |
+| `approvals.json` | [approvals.py](../src/approvals.py) が管理する保留中のコマンドと一度限りの許可。実行先と権限を照合してから保留を許可に切り替える。再起動時は実行許可を失効させる |
 | `attachments/` | 受信資料をチャンネルと投稿ごとに保存。送信用の添付は各作業場の `outbox/` に依頼ごとに分ける。[workspace.py](../src/workspace.py) が送信済みと保留を区別 |
 | `experiments/<実行ID>/` | `runner.lock`、`output.log`、`returncode` と出力ファイル。[実験ノート](database.md#実験ノート)の `run_id` と照合 |
 | `feedback/` | `state.json` に確認中の変更、`worktree/` に修正作業用のファイル、`repository.git/` に保存したブランチ |
