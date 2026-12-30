@@ -1,4 +1,4 @@
-"""一時 DB の旧評価を実際の夜間の棚卸しと承認に通す。会話、CLI と Slack は架空。"""
+"""架空の会話を夜間の棚卸しと改善案の承認に通す。CLI と Slack は模擬する。"""
 
 import json
 import sqlite3
@@ -10,20 +10,20 @@ from unittest.mock import Mock, patch
 
 from slack_sdk.errors import SlackApiError
 
-from bot_case import config, legacy_rating
-from src import claude, codex, controls, profiles, ratings, scheduler, threadstate
+from bot_case import config
+from src import claude, codex, controls, profiles, ratings, research_review, scheduler, threadstate, usage_report
 
 IDEA = dict(kind="instruction", action="add", basis="explicit", reason="条件をそろえると差を読み取れた。",
             instruction="比較表では条件と単位をそろえる。")
 MIDNIGHT = 1_800_025_200  # UTC の15時は日本の0時
 
 
-class ReviewTest(unittest.TestCase):
+class NightlyImprovementsTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(threadstate, "THREADS_FILE", self.root / "threads.json"))
         self.enterContext(patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, ADMIN_USER_IDS={"U1"},
-                                         ADMIN_CHANNEL_ID="C9"))
+                                         ADMIN_CHANNEL_ID="C9", RUNTIME_DIR=self.root))
         self.store = controls.store()
         self.store.sync_review(owner="U1", channel="C9", timezone="Asia/Tokyo", now=MIDNIGHT - 1)
         self.due = self.store.list("U1", "C9", "rating-review")[0]["next_at"]
@@ -34,17 +34,25 @@ class ReviewTest(unittest.TestCase):
         self.client.conversations_info.side_effect = lambda channel: {"channel": self.info[channel]}
         self.client.conversations_replies.side_effect = self.messages
         self.client.chat_postMessage.side_effect = lambda **kw: {"ts": "5.1", "channel": kw["channel"]}
-        self.enterContext(patch.object(profiles, "entries", return_value=[
-            ("C1", {"profile": "research", "model": "astra"}), ("C9", {"profile": "research", "model": "opus"}),
-        ]))
+        entries = []
+        for channel, model in (("C1", "astra"), ("C9", "opus")):
+            folder = self.root / channel
+            folder.mkdir()
+            entries.append((channel, dict(profile="research", model=model, work_dir=folder)))
+        self.enterContext(patch.object(profiles, "entries", return_value=entries))
         self.turn = Mock(return_value=(json.dumps({"proposal": IDEA}), "unused", False))
+
+    def track(self, channel="C1"):
+        profile = profiles.from_info(self.info[channel])
+        ts = f"{MIDNIGHT - 90}.1"
+        research_review.track(channel, "U1", controls.scope(profile), ts, ts)
 
     @staticmethod
     def messages(channel, ts, **kw):
         return {"messages": [
             {"user": "U1", "ts": ts, "text": "架空の結果を比較するための依頼です"},
-            {"bot_id": "B1", "thread_ts": ts, "ts": "2.1", "text": "非公開の回答" + channel},
-            {"user": "U1", "thread_ts": ts, "ts": "3.1", "text": "単位をそろえてほしい"},
+            {"bot_id": "B1", "thread_ts": ts, "ts": f"{MIDNIGHT - 60}.1", "text": "非公開の回答" + channel},
+            {"user": "U1", "thread_ts": ts, "ts": f"{MIDNIGHT - 30}.1", "text": "単位をそろえてほしい"},
         ]}
 
     def night(self, day=0):
@@ -56,9 +64,8 @@ class ReviewTest(unittest.TestCase):
             self.assertIsNone(result)
             return status
 
-    def test_before_after_and_choice_feed_one_approval_without_a_second_post(self):
-        legacy_rating()
-        legacy_rating(value="up", user="U2")
+    def test_conversation_feeds_one_approval_without_a_second_post(self):
+        self.track()
         self.assertEqual(self.night(), "sent")
         self.assertEqual(self.night(1), "skipped")
         self.turn.assert_called_once()
@@ -70,19 +77,18 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("非公開の回答C1", body)
         self.assertIn("単位をそろえてほしい", body)
         self.assertNotIn("U1", body)
-        self.assertCountEqual([v["評価"] for v in json.loads(body)["評価"]], ["👍", "👎"])
+        self.assertNotIn("評価", json.loads(body))
         self.client.chat_postMessage.assert_called_once()
         card = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(card["channel"], "C9")
         self.assertEqual(card["blocks"][1]["text"]["text"], IDEA["instruction"])
         self.assertIn(IDEA["reason"] + "（本人の説明）", str(card))
-        for vote in ("👍", "👎"):
-            self.assertNotIn(vote, str(card))
         self.assertNotIn("U1", str(card))
         for word in ("架空の結果", "非公開の回答", "単位をそろえてほしい"):
             self.assertNotIn(word, str(card))
-            for path in self.root.iterdir():
-                self.assertNotIn(word.encode(), path.read_bytes())
+            for path in self.root.rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(word.encode(), path.read_bytes())
         manager = controls.improvements()
         self.assertEqual(manager.instructions("C1"), "")
         button = card["blocks"][-1]["elements"][0]
@@ -90,23 +96,22 @@ class ReviewTest(unittest.TestCase):
         manager.respond(self.client, body | {"user": {"id": "U1"}})
         self.assertEqual(manager.instructions("C1"), IDEA["instruction"])
 
-    def test_unrated_withdrawn_revoked_and_late_ratings_are_silent(self):
-        legacy_rating(value=None)
-        legacy_rating(user="U2")
-        config.ALLOWED_USER_IDS.remove("U2")
-        legacy_rating("C9", at=int(self.due) * 1_000_000 + 1)
+    def test_historical_votes_remain_reportable_without_triggering_a_review(self):
+        path = self.root / "ratings.sqlite3"
+        ratings.register("C1", "1.1", "2.1", "old")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("INSERT INTO ratings VALUES ('C1', '2.1', 'U1', 'down', 10, NULL)")
+        ratings.register("C1", "1.1", "3.1", "new")
         self.assertEqual(self.night(), "skipped")
         self.assertFalse(self.client.mock_calls)
         self.turn.assert_not_called()
-        self.turn.return_value = ('{}', None, False)
-        self.assertEqual(self.night(1), "skipped")
-        self.assertEqual(self.night(2), "skipped")
-        self.turn.assert_called_once()
-        self.client.chat_postMessage.assert_not_called()
+        self.assertEqual(usage_report._ratings(path), ({"old": (0, 1), "new": (0, 0)}, ""))
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT action_ts, reviewed_ts FROM ratings").fetchall(), [(10, None)])
 
     def test_review_does_not_mix_channels_and_routes_code_to_existing_review(self):
-        legacy_rating()
-        legacy_rating("C9", value="up")
+        self.track()
+        self.track("C9")
         self.turn.side_effect = [('{}', None, False),
                                  (json.dumps({"proposal": IDEA | dict(kind="code", basis="inferred")}), None, False)]
         self.assertEqual(self.night(), "sent")
@@ -119,28 +124,48 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("AIの推測", str(card))
         self.assertEqual(card["blocks"][-1]["elements"][0]["action_id"], "improvement_code")
 
-    def test_access_checked_before_analysis_and_again_before_posting(self):
-        legacy_rating()
+    def test_private_research_can_review_locally_without_sharing(self):
         self.info["C1"]["is_private"] = True
+        self.track()
+        self.assertEqual(self.night(), "reviewed")
+        self.assertEqual(self.turn.call_args.args[5], "astra")
+        self.assertFalse(json.loads(self.turn.call_args.args[3])["管理者に提案可能"])
+        self.client.chat_postMessage.assert_not_called()
+
+    def test_access_checked_before_analysis_and_again_before_posting(self):
+        self.track()
+        self.info["C1"]["is_ext_shared"] = True
         self.assertEqual(self.night(), "access_changed")
-        self.info["C1"]["is_private"] = False
-        self.info["C9"]["is_ext_shared"] = True
-        self.assertEqual(self.night(1), "access_changed")
-        self.info["C9"]["is_ext_shared"] = False
         self.turn.assert_not_called()
         self.client.conversations_replies.assert_not_called()
+        self.info["C1"]["is_ext_shared"] = False
 
         def revoke(*args):
             self.info["C9"]["is_member"] = False
             return json.dumps({"proposal": IDEA}), None, False
 
         self.turn.side_effect = revoke
-        self.assertEqual(self.night(2), "access_changed")
+        self.assertEqual(self.night(1), "access_changed")
         self.client.chat_postMessage.assert_not_called()
-        self.assertEqual(len(ratings.pending()), 1)
+
+    def test_revoke_researcher_during_final_sharing_check(self):
+        self.track()
+
+        def info(channel):
+            if channel == "C9":
+                config.ALLOWED_USER_IDS.remove("U1")
+            return {"channel": self.info[channel]}
+
+        def revoke_on_submit(*args):
+            self.client.conversations_info.side_effect = info
+            return self.turn.return_value
+
+        self.turn.side_effect = revoke_on_submit
+        self.assertEqual(self.night(), "access_changed")
+        self.client.chat_postMessage.assert_not_called()
 
     def test_transient_and_invalid_results_retry_without_exposing_content(self):
-        legacy_rating()
+        self.track()
         self.client.conversations_replies.side_effect = SlackApiError("secret", {"error": "ratelimited"})
         with self.assertLogs("src.research_review", "WARNING") as logs:
             self.assertEqual(self.night(), "failed")
@@ -151,20 +176,17 @@ class ReviewTest(unittest.TestCase):
                 self.assertEqual(self.night(day), "failed")
         self.assertNotIn("secret", str(logs.output))
         self.client.chat_postMessage.assert_not_called()
-        self.assertEqual(len(ratings.pending()), 1)
 
     def test_only_confirmed_unsent_proposals_are_retried(self):
-        legacy_rating()
+        self.track()
         with (patch("src.improvements.Improvements._db", side_effect=sqlite3.OperationalError("locked")),
               self.assertLogs("src", "WARNING")):
             self.assertEqual(self.night(), "failed")
         self.client.chat_postMessage.assert_not_called()
-        self.assertEqual(len(ratings.pending()), 1)
         for day, error in enumerate((SlackApiError("limit", {"error": "ratelimited"}), ConnectionRefusedError()), 1):
             self.client.chat_postMessage.side_effect = error
             with self.subTest(error=error), self.assertLogs("src.improvements", "WARNING"):
                 self.assertEqual(self.night(day), "failed")
-                self.assertEqual(len(ratings.pending()), 1)
         self.client.chat_postMessage.side_effect = TimeoutError()
         with self.assertLogs("src.improvements", "WARNING"):
             self.assertEqual(self.night(3), "unconfirmed")
@@ -172,7 +194,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
 
     def test_both_clis_run_without_research_tools_or_session_persistence(self):
-        legacy_rating()
+        self.track()
         self.night()
         profile = self.turn.call_args.args[6]
         with patch.object(codex, "CODEX_BIN", "/bin/true"):

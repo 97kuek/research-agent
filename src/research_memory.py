@@ -42,6 +42,12 @@ def _check_location(work_dir):
         raise ValueError("研究フォルダの参照先を確認できません。")
 
 
+def written_documents(docs):
+    """空欄と配布したままの雛形を、モデルへの参考資料からだけ外す。"""
+    return {name: text for name, text in docs.items()
+            if text.strip() and text != (registry.TEMPLATES / name).read_text()}
+
+
 def documents(work_dir):
     try:
         _check_location(work_dir)

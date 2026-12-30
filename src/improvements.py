@@ -274,7 +274,7 @@ class Improvements:
                     VALUES (:id, :admin, :source, :requester, :reason, :instruction, :state, :target_id, :target_scope, :previous)""",
                     proposal)
         except (OSError, sqlite3.Error):
-            # ここまでは Slack への送信前なので、夜間の評価も未処理に戻せる。
+            # Slack への送信前の失敗なら、次の棚卸しで再試行できる。
             log.warning("改善案の投稿を予約できませんでした")
             return "failed", "改善案を記録できず、管理者に送りませんでした。"
 

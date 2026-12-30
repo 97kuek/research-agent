@@ -166,48 +166,6 @@ def nightly_conversations(client, channel, allowed, threads, *, after, until):
     return samples
 
 
-def rating_context(client, channel, allowed, thread, message_ts, user_id):
-    """評価した人と他の参加者を区別し、対象の回答と前後各3件だけを分析に渡す。"""
-    if user_id not in allowed:
-        raise ValueError("評価者の利用権限を確認できません。")
-    thread, message_ts = _timestamp(thread), _timestamp(message_ts)
-    bot = _identity(client, channel)
-    before, after, answer = deque(maxlen=3), [], None
-    cursors, options = set(), {}
-    while True:
-        page = _context_page(client, channel, thread, **options)
-        if page is None:
-            return None
-        for message in page["messages"]:
-            ts = message["ts"]
-            if (message.get("channel", channel) != channel or (message.get("thread_ts") or ts) != thread
-                    or (options and ts == thread)):
-                continue
-            post = _post(message, allowed, bot)
-            if ts == message_ts:
-                if not post or post["user"] != "Research Agent":
-                    return None
-                answer = _excerpt(post["text"], 4000)
-            elif post:
-                author = post["user"]
-                if author != "Research Agent":
-                    author = "評価者" if author == user_id else "他の参加者"
-                posts = after if answer is not None else before
-                posts.append({"発言者": author, "本文": _excerpt(post["text"], 800)})
-                if len(after) == 3:
-                    break
-        if len(after) == 3 or not _more(page):
-            break
-        cursor = page.get("response_metadata", {}).get("next_cursor")
-        if not cursor or cursor in cursors:
-            raise RuntimeError("評価対象の会話を最後まで取得できませんでした。")
-        cursors.add(cursor)
-        options["cursor"] = cursor
-    if answer is not None:
-        return {"直前": list(before), "評価対象": answer, "直後": after}
-    return None
-
-
 def search_slack(client, channel, allowed, query, before=None):
     """親投稿を新しい順に検索する。返信を読める量と、モデルに返す抜粋の数を制限する。"""
     term = query.strip().casefold()

@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from bot_case import config, legacy_rating
-from src import controls, experiment_records, profiles, ratings, registry, request_tools
+from bot_case import config
+from src import controls, experiment_records, profiles, registry, request_tools
 from src import research_memory, research_review, scheduler, threadstate
 
 MIDNIGHT = 1_800_025_200
@@ -162,22 +162,18 @@ class ResearchReviewTest(unittest.TestCase):
         self.turn.assert_called_once()
         self.assertIn("基準は90%以上。", self.turn.call_args.args[3])
 
-    def test_one_review_uses_experiment_conversation_rating_and_existing_lesson_together(self):
+    def test_one_review_uses_experiment_conversation_and_existing_lesson_together(self):
         self.agents.write_text("## 合意した教訓\n- 全例で評価する。\n")
         self.evidence()
         research_review.track("C1", "U1", self.scope, "3.1", str(MIDNIGHT - 40))
-        self.client.conversations_info.side_effect = lambda channel: {"channel": self.info | dict(id=channel)}
         self.client.auth_test.return_value = {"bot_id": "B1", "user_id": "UB"}
-        self.client.conversations_replies.side_effect = lambda channel, ts, **kw: {"messages": [
-            {"thread_ts":ts, "ts":str(MIDNIGHT - 40) + ".1", "user":"U1", "text":"本比較のみ全例で。"},
-            {"thread_ts":ts, "ts":"2.2", "bot_id":"B1", "text":"評価を確認します。"}]}
-        legacy_rating(thread="2.1", ts="2.2")
+        self.client.conversations_replies.return_value = {"messages": [
+            {"thread_ts": "3.1", "ts": f"{MIDNIGHT - 40}.1", "user": "U1", "text": "本比較のみ全例で。"}]}
         self.turn.return_value = (json.dumps(dict(evidence=["m1"], proposal=dict(
             kind="lesson", action="edit", target="L1", subject="評価の対象", reason="試作を早めるため。",
             instruction="本比較のみ全例で評価する。"))), None, False)
         item = self.night()["pending"]
         data = json.loads(self.turn.call_args.args[3])
-        self.assertEqual(data["評価"][0]["評価"], "👎")
         self.assertIn("本比較のみ", data["会話"][0]["会話"][0]["本文"])
         self.assertEqual(data["教訓"]["L1"], item["before"])
         self.assertEqual(item["action"], "edit")
@@ -190,7 +186,6 @@ class ResearchReviewTest(unittest.TestCase):
         self.assertEqual(fallback["lesson"], item["lesson"])
         self.assertIn("C1:9.0", self.paper.read_text())
         self.assertNotIn("本比較のみ", self.agents.read_text())
-        self.assertEqual(ratings.pending(), [])
         self.night(1)
         self.turn.assert_called_once()
 
@@ -209,22 +204,6 @@ class ResearchReviewTest(unittest.TestCase):
             {"thread_key": "C1:9.0", "metrics": [{"name": "TOP5ACCURACY", "value": 91, "unit": "%"}]}])
         self.assertEqual(facts, {})
         self.assertEqual(data["実験"][0]["測定"], {})
-
-    def test_only_reviewed_ratings_replace_the_threads_conversation(self):
-        research_review.track("C1", "U1", self.scope, "7.1", str(MIDNIGHT - 20))
-        self.client.conversations_info.side_effect = lambda channel: {"channel": self.info | dict(id=channel)}
-        self.client.auth_test.return_value = {"bot_id": "B1"}
-        self.client.conversations_replies.return_value = {"messages": [
-            {"thread_ts": "7.1", "ts": str(MIDNIGHT - 20) + ".1", "user": "U1", "text": "翌週は条件を変更する。"}]}
-        self.turn.return_value = ("{}", None, False)
-        votes = [Mock(channel="C1", user_id="U1", thread_ts=f"{i}.1", action_ts=i, value="up") for i in range(1, 8)]
-        with (patch.object(ratings, "pending", return_value=votes),
-              patch.object(ratings, "mark_reviewed", return_value=True),
-              patch.object(research_review.slack_reader, "rating_context", return_value={})):
-            self.night()
-        data = json.loads(self.turn.call_args.args[3])
-        self.assertEqual(len(data["評価"]), 6)
-        self.assertEqual(data["会話"][0]["会話"][0]["本文"], "翌週は条件を変更する。")
 
     def test_changed_permissions_or_source_during_inference_discard_review(self):
         self.evidence()

@@ -14,16 +14,6 @@ with (mock.patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test"
     from src import approvals, config, sessions, threadstate
 
 
-def legacy_rating(channel="C1", *, thread="1.1", ts="2.1", user="U1", value="down", at=10_100_000):
-    """評価ボタンの受付終了時点で保存済みの回答と評価を、一時 DB に用意する。"""
-    from src import ratings
-
-    ratings.register(channel, thread, ts)
-    with ratings._db() as db:
-        db.execute("INSERT INTO ratings (channel, message_ts, user_id, value, action_ts) VALUES (?,?,?,?,?)",
-                   (channel, ts, user, value, at))
-
-
 def discover_notion(auth, title, *, kind="database"):
     """架空の検索結果を U1 の C1 で使える保存先にする。"""
     item = {"id": str(uuid4()), "title": title}
