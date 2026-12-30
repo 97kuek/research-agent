@@ -731,6 +731,41 @@ class ExperimentTest(unittest.TestCase):
         self.assertFalse(threadstate.get(self.key)["experiment_cards"])
         self.assertFalse((self.root / "experiments").exists())
 
+    def test_long_research_notes_retain_the_criterion_for_conversation_and_report(self):
+        self.require_reader()
+        research = self.work / "RESEARCH.md"
+        threshold = "正答率95%以上なら採用"
+        research.write_text("解説" * 1300 + threshold + "例" * 1800)
+        self.assertIn(threshold, experiments.research_context(self.work))
+        research.write_text("解説" * 3400 + "\n## 判定基準\n" + threshold + "\n" + "例" * 1800)
+        context = experiments.research_context(self.work)
+        self.assertIn("## 判定基準", context)
+        self.assertIn("元ファイル", context)
+
+        def analyze(client, channel, thread, prompt, session, model, profile, usage, env, continues):
+            directory = profile.request_dir
+            ctx = json.loads((directory / "context.json").read_text())
+            self.assertEqual(ctx["research_notes"], ["RESEARCH.md"])
+            self.assertNotIn(threshold, str(ctx) + prompt)
+            token = env[request_tools.READER_KEY]
+
+            def read(offset):
+                args = dict(name="RESEARCH.md", offset=offset)
+                reply = request_tools._call(directory, ctx, "read_research_note", args, token)
+                return json.loads(reply["content"][0]["text"])
+
+            with self.assertRaises(ValueError):
+                request_tools._call(directory, ctx, "read_research_note", {"name": "AGENTS.md"}, token)
+            self.assertIn(threshold, read(read(0)["next_offset"])["text"])
+            return "基準を確認しました。", "session", False
+
+        self.turn.side_effect = analyze
+        self.run_to_exit()
+        self.poll()
+        self.assertIn("基準を確認しました。", self.post.call_args.args[3])
+        research.write_text("例" * 45000)
+        self.assertIn("128 KiB", experiments.research_context(self.work))
+
     def test_completed_run_is_reported_once_and_next_confirmation_creates_a_thread(self):
         question = "合計が12を超える最小の範囲を確かめる"
 

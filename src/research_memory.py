@@ -12,6 +12,7 @@ import stat
 from . import config, registry, slack_reader
 
 LIMIT = 128 * 1024
+NOTE_PAGE = 6400
 START = "<!-- research-agent:progress -->"
 END = "<!-- /research-agent:progress -->"
 
@@ -55,6 +56,37 @@ def documents(work_dir):
             return _read(directory)
     except (OSError, RuntimeError) as exc:
         raise ValueError("研究資料を読み取れません。") from exc
+
+
+def excerpt(text):
+    """長いメモは問いと現在地を残し、途中の節を読める位置も示す。"""
+    if len(text) <= NOTE_PAGE:
+        return text
+    start, end = 2200, len(text) - 900
+    index = []
+    for heading in re.finditer(r"^#{1,6} [^\n]+", text, re.MULTILINE):
+        pos = heading.start()
+        if pos >= end:
+            break
+        if pos < start:
+            index.clear()  # 省略範囲の先頭が属する節だけ残す。
+        if len(index) == 24:
+            index.append("…")
+            break
+        index.append(f"{pos}　{heading[0][:72]}")
+    marker = f"…中略（offset {start}〜{end - 1}、節の先頭は文字位置）…"
+    return "\n".join([text[:start], marker, *index, text[end:]])
+
+
+def read_note(notes, name, offset=0):
+    """資料として確認済みの本文を返す。モデルの指定をファイルパスに使わない。"""
+    if name not in notes:
+        raise ValueError("今回の研究資料を指定してください。")
+    text = notes[name]
+    page = dict(name=name, offset=offset, text=text[offset:offset + NOTE_PAGE])
+    if offset + NOTE_PAGE < len(text):
+        page["next_offset"] = offset + NOTE_PAGE
+    return json.dumps(page, ensure_ascii=False)
 
 
 def fingerprint(docs):

@@ -237,18 +237,29 @@ def record(work_dir: Path, key: str, run: dict, folder: Path, *,
             return tail
 
 
-def read_metrics(work_dir: Path, key: str, run: dict, folder: Path, *,
-                 metric=None, unit=None, after_line=0, limit=100) -> str:
-    """終了分析中の1実験だけを、作図用の点数上限と独立に元ログの行番号順で返す。"""
+def metric_page(work_dir: Path, key: str, run: dict, folder: Path, *,
+                metric=None, unit=None, after_line=0, limit=100, verified_digest=None):
+    """実験ノートの測定行を読む。夜間は今回照合した正常終了の記録に絞る。"""
     log = _output_log(folder, run)
     with _database(work_dir, readonly=True) as db:
         record = _experiment(db, key, run, log)
         if (not record or run["code"] is None or record["exit_code"] != run["code"]
                 or not record["output_sha256"]):
             raise ValueError("終了した実験の測定値を確認できません。")
-        rows = db.execute("""
+        # 終了分析では指標名を完全一致で指定し、夜間は要約にない指標を部分一致で探せる。
+        if verified_digest is not None:
+            if (record["output_sha256"] != verified_digest or record["invalid_metrics"]
+                    or record["status"] != "succeeded"):
+                raise ValueError(_MISMATCH)
+            if metric:
+                metric = metric.casefold()
+            db.create_function("casefold", 1, str.casefold)
+            match = "instr(casefold(name), ?)"
+        else:
+            match = "name=?"
+        rows = db.execute(f"""
             SELECT line_no, name, value, unit FROM metrics
-            WHERE thread_key=? AND line_no>? AND (? IS NULL OR name=?) AND (? IS NULL OR unit=?)
+            WHERE thread_key=? AND line_no>? AND (? IS NULL OR {match}) AND (? IS NULL OR unit=?)
             ORDER BY line_no LIMIT ?
         """, (key, after_line, metric, metric, unit, unit, limit + 1)).fetchall()
     result = {"invalid_metrics": record["invalid_metrics"], "rows": [
@@ -257,7 +268,11 @@ def read_metrics(work_dir: Path, key: str, run: dict, folder: Path, *,
     ]}
     if len(rows) > limit:
         result["next_after_line"] = rows[limit - 1][0]
-    return json.dumps(result, ensure_ascii=False, allow_nan=False)
+    return result
+
+
+def read_metrics(work_dir: Path, key: str, run: dict, folder: Path, **args) -> str:
+    return json.dumps(metric_page(work_dir, key, run, folder, **args), ensure_ascii=False, allow_nan=False)
 
 
 def _verify(work_dir, key, run, folder, collect, *, report):
@@ -285,7 +300,7 @@ def _verify(work_dir, key, run, folder, collect, *, report):
             if ((digest, invalid) != (experiment["output_sha256"], experiment["invalid_metrics"])
                     or next(rows, None) is not None):
                 raise ValueError(_MISMATCH)
-            return tail, invalid
+            return tail, invalid, digest
     except (OSError, sqlite3.Error, RuntimeError) as exc:
         raise ValueError(_MISMATCH) from exc
 
@@ -298,7 +313,7 @@ def verified_output(work_dir: Path, key: str, run: dict, folder: Path, *, report
         if len(points) <= MAX_FIGURE_POINTS:
             points.append(point)
 
-    tail, invalid = _verify(work_dir, key, run, folder, collect, report=report)
+    tail, invalid, _ = _verify(work_dir, key, run, folder, collect, report=report)
     if invalid or len(points) > MAX_FIGURE_POINTS:
         if not report:
             raise ValueError("測定行を読み取れないか、作図できる点数の上限を超えています。")
@@ -342,20 +357,26 @@ class _ReviewSeries:
             yield dict(line_no=line, name=name, value=value, unit=unit, statistic=label, count=self.count)
 
 
-def _review_metrics(work_dir, key, run, folder):
+def _review_metrics(work_dir, key, run, folder, citations):
     groups = defaultdict(_ReviewSeries)
+    # 保存前の再照合では、要約に入っていない途中の測定も含め、選択した行と値を確かめる。
+    expected = {(p["line_no"], p["name"], p["value"], p["unit"]) for thread, p in citations if thread == key}
 
     def collect(point):
+        expected.discard(point)
         line, name, value, unit = point
         groups[name, unit].add(line, value)
 
-    _, invalid = _verify(work_dir, key, run, folder, collect, report=True)
+    _, invalid, digest = _verify(work_dir, key, run, folder, collect, report=True)
+    if expected:
+        raise ValueError(_MISMATCH)
     if invalid:
-        return [], invalid
-    return [point for (name, unit), series in groups.items() for point in series.measurements(name, unit)], 0
+        return [], invalid, digest
+    points = [point for (name, unit), series in groups.items() for point in series.measurements(name, unit)]
+    return points, 0, digest
 
 
-def nightly_evidence(work_dir: Path, channel: str, *, after: float, until: float, allowed, scope):
+def nightly_evidence(work_dir: Path, channel: str, *, after: float, until: float, allowed, scope, citations=()):
     """前回以降に完了した同じ研究の実験と、次回の開始位置を返す。時刻は Unix 秒。"""
     from . import controls, experiment_runner, threadstate
 
@@ -396,7 +417,7 @@ def nightly_evidence(work_dir: Path, channel: str, *, after: float, until: float
         try:
             if experiment_runner.inspect_run(folder) != ("finished", run["code"]):
                 raise ValueError(_MISMATCH)
-            metrics, invalid = _review_metrics(work_dir, key, run, folder)
+            metrics, invalid, digest = _review_metrics(work_dir, key, run, folder, citations)
         except NotebookBusy:
             # 確認済みの範囲は時刻で保存する。同時刻の実験もまとめて次回に回す。
             logger.warning("実験ノートを使用中のため、未確認の実験は次回の棚卸しで照合します。")
@@ -406,7 +427,7 @@ def nightly_evidence(work_dir: Path, channel: str, *, after: float, until: float
             continue
         item = dict(thread_key=key, title=run["title"], question=run.get("question", ""), ended_at=ended,
                     status="succeeded" if run["code"] == 0 else "failed",
-                    device="CPU" if run["gpu_index"] < 0 else "GPU", metrics=metrics)
+                    device="CPU" if run["gpu_index"] < 0 else "GPU", metrics=metrics, output_sha256=digest)
         if invalid:
             item["測定を除外した理由"] = f"読み取れない測定行が{invalid}件"
         evidence.append(item)

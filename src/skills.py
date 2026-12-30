@@ -99,8 +99,9 @@ def guides(context):
     return files
 
 
-def read(context, topic):
-    path = guides(context).get(topic)
+def read(files, topic):
+    """同じ呼び出しで検査した一覧を使い、開く直前にもファイルの種類と場所を確かめる。"""
+    path = files.get(topic)
     try:
         if path is None or not _regular(path) or path.resolve() != path.absolute():
             raise ValueError("この依頼では参照できない手順です。")

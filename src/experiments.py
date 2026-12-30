@@ -389,21 +389,21 @@ def _cancel_start(client, key, run, *, profile=None, retry=False):
     return True
 
 
-def _research_material(work_dir):
-    """研究の冒頭の問いと末尾の現在地を最新の記録から渡す。"""
+def _research_material(work_dir, *, notes=None):
+    """終了報告は CLI のファイル操作を使えないので、長い資料の原文を手元に残す。"""
     try:
         documents = research_memory.written_documents(research_memory.documents(work_dir))
     except (OSError, ValueError):
-        return {"注意": "研究ファイルを確認できません。今回の依頼と確認できた記録を使ってください。"}
-    def excerpt(text):
-        if len(text) <= 3200:
-            return text
-        # 長い研究メモでも個々の節の冒頭を残す。見出しの名前で問いの重要度を決めない。
-        middle = text[2200:-900].split("\n## ")[1:]
-        sections = "".join("\n## " + section[:240] + "…" for section in middle[:12])
-        return text[:2200] + "\n…中略（各節は抜粋）…" + sections + "\n…\n" + text[-900:]
-
-    return {name: excerpt(text) for name, text in documents.items()}
+        return {"注意": "研究資料を確認できません（各128 KiBまで）。判断を左右する条件が不明なら本人に確認する。"}
+    material = {name: research_memory.excerpt(text) for name, text in documents.items()}
+    if material != documents:
+        if notes is None:
+            source = "同じ研究フォルダの元ファイル"
+        else:
+            notes.update({name: text for name, text in documents.items() if material[name] != text})
+            source = "read_research_note（name と offset）"
+        material["省略した箇所の確認先"] = source
+    return material
 
 
 def research_context(work_dir):
@@ -425,7 +425,10 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
         ctx["candidates"] = {mid: name for mid, (name, _) in candidates.items()}
     profile = replace(profile, prompt=profile.prompt + skills.instructions(ctx))
     plots = figures.Review(groups, candidates)
-    research = None if profile.external else _research_material(profile.work_dir)
+    notes = {}
+    research = None if profile.external else _research_material(profile.work_dir, notes=notes)
+    if notes:
+        ctx["research_notes"] = list(notes)
     prompt = experiment_result(run, code, tail, ctx, research=research)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -442,6 +445,8 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
                 raise ValueError("この実験を参照できません。")
             if name in request_tools.FIGURE_TOOLS:
                 return plots.call(name, args)
+            if name == "read_research_note":
+                return research_memory.read_note(notes, **args)
             if name == "read_thread":
                 return slack_reader.read_thread(client, channel, config.ALLOWED_USER_IDS, thread,
                                                 after=args.get("after"), requester=run["owner"])

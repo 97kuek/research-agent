@@ -4,11 +4,13 @@ import json
 import logging
 import secrets
 import tempfile
+import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from . import config, controls, experiment_records, model_updates, profiles
-from . import research_memory, slack_reader, threadstate
+from . import request_tools, research_memory, slack_reader, threadstate
 from .improvements import plain_instruction
 from .research_memory import fingerprint
 from .usage import Usage
@@ -37,16 +39,21 @@ def track(channel, owner, target, thread=None, ts=None, *, request_ts=None):
             state["recent"] = dict(sorted(recent.items(), key=lambda x: x[1][0], reverse=True)[:12])
 
 
+def _public_metric(point):
+    label = point["name"] + " " + point["unit"]
+    return not slack_reader.contains_private_text(label) and not any(c in label for c in "<>`")
+
+
 def _materials(docs, evidence):
     """実測値は番号で選んでもらう。選んだ値と元の行番号は Bot が記録から引く。"""
     facts, experiments = {}, []
     for run in evidence:
         item = dict(run)
+        item.pop("output_sha256", None)
         item["測定"] = {}
         for point in item.pop("metrics"):
             # モデルが選んだ後で転記に失敗し、同じ改善案を再送するのを防ぐ。
-            label = point["name"] + " " + point["unit"]
-            if slack_reader.contains_private_text(label) or any(c in label for c in "<>`"):
+            if not _public_metric(point):
                 continue
             key = f"m{len(facts) + 1}"
             item["測定"][key] = point
@@ -138,19 +145,51 @@ def _parse(text, materials, ids):
     return list(dict.fromkeys(selected)), data | local, admin
 
 
-def _review_input(materials, folder):
-    """一時フォルダには照合・公開範囲の確認を済ませた今回の測定値だけを置く。"""
+def _review_input(materials, folder, env, profile, channel, evidence, facts):
+    """処理対象の測定だけを公開する。省略した測定行は必要なときだけ実験ノートから読む。"""
     measurements = {run["thread_key"]: run["測定"] for run in materials["実験"] if run["測定"]}
-    encoded = json.dumps({"nightly_metrics": measurements}, ensure_ascii=False, separators=(",", ":"))
-    if len(encoded.encode()) <= INLINE_METRICS_BYTES:
-        return materials, None
-    (folder / "context.json").write_text(encoded, encoding="utf-8")
-    experiments = [{**run, "測定": len(run["測定"])} for run in materials["実験"]]
-    return {**materials, "実験": experiments,
-            "測定の参照": "測定欄は件数。判断に必要な値を read_metrics で確認し、根拠にする測定 ID を選ぶ。"}, folder
+    encoded = json.dumps(measurements, ensure_ascii=False, separators=(",", ":"))
+    compact = len(encoded.encode()) > INLINE_METRICS_BYTES
+    if not compact and not any("statistic" in point for _, point in facts.values()):
+        return materials, None, nullcontext()
+    inputs = dict(materials)
+    if compact:
+        inputs["実験"] = [{**run, "測定": len(run["測定"])} for run in materials["実験"]]
+    inputs["測定の参照"] = "測定欄は要約または件数。途中の値も read_metrics で確認できる。"
+    sources = {run["thread_key"]: run["output_sha256"] for run in evidence if run["thread_key"] in measurements}
+    ids = {(key, point["line_no"]): label for label, (key, point) in facts.items()}
+    target = controls.scope(profile)
+    lock = threading.Lock()
+
+    def read(name, args):
+        key = args["thread_key"]
+        if name != "read_metrics" or key not in sources:
+            raise ValueError("今回の実験を指定してください。")
+        run = threadstate.get(key).get("experiment")
+        if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, target):
+            raise ValueError("この実験を参照できません。")
+        path = threadstate.THREADS_FILE.parent / "experiments" / run["id"]
+        query = {k: v for k, v in args.items() if k != "thread_key"}
+        page = experiment_records.metric_page(profile.work_dir, key, run, path, verified_digest=sources[key], **query)
+        values = {}
+        with lock:
+            for point in page.pop("rows"):
+                if not _public_metric(point):
+                    continue
+                label = ids.setdefault((key, point["line_no"]), f"m{len(facts) + 1}")
+                if label not in facts:
+                    facts[label] = (key, point)
+                    measurements[key][label] = point
+                values[label] = measurements[key][label]
+        return json.dumps({"測定": values, **page}, ensure_ascii=False, allow_nan=False)
+
+    context = {"nightly_metrics": True}
+    (folder / "context.json").write_text(json.dumps(context), encoding="utf-8")
+    secret = env[request_tools.READER_KEY] = secrets.token_hex(32)
+    return inputs, folder, request_tools.serve_reader(folder, context, secret, read)
 
 
-def _analyze(client, run, run_turn, channel, profile, materials, active):
+def _analyze(client, run, run_turn, channel, profile, materials, active, evidence, facts):
     ids = {f"G{i}": key for i, key in enumerate(active, 1)}
     materials["管理者の指示"] = {label: active[key] for label, key in ids.items()}
     # 管理者向けの改善を含む棚卸しは管理先のモデルで行う。資料と結果は研究ごとに分ける。
@@ -168,12 +207,13 @@ def _analyze(client, run, run_turn, channel, profile, materials, active):
     try:
         with tempfile.TemporaryDirectory() as folder:
             prompt = (config.PROFILES_DIR / "research/nightly.md").read_text()
-            inputs, request_dir = _review_input(materials, Path(folder))
+            env = {"AGENT_THREAD": key}
+            inputs, request_dir, reader = _review_input(materials, Path(folder), env, profile, channel, evidence, facts)
             isolated = profiles.Profile("nightly-review", prompt, '{"autoMemoryEnabled":false}',
                                         work_dir=Path(folder), effort=effort, request_dir=request_dir)
             payload = json.dumps(inputs, ensure_ascii=False, separators=(",", ":"))
-            text, _, failed = run_turn(client, channel, None, payload, None, model, isolated, usage,
-                                       {"AGENT_THREAD": key}, 0)
+            with reader:
+                text, _, failed = run_turn(client, channel, None, payload, None, model, isolated, usage, env, 0)
         if failed:
             raise RuntimeError("棚卸しに失敗しました。")
         result = _parse(text, materials, ids)
@@ -251,7 +291,7 @@ def _channel(client, store, run, run_turn, channel, state):
         active = manager.active(channel)
         if can_share and (pending := manager.pending_for(channel)):
             materials["管理者の確認待ち"] = pending
-        selected, result, admin = _analyze(client, run, run_turn, channel, profile, materials, active)
+        selected, result, admin = _analyze(client, run, run_turn, channel, profile, materials, active, evidence, facts)
 
         def check_access(source=None):
             if (not _current(store, run) or owner not in config.ALLOWED_USER_IDS
@@ -259,9 +299,11 @@ def _channel(client, store, run, run_turn, channel, state):
                     or source is not None and profiles.from_info(source) != profile):
                 return "access_changed"
 
+        citations = [facts[label] for label in selected]
         if (check_access() or profiles.current(client, channel) != profile or manager.active(channel) != active
                 or research_memory.documents(profile.work_dir) != docs
-                or experiment_records.nightly_evidence(profile.work_dir, channel, **period) != (evidence, through)):
+                or experiment_records.nightly_evidence(profile.work_dir, channel, citations=citations,
+                                                       **period) != (evidence, through)):
             return "access_changed"
 
         if admin and can_share:

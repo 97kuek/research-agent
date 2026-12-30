@@ -1,6 +1,7 @@
 """0時の予定から研究の現在地まで。架空の実験、Slack とモデルを使う。"""
 
 import json
+import socket
 import sqlite3
 import tempfile
 import unittest
@@ -16,6 +17,13 @@ MIDNIGHT = 1_800_025_200
 
 
 class ResearchReviewTest(unittest.TestCase):
+    def require_reader(self):
+        try:
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.bind(str(self.work / "probe.sock"))
+        except PermissionError:
+            self.skipTest("この環境ではローカルソケットを開けません。")
+
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "threads.json"))
@@ -54,6 +62,7 @@ class ResearchReviewTest(unittest.TestCase):
         threadstate.update(key, experiment=run)
 
     def test_night_preserves_late_comparisons_and_sources_even_when_metrics_need_paging(self):
+        self.require_reader()
         rows = [(f"score_{i}", i) for i in range(75)] + [("baseline", 80), ("variant", 87), ("TOP5ACCURACY", 2)]
         rows += [("curve", value) for value in [10, 2, 99] + [12] * 100]
         self.evidence(metrics=rows)
@@ -66,22 +75,25 @@ class ResearchReviewTest(unittest.TestCase):
         self.assertNotIn("TOP5ACCURACY", str(materials))
         self.assertNotIn("statistic", facts["m77"][1])
 
-        def review(client, channel, thread, prompt, session, model, profile, *args):
+        def review(client, channel, thread, prompt, session, model, profile, usage, env, continues):
             self.assertIn("read_metrics", prompt)
             context = json.loads((profile.request_dir / "context.json").read_text())
             self.assertEqual([t["name"] for t in request_tools._tools(context)], ["read_metrics"])
             self.assertNotIn("非公開の本文", str(context))
 
+            token = env[request_tools.READER_KEY]
+
             def read(**args):
-                reply = request_tools._call(profile.request_dir, context, "read_metrics", args)
+                reply = request_tools._call(profile.request_dir, context, "read_metrics", args, token)
                 return json.loads(reply["content"][0]["text"])
 
-            first = read(thread_key="C1:9.0")
-            page = read(thread_key="C1:9.0", offset=first["next_offset"])
+            first = read(thread_key="C1:9.0", limit=40)
+            page = read(thread_key="C1:9.0", after_line=first["next_after_line"])
             self.assertEqual(page["測定"]["m77"]["value"], 87)
+            self.assertNotIn("TOP5ACCURACY", str(page))
             self.assertEqual(list(read(thread_key="C1:9.0", metric="base")["測定"]), ["m76"])
             self.assertTrue(request_tools._call(profile.request_dir, context, "read_metrics",
-                                                {"thread_key": "C2:9.0"})["isError"])
+                                                {"thread_key": "C2:9.0"}, token)["isError"])
             return '{"evidence":["m76","m77"]}', None, False
 
         self.turn.side_effect = review
@@ -89,6 +101,39 @@ class ResearchReviewTest(unittest.TestCase):
             self.night()
         self.assertIn("variant　87 %（実験ノート C1:9.0、ログ 78 行目）", self.paper.read_text())
         self.assertFalse(self.turn.call_args.args[6].request_dir.exists())
+
+    def test_night_can_cite_an_intermediate_value_without_expanding_the_initial_summary(self):
+        self.require_reader()
+        self.evidence(metrics=[("score", n) for n in range(10, 140, 10)])
+        observed = []
+
+        def review(client, channel, thread, prompt, session, model, profile, usage, env, continues):
+            initial = json.loads(prompt)["実験"][0]["測定"]
+            self.assertEqual([p["value"] for p in initial.values()], [10, 130])
+            context = json.loads((profile.request_dir / "context.json").read_text())
+            self.assertEqual(context, {"nightly_metrics": True})
+            query = dict(thread_key=json.loads(prompt)["実験"][0]["thread_key"], after_line=7,
+                         limit=1, unit="%", metric="SCORE")
+            reply = request_tools._call(profile.request_dir, context, "read_metrics", query, env[request_tools.READER_KEY])
+            values = json.loads(reply["content"][0]["text"])["測定"]
+            label, = values
+            observed.append(values[label]["value"])
+            return json.dumps({"evidence": [label]}), None, False
+
+        self.turn.side_effect = review
+        self.night()
+        self.assertIn("score　70 %（実験ノート C1:9.0、ログ 8 行目）", self.paper.read_text())
+
+        # 途中の測定値が元ログと一致しない場合、先頭と末尾が一致しても転記しない。
+        original = self.paper.read_text()
+        self.evidence(day=1, metrics=[("score", n) for n in range(10, 140, 10)])
+
+        different = {"rows": [dict(name="score", value=71, unit="%", line_no=8)], "invalid_metrics": 0}
+        with patch.object(experiment_records, "metric_page", return_value=different), \
+                self.assertLogs(experiment_records.logger, "WARNING"):
+            self.assertEqual(self.night(day=1)["through"], MIDNIGHT)
+        self.assertEqual(observed, [70, 71])
+        self.assertEqual(self.paper.read_text(), original)
 
     def night(self, day=0):
         run = self.store.claim(MIDNIGHT + 86400 * day)

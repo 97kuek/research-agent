@@ -206,6 +206,21 @@ class ControlsTest(BotTestCase):
             output = request_tools._call(self.folder, context, "read_thread", {"thread": self.KEY}, key)
             self.assertNotIn("experiment", json.loads(output["content"][0]["text"]))
             self.assertFalse(request_tools.read_requests(self.folder, context))
+            self.client.conversations_replies.return_value = {"messages": [
+                {"ts": "100.1", "user": "U1", "text": "doi:10.1234/user"},
+                {"ts": "100.2", "thread_ts": "100.1", "bot_id": "B1", "text": "https://doi.org/10.1234/bot"},
+            ]}
+            with mock.patch.object(profiles, "current", return_value=research) as current:
+                def history(**args):
+                    return request_tools._call(self.folder, context, "read_paper_history", args, key)
+
+                data = json.loads(history()["content"][0]["text"])
+                self.assertEqual(data["posts"][0]["ids"], ["doi:10.1234/bot"])
+                self.assertEqual(self.client.conversations_replies.call_args.kwargs["ts"], "100.1")
+                with self.assertRaises(ValueError):
+                    history(thread="200.1")
+                current.return_value = None
+                self.assertTrue(history()["isError"])
         self.assertTrue(request_tools._call(self.folder, context, "read_thread", {"thread": self.KEY}, key)["isError"])
 
     def test_only_owner_can_confirm_the_exact_card_once(self):

@@ -70,16 +70,25 @@ class RequestToolsTest(unittest.TestCase):
             hint = skills.instructions(context)
             self.assertIn("seminar", hint)
             self.assertNotIn("当番表", hint)
-            self.assertEqual(skills.read(context, "seminar"), "当番表を確認。")
-            self.assertEqual(skills.read(context, "seminar/references/schedule.md"), "金曜日")
+            guides = skills.guides(context)
+            self.assertEqual(skills.read(guides, "seminar"), "当番表を確認。")
+            self.assertEqual(skills.read(guides, "seminar/references/schedule.md"), "金曜日")
             self.assertNotIn("seminar/references/link.md", skills.guides(context))
         for context in ({"report": True}, {"nightly_metrics": {}}, {"scheduled_notion": True},
                         {**CONTEXT, "experiments": False, "research": False}):
             self.assertNotIn("seminar", skills.instructions(context))
             with self.assertRaises(ValueError):
                 request_tools._call(self.root, context, "read_research_guide", {"topic": "seminar"})
+        schemas = request_tools._schemas(request_tools._tools(CONTEXT))
+        with patch.object(skills, "guides", wraps=skills.guides) as lookup:
+            request_tools._call(self.root, CONTEXT, "list_tasks", {}, schemas=schemas)
+            lookup.assert_not_called()
+            request_tools._call(self.root, CONTEXT, "read_research_guide", {"topic": "seminar"}, schemas=schemas)
+            lookup.assert_called_once()
         source.write_text("---\nname: invalid\n---\n")
         with self.assertLogs("src.skills", "WARNING"):
+            with self.assertRaises(ValueError):
+                request_tools._call(self.root, CONTEXT, "read_research_guide", {"topic": "seminar"}, schemas=schemas)
             self.assertNotIn("seminar", skills.instructions(CONTEXT))
 
     def test_report_can_read_guide_and_measurements_but_only_propose_a_followup_without_results(self):

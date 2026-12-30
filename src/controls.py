@@ -75,6 +75,7 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
         context["notion_search"] = notion_access
     deleted = None
     if research:
+        context["paper_thread"] = thread
         if jobs.weekly_id(channel) not in by_id:
             deleted = schedules.deleted_weekly(owner, channel, target)
         if jobs.weekly_id(channel) in by_id or deleted:
@@ -128,12 +129,14 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *, 
     def read(name, args):
         if owner not in allowed:
             raise ValueError("依頼者の権限を確認できません。")
-        if name == "read_usage_report":
-            from . import weekly_report
-
+        if name in ("read_usage_report", "read_paper_history"):
             profile = profiles.current(client, channel)
             if not profile or not profile.research or scope(profile) != target:
-                raise ValueError("週報の対象を確認できません。")
+                raise ValueError("この研究の参照範囲を確認できません。")
+            if name == "read_paper_history":
+                return slack_reader.paper_history(client, channel, context["paper_thread"], **args)
+            from . import weekly_report
+
             report = weekly_report.on_demand(store(), owner, channel, target)
             context["weekly_read"] = True
             return report

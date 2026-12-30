@@ -113,6 +113,6 @@ schedule = "定期実行は schedule_task で提案し、本人がボタンで�
 research = """
 過去の判断理由が必要なら read_thread（thread_key）で確かめる。スレッドが分からなければ search_slack で探す。"""
 experiment = "実験の起動は propose_experiment で提案し、本人の開始を待つ。"
-paper_figure = "投稿規定に合わせるときは read_research_guide の scientific-figures/references/communication.md を確認し、図の構成が同じなら prepare_paper_figure を使う。"
+paper_figure = "終了時の図は prepare_paper_figure で同じ構成の PDF にできる。"
 improvement = "今後も続けたい改善（fb を含む）は propose_improvement で管理者に提案する。指示で足りるなら instruction、プロンプトやスキルなど Bot のファイルを作成・編集するなら code を選ぶ。今回限りの依頼、研究内容、個人情報は含めない。"
 default_model = "チャンネルの既定モデルやエフォートの変更は propose_default_model に渡す。指定された版を保ち、エフォートだけなら effort だけを渡す。管理者への送信結果は Bot が伝える。"
