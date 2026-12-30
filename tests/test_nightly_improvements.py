@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from slack_sdk.errors import SlackApiError
 
 from bot_case import config
-from src import claude, codex, controls, profiles, ratings, research_review, scheduler, threadstate, usage_report
+from src import claude, codex, controls, profiles, ratings, research_review, scheduler, threadstate
 
 IDEA = dict(kind="instruction", action="add", basis="explicit", reason="条件をそろえると差を読み取れた。",
             instruction="比較表では条件と単位をそろえる。")
@@ -96,16 +96,16 @@ class NightlyImprovementsTest(unittest.TestCase):
         manager.respond(self.client, body | {"user": {"id": "U1"}})
         self.assertEqual(manager.instructions("C1"), IDEA["instruction"])
 
-    def test_historical_votes_remain_reportable_without_triggering_a_review(self):
+    def test_historical_votes_remain_untouched_without_triggering_a_review(self):
         path = self.root / "ratings.sqlite3"
         ratings.register("C1", "1.1", "2.1", "old")
         with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE ratings(channel, message_ts, user_id, value, action_ts, reviewed_ts)")
             db.execute("INSERT INTO ratings VALUES ('C1', '2.1', 'U1', 'down', 10, NULL)")
         ratings.register("C1", "1.1", "3.1", "new")
         self.assertEqual(self.night(), "skipped")
         self.assertFalse(self.client.mock_calls)
         self.turn.assert_not_called()
-        self.assertEqual(usage_report._ratings(path), ({"old": (0, 1), "new": (0, 0)}, ""))
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(db.execute("SELECT action_ts, reviewed_ts FROM ratings").fetchall(), [(10, None)])
 

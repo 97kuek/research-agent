@@ -16,7 +16,7 @@ class RatingsTest(BotTestCase):
         self.client.chat_postMessage.side_effect = lambda **kw: {
             "ok": True, "channel": kw["channel"], "ts": f"200.{self.client.chat_postMessage.call_count}"}
 
-    def rows(self, query="SELECT user_id, value FROM ratings ORDER BY user_id"):
+    def rows(self, query):
         with closing(sqlite3.connect(self.db)) as db:
             return db.execute(query).fetchall()
 
@@ -30,7 +30,7 @@ class RatingsTest(BotTestCase):
         self.assertEqual([b["type"] for b in last.kwargs["blocks"]], ["markdown", "context"])
         self.assertEqual(self.rows("SELECT channel,thread_ts,message_ts,reply_id FROM replies"),
                          [("C1", "100.1", ts, "example")])
-        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.rows("SELECT name FROM sqlite_master WHERE name='ratings'"), [])
         self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
 
     def test_legacy_rating_only_acknowledges_slack_without_opening_storage(self):

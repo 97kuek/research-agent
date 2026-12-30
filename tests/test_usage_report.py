@@ -57,7 +57,7 @@ class UsageReportTest(unittest.TestCase):
                          [("gpt-6.2-sol", 3), ("gpt-6.3-astra", 2), ("claude-opus-5-5", 1), ("gpt-6-luna", 1)])
         self.assertEqual(weekly_models(self.root, "C2", 10, 20), [("gpt-6.3-astra", 1)])
 
-    def test_votes_do_not_multiply_usage_or_expose_ids(self):
+    def test_receipts_match_usage_without_reporting_legacy_votes_or_ids(self):
         with closing(sqlite3.connect(self.db)) as db:
             db.executescript("""
                 CREATE TABLE replies(channel, message_ts, reply_id);
@@ -74,7 +74,7 @@ class UsageReportTest(unittest.TestCase):
         result = report(self.root)
         self.assertEqual(self.db.read_bytes(), before)
         for part in ("成功 2/3件", "トークン 126", "計測 2/3件",
-                     "ボタン評価 1件（👍 1票、👎 1票）", "票なし 1件", "照合なし 1件", "実行記録を照合できない回答 1件"):
+                     "Slack 本文の投稿確認 2/3件", "照合なし 1件", "実行記録を照合できない回答 1件"):
             self.assertIn(part, result)
-        for private in ("first", "second", "third", "非公開", "C123", "U123", "U456"):
+        for private in ("ボタン評価", "票なし", "👍", "👎", "first", "second", "third", "非公開", "C123", "U123", "U456"):
             self.assertNotIn(private, result)

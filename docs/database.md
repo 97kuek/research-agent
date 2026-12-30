@@ -9,7 +9,7 @@
 | どの条件で何を測ったか | 各研究フォルダの `EXPERIMENTS.sqlite3` | `experiments`、`metrics` |
 | 予定のどの回が実行・配信されたか | `runtime/jobs.sqlite3` | `jobs`、`runs`、`weekly_defaults`、`deleted_weekly` |
 | どの指示が有効で、誰が承認したか | `runtime/improvements.sqlite3` | `improvements` |
-| どの回答に対する評価か | `runtime/ratings.sqlite3` | `replies`、`ratings` |
+| どの実行の回答が届いたか | `runtime/ratings.sqlite3` | `replies` |
 | 誰がどのチャンネルでどの保存先を使えるか | `runtime/notion/bindings.sqlite3` | `accounts`、`bindings`、`read_only` |
 
 Slack の投稿時刻は識別子として文字列のまま扱う。実験と予定の時刻は Unix 秒の実数、改善案の時刻は Unix 秒の整数で保存する。主キー以外で `NULL` を許す列に `?` を付けた。各ファイルの `run_id` は独立しており、実験と定期実行を結合するキーには使えない。
@@ -108,7 +108,7 @@ ORDER BY j.next_at, j.id;
 
 回答の最後の投稿を `replies` に登録する。`reply_id` は実行ログの同名の ID に対応する。旧記録に欠ける ID は空欄のままにする。登録失敗時も、すでに届いた返信を再送しない。
 
-旧評価は投稿と利用者ごとに最新の1票。`channel` と `message_ts` で結合し、`up` と `down` を回答単位で数える。評価ボタンの受付は終了しており、過去の票は集計用に保持する。
+評価ボタンの受付と票の集計は終了した。過去の `ratings` はそのまま保管し、新規環境では `replies` だけを作る。
 
 [返信の登録](../src/ratings.py) · [利用状況の集計](../src/usage_report.py)
 

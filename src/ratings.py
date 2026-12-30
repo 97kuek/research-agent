@@ -1,4 +1,4 @@
-"""Slack の返信を実行記録に結び付ける。旧ボタンの評価は集計用に保持する。"""
+"""Slack の返信を実行記録に結び付ける。"""
 
 import logging
 import sqlite3
@@ -19,9 +19,6 @@ def _db():
             BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS replies (
                 channel TEXT, thread_ts TEXT, message_ts TEXT, reply_id TEXT, PRIMARY KEY (channel, message_ts));
-            CREATE TABLE IF NOT EXISTS ratings (
-                channel TEXT, message_ts TEXT, user_id TEXT, value TEXT, action_ts INTEGER, reviewed_ts INTEGER,
-                PRIMARY KEY (channel, message_ts, user_id));
         """)
         # 既存の評価を保ち、以前の回答に ID を推測で割り当てない。
         if "reply_id" not in {row[1] for row in db.execute("PRAGMA table_info(replies)")}:

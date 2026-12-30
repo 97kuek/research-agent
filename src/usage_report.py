@@ -1,4 +1,4 @@
-"""python -m src.usage_report で実行記録と最新の評価を読み取り専用で集計する。"""
+"""python -m src.usage_report で実行記録と Slack 本文の投稿状況を読み取り専用で集計する。"""
 
 import json
 import math
@@ -16,22 +16,15 @@ TOKENS = ("input_tokens", "output_tokens", "cache_tokens", "total_tokens")
 _MODEL_ID = re.compile(r"[a-z0-9._+\[\]:-]{1,100}")
 
 
-def _ratings(path):
-    # ratings は投稿・評価者ごとに最新の1票。先に回答単位でまとめて実行時間やトークンの重複を防ぐ。
+def _reply_ids(path):
+    """過去の評価に関係なく、投稿を確認できた回答を一度だけ数える。"""
     if not path.exists():
-        return {}, "評価ファイルなし"
+        return set(), "返信記録なし"
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-            if "reply_id" not in {row[1] for row in db.execute("PRAGMA table_info(replies)")}:
-                return {}, "回答 ID のある評価記録なし"
-            rows = db.execute("""
-                SELECT reply_id, COUNT(*) FILTER (WHERE value='up'), COUNT(*) FILTER (WHERE value='down')
-                FROM replies LEFT JOIN ratings USING(channel, message_ts)
-                WHERE reply_id <> '' GROUP BY reply_id
-            """)
-            return {key: (up, down) for key, up, down in rows}, ""
+            return {row[0] for row in db.execute("SELECT reply_id FROM replies WHERE reply_id <> ''")}, ""
     except sqlite3.Error:
-        return {}, "評価ファイルを読み取れませんでした"
+        return set(), "返信記録を読み取れませんでした"
 
 
 def _number(value):
@@ -87,7 +80,7 @@ def weekly_models(runtime, channel, start, end):
     return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
 
 
-def _add(groups, record, ratings):
+def _add(groups, record, posted):
     provider, model, effort = (record[key] for key in ("provider", "model", "effort"))
     duration, success = record["duration_seconds"], record["success"]
     task = next((key for key in TASKS if record.get(key) is True), "normal")
@@ -98,7 +91,8 @@ def _add(groups, record, ratings):
     counts = [record.get(key) for key in TOKENS]
     if any(n is not None for n in counts) and (not all(map(_number, counts)) or sum(counts[:3]) != counts[3]):
         raise ValueError
-    votes = ratings.pop(record.get("reply_id"), None)
+    reply_id = record.get("reply_id")
+    matched = reply_id in posted
     stats = groups[task, provider, model, effort]
     stats["runs"] += 1
     stats["seconds"] += duration
@@ -112,12 +106,10 @@ def _add(groups, record, ratings):
     if counts[-1] is not None:
         stats["measured"] += 1
         stats.update(dict(zip(TOKENS, counts)))
-    if votes is None:
-        stats["unmatched"] += 1
+    if matched:
+        posted.remove(reply_id)
     else:
-        stats["up"] += votes[0]
-        stats["down"] += votes[1]
-        stats["rated" if any(votes) else "unrated"] += 1
+        stats["unmatched"] += 1
 
 
 def _lines(key, stats):
@@ -138,19 +130,17 @@ def _lines(key, stats):
     yield f"  トークン {tokens}　計測 {stats['measured']}/{n}件"
     if task not in ("probe", "review"):
         yield f"  Slack 本文の投稿確認 {n - stats['unmatched']}/{n}件　照合なし {stats['unmatched']}件"
-        yield (f"  ボタン評価 {stats['rated']}件（👍 {stats['up']}票、👎 {stats['down']}票）"
-               f"　票なし {stats['unrated']}件")
 
 
 def report(runtime):
     groups = defaultdict(Counter)
-    ratings, notice = _ratings(runtime / "ratings.sqlite3")
+    posted, notice = _reply_ids(runtime / "ratings.sqlite3")
     skipped = 0
     try:
         with (runtime / "usage.jsonl").open("rb") as source:
             for line in source:
                 try:
-                    _add(groups, json.loads(line), ratings)
+                    _add(groups, json.loads(line), posted)
                 except (KeyError, TypeError, ValueError, OverflowError):
                     skipped += 1
     except FileNotFoundError:
@@ -162,8 +152,8 @@ def report(runtime):
         output.append(f"形式不正で除外 {skipped}行")
     if notice:
         output.append(notice)
-    if ratings:
-        output.append(f"実行記録を照合できない回答 {len(ratings)}件")
+    if posted:
+        output.append(f"実行記録を照合できない回答 {len(posted)}件")
     for key, stats in sorted(groups.items()):
         output.extend(_lines(key, stats))
     return "\n".join(output)
