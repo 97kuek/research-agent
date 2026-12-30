@@ -262,12 +262,22 @@ class ExperimentTest(unittest.TestCase):
                 # 作図からは実験の作業場と Slack の認証情報が見えない。
                 code = (f"import os\nassert not os.path.exists({str(self.script)!r})\n"
                         "assert 'SLACK_BOT_TOKEN' not in os.environ\n" + code)
-            preview = call("render_figure", code=code)
+            draft = code
+            if revise:
+                draft += ("\nprint('draft debug')"
+                          "\nax.plot([10,15],[81,84],color='blue',label='A')"
+                          "\nax.plot([15,40],[84,90],color='blue',label='B')"
+                          "\npaper.finalize_figure(fig, ax)")
+            preview = call("render_figure", code=draft)
             if not preview["isError"]:
                 selected = json.loads(preview["content"][0]["text"])["id"]
                 if revise:
                     self.first = preview
-                    self.last = call("render_figure", code=code + "\nax.axhline(90, linestyle='--')")
+                    self.last = call("render_figure", code=code + (
+                        "\nax.set_xticks([10, 40], ['Fast', 'Slow'])"
+                        "\npaper.finalize_figure(fig, ax)"
+                        "\nassert all(t.get_fontsize() >= font_pt for t in ax.get_xticklabels())"
+                    ))
                     self.stale = call("attach_figure", id=selected)
                     selected = json.loads(self.last["content"][0]["text"])["id"]
                 call("attach_figure", id=selected)
@@ -369,6 +379,10 @@ class ExperimentTest(unittest.TestCase):
         self.client.files_upload_v2.assert_called_once()
         self.assert_upload(".png", b"\x89PNG\r\n\x1a\n")
         self.assertTrue(self.stale["isError"])
+        first_info = json.loads(self.first["content"][0]["text"])
+        self.assertIn("白黒", " ".join(first_info["warnings"]))
+        self.assertNotIn("draft debug", str(first_info))
+        self.assertNotIn("warnings", json.loads(self.last["content"][0]["text"]))
         # プレビューを2回作り、送信時は再描画せず最後に確認した原寸 PNG を使う。
         first, last = self.drawn
         self.assertNotEqual(first, last)

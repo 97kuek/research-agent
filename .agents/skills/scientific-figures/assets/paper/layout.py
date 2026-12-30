@@ -747,12 +747,13 @@ NUMBER = re.compile(r"[\u2212+-]?[\d.,]+(e[\u2212+-]?\d+)?[KMB%]?")
 
 
 def _size_text_tick_labels(fig):
-    """Tick labels that are names, not numbers (methods, benchmarks), at the tick-label-text size."""
+    """項目名は数値用の小さな目盛りから拡大する。原稿に合わせた大きい文字は保つ。"""
     fig.canvas.draw()
     for a in fig.axes:
         for axis in (a.xaxis, a.yaxis):
-            texts = [t.get_text() for t in axis.get_ticklabels() if t.get_text()]
-            if any(not NUMBER.fullmatch(t) for t in texts):
+            labels = [t for t in axis.get_ticklabels() if t.get_text()]
+            if (any(not NUMBER.fullmatch(t.get_text()) for t in labels)
+                    and all(t.get_fontsize() < design.tick_label_text_fontsize for t in labels)):
                 axis.set_tick_params(labelsize=design.tick_label_text_fontsize)
 
 

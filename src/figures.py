@@ -61,7 +61,17 @@ def source_digest(groups, code):
     return hashlib.sha256(source).hexdigest()
 
 
-def draw(groups, spec, paper=None):
+def _preview_warnings(errors):
+    """描画コードの出力は省き、隔離環境の描画ライブラリが出した警告だけを返す。"""
+    errors.seek(0)
+    for line in errors.read(8192).decode(errors="replace").splitlines():
+        if line.startswith("/assets/paper/"):
+            message = line.partition(": UserWarning: ")[2].strip()
+            if message:
+                yield message[:300]
+
+
+def draw(groups, spec, paper=None, *, preview_warnings=None):
     """測定値だけを標準入力から渡す。隔離できない場合はホスト上で代替実行しない。"""
     digest = source_digest(groups, spec["code"])
     if paper and digest != spec["source"]:
@@ -89,6 +99,8 @@ def draw(groups, spec, paper=None):
             errors.seek(0)
             details = errors.read(4096).decode(errors="replace").strip()[-600:]
             raise ValueError(details or "描画に失敗しました。処理量や出力サイズを確認してください。")
+        if preview_warnings is not None:
+            preview_warnings.extend(islice(_preview_warnings(errors), 5))
         output.seek(0)
         image = output.read()
     if paper:
@@ -121,12 +133,13 @@ class Review:
                 self.selected = self.preview[1:]
                 return _result("この図を終了報告に添えます。")
             self.preview = None
+            warnings = []
             try:
                 if name == "view_figure":
                     filename, png = self.candidates[args["id"]]
                     spec = {"name": filename}
                 else:
-                    png, source = draw(self.groups, args)
+                    png, source = draw(self.groups, args, preview_warnings=warnings)
                     spec = {**args, "source": source}
                 image = thumbnail(png)
             except ValueError as exc:
@@ -135,7 +148,10 @@ class Review:
                 return _result("作図を完了できません。確認できた結果を文章か表で報告してください。", True)
             token = secrets.token_hex(8)
             self.preview = token, spec, png
-            result = _result(json.dumps({"id": token}))
+            info = {"id": token}
+            if warnings:
+                info["warnings"] = warnings
+            result = _result(json.dumps(info, ensure_ascii=False))
             result["content"].append({"type": "image", "mimeType": "image/png", "data": image})
             return result
 
