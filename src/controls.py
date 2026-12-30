@@ -53,7 +53,7 @@ def scope(profile):
 
 def prepare(directory, owner, channel, thread, target, *, experiments=False, paper=False, mentions_only=False,
             notion_access=None, external=False):
-    """実行先や権限を決める情報は bot 側に残す。予定は本人の同じスレッド分だけ。"""
+    """実行先や権限を決める情報は Bot 側に残す。本人の予定のうち週報はチャンネル内で管理する。"""
     rows = [row for row in store().list(owner, channel, thread) if row["scope"] == target]
     by_id = {row["id"]: row for row in rows}
     fields = ("task", "cron", "timezone", "lead_minutes", "model", "effort")
@@ -71,6 +71,8 @@ def prepare(directory, owner, channel, thread, target, *, experiments=False, pap
         context["notion"] = {}
         context["notion_search"] = notion_access
     for job, row in zip(context["jobs"], rows):
+        if not row["thread"]:
+            job["destination"] = "このチャンネルの新しい親投稿"
         if row["active"]:
             job["next_due_at"] = _when(row["next_at"], row["timezone"])
         if row.get("notion"):
@@ -273,6 +275,8 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
         text = _description(previous)
     label = _ACTIONS[action]
     title = f"この定期実行を{label}しますか？"
+    if previous and not previous["thread"]:
+        text += "\n\n配信先\nこのチャンネルの新しい親投稿"
     confirm = "予定を" + label
     status = previous and previous.get("last_status")
     if status in ("running", "ready"):

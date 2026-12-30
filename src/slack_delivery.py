@@ -61,6 +61,9 @@ def send_chunk(client, channel, thread, report, post_reply, save):
     # モデル用ツールも送信失敗の判定を使う。Bot の設定は実際の配信時だけ読み込む。
     from . import config, ratings
 
+    # 新しい親投稿から始めた報告は、再開時もその投稿に続きをつなげる。
+    if thread is None:
+        thread = report.get("first_ts")
     chunk, rest = report["text"][:config.SLACK_CHUNK], report["text"][config.SLACK_CHUNK:]
     check = bool(report.get("receipt"))
     if not check:

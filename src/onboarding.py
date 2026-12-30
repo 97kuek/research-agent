@@ -9,7 +9,7 @@ from pathlib import Path
 from slack_sdk.errors import SlackApiError
 
 from . import config, controls, model_updates, notion, profiles, ratings, registry, scheduler, sessions
-from . import research_review, slack_delivery, slack_reader, threadstate
+from . import research_review, slack_delivery, slack_reader, threadstate, weekly_report
 from .prompts import render
 from .slack_blocks import actions, labeled, plain, posted_ts
 from .usage import Usage
@@ -207,6 +207,10 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
         _register(channel, ts, sent)
         if not admin and (profile := profiles.from_info(info)) and profile.name == "research" and profile.guard:
             research_review.track(channel, inviter, controls.scope(profile))
+            try:
+                weekly_report.register(controls.store(), channel, inviter, profile)
+            except Exception as exc:
+                log.warning("週報は次の定期確認で登録します (%s)", type(exc).__name__)
     # モデルや Slack を待っている間に、別のチャンネルの招待も受け付ける。
     try:
         _greet(client, info, ts, inviter, admin, run_turn)

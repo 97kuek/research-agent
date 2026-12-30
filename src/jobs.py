@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter
@@ -20,6 +20,11 @@ _CURRENT = """
 
 class PendingDelivery(ValueError):
     """確認カードに載っていなかった配信があるため、変更前にもう一度確認する。"""
+
+
+def weekly_id(channel):
+    """週報はチャンネルごとに同じ ID を使い、手動登録の UUID と区別する。"""
+    return "weekly-" + uuid5(NAMESPACE_URL, f"slack://channel?id={channel}").hex
 
 
 def _schedule(cron, timezone, now):
@@ -93,6 +98,7 @@ class Store:
                     lead_minutes INTEGER NOT NULL, model TEXT, effort TEXT, scope TEXT NOT NULL,
                     next_at REAL NOT NULL, notion TEXT NOT NULL DEFAULT ''
                 );
+                CREATE TABLE IF NOT EXISTS weekly_defaults (channel TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS runs (
                     run_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, revision INTEGER NOT NULL,
                     due_at REAL NOT NULL, started_at REAL NOT NULL, ready_at REAL,
@@ -132,6 +138,24 @@ class Store:
                     OR jobs.timezone!=excluded.timezone
             """, (REVIEW_JOB, owner, channel, REVIEW_JOB, cron, timezone, REVIEW_JOB, due))
 
+    def weekly_defaults(self):
+        with self._db() as db:
+            return {row["channel"] for row in db.execute("SELECT channel FROM weekly_defaults")}
+
+    def ensure_weekly(self, *, owner, channel, task, timezone, model, effort, scope, now):
+        """チャンネルに週報を一度だけ登録する。以降の変更・停止・削除は本人の設定を保つ。"""
+        if not all(isinstance(v, str) and v.strip() for v in (owner, channel, task, scope)):
+            raise ValueError("週報の内容、依頼者、チャンネル、作業場を確認してください。")
+        with self._db(write=True) as db:
+            # 予定を削除しても初期登録した事実だけは残す。登録に失敗すれば両方をロールバックする。
+            if not db.execute("INSERT INTO weekly_defaults VALUES (?) ON CONFLICT DO NOTHING", (channel,)).rowcount:
+                return False
+            cron = "0 19 * * 5"
+            due = next_time(cron, timezone, 0, now)
+            db.execute("INSERT INTO jobs VALUES (?,1,1,?,?,'',?,?,?,0,?,?,?,?,'')",
+                       (weekly_id(channel), owner, channel, task, cron, timezone, model, effort, scope, due))
+            return True
+
     def list(self, owner, channel, thread):
         with self._db() as db:
             rows = db.execute("""
@@ -141,13 +165,17 @@ class Store:
                 LEFT JOIN runs r ON r.run_id=(
                     SELECT run_id FROM runs WHERE job_id=j.id ORDER BY started_at DESC, rowid DESC LIMIT 1
                 )
-                WHERE j.owner=? AND j.channel=? AND j.thread=? ORDER BY j.next_at, j.id
-            """, (owner, channel, thread))
+                WHERE j.owner=? AND j.channel=? AND (j.thread=? OR (j.thread='' AND j.id=?))
+                ORDER BY j.next_at, j.id
+            """, (owner, channel, thread, weekly_id(channel)))
             return [{k: row[k] for k in row.keys() if not k.startswith("last_") or row[k] is not None}
                     for row in rows]
 
     @staticmethod
     def _edit(db, job_id, revision, owner, channel, thread, cancel_due_at, *, action=None):
+        # 週報だけは同じ研究のどのスレッドからでも管理でき、配信先はチャンネルのまま。
+        if job_id == weekly_id(channel):
+            thread = ""
         row = db.execute(
             "SELECT * FROM jobs WHERE id=? AND revision=? AND owner=? AND channel=? AND thread=?",
             (job_id, revision, owner, channel, thread),
@@ -170,7 +198,8 @@ class Store:
 
     def save(self, *, owner, channel, thread, task, cron, timezone, lead_minutes=0, model, effort,
              scope, now, job_id=None, revision=None, notion="", cancel_due_at=None):
-        if not all(isinstance(v, str) and v.strip() for v in (owner, channel, thread, task, scope)):
+        destination = channel if thread == "" and job_id == weekly_id(channel) else thread
+        if not all(isinstance(v, str) and v.strip() for v in (owner, channel, destination, task, scope)):
             raise ValueError("予定の内容、依頼者、スレッド、作業場を確認してください。")
         due = next_time(cron, timezone, lead_minutes, now)
         with self._db(write=True) as db:

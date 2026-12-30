@@ -13,7 +13,7 @@ from unittest import mock
 from slack_sdk.errors import SlackApiError
 
 from bot_case import config
-from src import controls, profiles, scheduler, sessions, threadstate, workspace
+from src import controls, profiles, scheduler, sessions, threadstate, weekly_report, workspace
 
 
 class SchedulerCase(unittest.TestCase):
@@ -65,6 +65,41 @@ class SchedulerCase(unittest.TestCase):
 
 
 class SchedulerTest(SchedulerCase):
+    def test_weekly_report_uses_only_this_research_and_posts_a_new_thread(self):
+        self.store.change(self.job["id"], 1, "U1", "C1", "100.1", "delete", self.start)
+        scope = self.params["scope"]
+        threadstate.update("_research_review:C1", scope=scope, owner="U1")
+        with mock.patch.object(weekly_report.time, "time", return_value=self.start):
+            weekly_report.sync(self.client, self.store)
+        job, = self.store.list("U1", "C1", "100.2")
+        due = job["next_at"]
+        for i, (channel, when, scope_id, code) in enumerate([
+            ("C1", due - 7 * 86400, scope, 0), ("C1", due - 5, scope, 1),
+            ("C2", due - 10, scope, 0), ("C1", due - 30, "other", 0), ("C1", due, scope, 0)
+        ]):
+            threadstate.update(f"{channel}:1.{i}", experiment=dict(channel=channel, id=str(i), title=f"確認{i}",
+                               owner="U1", scope=scope_id, ended=when, code=code, permalink=f"https://test/{i}"))
+        self.enterContext(mock.patch.multiple(config, ADMIN_CHANNEL_ID="C9", ADMIN_USER_IDS={"U1"}))
+        with controls.improvements()._db(write=True) as db:
+            for i, (state, source) in enumerate([("all", "C2"), ("source", "C1"), ("source", "C2"),
+                                                 ("undo", "C1"), ("code", "C1")]):
+                db.execute("""INSERT INTO improvements (id,admin,source,reason,instruction,reviewed,state)
+                              VALUES (?,'C9',?,'確認',?,?,?)""", (str(i), source, f"変更{i}", due - 10, state))
+        with mock.patch.object(weekly_report.usage_report, "weekly_models", return_value=[("gpt-6.2-sol", 3)]):
+            scheduler.execute(self.client, self.store, self.store.claim(due), self.turn)
+        prompt = self.turn.call_args.args[3]
+        data = json.loads(prompt.splitlines()[-1])
+        self.assertEqual(data["終了した実験"], {"合計": 2, "成功": 1, "失敗": 1})
+        self.assertEqual({r["リンク"] for r in data["実験"]}, {"https://test/0", "https://test/1"})
+        self.assertEqual(data["今週反映した改善"], ["変更0", "変更1"])
+        self.assertEqual(data["使用したモデル"], [{"順位": 1, "モデル": "Sol 6.2", "回数": 3}])
+        self.assertNotIn("削減時間", prompt)
+        self.deliver(self.store.take_ready(due))
+        self.assertIsNone(self.post.call_args.args[2])
+        self.assertTrue(sessions.is_registered("C1:200.1"))
+        self.assertEqual(self.upload.call_args.args[2], "200.1")
+        self.assertTrue(json.loads((self.root / "usage.jsonl").read_text())["weekly"])
+
     def test_each_run_uses_a_fresh_session_and_outbox(self):
         key = sessions.thread_key("C1", "100.1")
         sessions.save(key, "manual-session", "codex")
@@ -203,6 +238,7 @@ class SchedulerTest(SchedulerCase):
         # 実際の配信ループを最初の待機まで同期的に動かす。
         with mock.patch.object(scheduler.threading, "Thread") as workers, mock.patch.object(scheduler, "time") as clock:
             clock.time.return_value = at
+            clock.monotonic.return_value = 100
             clock.sleep.side_effect = StopIteration
             scheduler.start(self.client, self.turn, self.post, self.upload)
             delivery = next(c.kwargs for c in workers.call_args_list if c.kwargs["name"] == "schedule-delivery")

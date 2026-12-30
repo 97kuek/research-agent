@@ -73,19 +73,27 @@ def _more(page):
 
 
 def report_message(client, channel, thread, metadata):
-    """送信結果が不明なときだけ、同じスレッドで Bot 自身が送った対象の1件を探す。"""
+    """送信結果が不明なときだけ、指定先で Bot 自身が送った親投稿または返信を探す。"""
     bot_id = client.auth_test().get("bot_id")
     if not isinstance(bot_id, str) or not bot_id:
         raise ValueError("Bot を確認できません。")
-    cursors, options = set(), {}
+    listing = client.conversations_history if thread is None else client.conversations_replies
+    cursors, options = set(), {} if thread is None else {"ts": thread}
     while True:
-        page = client.conversations_replies(channel=channel, ts=thread, limit=100, include_all_metadata=True, **options)
+        page = listing(channel=channel, limit=100, include_all_metadata=True, **options)
         for message in page["messages"]:
-            if (message.get("bot_id") == bot_id and message.get("channel", channel) == channel
-                    and message.get("thread_ts") == thread and message.get("ts") != thread
-                    and not message.get("hidden") and message.get("metadata") == metadata):
-                _timestamp(message["ts"])
-                return message
+            if (message.get("bot_id") != bot_id or message.get("channel", channel) != channel
+                    or message.get("hidden") or message.get("metadata") != metadata):
+                continue
+            parent, ts = message.get("thread_ts"), message.get("ts")
+            if thread is None:
+                # 返信が付いた親投稿は、自身の ts が thread_ts にも入る。
+                if parent not in (None, ts) or message.get("subtype") not in (None, "bot_message"):
+                    continue
+            elif parent != thread or ts == thread:
+                continue
+            _timestamp(ts)
+            return message
         if not _more(page):
             return None
         cursor = page.get("response_metadata", {}).get("next_cursor")

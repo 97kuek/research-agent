@@ -319,6 +319,16 @@ class Improvements:
     def instructions(self, channel) -> str:
         return "\n".join(dict.fromkeys(row["instruction"] for row in self.active(channel).values()))
 
+    def applied_since(self, channel, start, end):
+        """この研究に反映中の指示だけを返す。未承認の案・取り消し・差分作成の依頼は含めない。"""
+        if not self.admin_channel or not self.admins or not self.path.exists():
+            return []
+        with self._db() as db:
+            return [row["instruction"] for row in db.execute("""
+                SELECT instruction FROM improvements WHERE admin=? AND reviewed>=? AND reviewed<?
+                AND (state='all' OR (state='source' AND source=?)) ORDER BY reviewed, rowid
+            """, (self.admin_channel, start, end, channel))]
+
     def respond(self, client, body, *, prepare_code=None) -> str | None:
         reviewer = body.get("user", {}).get("id")
         channel = body.get("channel", {}).get("id")

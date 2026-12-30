@@ -33,6 +33,26 @@ class SlackReaderTest(unittest.TestCase):
     def context(self, ts="1700000005.000001", user="U1"):
         return slack_reader.rating_context(self.client, "C1", self.allowed, PARENT, ts, user)
 
+    def test_parent_receipt_matches_only_our_post_in_the_requested_channel(self):
+        metadata = {"event_type": "research_agent_report", "event_payload": {"receipt": "weekly"}}
+        post = message(PARENT, "報告", bot_id="BBOT", metadata=metadata)
+        history = self.client.conversations_history
+        history.side_effect = [
+            {"messages": [post | overrides for overrides in (
+                {"bot_id": "other"}, {"channel": "C2"}, {"hidden": True}, {"metadata": {}},
+                {"thread_ts": "100.1"}, {"subtype": "thread_broadcast"})],
+             "response_metadata": {"next_cursor": "next"}},
+            {"messages": [post | {"thread_ts": PARENT}]},
+            {"messages": [post]},
+        ]
+        for _ in range(2):
+            found = slack_reader.report_message(self.client, "C1", None, metadata)
+            self.assertEqual(found["ts"], PARENT)
+        options = dict(channel="C1", limit=100, include_all_metadata=True)
+        self.assertEqual(history.call_args_list, [mock.call(**options), mock.call(**options, cursor="next"),
+                                                  mock.call(**options)])
+        self.client.conversations_replies.assert_not_called()
+
     def test_nightly_conversations_limit_period_participants_and_private_text(self):
         self.client.conversations_info.return_value["channel"]["is_ext_shared"] = False
         replies = self.client.conversations_replies

@@ -7,7 +7,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from src.usage_report import report
+from src.usage_report import report, weekly_models
 
 
 class UsageReportTest(unittest.TestCase):
@@ -21,6 +21,41 @@ class UsageReportTest(unittest.TestCase):
                    success=True, input_tokens=10, output_tokens=3, cache_tokens=50, total_tokens=63)
         with self.usage.open("a") as out:
             print(json.dumps(row | changes), file=out)
+
+    def test_weekly_ranking_uses_only_identifiable_successful_runs_in_this_channel(self):
+        def log(reply_id, **changes):
+            self.log(reply_id=reply_id, **({"timestamp": "1970-01-01T09:00:10+09:00"} | changes))
+
+        log("first", channel="C1")
+        log("first", channel="C1")
+        log("old")
+        log("ambiguous")
+        log("unknown")
+        log("other", channel="C2")
+        log("clash", channel="C1")
+        log("clash", channel="C2")
+        log("end", channel="C1", timestamp="1970-01-01T00:00:20Z")
+        log("early", channel="C1", timestamp="1970-01-01T00:00:09Z")
+        log("bad", channel="C1", timestamp="broken")
+        log("failed", channel="C1", success=False)
+        for flag in ("probe", "review", "onboarding", "feedback", "weekly"):
+            log(flag, channel="C1", **{flag: True})
+        with self.usage.open("ab") as out:
+            out.write(b"\xff\nnull\n{\n")
+        self.assertEqual(weekly_models(self.root, "C1", 10, 20), [("gpt-6.3-astra", 1)])
+        self.assertFalse(self.db.exists())
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                CREATE TABLE replies(channel, reply_id);
+                INSERT INTO replies VALUES ('C1','old'), ('C1','old'), ('C1','ambiguous'), ('C2','ambiguous');
+            """)
+        for i in range(3):
+            log(f"job{i}", channel="C1", scheduled=True, model="gpt-6.2-sol")
+        log("experiment", channel="C1", experiment=True, model="claude-opus-5-5", provider="claude")
+        log("fourth", channel="C1", model="gpt-6-luna")
+        self.assertEqual(weekly_models(self.root, "C1", 10, 20),
+                         [("gpt-6.2-sol", 3), ("gpt-6.3-astra", 2), ("claude-opus-5-5", 1)])
+        self.assertEqual(weekly_models(self.root, "C2", 10, 20), [("gpt-6.3-astra", 1)])
 
     def test_votes_do_not_multiply_usage_or_expose_ids(self):
         with closing(sqlite3.connect(self.db)) as db:

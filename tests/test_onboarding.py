@@ -118,6 +118,9 @@ class OnboardingTest(unittest.TestCase):
                 invite.result()
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.assertTrue(sessions.is_registered(sessions.thread_key("C2", "100.1")))
+        weekly, = controls.store().list("U1", "C2", "any")
+        self.assertEqual((weekly["id"], weekly["cron"], weekly["timezone"]),
+                         (jobs.weekly_id("C2"), "0 19 * * 5", "Asia/Tokyo"))
 
     def test_private_help_and_folder_details_verify_user_and_channel(self):
         config.ADMIN_CHANNEL_ID = "C1"

@@ -121,6 +121,35 @@ class RatingsTest(BotTestCase):
         self.assertEqual(threadstate.get(self.KEY)["experiment"]["phase"], "sent")
         self.assertEqual(self.rows("SELECT message_ts,reply_id FROM replies"), [("200.1", "internal")])
 
+    def test_split_channel_post_resumes_only_in_its_first_thread(self):
+        from src import slack_delivery
+
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, TimeoutError()]
+        self.client.conversations_replies.return_value = {"messages": []}
+        report = dict(text="x" * self.bot.SLACK_CHUNK + "続き", footer="1s", reply_id="weekly")
+        saved = []
+
+        def send():
+            return slack_delivery.send_chunk(self.client, "C1", None, report, self.bot.post_reply,
+                                             lambda: saved.append(json.dumps(report)))
+
+        self.assertFalse(send())
+        report = json.loads(saved[-1])
+        with self.assertRaises(slack_delivery.ReceiptPending):
+            send()
+        first, last = self.client.chat_postMessage.call_args_list
+        self.assertIsNone(first.kwargs["thread_ts"])
+        self.assertEqual(last.kwargs["thread_ts"], "200.1")
+        self.client.conversations_replies.return_value = {"messages": [
+            {**last.kwargs, "bot_id": "B1", "ts": "201.1"}]}
+        report = json.loads(saved[-1])
+        self.assertTrue(send())
+        self.assertEqual(report["first_ts"], "200.1")
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.client.conversations_history.assert_not_called()
+        self.assertEqual(self.rows("SELECT thread_ts,message_ts,reply_id FROM replies"), [("200.1", "201.1", "weekly")])
+
     def test_storage_failure_does_not_repeat_a_delivered_reply(self):
         self.db.mkdir()
         ts = self.bot.post_reply(self.client, "C1", "100.1", "結果", footer="1s")

@@ -6,12 +6,14 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 
-TASKS = {"probe": "モデル確認", "review": "夜間の棚卸し", "feedback": "改善", "scheduled": "定期実行",
+TASKS = {"probe": "モデル確認", "review": "夜間の棚卸し", "feedback": "改善", "weekly": "週報", "scheduled": "定期実行",
          "experiment": "実験分析", "onboarding": "初回案内"}
 FAILURES = {"timeout": "時間切れ", "unavailable": "CLI なし", "execution": "実行例外", "cli": "CLI エラー"}
 TOKENS = ("input_tokens", "output_tokens", "cache_tokens", "total_tokens")
+_MODEL_ID = re.compile(r"[a-z0-9._+\[\]:-]{1,100}")
 
 
 def _ratings(path):
@@ -36,11 +38,59 @@ def _number(value):
     return type(value) is int and value >= 0
 
 
+def _reply_channels(path):
+    """旧記録は回答 ID に対応する投稿先が一意のときだけ集計できる。"""
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            return dict(db.execute("""
+                SELECT reply_id, MIN(channel) FROM replies WHERE reply_id <> '' GROUP BY reply_id
+                HAVING MIN(channel) = MAX(channel) AND COUNT(channel) = COUNT(*)
+            """))
+    except sqlite3.Error:
+        return {}
+
+
+def weekly_models(runtime, channel, start, end):
+    """対象チャンネルで期間内に完了した回答のうち、よく使ったモデルを最大3つ返す。"""
+    if not channel:
+        return []
+    legacy = None
+    replies = {}
+    try:
+        with (runtime / "usage.jsonl").open("rb") as source:
+            for line in source:
+                try:
+                    row = json.loads(line)
+                    if not isinstance(row, dict) or row.get("success") is not True:
+                        continue
+                    if any(row.get(flag) for flag in ("probe", "review", "onboarding", "feedback", "weekly")):
+                        continue
+                    when = datetime.fromisoformat(row["timestamp"])
+                    if when.tzinfo is None or not start <= when.timestamp() < end:
+                        continue
+                    rid, model = row["reply_id"], row["model"]
+                    if not isinstance(rid, str) or not rid.strip() or not _MODEL_ID.fullmatch(model):
+                        continue
+                except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+                    continue
+                if "channel" not in row:
+                    if legacy is None:
+                        legacy = _reply_channels(runtime / "ratings.sqlite3")
+                    row["channel"] = legacy.get(rid)
+                # 再記録は1件。投稿先やモデルが食い違う回答はどちらにも入れない。
+                item = (row["channel"], model)
+                if replies.setdefault(rid, item) != item:
+                    replies[rid] = None
+    except OSError:
+        return []
+    return Counter(item[1] for item in replies.values() if item and item[0] == channel).most_common(3)
+
+
 def _add(groups, record, ratings):
     provider, model, effort = (record[key] for key in ("provider", "model", "effort"))
     duration, success = record["duration_seconds"], record["success"]
     task = next((key for key in TASKS if record.get(key) is True), "normal")
-    if (provider not in ("claude", "codex") or not re.fullmatch(r"[a-z0-9._+\[\]:-]{1,100}", model)
+    if (provider not in ("claude", "codex") or not _MODEL_ID.fullmatch(model)
             or effort not in ("low", "medium", "high", "xhigh", "max") or type(success) is not bool
             or type(duration) not in (float, int) or not math.isfinite(duration) or duration < 0):
         raise ValueError

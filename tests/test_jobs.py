@@ -8,7 +8,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from src.jobs import PendingDelivery, Store, next_time
+from src.jobs import PendingDelivery, Store, next_time, weekly_id
 
 
 def at(iso):
@@ -42,6 +42,34 @@ class ScheduleTest(unittest.TestCase):
         self.assertFalse(store.current(run["run_id"]))
         store.finish(run["run_id"], "access_changed")
         self.assertEqual(store.claim(midnight + 86400)["channel"], "C2")
+
+    def test_weekly_is_seeded_once_and_keeps_edits_pause_and_deletion_across_restarts(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
+        store = Store(path)
+        friday = at("2026-01-09T19:00:00+09:00")
+        params = dict(owner="U1", channel="C1", task="研究の週報", timezone="Asia/Tokyo", model="sol",
+                      effort="medium", scope="study", now=friday - 60)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sum(pool.map(lambda _: store.ensure_weekly(**params), range(2))), 1)
+        self.assertIsNone(store.claim(friday - 1))
+        run = store.claim(friday)
+        job_id = weekly_id("C1")
+        self.assertEqual((run["id"], run["thread"], run["due_at"], run["lead_minutes"]), (job_id, "", friday, 0))
+        store.finish(run["run_id"], "sent")
+
+        edit = dict(params, task="今週の成果", now=friday, cron="0 18 * * 5", thread="10.1")
+        row = store.save(**edit, job_id=job_id, revision=1)
+        self.assertEqual((row["thread"], row["next_at"]), ("", friday + 7 * 86400 - 3600))
+        store.change(job_id, 2, "U1", "C1", "10.2", "pause", friday)
+        store = Store(path)
+        self.assertFalse(store.ensure_weekly(**params))
+        row, = store.list("U1", "C1", "10.3")
+        self.assertEqual((row["task"], row["cron"], row["active"]), ("今週の成果", "0 18 * * 5", 0))
+        store.change(job_id, 3, "U1", "C1", "10.4", "delete", friday)
+        store = Store(path)
+        self.assertFalse(store.ensure_weekly(**params))
+        self.assertEqual(store.list("U1", "C1", "10.5"), [])
+        self.assertTrue(store.ensure_weekly(**dict(params, channel="C2")))
 
 
 class StoreTest(unittest.TestCase):
@@ -85,6 +113,20 @@ class StoreTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.store.save(**params, job_id=self.job["id"], revision=1)
         self.assertEqual(self.store.list(*self.identity), [self.job])
+
+    def test_only_the_weekly_owner_can_manage_it_from_other_threads_in_the_same_channel(self):
+        defaults = {k: v for k, v in self.params.items() if k not in ("thread", "cron", "lead_minutes")}
+        self.store.ensure_weekly(**defaults)
+        self.assertFalse(self.store.ensure_weekly(**dict(defaults, owner="U2")))
+        weekly, = self.store.list("U1", "C1", "200.2")
+        self.assertEqual(weekly["id"], weekly_id("C1"))
+        for owner, channel in (("U2", "C1"), ("U1", "C2")):
+            self.assertEqual(self.store.list(owner, channel, "200.2"), [])
+            with self.assertRaises(ValueError):
+                self.store.change(weekly["id"], 1, owner, channel, "200.2", "delete", self.start)
+            with self.assertRaises(ValueError):
+                self.store.save(**dict(self.params, owner=owner, channel=channel), job_id=weekly["id"], revision=1)
+        self.assertCountEqual(self.store.list(*self.identity), [self.job, weekly])
 
     def test_skip_backlog_and_never_overlap(self):
         now = self.due + 20 * 86400 + 28

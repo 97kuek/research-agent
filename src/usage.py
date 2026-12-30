@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -22,7 +23,7 @@ def _short(n):
     return str(n)
 
 
-def _model_name(model_id):
+def model_name(model_id):
     """実際の版を表示する。Claude の旧 ID に付く8桁の発行日はログに残す。"""
     family = model_catalog.family(model_id)
     if not family:
@@ -53,10 +54,15 @@ class Usage:
     """1件の回答に使った CLI の全試行を計測する。生のイベントや例外文は保存しない。"""
 
     def __init__(self, key, model, effort, resume, feedback_mode, *, scheduled=False, experiment=False,
-                 probe_provider=None, review=False, onboarding=False):
+                 probe_provider=None, review=False, onboarding=False, channel=None, weekly=False):
         self.started = time.monotonic()
         self.reply_id = secrets.token_hex(16)
         self.key = key
+        # 対話と実験分析ではスレッドのキーからチャンネルだけを残す。予定のキーは実行 ID。
+        if channel is None and (match := re.fullmatch(r"([CG][A-Z0-9]+):[0-9]+(?:\.[0-9]+)?", key or "")):
+            channel = match[1]
+        self.channel = channel if re.fullmatch(r"[CG][A-Z0-9]+", channel or "") else None
+        self.weekly = weekly
         self.probe = probe_provider is not None
         self.provider = probe_provider if self.probe else MODELS[model]["provider"]
         self.model = model if self.probe else MODELS[model]["id"]
@@ -143,6 +149,7 @@ class Usage:
             missing = "partial_retry" if self._incomplete else "baseline" if self.counts else "no_usage"
         record = {
             "reply_id": self.reply_id,
+            "channel": self.channel, "weekly": self.weekly,
             "timestamp": datetime.now(UTC).isoformat(), "duration_seconds": round(elapsed, 3),
             "provider": self.provider, "model": self.model, "effort": self.effort,
             "feedback": self.feedback, "scheduled": self.scheduled, "experiment": self.experiment, "onboarding": self.onboarding,
@@ -167,4 +174,4 @@ class Usage:
         minutes, seconds = divmod(int(elapsed), 60)
         duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
         tokens = "tokens 未取得" if total is None else f"{_short(total)} tokens"
-        return f"{duration} / {_model_name(self.model)} ({self.effort}) / {tokens}"
+        return f"{duration} / {model_name(self.model)} ({self.effort}) / {tokens}"

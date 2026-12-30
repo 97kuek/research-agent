@@ -113,7 +113,8 @@ FIGURE_SIZE = {"width_mm": {"type": "number", "minimum": 45, "maximum": 250},
 
 
 def _tools(context):
-    listing = _tool("list_tasks", "このスレッドで本人が登録した予定と ID、次回予定、実行・配信状態、確認待ちの案（pending）を見る。", {}, [])
+    listing = _tool("list_tasks", "このスレッドの予定と、本人が管理する研究チャンネルの週報を一覧にする。"
+                    "ID、次回予定、実行・配信状態、確認待ちの案（pending）を含む。", {}, [])
     if context is None:
         return [listing]
     if "nightly_metrics" in context:

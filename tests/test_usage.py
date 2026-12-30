@@ -29,7 +29,7 @@ class UsageTest(unittest.TestCase):
         return usage.finish(False)
 
     def test_claude_counts_result_once_and_excludes_the_conversation(self):
-        usage = Usage("thread", "opus", "high", "previous", False)
+        usage = Usage("C123:9876543210.123456", "opus", "high", "previous", False)
         counts = {"input_tokens": 42, "output_tokens": 31, "cache_creation_input_tokens": 8, "cache_read_input_tokens": 100}
         usage.on_event({"type": "system", "subtype": "init", "model": "claude-opus-4-8"})
         usage.on_event({"type": "assistant", "message": {"usage": counts, "text": "private prompt"}})
@@ -40,6 +40,9 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(record["total_tokens"], 181)
         self.assertEqual((record["input_tokens"], record["output_tokens"], record["cache_tokens"]), (50, 31, 100))
         self.assertFalse(record["success"])
+        self.assertEqual(record["channel"], "C123")
+        self.assertFalse(record["weekly"])
+        self.assertNotIn("9876543210.123456", self.path.read_text())
         self.assertNotIn("private", self.path.read_text())
 
     def test_only_this_codex_turn_counts_and_feedback_has_its_own_baseline(self):

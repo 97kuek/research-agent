@@ -14,7 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import config, controls, experiments, jobs, model_updates, notion, profiles
-from . import request_tools, research_review, slack_delivery, workspace
+from . import request_tools, research_review, sessions, slack_delivery, weekly_report, workspace
 from .prompts import render
 from .usage import Usage
 
@@ -42,6 +42,9 @@ def _target(client, store, run, *, delivering=False):
     else:
         profile = profiles.current(client, run["channel"])
     if profile is None or controls.scope(profile) != run["scope"] or not store.current(run["run_id"]):
+        return None
+    if not run["thread"] and (run["id"] != jobs.weekly_id(run["channel"]) or profile.external
+                              or profile.name != "research" or not profile.guard):
         return None
     return profile
 
@@ -92,8 +95,12 @@ def execute(client, store, run, run_turn):
     due = datetime.fromtimestamp(run["due_at"], ZoneInfo(run["timezone"]))
     prompt = render("scheduled", due=due, timezone=run["timezone"], task=run["task"])
     key = f"scheduled:{rid}"
-    usage = Usage(key, run["model"], run["effort"], None, False, scheduled=True)
+    weekly = run["id"] == jobs.weekly_id(run["channel"])
+    usage = Usage(key, run["model"], run["effort"], None, False, scheduled=True,
+                  channel=run["channel"], weekly=weekly)
     try:
+        if weekly:
+            prompt += "\n\n" + weekly_report.materials(run)
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
         with _scheduled_tools(client, store, run, profile, env) as prepared:
             result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, run["model"],
@@ -125,7 +132,7 @@ def deliver(client, store, run, post_reply, upload_outbox):
             if profile is None:
                 store.finish(rid, "access_changed")
                 return
-            if slack_delivery.send_chunk(client, run["channel"], run["thread"], payload, post_reply, save):
+            if slack_delivery.send_chunk(client, run["channel"], run["thread"] or None, payload, post_reply, save):
                 break
     except Exception as exc:
         if not slack_delivery.temporary(exc):
@@ -135,9 +142,12 @@ def deliver(client, store, run, post_reply, upload_outbox):
         log.warning("scheduled delivery deferred run_id=%s (%s)", rid, type(exc).__name__)
         return
 
+    thread = run["thread"] or payload["first_ts"]
+    if not run["thread"]:
+        sessions.register(sessions.thread_key(run["channel"], thread))
     # 本文を確定してから添付する。添付中の中断で本文やファイルを二重に送らない。
     if not payload["error"] and store.save_delivery(rid, None):
-        upload_outbox(client, run["channel"], run["thread"], _outbox(profile, run),
+        upload_outbox(client, run["channel"], thread, _outbox(profile, run),
                       can_share=lambda: _target(client, store, run, delivering=True) is not None)
     store.finish(rid, "failed" if payload["error"] else "sent")
 
@@ -166,9 +176,11 @@ def start(client, run_turn, post_reply, upload_outbox):
                         recover = False
                     except Exception:
                         log.exception("experiment polling failed")
-                    if config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS and time.monotonic() >= next_check:
+                    if time.monotonic() >= next_check:
                         next_check = time.monotonic() + 3600
-                        reports.submit(model_updates.scan, client)
+                        reports.submit(weekly_report.sync, client, store)
+                        if config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS:
+                            reports.submit(model_updates.scan, client)
                 run = claim(time.time())
                 if run:
                     process(client, store, run, *callbacks)
