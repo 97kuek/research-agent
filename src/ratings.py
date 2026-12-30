@@ -1,7 +1,6 @@
-"""Slack の返信を実行記録に結び付ける。過去の投稿に付けた評価ボタンも引き続き受け付ける。"""
+"""Slack の返信を実行記録に結び付け、過去の未分析の評価を棚卸しに渡す。"""
 
 import logging
-import re
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -9,8 +8,6 @@ from dataclasses import dataclass
 from . import threadstate
 
 log = logging.getLogger(__name__)
-ACTION = "rate_reply"
-ACTION_PATTERN = re.compile(rf"^{ACTION}(?:_up|_down)?$")
 
 
 @dataclass(frozen=True)
@@ -45,13 +42,17 @@ def _db():
         yield db
 
 
-def _write(sql, params):
+def register(channel, thread, ts, reply_id=None):
+    """本文を保存せず、回答の最後の投稿と実行記録の ID を照合できるようにする。"""
     try:
         with _db() as db:
-            return db.execute(sql, params).rowcount == 1
+            return db.execute(
+                "INSERT OR IGNORE INTO replies (channel, thread_ts, message_ts, reply_id) VALUES (?, ?, ?, ?)",
+                (channel, thread or ts, ts, reply_id),
+            ).rowcount == 1
     except (OSError, sqlite3.Error):
         # 返信は既に届いている。記録の失敗で配信や実験をやり直さない。
-        log.exception("could not save reply or rating")
+        log.exception("could not save reply")
         return False
 
 
@@ -67,7 +68,7 @@ def pending() -> list[Rating]:
 
 
 def mark_reviewed(votes, *, require_all=False) -> int:
-    """分析した操作の時刻を記録する。分析中の押し直しは次回に残す。"""
+    """対象の評価だけを分析済みにする。"""
     with _db() as db:
         count = db.executemany("""
             UPDATE ratings SET reviewed_ts=action_ts
@@ -87,37 +88,3 @@ def retry_review(votes):
             UPDATE ratings SET reviewed_ts=NULL
             WHERE channel=? AND message_ts=? AND user_id=? AND reviewed_ts=? AND reviewed_ts=action_ts
         """, ((v.channel, v.message_ts, v.user_id, v.action_ts) for v in votes))
-
-
-def register(channel, thread, ts, reply_id=None):
-    """本文を保存せず、回答の最後の投稿と実行記録の ID を照合できるようにする。"""
-    return _write("INSERT OR IGNORE INTO replies (channel, thread_ts, message_ts, reply_id) VALUES (?, ?, ?, ?)",
-                  (channel, thread or ts, ts, reply_id))
-
-
-def record(body, bot_id, allowed_users):
-    message = body.get("message") or {}
-    container = body.get("container") or {}
-    user = (body.get("user") or {}).get("id")
-    channel = (body.get("channel") or {}).get("id")
-    ts = message.get("ts")
-    actions = body.get("actions") or []
-    if (body.get("type") != "block_actions" or len(actions) != 1 or user not in allowed_users
-            or not channel or not ts or not bot_id or message.get("bot_id") != bot_id
-            or container.get("channel_id") != channel or container.get("message_ts") != ts):
-        return
-    action = actions[0]
-    value = action.get("value")
-    stamp = re.fullmatch(r"([0-9]{1,12})\.([0-9]{1,6})", str(action.get("action_ts")))
-    if value not in ("up", "down") or action.get("action_id") not in (ACTION, f"{ACTION}_{value}") or not stamp:
-        return
-    # 取り消し後も操作時刻を残し、再送や遅れて届いた古い選択で票が復活するのを防ぐ。
-    micros = int(stamp[1]) * 1_000_000 + int(stamp[2].ljust(6, "0"))
-    _write("""
-        INSERT INTO ratings (channel, message_ts, user_id, value, action_ts)
-        SELECT channel, message_ts, ?, ?, ? FROM replies WHERE channel=? AND thread_ts=? AND message_ts=?
-        ON CONFLICT(channel, message_ts, user_id) DO UPDATE
-        SET value=CASE WHEN ratings.value=excluded.value THEN NULL ELSE excluded.value END,
-            action_ts=excluded.action_ts, reviewed_ts=NULL
-        WHERE excluded.action_ts > ratings.action_ts
-    """, (user, value, micros, channel, message.get("thread_ts") or ts, ts))

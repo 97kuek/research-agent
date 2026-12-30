@@ -909,10 +909,10 @@ def answer_approval_button(client, body, approve):
     threading.Thread(target=finish_approval, args=args, daemon=True).start()
 
 
-@app.action(ratings.ACTION_PATTERN)
-def on_rating(ack, body, context):
+@app.action(re.compile(r"^rate_reply(?:_up|_down)?$"))
+def ignore_legacy_rating(ack):
+    """過去の評価ボタンには Slack の受信確認だけを返す。"""
     ack()
-    ratings.record(body, context.bot_id, ALLOWED_USER_IDS)
 
 
 @app.action(APPROVE_ACTION)

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from bot_case import config
+from bot_case import config, legacy_rating
 from src import controls, experiment_records, profiles, ratings, registry, request_tools
 from src import research_memory, research_review, scheduler, threadstate
 
@@ -171,12 +171,7 @@ class ResearchReviewTest(unittest.TestCase):
         self.client.conversations_replies.side_effect = lambda channel, ts, **kw: {"messages": [
             {"thread_ts":ts, "ts":str(MIDNIGHT - 40) + ".1", "user":"U1", "text":"本比較のみ全例で。"},
             {"thread_ts":ts, "ts":"2.2", "bot_id":"B1", "text":"評価を確認します。"}]}
-        ratings.register("C1", "2.1", "2.2")
-        ratings.record(dict(type="block_actions", user=dict(id="U1"), channel=dict(id="C1"),
-                            container=dict(channel_id="C1", message_ts="2.2"),
-                            message=dict(bot_id="B1", thread_ts="2.1", ts="2.2"),
-                            actions=[dict(action_id="rate_reply", value="down", action_ts="10.1")]),
-                       "B1", config.ALLOWED_USER_IDS)
+        legacy_rating(thread="2.1", ts="2.2")
         self.turn.return_value = (json.dumps(dict(evidence=["m1"], proposal=dict(
             kind="lesson", action="edit", target="L1", subject="評価の対象", reason="試作を早めるため。",
             instruction="本比較のみ全例で評価する。"))), None, False)

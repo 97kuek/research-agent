@@ -1,9 +1,8 @@
-"""新しい返信の記録と、以前に投稿したボタンからの評価を確かめる。"""
+"""返信の記録と旧評価ボタンの受付終了を確かめる。"""
 
 import json
 import sqlite3
 from contextlib import closing
-from types import SimpleNamespace
 from unittest import mock
 
 from bot_case import BotTestCase
@@ -16,21 +15,10 @@ class RatingsTest(BotTestCase):
         self.client = mock.Mock()
         self.client.chat_postMessage.side_effect = lambda **kw: {
             "ok": True, "channel": kw["channel"], "ts": f"200.{self.client.chat_postMessage.call_count}"}
-        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"U1", "U2"}))
 
     def rows(self, query="SELECT user_id, value FROM ratings ORDER BY user_id"):
         with closing(sqlite3.connect(self.db)) as db:
             return db.execute(query).fetchall()
-
-    def press(self, value, at, *, user="U1", channel="C1", ts="200.1", thread="100.1", bot="B1", action=None,
-              container=None):
-        ack = mock.Mock()
-        payload = {"type": "block_actions", "user": {"id": user}, "channel": {"id": channel},
-                   "container": container or {"type": "message", "channel_id": channel, "message_ts": ts},
-                   "message": {"ts": ts, "thread_ts": thread, "bot_id": bot},
-                   "actions": [{"action_id": action or self.bot.ratings.ACTION, "action_ts": at, "value": value}]}
-        self.bot.on_rating(ack, payload, SimpleNamespace(bot_id="B1"))
-        ack.assert_called_once_with()
 
     def test_only_the_last_chunk_has_usage_and_no_rating_buttons_are_sent(self):
         self.bot.post_reply(self.client, "C1", "100.1", "通知")
@@ -45,32 +33,12 @@ class RatingsTest(BotTestCase):
         self.assertEqual(self.rows(), [])
         self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
 
-    def test_legacy_buttons_accept_the_latest_choice_per_person(self):
-        self.bot.ratings.register("C1", "100.1", "200.1")
-        with (mock.patch.object(self.bot, "run_turn") as run,
-              mock.patch.object(self.bot, "finish_approval") as approve,
-              mock.patch.object(self.bot.feedback, "start") as start):
-            self.press("up", "300.1")
-            self.press("down", "300.2", action="rate_reply_down")
-            self.press("down", "300.2")
-            self.press("up", "300.1")
-            self.press("up", "300.3", user="U2")
-            self.assertEqual(self.rows(), [("U1", "down"), ("U2", "up")])
-            self.press("up", "300.4", user="U2")
-            self.press("up", "300.3", user="U2")
-            self.assertEqual(self.rows(), [("U1", "down"), ("U2", None)])
-            run.assert_not_called()
-            approve.assert_not_called()
-            start.assert_not_called()
-        self.client.chat_postMessage.assert_not_called()
-
-    def test_only_allowed_people_can_rate_that_bot_reply_in_its_original_thread(self):
-        self.bot.ratings.register("C1", "100.1", "200.1")
-        for override in ({"user": "U3"}, {"channel": "C2"}, {"thread": "100.2"}, {"ts": "200.2"},
-                         {"bot": "another"}, {"bot": None}, {"action": "approval_approve"}, {"action": "rate_reply_down"},
-                         {"container": {"channel_id": "C1", "message_ts": "200.2"}}):
-            self.press("up", "300.1", **override)
-        self.assertEqual(self.rows(), [])
+    def test_legacy_rating_only_acknowledges_slack_without_opening_storage(self):
+        ack = mock.Mock()
+        with mock.patch.object(self.bot.ratings, "_db") as database:
+            self.bot.ignore_legacy_rating(ack)
+        ack.assert_called_once_with()
+        database.assert_not_called()
 
     def test_plain_fallback_links_reply_to_usage_without_storing_text(self):
         self.client.chat_postMessage.side_effect = [

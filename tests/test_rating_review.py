@@ -1,4 +1,4 @@
-"""一時 DB にクリックを記録し、実際の予定と承認を通す。会話、CLI と Slack は架空。"""
+"""一時 DB の旧評価を実際の夜間の棚卸しと承認に通す。会話、CLI と Slack は架空。"""
 
 import json
 import sqlite3
@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from slack_sdk.errors import SlackApiError
 
-from bot_case import config
+from bot_case import config, legacy_rating
 from src import claude, codex, controls, profiles, ratings, scheduler, threadstate
 
 IDEA = dict(kind="instruction", action="add", basis="explicit", reason="条件をそろえると差を読み取れた。",
@@ -47,15 +47,6 @@ class ReviewTest(unittest.TestCase):
             {"user": "U1", "thread_ts": ts, "ts": "3.1", "text": "単位をそろえてほしい"},
         ]}
 
-    def press(self, channel="C1", *, value="down", user="U1", at="10.1"):
-        ratings.register(channel, "1.1", "2.1")
-        ratings.record({
-            "type": "block_actions", "user": {"id": user}, "channel": {"id": channel},
-            "container": {"channel_id": channel, "message_ts": "2.1"},
-            "message": {"bot_id": "B1", "ts": "2.1", "thread_ts": "1.1"},
-            "actions": [{"action_id": "rate_reply", "value": value, "action_ts": at}],
-        }, "B1", config.ALLOWED_USER_IDS)
-
     def night(self, day=0):
         run = self.store.claim(self.due + day * 86400)
         scheduler.execute(self.client, self.store, run, self.turn)
@@ -66,8 +57,8 @@ class ReviewTest(unittest.TestCase):
             return status
 
     def test_before_after_and_choice_feed_one_approval_without_a_second_post(self):
-        self.press()
-        self.press(value="up", user="U2")
+        legacy_rating()
+        legacy_rating(value="up", user="U2")
         self.assertEqual(self.night(), "sent")
         self.assertEqual(self.night(1), "skipped")
         self.turn.assert_called_once()
@@ -100,11 +91,10 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(manager.instructions("C1"), IDEA["instruction"])
 
     def test_unrated_withdrawn_revoked_and_late_ratings_are_silent(self):
-        self.press()
-        self.press(at="10.2")
-        self.press(user="U2")
+        legacy_rating(value=None)
+        legacy_rating(user="U2")
         config.ALLOWED_USER_IDS.remove("U2")
-        self.press("C9", at=f"{int(self.due)}.000001")
+        legacy_rating("C9", at=int(self.due) * 1_000_000 + 1)
         self.assertEqual(self.night(), "skipped")
         self.assertFalse(self.client.mock_calls)
         self.turn.assert_not_called()
@@ -115,8 +105,8 @@ class ReviewTest(unittest.TestCase):
         self.client.chat_postMessage.assert_not_called()
 
     def test_review_does_not_mix_channels_and_routes_code_to_existing_review(self):
-        self.press()
-        self.press("C9", value="up")
+        legacy_rating()
+        legacy_rating("C9", value="up")
         self.turn.side_effect = [('{}', None, False),
                                  (json.dumps({"proposal": IDEA | dict(kind="code", basis="inferred")}), None, False)]
         self.assertEqual(self.night(), "sent")
@@ -129,21 +119,8 @@ class ReviewTest(unittest.TestCase):
         self.assertIn("AIの推測", str(card))
         self.assertEqual(card["blocks"][-1]["elements"][0]["action_id"], "improvement_code")
 
-    def test_withdrawal_during_analysis_prevents_delivery_and_keeps_other_votes(self):
-        self.press(user="U2")
-        self.press()
-
-        def withdraw(*args):
-            self.press(at="10.2")
-            return json.dumps({"proposal": IDEA}), None, False
-
-        self.turn.side_effect = withdraw
-        self.assertEqual(self.night(), "skipped")
-        self.client.chat_postMessage.assert_not_called()
-        self.assertEqual([v.user_id for v in ratings.pending()], ["U2"])
-
     def test_access_checked_before_analysis_and_again_before_posting(self):
-        self.press()
+        legacy_rating()
         self.info["C1"]["is_private"] = True
         self.assertEqual(self.night(), "access_changed")
         self.info["C1"]["is_private"] = False
@@ -163,7 +140,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(len(ratings.pending()), 1)
 
     def test_transient_and_invalid_results_retry_without_exposing_content(self):
-        self.press()
+        legacy_rating()
         self.client.conversations_replies.side_effect = SlackApiError("secret", {"error": "ratelimited"})
         with self.assertLogs("src.research_review", "WARNING") as logs:
             self.assertEqual(self.night(), "failed")
@@ -177,7 +154,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(len(ratings.pending()), 1)
 
     def test_only_confirmed_unsent_proposals_are_retried(self):
-        self.press()
+        legacy_rating()
         with (patch("src.improvements.Improvements._db", side_effect=sqlite3.OperationalError("locked")),
               self.assertLogs("src", "WARNING")):
             self.assertEqual(self.night(), "failed")
@@ -195,7 +172,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
 
     def test_both_clis_run_without_research_tools_or_session_persistence(self):
-        self.press()
+        legacy_rating()
         self.night()
         profile = self.turn.call_args.args[6]
         with patch.object(codex, "CODEX_BIN", "/bin/true"):
