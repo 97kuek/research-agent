@@ -14,6 +14,7 @@
 | プロンプトやスキルの作成・見直し | [プロンプト設計](skills/prompt-engineering/SKILL.md) |
 | 先行研究の探索・実験前の照合・新着調査 | [先行研究を調べる](skills/literature-review/SKILL.md) |
 | 発表・報告・紹介スライドの作成と点検 | [スライド](skills/slides/SKILL.md) |
+| 学会ポスターの構成、配色、印刷前の点検 | [研究ポスター](skills/scientific-posters/SKILL.md) |
 | 論文図の作成と検査 | [科学的可視化](skills/scientific-figures/SKILL.md) |
 
 共通の指示は、研究者が大切にすることと、この Bot 固有の動きに絞ります。特定の作業だけで使う手順は該当する[スキル](skills/README.md)に置きます。

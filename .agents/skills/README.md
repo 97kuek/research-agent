@@ -55,7 +55,7 @@
 | 棒・円・レーダー・複数パネル | [比較と内訳](scientific-figures/references/comparisons.md)。校正図、条件の対応、共通の軸と凡例を含む。 |
 | 折れ線・積み上げ面・散布図・等高線・ヒートマップ | [推移と関係](scientific-figures/references/relationships.md)。PR 曲線の階段は再現率の順序に合わせ、面積を報告値と照合する。 |
 | 箱ひげ・誤差棒・ヒストグラム・バイオリン | [分布とばらつき](scientific-figures/references/distributions.md)。個々の値と要約の重ね方、反復数に応じた統計量を含む。 |
-| 配色、文字、余白、図の検査 | [掲載用の設定と実行例](scientific-figures/assets/DESIGN.md) と [元の描画ライブラリ](scientific-figures/assets/paper/) を同梱。日本語フォントを補い、他の研究の設定を継承しない。 |
+| 配色、文字、余白、図の検査 | [掲載用の設定と実行例](scientific-figures/assets/DESIGN.md) と [描画ライブラリ](scientific-figures/assets/paper/) を同梱。日本語フォント、背景との明暗差の計算、誤差棒の見分けやすさの検査を加えた。 |
 | 投稿先と強調の決定 | 寸法は対象年の公式資料で確かめる。強調する対象は問いに合わせ、提案手法の優位を仮定しない。 |
 | Research Agent での追加 | [論文の図表](scientific-figures/references/communication.md) で手法図、比較例、キャプションも扱う。[実験終了時](../../docs/operations.md#実験の図を論文に使う)は実験が作った図を確認して選ぶか、実測値から直接描く。 |
 
@@ -64,6 +64,18 @@
 読者の問いに応じた情報の選び方は Rougier らの [Ten Simple Rules for Better Figures](https://doi.org/10.1371/journal.pcbi.1003833) を参考にした。例は[論文の図表](scientific-figures/references/communication.md)を参照。
 
 研究の問いに合う図の選び方や誤読の点検には、Claus O. Wilke の著者公開版を参照した。[章・節別の確認範囲と反映先](figure-sources.md)は保守用。モデルには上記の各資料から必要なものだけを渡す。
+
+### 配色と手法図
+
+K-Dense の [scientific-visualization](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/scientific-visualization/references/color_palettes.md) から、量・差・周期に応じた配色、岡部・伊藤の配色例と背景との見分け方を[作図と検査](scientific-figures/assets/DESIGN.md#色で何を伝えるか)に取り込んだ。[scientific-schematics](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/scientific-schematics/references/best_practices.md) の読み順、矢印の意味、接続の照合は[手法図](scientific-figures/references/communication.md#手法図で何が変わるかを見せる)で扱う。
+
+明暗差は画面での確認に W3C の[図形](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html)と[文字](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)の目安を使う。印刷時には実物で線の太さや色の違いを確かめる。
+
+## 学会ポスター
+
+[scientific-posters](scientific-posters/SKILL.md) は掲示する一枚の読み順、図の大きさ、配色、提出前の確認を扱う。K-Dense の [pptx-posters](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/pptx-posters/SKILL.md) から、[内容の選び方](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/pptx-posters/references/poster_content_guide.md)、[配置](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/pptx-posters/references/poster_layout_design.md)、[印刷時の点検](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/pptx-posters/references/poster_design_principles.md)を取り込んだ。
+
+配色・手法図・ポスターの3スキルは同じ版をクローンし、共通の [MIT ライセンス](K-Dense-LICENSE.md)を同梱した。判断と点検の手順を日本語でまとめた。外部の画像生成サービスや専用の生成スクリプトは使わず、既存の論文図と作業場のツールを活用する。
 
 ## スライド
 
