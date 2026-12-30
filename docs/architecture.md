@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 1. 受け付ける | イベントの重複、利用者、メンション、スレッドの返信設定を確認する。同じスレッドの依頼を順に処理する。 | [bot.py](../src/bot.py) の `on_mention`、`on_thread_message`、`route` |
 | 2. 作業場を決める | チャンネルの参加・共有状況と設定から作業場を選ぶ。招待時の作成と既存フォルダの照合を担当する。 | [onboarding.py](../src/onboarding.py)・[registry.py](../src/registry.py)・[profiles.py](../src/profiles.py) |
-| 3. 入力を整える | スレッドの設定、直近の合意、入力添付、利用できるツールとスキルを用意する。 | [bot.py](../src/bot.py) の `handle_request`・[attachments.py](../src/attachments.py)・[prompts.py](../src/prompts.py)・[skills.py](../src/skills.py) |
+| 3. 入力を整える | 設定、直近の合意、添付、ツールとスキルを用意する。履歴に参照できる親投稿があれば、スレッドの題にも使い、同じ本文を二重に渡さない。 | [bot.py](../src/bot.py) の `handle_request`・[attachments.py](../src/attachments.py)・[prompts.py](../src/prompts.py)・[skills.py](../src/skills.py) |
 | 4. モデルを呼ぶ | 共通の `run_turn` から選んだ CLI を起動し、進捗、実行時間、利用量を記録する。 | [cli.py](../src/cli.py)・[claude.py](../src/claude.py)・[codex.py](../src/codex.py)・[status.py](../src/status.py)・[usage.py](../src/usage.py) |
 | 5. 結果を渡す | 通常の回答、操作の確認、管理者への提案を分け、送信先を再確認する。 | [replies.py](../src/replies.py)・[controls.py](../src/controls.py)・[slack_blocks.py](../src/slack_blocks.py)・[slack_delivery.py](../src/slack_delivery.py) |
 
@@ -30,17 +30,21 @@
 
 | 変更したいこと | モデルが使うツール | Bot の担当 |
 | --- | --- | --- |
-| 回答の文章・研究手順 | `read_research_guide` | [共通指示とスキル](../.agents/README.md)を選び、必要な手順だけを渡す |
+| 回答の文章・研究手順 | `read_research_guide` | [共通指示とスキル](../.agents/README.md)を選び、必要な手順だけを渡す。[スライド](../.agents/skills/slides/SKILL.md)もこの仕組みで雛形と点検手順を案内 |
 | Slack の参照と返信の停止 | `search_slack`、`read_thread`、`set_thread_watch` | [slack_reader.py](../src/slack_reader.py) が閲覧範囲を絞り、[threadstate.py](../src/threadstate.py) が設定を保存 |
 | 実験の提案・起動 | `propose_experiment` | [experiments.py](../src/experiments.py) が開始カードを管理。[experiment_command.py](../src/experiment_command.py) と [gpu.py](../src/gpu.py) が条件を照合し、[experiment_runner.py](../src/experiment_runner.py) が実行 |
-| 実験ノートと論文図 | `read_metrics`、`render_figure`、`view_figure`、`attach_figure`、`prepare_paper_figure` | [experiment_records.py](../src/experiment_records.py) が実測値を照合。[figures.py](../src/figures.py) と [figure_candidates.py](../src/figure_candidates.py) が描画と添付候補を管理 |
-| 定期実行・週報 | `list_tasks`、`schedule_task`、`manage_task`、`read_usage_report`、`read_paper_history` | [jobs.py](../src/jobs.py) が予定と各回を保存。[scheduler.py](../src/scheduler.py) が準備と配信を分け、[weekly_report.py](../src/weekly_report.py) が手動・定期の集計を共有 |
+| 研究資料と測定値 | `read_research_note`、`read_metrics` | [research_memory.py](../src/research_memory.py) が終了分析で省略した資料の原文を返す。[experiment_records.py](../src/experiment_records.py) が実験ノートと元ログを照合する |
+| 論文図 | `render_figure`、`view_figure`、`attach_figure`、`prepare_paper_figure` | [作図スキル](../.agents/skills/scientific-figures/SKILL.md) に沿ってモデルが表現と仕上げ方を決める。[figures.py](../src/figures.py) と [figure_candidates.py](../src/figure_candidates.py) が描画と選択した画像の再検査を担当 |
+| 先行研究の調査 | `read_paper_history` | [slack_reader.py](../src/slack_reader.py) が手動・定期とも同じスレッドの Bot 投稿から文献 ID を抽出。[先行研究スキル](../.agents/skills/literature-review/SKILL.md) を使ってモデルが既出か判断する |
+| 定期実行・週報 | `list_tasks`、`schedule_task`、`manage_task`、`read_usage_report` | [jobs.py](../src/jobs.py) が予定と各回を保存。[scheduler.py](../src/scheduler.py) が準備と配信を分け、[weekly_report.py](../src/weekly_report.py) が手動・定期で集計と書式を共有 |
 | Notion | `manage_notion`、`find_notion_targets`、`notion_schema`、`search_notion`、`read_notion`、`add_notion_page`、`propose_notion_change` | [setup_notion.py](../src/setup_notion.py) が初期設定、[notion_auth.py](../src/notion_auth.py) が接続と権限、[notion.py](../src/notion.py) が操作、[notion_api.py](../src/notion_api.py) が通信を担当 |
-| 研究ごとの棚卸し | 測定値が多い場合の `read_metrics` | [research_review.py](../src/research_review.py) が対象を選び、[review_card.py](../src/review_card.py) が本人に確認。[research_memory.py](../src/research_memory.py) が研究資料を更新 |
+| 研究ごとの棚卸し | 測定値を省略した場合の `read_metrics` | [research_review.py](../src/research_review.py) が対象を選び、[review_card.py](../src/review_card.py) が本人に確認。[research_memory.py](../src/research_memory.py) が研究資料を更新 |
 | 共通の改善・コード修正 | `propose_improvement` | [improvements.py](../src/improvements.py) が承認と適用範囲、[feedback.py](../src/feedback.py) が別の作業コピーと差分の照合を担当 |
 | 既定モデルの変更 | `propose_default_model` | [model_catalog.py](../src/model_catalog.py) が候補を探し、[model_updates.py](../src/model_updates.py) が利用確認と管理者の選択を扱う |
 
-[request_tools.py](../src/request_tools.py) は、その回に許されたツールだけを両 CLI に渡す。実験開始を提案できるときだけ、[実験の準備](../.agents/skills/experiment-setup/SKILL.md)をスキル一覧に含める。終了分析では `read_thread` の対象がその実験に限られる。定期実行は毎回新しいセッションで始まり、通常の会話の添付や実行許可を持ち込まない。
+[request_tools.py](../src/request_tools.py) は、その回に許されたツールと使い方を両 CLI に渡す。Notion を閲覧するだけの予定には読み取り用の操作だけを案内する。実験開始を提案できるときだけ、[実験の準備](../.agents/skills/experiment-setup/SKILL.md)をスキル一覧に含める。終了分析では `read_thread` の対象がその実験に限られる。定期実行は毎回新しいセッションで始まり、通常の会話の添付や実行許可を持ち込まない。
+
+スキルを開くときは、同じ呼び出しで作った一覧を引数の確認と資料の読み取りに使う。ほかのツールの実行時には一覧を作り直さない。Bot 側でも引数と権限を確認し、次の依頼ではスキルを改めて探す。
 
 ## 会話と記録の引き継ぎ
 
@@ -71,9 +75,10 @@
 
 実験が終わったかは終了記録、モデルが答えたかは実行記録、Slack に届いたかは投稿の受領記録で確認する。人の評価は別に扱う。
 
-1. **実行中に停止**　起動時に未完了の会話を確認する。通常の会話は一度だけ再開を試みる。承認済み操作の途中なら状況を知らせる。実験は既存の出力フォルダを照合する。
+1. **実行中に停止**　起動時に[旧形式のセッションと実験カードを移行](operations.md#更新時の注意)し、未完了の会話を確認する。通常の会話は一度だけ再開を試みる。承認済み操作の途中なら状況を知らせる。実験は既存の出力フォルダを照合する。
 2. **回答の作成後に停止**　通常の返信は `threads.json`、実験報告は同ファイルの実験記録、定期配信は [予定の実行履歴](database.md#定期実行と週報)から本文を取り出す。
 3. **投稿の結果が不明**　Bot 自身が送った投稿と照合用の ID を調べる。確認済みの部分を除いて配信を続ける。承認カードや送信途中の添付は自動再送の対象外。[トラブル時の手順](operations.md#ボタンを押しても反応がないとき)
+4. **操作後にカードの表示だけが失敗**　定期実行と Notion は操作結果を、モデル変更は選択内容と操作した管理者を `threads.json` に保存する。同じボタンが押されたら権限を確かめ、元のカードの表示だけを更新する。
 
 ## モデルの利用量
 

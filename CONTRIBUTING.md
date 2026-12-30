@@ -8,7 +8,7 @@
 
 - Linux、Python 3.12 以降、Git、uv、tmux を使う。[初回セットアップ](README.md#初回セットアップ)の `uv sync --locked` で Python の依存関係をそろえる。
 - Claude Code は 2.1.295 以降。Codex CLI の動作確認版は 0.177.4。どちらか一方でも使える。
-- [実験終了後の作図](docs/operations.md#実験の図を論文に使う)には bubblewrap、Office 添付の PDF 変換には LibreOffice が必要。
+- [実験終了後の作図](docs/operations.md#実験の図を論文に使う)には bubblewrap、文書とスライドの PDF 変換には LibreOffice が必要。表計算の添付は原本を両 CLI に渡す。
 
 ## 変更するときの約束
 
@@ -40,7 +40,7 @@ uv run python -c 'import json, yaml, urllib.parse as u; print(u.quote(json.dumps
 - 普段は変更した機能だけを試す。例えば招待から最初の会話までは `uv run python -m unittest discover -s tests -k test_onboarding -k test_invite_events`、定期実行は `-k test_jobs -k test_scheduler -k test_notion_schedule` で絞れる。
 - 反映前は `uv run python -m unittest discover -s tests --durations 5` で全件を確認する。Slack とモデル API は呼ばない。ローカルソケットが使えない環境では連携の一部がスキップされる。CLI の更新時は再開、権限、利用量の形式も確認する。
 - 同じ操作で入力だけが異なる場合は `subTest` で失敗した条件を示す。実際のファイル生成や通信はその動作を確かめるテストに絞り、権限、二重実行、中断後の復旧はそれぞれ失敗を再現できる形で残す。
-- `src/`、`scripts/`、依存関係、環境変数の変更は再起動で反映する。`.agents/profiles/` とチャンネル設定の内容は依頼ごとに読む。
+- `src/`、`scripts/`、依存関係、環境変数の変更は再起動で反映する。`.agents/profiles/` とチャンネル設定の内容は依頼ごとに読む。旧形式の実験カードとセッション ID は[起動時に移行する](docs/operations.md#更新時の注意)。
 - 再起動で停止した通常の依頼は、次回起動時に1回だけ続行を試みる。承認した操作の途中なら実行許可を失効させ、再実行せずに知らせる。定期実行は保存済みの配信待ちを引き継ぐ。実行中や送信中に停止して結果が不明な回は再試行しない。
 
 ## 機能ごとのテスト
