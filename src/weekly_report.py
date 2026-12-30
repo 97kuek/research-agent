@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import config, controls, model_updates, profiles, threadstate, usage_report
+from . import config, controls, jobs, profiles, threadstate, usage_report
 from .prompts import render
 from .usage import model_name
 
@@ -19,7 +19,7 @@ def register(store, channel, owner, profile):
     if (owner not in config.ALLOWED_USER_IDS or not profile or profile.external
             or profile.name != "research" or not profile.guard):
         return False
-    model, effort = model_updates.defaults_for(channel, profile)
+    model, effort = config.schedule_defaults()
     return store.ensure_weekly(owner=owner, channel=channel, task=render("weekly_task").strip(),
                                timezone="Asia/Tokyo", model=model, effort=effort,
                                scope=controls.scope(profile), now=time.time())

@@ -243,6 +243,7 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
     if previous:
         values.update(job_id=previous["id"], revision=previous["revision"])
     if action in ("save", "update"):
+        model, effort = config.schedule_defaults(model, effort)
         model = args.get("model", (previous or {}).get("model") or model).lower()
         effort = args.get("effort", (previous or {}).get("effort") or effort).lower()
         if model not in config.MODELS or effort not in config.EFFORTS:

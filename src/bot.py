@@ -546,7 +546,7 @@ def _thread_settings(channel, profile, selected):
 
 def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False,
                    saved_scope=None, saved_files=(), approved_scopes=None, *, automatic=False, profile=None,
-                   rejected=False):
+                   rejected=False, schedule_selection=None):
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
@@ -582,6 +582,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if saved_scope is not None and scope != saved_scope:
         post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
+    # 新しい予定に引き継ぐのは今回メンションで指定した項目だけ。再開時にも会話の設定と区別する。
+    schedule_selection = schedule_selection or (model, effort)
     if feedback_mode:
         # 提案を話し合ったスレッドでの一時的な指定は、管理者が始める修正に持ち込まない。
         model, effort, resume = feedback.session(*model_updates.defaults_for(channel, profile))
@@ -646,6 +648,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         # 順番待ちのあいだも記録する。CLI に届く前に止まっても続けられるよう、依頼の文も残す
         turn = threadstate.turn(
             key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort,
+            schedule_selection=schedule_selection,
             automatic=automatic, resumed=resumed, approved=bool(approved_scopes), rejected=rejected,
             scope=scope, files=[str(path) for path in files],
         )
@@ -761,7 +764,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         try:
             result, figure = _deliver_answer(
                 client, key, ts, result, requests, footer, usage, status,
-                owner=owner, model=model, target=target, rows=prepared[1] if prepared else {},
+                owner=owner, model=model, schedule_selection=schedule_selection,
+                target=target, rows=prepared[1] if prepared else {},
             )
             if feedback_mode:
                 post_proposal(client, channel, thread_ts, is_error)
@@ -797,7 +801,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     log.exception("failed to post approval requests")
 
 
-def _deliver_answer(client, key, ts, answer, requests, footer, usage, status, *, owner, model, target, rows):
+def _deliver_answer(client, key, ts, answer, requests, footer, usage, status, *, owner, model, schedule_selection,
+                    target, rows):
     """実際に表示した回答と、回答後に送る論文用の図の指定を返す。"""
     channel, thread = key.split(":", 1)
     shown = []
@@ -831,9 +836,9 @@ def _deliver_answer(client, key, ts, answer, requests, footer, usage, status, *,
     for item in cards:
         # 検査前に「開始できます」などと伝えない。検査で止まったらその理由だけを表示する。
         before = send_answer if not shown and answer is not None else None
-        text, notice = controls.offer_card(client, key, owner, model, usage.effort, target, item,
-                                           rows, before_card=before)
         kind = request_tools.CARD_KINDS[item["name"]]
+        choice = schedule_selection if kind == "schedule" else (model, usage.effort)
+        text, notice = controls.offer_card(client, key, owner, *choice, target, item, rows, before_card=before)
         log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id, "not_confirmed" if notice else "sent")
         if notice:
             post_reply(client, channel, thread, notice)
@@ -874,6 +879,7 @@ def resume_thread(key, turns):
         try:
             handle_request(
                 client, event, prompt, turn["model"], turn.get("effort"), resumed=True,
+                schedule_selection=turn.get("schedule_selection"),
                 rejected=turn.get("rejected", False),
                 saved_scope=turn.get("scope"), saved_files=turn.get("files", ()), automatic=turn.get("automatic", False),
             )
