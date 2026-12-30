@@ -71,11 +71,7 @@ K-Dense の [scientific-visualization](https://github.com/K-Dense-AI/scientific-
 
 明暗差は画面での確認に W3C の[図形](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html)と[文字](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)の目安を使う。印刷時には実物で線の太さや色の違いを確かめる。
 
-## 学会ポスター
-
-[scientific-posters](scientific-posters/SKILL.md) は掲示する一枚の読み順、図の大きさ、配色、提出前の確認を扱う。K-Dense の [pptx-posters](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/pptx-posters/SKILL.md) から、[内容の選び方](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/pptx-posters/references/poster_content_guide.md)、[配置](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/pptx-posters/references/poster_layout_design.md)、[印刷時の点検](https://github.com/K-Dense-AI/scientific-agent-skills/blob/cf1d86a151032053f89089b79f24642240b754cb/skills/pptx-posters/references/poster_design_principles.md)を取り込んだ。
-
-配色・手法図・ポスターの3スキルは同じ版をクローンし、共通の [MIT ライセンス](K-Dense-LICENSE.md)を同梱した。判断と点検の手順を日本語でまとめた。外部の画像生成サービスや専用の生成スクリプトは使わず、既存の論文図と作業場のツールを活用する。
+この2スキルは同じ版をクローンし、配色と手法図の判断・点検手順を日本語でまとめた。[MIT ライセンス](K-Dense-LICENSE.md)を同梱している。
 
 ## スライド
 
