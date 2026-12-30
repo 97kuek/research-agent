@@ -16,24 +16,9 @@ from pathlib import Path
 
 from . import figure_candidates
 from .guarded_shell import _result
-from .prompts import AGENTS_DIR, skill_text
+from .prompts import AGENTS_DIR
 
 SKILL = AGENTS_DIR / "skills" / "scientific-figures"
-GUIDES = {
-    "目的から選ぶ": "SKILL.md",
-    "比較と構成": "references/comparisons.md",
-    "推移と関係": "references/relationships.md",
-    "分布とばらつき": "references/distributions.md",
-    "論文の図表": "references/communication.md",
-    "作図と検査": "assets/DESIGN.md",
-}
-
-
-def instructions(topic="目的から選ぶ"):
-    text = skill_text(SKILL / GUIDES[topic])
-    if topic == "作図と検査":
-        text += f"\n\n作図用 Python は {sys.executable}、assets は {SKILL / 'assets'}。"
-    return text
 
 
 def thumbnail(content):

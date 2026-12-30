@@ -1,5 +1,7 @@
 ---
 name: scientific-figures
+metadata:
+  research-agent: research report
 description: 比較の設計、可視化に必要な測定の準備、論文図の作成・レビュー・投稿規定への調整に使う。実験の起動や実行環境の確認だけなら不要。
 ---
 
@@ -17,7 +19,7 @@ description: 比較の設計、可視化に必要な測定の準備、論文図�
 
 ## 必要なときに読む資料
 
-Slack では `read_research_guide` の `topic` に右欄の資料名を渡す。
+Slack では `read_research_guide` の `topic` に `scientific-figures/` と右欄のリンク先をつないで渡す。
 
 | 読みたいこと | 見せ方の例 | 資料 |
 | --- | --- | --- |

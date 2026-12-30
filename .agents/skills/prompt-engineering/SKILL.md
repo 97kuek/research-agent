@@ -1,5 +1,7 @@
 ---
 name: prompt-engineering
+metadata:
+  research-agent: admin
 description: プロンプト、システム指示、スキルの新規作成・改訂・レビューに使う。既存のスキルを使って研究作業を進めるだけのときは対象外。
 license: MIT（LICENSE を参照）
 ---

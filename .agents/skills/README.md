@@ -36,7 +36,7 @@
 
 | 役割 | 使うもの |
 | --- | --- |
-| 文・表・図を選ぶ | 正常終了し、作図できる測定値か候補の図があるときに [SKILL.md](scientific-figures/SKILL.md) を渡す。それ以外でも必要なら `read_research_guide` の「目的から選ぶ」で読む。 |
+| 文・表・図を選ぶ | 問いと測定値から見せ方を決める。作図や画像の確認には `read_research_guide` で [scientific-figures](scientific-figures/SKILL.md) を読む。 |
 | 比較の方法や投稿先に合わせる | [references/](scientific-figures/references/) の4資料から、必要なものを同じツールで読む。 |
 | 測定値から描く | [render.py](scientific-figures/scripts/render.py) でモデルの作図コードを隔離して実行する。画像を見て修正し、採用した版の PNG を添える。同じコードと測定値から掲載幅に合わせた PDF を作れる。 |
 | 実験中に図を用意する | [作図と検査](scientific-figures/assets/DESIGN.md) と [描画ライブラリ](scientific-figures/assets/paper/) を使う。実験中に用意した PNG も終了時に画像を確認してから選ぶ。 |
@@ -59,6 +59,32 @@
 
 ## スキルを追加するとき
 
-繰り返し使う手順は利用条件を確認した既存のスキルを土台にし、出典とライセンスを残す。正本は `.agents/skills/<name>/SKILL.md`。研究データは各作業場に置く。
+**共通スキルは `.agents/skills/<名前>/SKILL.md` を置くだけで追加できる。** このリポジトリから動かす Bot は次の依頼から検出する。Python の登録、研究フォルダへのコピー、再起動は不要。リポジトリを直接開く場合も、Codex と Claude Code が同じフォルダを読む。Claude Code 用の `.claude/skills` はこのフォルダへのリンク。
+
+たとえば `.agents/skills/seminar-outline/SKILL.md` に次のように書く。
+
+```md
+---
+name: seminar-outline
+description: ゼミで研究の進捗を発表するため、持ち時間に合わせて話す順番を決める。
+---
+
+最初に参加者と決めたいことを一つ示す。判断に必要な実験と数値を選び、発表と相談の時間を分ける。
+```
+
+- `name` はフォルダ名と同じ半角英小文字・数字・区切りのハイフンで64文字以内。`description` に、どんな依頼で使うかを書く。既存のスキルを取り込むときは、利用条件を確認し、出典とライセンスを残す。
+- Bot は名前と説明を両 CLI に渡す。モデルが必要と判断したら `read_research_guide` で本文を読む。追加の資料は `references/` または `assets/` 直下の Markdown から `seminar-outline/references/example.md` のように指定する。各ファイルは UTF-8、256 KiB まで。リンクを通じた別の場所の読み込みや、スクリプトの自動実行は行わない。
+- 既定では研究チャンネルの対話、管理者の管理チャンネルでの対話、研究スレッドの定期実行が対象。Slack での対象を絞る場合だけ、冒頭の YAML に次の項目を足す。下の例は研究の対話と実験終了報告で使える。
+
+```yaml
+metadata:
+  research-agent: research report
+```
+
+`research` は研究の対話、`admin` は管理者の対話、`scheduled` は研究スレッドの定期実行、`report` は実験終了報告。週報の自動配信や夜間の棚卸しはそれぞれ専用の指示を使う。操作の権限や承認条件はスキルから変更できない。
+
+**導入前に内容を確認する。** 共通スキルに個別の研究データや秘密情報は入れない。上の指定は Bot が案内する範囲に適用する。開発者が CLI を直接起動したときは各 CLI のスキル機能が使われる。
+
+### 研究フォルダだけで使う場合
 
 作業場固有のスキルは、管理者が確認した版を `work_dir/.agents/skills/<name>/` に置き、`work_dir/.claude/skills/<name>` から相対リンクを張る。[Codex の探索範囲](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills)と [Claude Code のリンク対応](https://code.claude.com/docs/en/skills#choose-where-skills-load)を利用する。埋め込みコマンドは Bot の承認フックを通らないため、[実行権限](https://code.claude.com/docs/en/skills#permission-checks-on-injected-commands)を確認する。

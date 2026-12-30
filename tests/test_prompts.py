@@ -17,7 +17,6 @@ class ReportPromptTest(unittest.TestCase):
         instructions, record = text.rsplit("\n", 1)
         self.assertNotIn("新しい指示", instructions)
         self.assertNotIn("別の指示", instructions)
-        self.assertIn("view_figure", instructions)
         self.assertEqual(json.loads(record), {
             "実験名": run["title"], "コマンド": run["command"], "終了コード": 0,
             "研究全体の資料": research,

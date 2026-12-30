@@ -11,12 +11,6 @@ if not AGENTS_DIR.is_dir():
 PROFILES_DIR = AGENTS_DIR / "profiles"
 
 
-def skill_text(path):
-    """モデルが読む本文から、スキルを探すためのメタデータを除く。"""
-    text = path.read_text(encoding="utf-8")
-    return text.split("---\n", 2)[2].strip() if text.startswith("---\n") else text
-
-
 def _templates():
     return tomllib.loads((PROFILES_DIR / "turns.toml").read_text())
 
@@ -40,13 +34,11 @@ def experiment_result(run, code, tail, context, *, research=None):
     if context.get("metrics"):
         record["測定値の要約"] = context["metrics"]
     templates = _templates()
-    hint = ""
     if context.get("candidates"):
         record["図の候補"] = context["candidates"]
-        hint = "\n" + templates["figure_candidates"]
     record["出力の末尾"] = tail
     return templates["experiment_result"].format(
-        figure_hint=hint, failure_hint="\n" + templates["experiment_failure"] if code != 0 else "",
+        failure_hint="\n" + templates["experiment_failure"] if code != 0 else "",
         followup=templates["followup"] if context.get("experiments") else templates["no_start"],
         record=json.dumps(record, ensure_ascii=False),
     )
@@ -54,6 +46,8 @@ def experiment_result(run, code, tail, context, *, research=None):
 
 def interactive(context):
     """この対話で使える機能だけを案内する。予定の内容や利用者の入力は展開しない。"""
+    from . import skills
+
     hints = _templates()["interactive"]
     state = "メンション時のみ" if context.get("mentions_only") else "有効"
     parts = [hints["watch"].format(state=state), hints["schedule"]]
@@ -73,4 +67,4 @@ def interactive(context):
         parts.append(hints["improvement"])
         if context.get("default_model"):
             parts.append(hints["default_model"])
-    return "\n".join(parts)
+    return "\n".join(parts) + skills.instructions(context)

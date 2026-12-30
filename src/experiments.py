@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
 from . import figure_candidates, figures, profiles, request_tools, research_memory
-from . import sessions, slack_delivery, slack_reader, threadstate
+from . import sessions, skills, slack_delivery, slack_reader, threadstate
 from .prompts import experiment_result, render
 from .slack_blocks import actions, labeled, plain, posted_ts
 from .usage import Usage
@@ -311,7 +311,7 @@ def _start(client, card):
 def _research_material(work_dir):
     """研究の冒頭の問いと末尾の現在地を最新の記録から渡す。"""
     try:
-        documents = research_memory.documents(work_dir)
+        documents = research_memory.written_documents(research_memory.documents(work_dir))
     except (OSError, ValueError):
         return {"注意": "研究ファイルを確認できません。今回の依頼と確認できた記録を使ってください。"}
     def excerpt(text):
@@ -338,12 +338,11 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
     choice = run.get("report_settings", run)
     ctx = {"experiments": profile.experiments, "report": True}
     profile = controls.improved(profile, channel)
-    if code == 0 and (groups or candidates):
-        profile = replace(profile, prompt=profile.prompt + "\n\n" + figures.instructions())
     if groups:
         ctx["metrics"] = figures.summary(groups)
     if candidates:
         ctx["candidates"] = {mid: name for mid, (name, _) in candidates.items()}
+    profile = replace(profile, prompt=profile.prompt + skills.instructions(ctx))
     plots = figures.Review(groups, candidates)
     research = None if profile.external else _research_material(profile.work_dir)
     prompt = experiment_result(run, code, tail, ctx, research=research)

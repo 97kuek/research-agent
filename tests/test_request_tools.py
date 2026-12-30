@@ -7,7 +7,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from src import request_tools, skills
 from src.request_tools import read_requests
 
 SCHEDULE = {"task": "公開論文を調べる", "cron": "0 9 * * 1-5"}
@@ -39,7 +41,7 @@ class RequestToolsTest(unittest.TestCase):
     def test_research_guide_serves_only_the_topics_available_in_this_context(self):
         main, details, setup, invalid = self.run_stdio(*(
             call("read_research_guide", topic=topic)
-            for topic in ("先行研究を調べる", "検索と検証", "実験の準備", "../../config/.env")
+            for topic in ("literature-review", "literature-review/references/search.md", "実験の準備", "../../config/.env")
         ))
         self.assertIn("実験を提案する前", main["result"]["content"][0]["text"])
         self.assertIn("PRISMA", details["result"]["content"][0]["text"])
@@ -49,6 +51,32 @@ class RequestToolsTest(unittest.TestCase):
         for context in ({"scheduled_research": True}, {**CONTEXT, "experiments": False}, {"report": True}):
             denied, = self.run_stdio(call("read_research_guide", topic="実験の準備"), context=context)
             self.assertIn("error", denied)
+
+    def test_new_skill_is_discovered_on_the_next_turn_without_granting_tools_or_file_access(self):
+        folder = self.root / "seminar"
+        self.enterContext(patch.object(skills, "ROOT", self.root))
+        self.assertNotIn("seminar", skills.instructions(CONTEXT))
+        refs = folder / "references"
+        refs.mkdir(parents=True)
+        source = folder / "SKILL.md"
+        source.write_text("---\nname: seminar\ndescription: ゼミの資料を準備する。\n---\n当番表を確認。")
+        (refs / "schedule.md").write_text("金曜日")
+        (refs / "link.md").symlink_to(source)
+        for context in (CONTEXT, {"admin": True}, {"scheduled_research": True}):
+            hint = skills.instructions(context)
+            self.assertIn("seminar", hint)
+            self.assertNotIn("当番表", hint)
+            self.assertEqual(skills.read(context, "seminar"), "当番表を確認。")
+            self.assertEqual(skills.read(context, "seminar/references/schedule.md"), "金曜日")
+            self.assertNotIn("seminar/references/link.md", skills.guides(context))
+        for context in ({"report": True}, {"nightly_metrics": {}}, {"scheduled_notion": True},
+                        {**CONTEXT, "experiments": False, "research": False}):
+            self.assertNotIn("seminar", skills.instructions(context))
+            with self.assertRaises(ValueError):
+                request_tools._call(self.root, context, "read_research_guide", {"topic": "seminar"})
+        source.write_text("---\nname: invalid\n---\n")
+        with self.assertLogs("src.skills", "WARNING"):
+            self.assertNotIn("seminar", skills.instructions(CONTEXT))
 
     def test_report_can_read_guide_and_measurements_but_only_propose_a_followup_without_results(self):
         args = {"title": "条件を比較", "command": "python run.py", "gpu_index": 0}

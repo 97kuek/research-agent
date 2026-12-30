@@ -14,7 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import config, controls, experiments, jobs, model_updates, notion, profiles
-from . import request_tools, research_review, sessions, slack_delivery, slack_reader, weekly_report, workspace
+from . import request_tools, research_review, sessions, skills, slack_delivery, slack_reader, weekly_report, workspace
 from .prompts import render
 from .usage import Usage
 
@@ -78,7 +78,7 @@ def _scheduled_tools(client, store, run, profile, env):
         (root / "context.json").write_text(json.dumps(context))
         key = env[request_tools.READER_KEY] = secrets.token_hex(32)
         with request_tools.serve_reader(root, context, key, call):
-            yield replace(profile, request_dir=root)
+            yield replace(profile, request_dir=root, prompt=profile.prompt + skills.instructions(context))
 
 
 def _outbox(profile, run):

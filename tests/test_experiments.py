@@ -22,7 +22,7 @@ from slack_sdk.errors import SlackApiError
 
 from bot_case import config
 from src import controls, experiment_records, experiment_runner, experiments, figures, gpu
-from src import profiles, request_tools, sessions, threadstate
+from src import profiles, registry, request_tools, sessions, threadstate
 
 
 class ExperimentTest(unittest.TestCase):
@@ -617,6 +617,9 @@ class ExperimentTest(unittest.TestCase):
         sessions.save(self.key, "manual-session")
         self.turn.side_effect = analyze
         research = self.work / "RESEARCH.md"
+        for name in ("RESEARCH.md", "AGENTS.md"):
+            shutil.copyfile(registry.TEMPLATES / name, self.work / name)
+        self.assertEqual(experiments.research_context(self.work), "")
         research.write_text("暫定の基準")
         self.assertIn("暫定の基準", experiments.research_context(self.work))
         folder = self.run_to_exit(estimated_seconds=120)
@@ -626,7 +629,9 @@ class ExperimentTest(unittest.TestCase):
         self.poll()
         self.turn.assert_called_once()
         # 開始後の変更を、長いファイルの先頭の問いと末尾の現在地から確認できる。
-        material = json.loads(self.turn.call_args.args[3].rsplit("\n", 1)[1])["研究全体の資料"]["RESEARCH.md"]
+        docs = json.loads(self.turn.call_args.args[3].rsplit("\n", 1)[1])["研究全体の資料"]
+        self.assertNotIn("AGENTS.md", docs)
+        material = docs["RESEARCH.md"]
         self.assertIn("合計の下限を決める", material)
         self.assertIn("合意した下限は12", material)
         self.assertLess(len(material), len(research.read_text()))

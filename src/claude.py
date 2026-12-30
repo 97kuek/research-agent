@@ -4,7 +4,7 @@ import json
 import tempfile
 
 from .cli import request_server, stream
-from .config import CLAUDE_BIN
+from .config import CLAUDE_BIN, ROOT_DIR
 
 
 def run_claude(prompt, session_id, model, profile, on_event, env=None):
@@ -23,6 +23,9 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         cmd += ["--setting-sources", "", "--strict-mcp-config", "--tools", "", "--no-session-persistence"]
     elif profile.name.endswith("+feedback") or profile.name == "experiment-report":
         cmd += ["--setting-sources", "user", "--strict-mcp-config"]
+    elif profile.work_dir.resolve().is_relative_to(ROOT_DIR):
+        # Bot 配下の作業場でも、開発用の .claude/skills を別経路で読み込まない。
+        cmd += ["--setting-sources", "user"]
     if profile.request_dir:
         server, names = request_server(profile.request_dir)
         cmd += ["--mcp-config", json.dumps({"mcpServers": {"requests": server}}),

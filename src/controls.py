@@ -62,6 +62,7 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
         "improvements": bool(not external and config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS),
         "default_model": research or channel == config.ADMIN_CHANNEL_ID,
         "research": research,
+        "admin": not external and channel == config.ADMIN_CHANNEL_ID and owner in config.ADMIN_USER_IDS,
         "experiments": research and experiments,
         "paper": paper,
         "jobs": [{k: row[k] for k in ("id", "active", *fields)} for row in rows],
