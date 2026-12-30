@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from . import config, jobs, model_updates, notion, profiles, request_tools, slack_reader, threadstate
 from .improvements import Improvements
-from .slack_blocks import actions, plain, publish_card
+from .slack_blocks import actions, labeled, plain, publish_card
 
 log = logging.getLogger(__name__)
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
@@ -131,37 +131,41 @@ def _when(timestamp, timezone):
     return datetime.fromtimestamp(timestamp, ZoneInfo(timezone)).strftime("%Y/%m/%d %H:%M")
 
 
-def _schedule_lines(values, *, identify_target):
+def _schedule_fields(values, *, identify_target):
     timing = jobs.describe(values["cron"])
     lead = values["lead_minutes"]
     note = f"に配信予定、{lead}分前に開始" if lead else "に開始"
-    yield values["task"]
-    yield f"{timing}{note}（{values['timezone']}）"
-    yield f"{config.MODELS[values['model']]['label']}（{values['effort']}）"
-    if not values.get("notion"):
-        yield ""
-        return
-    try:
-        binding, add = notion.grant(values["owner"], values["channel"], values["notion"])
-        identifier = f"（{binding.source_id[:8]}）" if identify_target else ""
-        yield f"Notion「{binding.name}」{identifier}　" + ("閲覧・新規追加" if add else "閲覧のみ")
-    except ValueError:
-        yield "Notion の連携が解除されています。"
+    fields = {
+        "作業内容": values["task"],
+        "時刻": f"{timing}{note}（{values['timezone']}）",
+        "モデル": f"{config.MODELS[values['model']]['label']}（{values['effort']}）",
+    }
+    if values.get("notion"):
+        try:
+            binding, add = notion.grant(values["owner"], values["channel"], values["notion"])
+            identifier = f"（{binding.source_id[:8]}）" if identify_target else ""
+            fields["Notion連携"] = f"「{binding.name}」{identifier}　" + ("閲覧・新規追加" if add else "閲覧のみ")
+        except ValueError:
+            fields["Notion連携"] = "連携が解除されています。"
+    return fields
 
 
 def _description(values, previous=None):
-    """変更時は違う行だけに変更前の値も添える。確認後に使う設定はすべて見せる。"""
+    """変更した項目だけ前後の内容を並べ、同じ設定は一度だけ表示する。"""
     # 同名の保存先もあるため、別の保存先への切り替えに限って ID を添える。
     target = values.get("notion") or ""
     prior = (previous or {}).get("notion") or ""
     changed = target and prior and target.partition(":")[2] != prior.partition(":")[2]
-    lines = list(_schedule_lines(values, identify_target=changed))
-    if previous:
-        old = _schedule_lines(previous, identify_target=changed)
-        for i, before in enumerate(old):
-            if before != lines[i]:
-                lines[i] = f"{before or 'Notion なし'} → {lines[i] or 'Notion なし'}"
-    return "\n".join(filter(None, lines))
+    old = _schedule_fields(previous, identify_target=changed) if previous else {}
+    new = _schedule_fields(values, identify_target=changed)
+    lines = []
+    for name in old | new:
+        before, after = old.get(name, "なし"), new.get(name, "なし")
+        if previous and before != after:
+            lines.extend([labeled(f"これまでの{name}", before), labeled(f"これからの{name}", after)])
+        else:
+            lines.append(labeled(name, after))
+    return "\n\n".join(lines)
 
 
 class CardDeliveryError(ValueError):
@@ -234,15 +238,16 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
         elif previous and previous.get("notion"):
             values["notion"] = ""
         text = _description(values, previous)
-        text += "\n" + ("一時停止中" if previous and not previous["active"] else f"次回予定　{_when(due, values['timezone'])}")
+        paused = previous and not previous["active"]
+        text += "\n\n" + ("一時停止中" if paused else labeled("次回予定", _when(due, values["timezone"])))
     else:
         text = _description(previous)
         if action != "resume":
-            text += "\n今後の実行を止めます。すでに開始した処理は続きます。"
+            text += "\n\n今後の実行を止めます。すでに開始した処理は続きます。"
     label = _ACTIONS[action]
-    title = f"定期実行の{label}を確認してください"
-    choices = (("confirm", label + "する"), ("dismiss", "取り消す"))
-    return show_card(client, key, owner, "schedule", title=title, body=title + "\n" + text,
+    title = f"この定期実行を{label}しますか？"
+    choices = (("confirm", "予定を" + label), ("dismiss", "この案を見送る"))
+    return show_card(client, key, owner, "schedule", title=title, body=title + "\n\n" + text,
                      choices=choices, values=values, action=action, before_card=before_card)
 
 
@@ -263,7 +268,7 @@ def respond(client, key, owner, message_ts, action):
     if not card:
         return
     values, operation = card["values"], card["action"]
-    text = "定期実行の操作を取り消しました。"
+    text = f"定期実行の{_ACTIONS[operation]}を見送りました。"
     if confirm:
         try:
             if scope(profile) != values.get("scope"):
@@ -275,11 +280,11 @@ def respond(client, key, owner, message_ts, action):
             else:
                 values.pop("scope")
                 row = store().change(**values, action=operation, now=time.time())
-            text = f"定期実行を{_ACTIONS[operation]}しました。\n{_description(row)}"
+            text = f"定期実行を{_ACTIONS[operation]}しました。\n\n{_description(row)}"
             if row["active"]:
-                text += "\n次回予定　" + _when(row["next_at"], row["timezone"])
+                text += "\n\n" + labeled("次回予定", _when(row["next_at"], row["timezone"]))
             elif operation != "delete":
-                text += "\n一時停止中"
+                text += "\n\n一時停止中"
         except ValueError as exc:
             text = str(exc)
     client.chat_update(channel=values["channel"], ts=message_ts, text=text, blocks=[plain(text)])
@@ -291,7 +296,7 @@ def respond_notion(client, key, owner, message_ts, action):
     if not card:
         return
     channel, _ = key.split(":", 1)
-    text = "更新を取り消しました。"
+    text = "Notion の更新を見送りました。"
     if action["action_id"] == "notion_confirm":
         values = card["values"]
         try:
@@ -349,7 +354,7 @@ def offer_card(client, key, owner, model, effort, target, item, rows, *, before_
         else:
             body = notion.write_preview(owner, key.split(":", 1)[0], args)
             show_card(client, key, owner, kind, title="Notion の変更を確認してください", body=body,
-                      choices=(("confirm", "更新する"), ("dismiss", "取り消す")),
+                      choices=(("confirm", "ページを更新"), ("dismiss", "この案を見送る")),
                       values={"scope": target, "args": args, "at": time.time()}, before_card=before_card)
             text = body.splitlines()[0] + "（確認待ち）"
         return text, ""

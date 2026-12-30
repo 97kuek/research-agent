@@ -100,6 +100,7 @@ class FeedbackSlackTest(BotTestCase):
         diff, controls_post = self.client.chat_postMessage.call_args_list
         block = diff.kwargs["blocks"][0]["text"]
         self.assertEqual((block["type"], block["text"]), ("plain_text", self.diff))
+        self.assertIn("保存先\nローカルの修正用リポジトリ\n\nブランチ\nfeedback/test", controls_post.kwargs["text"])
         action = controls_post.kwargs["blocks"][-1]["elements"][0]
         ts = self.card()["ts"]
         for user in ("U1", "U8"):

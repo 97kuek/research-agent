@@ -64,7 +64,7 @@ from .config import (
     WORK_DIR,
 )
 from .prompts import interactive, render
-from .slack_blocks import actions, plain, posted_ts, publish_card
+from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 from .status import StatusReporter
 from .usage import Usage
 
@@ -259,15 +259,18 @@ def post_proposal(client, channel, thread_ts, is_error):
                                             blocks=[plain(diff)])
             posted_ts(shown, channel)
         if broken or is_error:
-            problem = "構文エラー　" + "、".join(broken) if broken else "編集が途中で止まりました。"
-            post_reply(client, channel, thread_ts, problem + " 修正内容を返信するか「やめる」で閉じてください。")
+            problem = labeled("構文エラー", "、".join(broken)) if broken else "編集が途中で止まりました。"
+            post_reply(client, channel, thread_ts, problem + "\n\n修正内容を返信するか「やめる」で閉じてください。")
             return
         feedback.mark_shown(diff)
         token = secrets.token_hex(16)
         remote = pending["remote"]
         label = "PR を作成" if remote else "ブランチに保存"
         destination = pending["destination"] if remote else "ローカルの修正用リポジトリ"
-        text = f"保存先　{destination}　{pending['branch']}\n追加の修正は、このスレッドに返信してください。"
+        text = "\n\n".join((
+            labeled("保存先", destination), labeled("ブランチ", pending["branch"]),
+            "追加の修正は、このスレッドに返信してください。",
+        ))
         buttons = actions("feedback", token, (("approve", label), ("reject", "却下")))
         posted = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text,
                                          blocks=[plain(text), buttons])
@@ -285,9 +288,9 @@ def finish_feedback(client, key, approve):
         if approve:
             saved = feedback.approve()
             if saved.get("url"):
-                text = f"<{saved['url']}|PR #{saved['number']}> 作成済み　反映は管理者が行います。"
+                text = f"<{saved['url']}|PR #{saved['number']}> 作成済み\n反映は管理者が行います。"
             else:
-                text = f"ローカルに保存済み　`{saved['branch']}`"
+                text = labeled("ローカルに保存済み", f"`{saved['branch']}`")
         else:
             feedback.discard()
             text = "修正案を破棄しました。"
@@ -373,17 +376,20 @@ def approval_buttons(ids):
     スマホで触っただけでコマンドが走らないよう、承認には確認を挟む。却下は何も実行しないので挟まない。
     """
     value = ",".join(ids)
+    target = f"全{len(ids)}件" if len(ids) > 1 else "この操作"
     confirm = {
         "title": {"type": "plain_text", "text": "実行の確認"},
-        "text": {"type": "plain_text", "text": "表示されたコマンドを実行しますか？"},
+        "text": {"type": "plain_text", "text": f"{target}を実行しますか？"},
         "confirm": {"type": "plain_text", "text": "実行する"},
         "deny": {"type": "plain_text", "text": "戻る"},
     }
     return [{
         "type": "actions",
         "elements": [
-            {"type": "button", "action_id": APPROVE_ACTION, "text": {"type": "plain_text", "text": "承認"}, "style": "primary", "value": value, "confirm": confirm},
-            {"type": "button", "action_id": REJECT_ACTION, "text": {"type": "plain_text", "text": "却下"}, "value": value},
+            {"type": "button", "action_id": APPROVE_ACTION, "text": {"type": "plain_text", "text": target + "を承認"},
+             "style": "primary", "value": value, "confirm": confirm},
+            {"type": "button", "action_id": REJECT_ACTION, "text": {"type": "plain_text", "text": target + "を却下"},
+             "value": value},
         ],
     }]
 
@@ -416,7 +422,7 @@ def post_approval_requests(client, channel, thread_ts, key, *, can_share=None):
         return
     for owner, items in groups.items():
         lines = [
-            f"🔐 承認待ち：{re.sub(r'（[^）]*）', '', item['reason'].split('。')[0])}\n```\n{item['command']}\n```"
+            f"🔐 承認待ち\n{re.sub(r'（[^）]*）', '', item['reason'].split('。')[0])}\n```\n{item['command']}\n```"
             for item in items
         ]
         ids = [item["id"] for item in items]

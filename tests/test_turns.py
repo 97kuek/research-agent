@@ -157,6 +157,8 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertNotIn("bash a.sh", text)
         self.assertIn("bash b.sh", text)
         self.assertIn("bash c.sh", text)
+        buttons = self.posted()["blocks"][-1]["elements"]
+        self.assertEqual([b["text"]["text"] for b in buttons], ["全2件を承認", "全2件を却下"])
         self.press(self.bot.APPROVE_ACTION, "202.1")
         prompt = self.handle.call_args.args[2]
         self.assertIn("bash b.sh", prompt)
@@ -170,7 +172,7 @@ class ApprovalMessagesTest(BotTestCase):
         self.client.chat_postMessage.assert_called_once()
         kwargs = self.posted()
         self.assertNotIn("返信してね", kwargs["text"])
-        self.assertIn("🔐 承認待ち：GPU を使う実行", kwargs["text"])
+        self.assertIn("🔐 承認待ち\nGPU を使う実行", kwargs["text"])
         markdown, actions = kwargs["blocks"]
         self.assertEqual(markdown["type"], "markdown")
         approve, reject = actions["elements"]

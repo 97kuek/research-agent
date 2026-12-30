@@ -7,7 +7,7 @@ import sys
 from . import config, profiles, slack_reader
 from .notion_api import Notion, NotionError, NotionTemporaryError, NotionUnauthorized
 from .notion_auth import Auth
-from .slack_blocks import plain
+from .slack_blocks import labeled, plain
 
 
 def account():
@@ -54,7 +54,7 @@ def _setup(client, owner, channel, *, invalid=False):
     title = "Notion がキーを受け付けませんでした" if invalid else "Notion の初回設定"
     command = shlex.join([sys.executable, "-I", "-m", "src.setup_notion", owner])
     text = (
-        f"*{title}*　この案内はあなただけに表示されます。\n"
+        f"*{title}*\nこの案内はあなただけに表示されます。\n\n"
         "*1. 内部接続を作る*\n"
         "ワークスペース所有者が <https://app.notion.com/developers/connections|Notion の開発者ポータル> で "
         "Internal connection を作ります。名前は Research Agent。Read content を有効にし、ページを追加するなら Insert content も選びます。\n"
@@ -85,7 +85,7 @@ def menu(client, owner, channel):
         listing = sources if sources["items"] or sources.get("truncated") else api.parents()
         if listing["items"] or listing.get("truncated") or listing.get("next_cursor"):
             return _ephemeral(client, owner, channel, "Notion に接続済みです。管理・研究チャンネルで保存先を指定できます。"
-                              "\n例　Notion の「ゼミ記録」に今日の議事録を追加して")
+                              "\n\n例\nNotion の「ゼミ記録」に今日の議事録を追加して")
         text = "Notion に接続済みです。共有先を確認できません。Notion の対象ページで「•••」→「接続を追加」を選んでください。"
     except NotionUnauthorized:
         return _setup(client, owner, channel, invalid=True)
@@ -195,9 +195,10 @@ def write_preview(owner, channel, args):
     _, binding = resolve(owner, channel, args["database"], write=True)
     if binding.kind != "database":
         raise ValueError("更新できるのはデータベースの項目だけです。")
-    lines = [f"Notion「{binding.name}」を更新", "対象ページ　https://www.notion.so/" + args["page"].replace("-", ""),
-             json.dumps(args["properties"], ensure_ascii=False, indent=2)]
-    text = "\n".join(lines)
+    lines = [f"Notion「{binding.name}」を更新",
+             labeled("対象ページ", "https://www.notion.so/" + args["page"].replace("-", "")),
+             labeled("更新後の値", json.dumps(args["properties"], ensure_ascii=False, indent=2))]
+    text = "\n\n".join(lines)
     if len(text) > 2800:
         raise ValueError("確認カードに収まるよう、Notion の変更を小さく分けてください。")
     return text
@@ -212,6 +213,6 @@ def write(client, owner, channel, args):
         raise ValueError("この連携先では更新できません。")
     try:
         item = api.update(binding.source_id, **args)
-        return "更新済み　" + item["url"]
+        return labeled("更新済みのページ", item["url"])
     except NotionError as exc:
         return str(exc)

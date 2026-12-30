@@ -11,7 +11,7 @@ from slack_sdk.errors import SlackApiError
 from . import config, controls, model_updates, notion, profiles, ratings, registry, scheduler, sessions
 from . import research_review, slack_delivery, slack_reader, threadstate
 from .prompts import render
-from .slack_blocks import actions, plain, posted_ts
+from .slack_blocks import actions, labeled, plain, posted_ts
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -199,15 +199,15 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
 
 def _guide(admin):
     if not admin:
-        return ("例　@Research Agent 検索精度を比べたい。最初に何を試せばいい？\n"
-                "実験案の「開始」を押すと、専用スレッドに結果が届きます。")
+        return (labeled("例", "@Research Agent 検索精度を比べたい。最初に何を試せばいい？")
+                + "\n\n実験案の「開始」を押すと、専用スレッドに結果が届きます。")
     if not config.ADMIN_USER_IDS:
         return ("ここが管理チャンネルです。承認する人は未設定です。\n"
-                "サーバーの ADMIN_USER_IDS に管理者の Slack メンバー ID を設定してください。\n"
-                "例　@Research Agent 研究チャンネルの作り方を教えて")
-    return ("ここで管理者が改善案や既定モデルの変更を確認できます。\n"
-            "例　@Research Agent 今後は実験結果を表にまとめてほしい\n"
-            "研究を始めるときは、そのチャンネルに Research Agent を招待してください。")
+                "サーバーの ADMIN_USER_IDS に管理者の Slack メンバー ID を設定してください。\n\n"
+                + labeled("例", "@Research Agent 研究チャンネルの作り方を教えて"))
+    return ("ここで管理者が改善案や既定モデルの変更を確認できます。\n\n"
+            + labeled("例", "@Research Agent 今後は実験結果を表にまとめてほしい")
+            + "\n\n研究を始めるときは、そのチャンネルに Research Agent を招待してください。")
 
 
 def _recover_welcome(channel, message):
@@ -234,7 +234,7 @@ def help_menu(client, channel, owner, *, welcome=None):
     if admin or research:
         if welcome:
             _recover_welcome(channel, welcome)
-        text = _guide(admin) + "\n初回案内のスレッドではメンションを省けます。"
+        text = _guide(admin) + "\n\n初回案内のスレッドではメンションを省けます。"
         if research:
             choices.append(("files", "記録の場所"))
         if notion.supported(profile, channel):
@@ -276,8 +276,10 @@ def respond(client, body, *, run_turn=None):
     profile = profiles.from_info(info) if info else None
     if not profile or profile.name != "research" or not profile.guard:
         return
-    text = (f"研究フォルダ　{profile.work_dir}\n"
-            "RESEARCH.md　研究の目的と問い、判断の目安、方針と理由、現在地\n"
-            "AGENTS.md　固有の前提、制約、合意した教訓\n"
-            "実験ノート　条件と測定値は最初の実験から EXPERIMENTS.sqlite3 に自動記録")
+    text = "\n\n".join((
+        labeled("研究フォルダ", profile.work_dir),
+        labeled("RESEARCH.md", "研究の目的と問い、判断の目安、方針と理由、現在地"),
+        labeled("AGENTS.md", "固有の前提、制約、合意した教訓"),
+        labeled("実験ノート", "条件と測定値は最初の実験から EXPERIMENTS.sqlite3 に自動記録"),
+    ))
     client.chat_postEphemeral(user=owner, channel=channel, text=text, blocks=[plain(text)])

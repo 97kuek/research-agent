@@ -75,7 +75,10 @@ class ControlsTest(BotTestCase):
             self.client.chat_postMessage.assert_called_once()
             self.assertNotIn("応答", str(self.client.chat_postMessage.call_args))
             card = self.posted_card()
-            self.assertIn("既読", str(card["blocks"]))
+            body = card["blocks"][0]["text"]["text"]
+            self.assertIn("対象ページ\nhttps://www.notion.so/" + args["page"].replace("-", ""), body)
+            self.assertEqual(json.loads(body.split("更新後の値\n")[1]), args["properties"])
+            self.assertEqual(card["blocks"][-1]["elements"][0]["text"]["text"], "ページを更新")
             for options in ({"owner": "U2"}, {"token": "invalid"}, {"channel": "C2"}):
                 self.press(card, **options)
             self.press({**card, "ts": "300.3"})
@@ -198,12 +201,16 @@ class ControlsTest(BotTestCase):
         self.assertIn("next_due_at", self.runs[-1][2]["jobs"][0])
         body = self.posted_card()["blocks"][0]["text"]["text"]
         self.assertEqual(body.count(self.schedule["task"]), 1)
-        self.assertIn("8:00", body)
-        self.assertIn("10:00", body)
+        self.assertIn("これまでの時刻\n月〜金曜 8:00", body)
+        self.assertIn("これからの時刻\n毎週月曜 10:00", body)
+        self.assertIn("次回予定\n", body)
+        labels = [b["text"]["text"] for b in self.posted_card()["blocks"][-1]["elements"]]
+        self.assertEqual(labels, ["予定を変更", "この案を見送る"])
         self.assertEqual(self.tasks()[0]["cron"], self.schedule["cron"])
         self.press()
         self.assertEqual(self.tasks()[0]["model"], "astra")
         self.assertEqual(self.tasks()[0]["cron"], "0 10 * * 1")
+        self.assertIn("次回予定\n", self.client.chat_update.call_args.kwargs["text"])
         for i, action in enumerate(("pause", "resume", "delete"), 3):
             self.request("manage_task", {"job_id": job, "action": action}, f"100.{i}")
             self.assertEqual(self.client.chat_postMessage.call_count, i)
@@ -213,13 +220,18 @@ class ControlsTest(BotTestCase):
 
     def test_schedule_keeps_unspecified_settings_across_conversations(self):
         args = {**self.schedule, "timezone": "UTC", "effort": "high"}
+        args["task"] = "前" * 800
         self.request("schedule_task", {**args, "include_answer": True})
         answer, card = self.client.chat_postMessage.call_args_list
         self.assertIn("応答", answer.kwargs["text"])
         self.assertIn("登録", card.kwargs["text"])
         self.press()
-        changes = {"job_id": self.tasks()[0]["id"], "task": args["task"], "cron": "0 10 * * 1"}
+        changes = {"job_id": self.tasks()[0]["id"], "task": "後" * 800, "cron": "0 10 * * 1"}
         self.request("schedule_task", changes, "100.2", "opus")
+        body = self.posted_card()["blocks"][0]["text"]["text"]
+        self.assertIn("これまでの作業内容\n" + args["task"], body)
+        self.assertIn("これからの作業内容\n" + changes["task"], body)
+        self.assertLessEqual(len(body), 3000)
         self.press()
         job, = self.tasks()
         self.assertEqual((job["model"], job["effort"], job["timezone"], job["lead_minutes"]),
@@ -229,7 +241,7 @@ class ControlsTest(BotTestCase):
         self.press()
         job, = self.tasks()
         self.assertEqual((job["model"], job["effort"], job["cron"], job["task"]),
-                         ("opus", "medium", changes["cron"], args["task"]))
+                         ("opus", "medium", changes["cron"], changes["task"]))
 
     def test_pending_schedule_time_change_keeps_settings_until_confirmation(self):
         args = {**self.schedule, "timezone": "UTC", "effort": "high"}

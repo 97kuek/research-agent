@@ -193,7 +193,7 @@ class ExperimentTest(unittest.TestCase):
         self.preview(command="python sum.py 5 --label 'test 1'")
         self.press(details=True)
         card = self.client.chat_postEphemeral.call_args.kwargs["blocks"][0]["text"]["text"]
-        self.assertIn(shlex.join(expected), card)
+        self.assertIn("実行コマンド\n" + shlex.join(expected), card)
         with mock.patch.object(experiment_runner, "launch", wraps=experiment_runner.launch) as launch:
             self.press()
         self.wait_for_exit()

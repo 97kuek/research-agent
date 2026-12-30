@@ -10,7 +10,7 @@ import time
 from itertools import batched
 
 from . import config, model_catalog, profiles, slack_reader, threadstate
-from .slack_blocks import actions, posted_ts
+from .slack_blocks import actions, labeled, posted_ts
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -94,11 +94,9 @@ def _available(candidate, effort):
 def _description(info):
     current = config.MODELS[info["old"]]["id"]
     effort = info["effort"]
-    if current == info["model"] and "old_effort" in info:
-        return f"{current}　{info['old_effort']} → {effort}"
-    if "old_effort" in info:
-        return f"{current}（{info['old_effort']}）→ {info['model']}（{effort}）"
-    return f"{current} → {info['model']}（{effort}）"
+    before = labeled("変更前", f"{current}（{info.get('old_effort', effort)}）")
+    after = labeled("変更後", f"{info['model']}（{effort}）")
+    return f"{before}\n\n{after}"
 
 
 def _matches_source(info, workspace, settings):
@@ -115,7 +113,7 @@ def _message(candidate, group, token):
         card = next(iter(group.values()))
         card.pop("block", None)
         info = card["details"]
-        text = (f"<#{info['channel']}> の既定を変更しますか？\n{_description(info)}\n"
+        text = (f"<#{info['channel']}> の既定を変更しますか？\n\n{_description(info)}\n\n"
                 f"CLI で応答を確認済み。新しいスレッドから使います。{link}")
         labels = ("既定にする", "見送る")
     else:
@@ -130,11 +128,11 @@ def _message(candidate, group, token):
                 group[channel]["block"] = block_id
                 info = group[channel]["details"]
                 current = config.MODELS[info["old"]]["id"]
-                change = info["effort"]
+                effort = info.get("old_effort", info["effort"])
+                label = f"<#{channel}>\n変更前\n{current}（{effort}）"
                 if "old_effort" in info:
-                    change = f"{info['old_effort']} → {change}"
-                options.append({"text": {"type": "mrkdwn", "text": f"<#{channel}>　{current}（{change}）"},
-                                "value": channel})
+                    label += "\n" + labeled("変更後のエフォート", info["effort"])
+                options.append({"text": {"type": "mrkdwn", "text": label}, "value": channel})
             blocks.append({"type": "actions", "block_id": block_id, "elements": [
                 {"type": "checkboxes", "action_id": "model_targets", "options": options},
             ]})
@@ -219,7 +217,7 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
         cards.update(group)
         threadstate.update(KEY, **{card_key: cards})
     if not automatic:
-        return f"管理チャンネルで {_description(details)} を提案しました。承認後、新しいスレッドから適用されます。"
+        return f"管理チャンネルで変更を提案しました。承認後、新しいスレッドから適用されます。\n\n{_description(details)}"
 
 
 def request(client, channel, model=None, effort=None):

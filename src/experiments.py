@@ -18,7 +18,7 @@ from . import config, controls, experiment_command, experiment_records, experime
 from . import figure_candidates, figures, profiles, request_tools, research_memory
 from . import sessions, slack_delivery, slack_reader, threadstate
 from .prompts import experiment_result, render
-from .slack_blocks import actions, plain, posted_ts
+from .slack_blocks import actions, labeled, plain, posted_ts
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -86,9 +86,10 @@ def _show_details(client, run, thread):
     try:
         profile = _profile(client, run)
         device = run.get("gpu_preview", "CPU")
-        text = "\n".join(filter(None, (
-            run["title"], run.get("question"), f"提案時の状況　{device}",
-            run["execution"], f"作業場　{profile.work_dir.name}　実行ファイル　{run['digest'][:10]}",
+        text = "\n\n".join(filter(None, (
+            run["title"], run.get("question"), labeled("提案時の状況", device),
+            labeled("実行コマンド", run["execution"]), labeled("作業場", profile.work_dir.name),
+            labeled("実行ファイル", run["digest"][:10]),
         )))
     except ValueError as exc:
         text = str(exc)

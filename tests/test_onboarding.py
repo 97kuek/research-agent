@@ -140,7 +140,7 @@ class OnboardingTest(unittest.TestCase):
         click("setup_files")
         details = self.client.chat_postEphemeral.call_args.kwargs
         self.assertEqual((details["user"], details["channel"]), ("U2", "C2"))
-        self.assertIn(str(registry.lookup("C2")), details["text"])
+        self.assertIn(f"研究フォルダ\n{registry.lookup('C2')}", details["text"])
         with patch.object(onboarding.notion, "menu") as menu:
             click("setup_notion", owner="U3")
             click("setup_notion", channel="G3")

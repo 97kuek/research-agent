@@ -90,6 +90,8 @@ class ModelUpdateTest(unittest.TestCase):
     def test_joint_request_stays_pending_during_scan_and_needs_explicit_approval(self):
         updates.request(self.client, "C1", "Sol 6.3", "low")
         self.assertIn('model_reasoning_effort="low"', self.run.call_args.args[0])
+        card = self.client.chat_postMessage.call_args.kwargs["text"]
+        self.assertIn(f"変更前\n{config.MODELS['sol']['id']}（high）\n\n変更後\n{SOL['id']}（low）", card)
         updates.scan(self.client)
         self.client.chat_update.assert_not_called()
         self.assertEqual(updates.defaults_for("C1", self.profile), ("sol", "high"))
@@ -129,6 +131,9 @@ class ModelUpdateTest(unittest.TestCase):
         posted = self.client.chat_postMessage.call_args.kwargs
         boxes = [block["elements"][0] for block in posted["blocks"][1:-1]]
         self.assertTrue(all("initial_options" not in box for box in boxes))
+        for box in boxes:
+            for option in box["options"]:
+                self.assertIn(f"<#{option['value']}>\n変更前\n", option["text"]["text"])
         chosen = {"C00", "C10"}
         self.press(select=chosen)
         self.press(select=["C03"])
