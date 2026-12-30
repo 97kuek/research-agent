@@ -6,6 +6,10 @@
 
 [GitHub の prompt-optimizer](https://github.com/github/awesome-copilot/tree/72b50b3a8e3730d0d4f715cb8202740894414f74/skills/prompt-optimizer) をクローンし、目的と読み手の確認、役割の使い分け、具体的な行動の書き方を日本語で再構成した。[MIT ライセンス](prompt-engineering/LICENSE)を同梱している。再利用する指示では実行時に渡す変数を保つ。例の比較は [OpenAI の指針](https://help.openai.com/en/articles/6654000-best-practices-for-prompt-engineering-with-the-openai-api)、例と資料の区切り方は [Anthropic の指針](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices)も参照した。
 
+## 実験の準備
+
+[experiment-setup](experiment-setup/SKILL.md) に、Bot で実験を実行するための測定値の書式、ファイルの保存先、起動条件をまとめた。実験を開始できる研究で、コードの準備や次の実験の提案に使う。
+
 ## 先行研究の調査
 
 [literature-review](literature-review/SKILL.md) は Claude Code と Codex が共通で使う。研究チャンネルでは、モデルが必要に応じて `read_research_guide` で手順を読む。スキル名を指定する必要はない。
@@ -85,7 +89,7 @@ metadata:
   research-agent: research report
 ```
 
-`research` は研究の対話、`admin` は管理者の対話、`scheduled` は研究スレッドの定期実行、`report` は実験終了報告。週報の自動配信や夜間の棚卸しはそれぞれ専用の指示を使う。操作の権限や承認条件はスキルから変更できない。
+`research` は研究の対話、`admin` は管理者の対話、`scheduled` は研究スレッドの定期実行、`report` は実験終了報告。`experiment` は新しい実験を提案できる研究の対話と終了報告で使う。週報の自動配信や夜間の棚卸しはそれぞれ専用の指示を使う。操作の権限や承認条件はスキルから変更できない。
 
 **導入前に内容を確認する。** 共通スキルに個別の研究データや秘密情報は入れない。上の指定は Bot が案内する範囲に適用する。開発者が CLI を直接起動したときは各 CLI のスキル機能が使われる。
 

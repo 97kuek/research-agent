@@ -4,7 +4,7 @@
 | --- | --- |
 | Slack の返信全体 | [persona.md](profiles/persona.md) |
 | 研究の報告、実験ノート、公開前の確認 | [research/prompt.md](profiles/research/prompt.md) |
-| 実験を準備するときの測定値の書式、保存先、起動条件 | [実験の準備](profiles/research/experiment.md)。実験を開始できる研究で必要なときに読む |
+| 実験を準備するときの測定値の書式、保存先、起動条件 | [実験の準備](skills/experiment-setup/SKILL.md)。実験を開始できる研究で必要なときに読む |
 | 実験、定期実行、管理者への提案など対話で使える機能の案内 | [turns.toml](profiles/turns.toml) の `[interactive]` |
 | 終了報告、引き継ぎ、承認、再起動など場面ごとの指示 | [turns.toml](profiles/turns.toml) |
 | Codex のコマンド実行 | [codex.md](profiles/codex.md) |

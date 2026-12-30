@@ -41,21 +41,25 @@ class RequestToolsTest(unittest.TestCase):
     def test_research_guide_serves_only_the_topics_available_in_this_context(self):
         main, details, setup, invalid = self.run_stdio(*(
             call("read_research_guide", topic=topic)
-            for topic in ("literature-review", "literature-review/references/search.md", "実験の準備", "../../config/.env")
+            for topic in ("literature-review", "literature-review/references/search.md", "experiment-setup", "../../config/.env")
         ))
         self.assertIn("実験を提案する前", main["result"]["content"][0]["text"])
         self.assertIn("PRISMA", details["result"]["content"][0]["text"])
         for name in ("METRIC", "AGENT_EXPERIMENT_DIR", "RESEARCH_FIGURE_DIR"):
             self.assertIn(name, setup["result"]["content"][0]["text"])
         self.assertIn("error", invalid)
+        self.assertIn("experiment-setup", skills.guides({"report": True, "experiments": True}))
         for context in ({"scheduled_research": True}, {**CONTEXT, "experiments": False}, {"report": True}):
-            denied, = self.run_stdio(call("read_research_guide", topic="実験の準備"), context=context)
+            denied, = self.run_stdio(call("read_research_guide", topic="experiment-setup"), context=context)
             self.assertIn("error", denied)
 
     def test_new_skill_is_discovered_on_the_next_turn_without_granting_tools_or_file_access(self):
         folder = self.root / "seminar"
         self.enterContext(patch.object(skills, "ROOT", self.root))
         self.assertNotIn("seminar", skills.instructions(CONTEXT))
+        tools = request_tools._tools({"scheduled_research": True})
+        self.assertEqual([tool["name"] for tool in tools], ["read_paper_history"])
+        self.assertNotIn("literature-review", str(tools))
         refs = folder / "references"
         refs.mkdir(parents=True)
         source = folder / "SKILL.md"

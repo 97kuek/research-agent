@@ -8,22 +8,22 @@ from pathlib import Path
 
 import yaml
 
-from .prompts import AGENTS_DIR, PROFILES_DIR
+from .prompts import AGENTS_DIR
 
 log = logging.getLogger(__name__)
 ROOT = AGENTS_DIR / "skills"
 # uv はインストール時に配布ファイルをキャッシュとハードリンクすることがある。
 _PACKAGED = AGENTS_DIR == Path(__file__).resolve().with_name(".agents")
-EXPERIMENT = "実験の準備"
 _HEADER = re.compile(r"---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)", re.S)
 
 
 def _contexts(context):
-    if context.get("report"):
-        return {"report"}
     if context.get("scheduled_research"):
         return {"scheduled"}
-    return {key for key in ("research", "admin") if context.get(key)}
+    scopes = {"report"} if context.get("report") else {key for key in ("research", "admin") if context.get(key)}
+    if context.get("experiments") and scopes.intersection({"research", "report"}):
+        scopes.add("experiment")
+    return scopes
 
 
 def _regular(path):
@@ -96,8 +96,6 @@ def guides(context):
                         files[item.relative_to(ROOT).as_posix()] = item
                 except OSError:
                     continue
-    if context.get("experiments") and (context.get("research") or context.get("report")):
-        files[EXPERIMENT] = PROFILES_DIR / "research" / "experiment.md"
     return files
 
 

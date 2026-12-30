@@ -135,7 +135,6 @@ def _tools(context):
     if context.get("scheduled_research"):
         tools.append(_tool(
             "read_paper_history",
-            "新着調査では read_research_guide の literature-review を読み、ここで既出の論文を確認する。"
             "配信先スレッドの Bot 投稿に含まれる文献 ID と投稿日時。"
             "続きは next_after を after に指定。incomplete や truncated は一部未取得。",
             {"after": _text(24)}, [],
@@ -148,8 +147,7 @@ def _tools(context):
                       "gpu_index": {"type": "integer", "minimum": -1, "maximum": 999}}
         tools.append(_tool(
             "propose_experiment",
-            "実験の開始を本人に提案する。まず read_research_guide の「実験の準備」で起動と記録の条件を確認。"
-            "title は短い実験名、question は問いと次の判断。実行は承認後に Bot が行う。",
+            "実験の開始カードを作る。title は短い実験名、question は問いと次の判断。",
             experiment, ["title", "command", "gpu_index"], report=context.get("report"),
         ))
     if context.get("report"):
