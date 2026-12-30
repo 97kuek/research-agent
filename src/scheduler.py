@@ -50,19 +50,18 @@ def _target(client, store, run, *, delivering=False):
 
 
 @contextmanager
-def _scheduled_tools(client, store, run, profile, env, prompt):
+def _scheduled_tools(client, store, run, profile, env):
     owner, channel, grant = run["owner"], run["channel"], run.get("notion")
     context = {}
     if run["thread"] and profile.name == "research" and profile.guard and not profile.external:
         context["scheduled_research"] = True
-        prompt = render("literature_digest") + "\n\n" + prompt
     if grant:
         binding, add = notion.grant(owner, channel, grant)
         context["scheduled_notion"] = True
         context["notion"] = {binding.key: {"name": binding.name, "write": add, "kind": binding.kind}}
         profile = replace(profile, prompt=profile.prompt + "\n\n" + render("notion"))
     if not context:
-        yield profile, prompt
+        yield profile
         return
 
     def call(name, args):
@@ -80,7 +79,7 @@ def _scheduled_tools(client, store, run, profile, env, prompt):
         (root / "context.json").write_text(json.dumps(context))
         key = env[request_tools.READER_KEY] = secrets.token_hex(32)
         with request_tools.serve_reader(root, context, key, call):
-            yield replace(profile, request_dir=root), prompt
+            yield replace(profile, request_dir=root)
 
 
 def _outbox(profile, run):
@@ -113,8 +112,8 @@ def execute(client, store, run, run_turn):
         if weekly:
             prompt += "\n\n" + weekly_report.materials(run)
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
-        with _scheduled_tools(client, store, run, profile, env, prompt) as (prepared, task):
-            result, _, error = run_turn(client, run["channel"], run["thread"], task, None, run["model"],
+        with _scheduled_tools(client, store, run, profile, env) as prepared:
+            result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, run["model"],
                                         prepared, usage, env, 0)
     except Exception as exc:
         usage.failed(exc)

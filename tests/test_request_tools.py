@@ -36,14 +36,19 @@ class RequestToolsTest(unittest.TestCase):
         )
         return [json.loads(line) for line in result.stdout.splitlines()]
 
-    def test_literature_guide_serves_only_published_topics(self):
-        main, details, invalid = self.run_stdio(*(
-            call("read_literature_guide", topic=topic)
-            for topic in ("先行研究を調べる", "検索と検証", "../../config/.env")
+    def test_research_guide_serves_only_the_topics_available_in_this_context(self):
+        main, details, setup, invalid = self.run_stdio(*(
+            call("read_research_guide", topic=topic)
+            for topic in ("先行研究を調べる", "検索と検証", "実験の準備", "../../config/.env")
         ))
         self.assertIn("実験を提案する前", main["result"]["content"][0]["text"])
         self.assertIn("PRISMA", details["result"]["content"][0]["text"])
+        for name in ("METRIC", "AGENT_EXPERIMENT_DIR", "RESEARCH_FIGURE_DIR"):
+            self.assertIn(name, setup["result"]["content"][0]["text"])
         self.assertIn("error", invalid)
+        for context in ({"scheduled_research": True}, {**CONTEXT, "experiments": False}, {"report": True}):
+            denied, = self.run_stdio(call("read_research_guide", topic="実験の準備"), context=context)
+            self.assertIn("error", denied)
 
     def test_report_can_read_guide_and_measurements_but_only_propose_a_followup_without_results(self):
         args = {"title": "条件を比較", "command": "python run.py", "gpu_index": 0}
@@ -52,7 +57,7 @@ class RequestToolsTest(unittest.TestCase):
             LIST, call("schedule_task", **SCHEDULE), call("propose_experiment", **{**args, "gpu_index": True}),
             call("propose_experiment", **args), context=context)
         self.assertEqual({t["name"] for t in listing["result"]["tools"]},
-                         {"read_figure_guide", "propose_experiment", "read_metrics", "read_thread"})
+                         {"read_research_guide", "propose_experiment", "read_metrics", "read_thread"})
         self.assertIn("error", denied)
         self.assertIn("error", invalid)
         self.assertEqual(read_requests(self.root, context), [{"name": "propose_experiment", "arguments": args}])

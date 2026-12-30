@@ -128,6 +128,8 @@ class SchedulerTest(SchedulerCase):
         _, _, _, prompt, resume, _, profile, _, _, _ = self.turn.call_args.args
         self.assertIsNone(resume)
         self.assertNotIn("対話の内容", prompt + profile.prompt)
+        self.assertNotIn("read_research_guide", prompt)
+        self.assertNotIn("論文", prompt)
         self.assertFalse(profile.request_dir.exists())
         self.client.conversations_replies.assert_not_called()
         outbox = workspace.outbox_dir(self.profile.work_dir, f"job-{run['run_id']}")
@@ -155,13 +157,11 @@ class SchedulerTest(SchedulerCase):
             dict(ts="101.1", thread_ts="100.1", text="前回 <https://arxiv.org/abs/2401.12345>", bot_id="B1")
         ]}
         env = {}
-        with scheduler._scheduled_tools(self.client, self.store, run, self.profile, env, "依頼") as (profile, task):
-            self.assertIn("read_literature_guide", task)
-            self.assertTrue(task.endswith("依頼"))
+        with scheduler._scheduled_tools(self.client, self.store, run, self.profile, env) as profile:
             root = profile.request_dir
             context = json.loads((root / "context.json").read_text())
             self.assertEqual({t["name"] for t in request_tools._tools(context)},
-                             {"read_literature_guide", "read_paper_history"})
+                             {"read_research_guide", "read_paper_history"})
             if not (root / "reader.sock").is_socket():
                 self.skipTest("ローカルソケットを作成できない環境")
 

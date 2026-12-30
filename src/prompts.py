@@ -47,20 +47,20 @@ def experiment_result(run, code, tail, context, *, research=None):
     record["出力の末尾"] = tail
     return templates["experiment_result"].format(
         figure_hint=hint, failure_hint="\n" + templates["experiment_failure"] if code != 0 else "",
+        followup=templates["followup"],
         record=json.dumps(record, ensure_ascii=False),
     )
 
 
 def interactive(context):
     """この対話で使える機能だけを案内する。予定の内容や利用者の入力は展開しない。"""
-    templates = _templates()
-    hints = templates["interactive"]
+    hints = _templates()["interactive"]
     state = "メンション時のみ" if context.get("mentions_only") else "有効"
     parts = [hints["watch"].format(state=state), hints["schedule"]]
     if context.get("weekly_report"):
         parts.append(hints["weekly_report"])
     if context["experiments"]:
-        parts.append(templates["literature"])
+        parts.append(hints["research"])
         parts.append(hints["experiment"])
         if context["paper"]:
             parts.append(hints["paper_figure"])

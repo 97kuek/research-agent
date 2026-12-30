@@ -116,9 +116,9 @@ Claude Code と Codex に渡す[ツールの一覧](../src/request_tools.py)を�
 | 用途 | モデルが呼び出せるツール |
 | --- | --- |
 | [Slack の履歴](../src/slack_reader.py)と[自動返信](../src/threadstate.py) | `search_slack`、`read_thread`、`set_thread_watch` |
-| [先行研究の調査](../.agents/skills/literature-review/SKILL.md) | `read_literature_guide`、定期調査の `read_paper_history` |
+| [先行研究の調査](../.agents/skills/literature-review/SKILL.md) | `read_research_guide`、定期調査の `read_paper_history` |
 | [実験開始の提案](../src/experiments.py)と[実測値の確認](../src/experiment_records.py) | `propose_experiment`、`read_metrics` |
-| [論文図の作成・確認・添付](../src/figures.py) | `read_figure_guide`、`render_figure`、`view_figure`、`attach_figure`、`prepare_paper_figure` |
+| [論文図の作成・確認・添付](../src/figures.py) | `read_research_guide`、`render_figure`、`view_figure`、`attach_figure`、`prepare_paper_figure` |
 | [定期実行](../src/jobs.py) | `schedule_task`、`list_tasks`、`manage_task` |
 | [Notion の接続・検索・読み書き](../src/notion.py) | `manage_notion`、`find_notion_targets`、`notion_schema`、`search_notion`、`read_notion`、`add_notion_page`、`propose_notion_change` |
 | [改善案](../src/improvements.py)と[既定モデルの変更](../src/model_updates.py) | `propose_improvement`、`propose_default_model` |

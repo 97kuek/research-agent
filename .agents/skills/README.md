@@ -8,7 +8,7 @@
 
 ## 先行研究の調査
 
-[literature-review](literature-review/SKILL.md) は Claude Code と Codex が共通で使う。研究チャンネルでは、モデルが必要に応じて `read_literature_guide` で手順を読む。スキル名を指定する必要はない。
+[literature-review](literature-review/SKILL.md) は Claude Code と Codex が共通で使う。研究チャンネルでは、モデルが必要に応じて `read_research_guide` で手順を読む。スキル名を指定する必要はない。
 
 | 研究者の依頼 | 判断に使う情報 |
 | --- | --- |
@@ -36,7 +36,7 @@
 
 | 役割 | 使うもの |
 | --- | --- |
-| 文・表・図を選ぶ | 正常終了し、作図できる測定値か候補の図があるときに [SKILL.md](scientific-figures/SKILL.md) を渡す。それ以外でも必要なら `read_figure_guide` の「目的から選ぶ」で読む。 |
+| 文・表・図を選ぶ | 正常終了し、作図できる測定値か候補の図があるときに [SKILL.md](scientific-figures/SKILL.md) を渡す。それ以外でも必要なら `read_research_guide` の「目的から選ぶ」で読む。 |
 | 比較の方法や投稿先に合わせる | [references/](scientific-figures/references/) の4資料から、必要なものを同じツールで読む。 |
 | 測定値から描く | [render.py](scientific-figures/scripts/render.py) でモデルの作図コードを隔離して実行する。画像を見て修正し、採用した版の PNG を添える。同じコードと測定値から掲載幅に合わせた PDF を作れる。 |
 | 実験中に図を用意する | [作図と検査](scientific-figures/assets/DESIGN.md) と [描画ライブラリ](scientific-figures/assets/paper/) を使う。実験中に用意した PNG も終了時に画像を確認してから選ぶ。 |

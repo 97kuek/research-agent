@@ -137,7 +137,7 @@ components:
 
 ## 同梱の描画ライブラリを使う
 
-`assets` を Python の探索先に加え、`import paper` で配色と掲載用のスタイルを読む。Slack では `read_figure_guide` が実行環境と場所を返す。次は、同じ評価対象での処理時間と正解率を手法ごとに一行ずつ記録した CSV を読む例。原稿に合わせて列名、掲載幅、文字サイズ、手法を区別する記号を選ぶ。
+`assets` を Python の探索先に加え、`import paper` で配色と掲載用のスタイルを読む。Slack では `read_research_guide` が実行環境と場所を返す。次は、同じ評価対象での処理時間と正解率を手法ごとに一行ずつ記録した CSV を読む例。原稿に合わせて列名、掲載幅、文字サイズ、手法を区別する記号を選ぶ。
 
 ```python
 import csv

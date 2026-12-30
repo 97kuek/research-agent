@@ -21,7 +21,7 @@ from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
 from .model_catalog import EFFORTS
 from .notion_api import NotionError
-from .prompts import AGENTS_DIR, skill_text
+from .prompts import AGENTS_DIR, PROFILES_DIR, skill_text
 
 log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
@@ -29,6 +29,7 @@ FIGURE_TOOLS = ("render_figure", "view_figure", "attach_figure")
 READERS = ("search_slack", "read_thread", "read_paper_history", "read_metrics", "read_usage_report",
            *FIGURE_TOOLS, *NOTION_TOOLS)
 LITERATURE = {"先行研究を調べる": "SKILL.md", "検索と検証": "references/search.md"}
+EXPERIMENT_GUIDE = "実験の準備"
 READER_KEY = "AGENT_READER_KEY"
 CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
               "schedule_task": "schedule", "manage_task": "schedule"}
@@ -39,7 +40,7 @@ FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propo
          "watch.json": ("set_thread_watch",),
          "schedule.json": ("schedule_task", "manage_task"),
          "figure.json": ("prepare_paper_figure",)}
-NAMES = (*READERS, "list_tasks", "read_figure_guide", "read_literature_guide",
+NAMES = (*READERS, "list_tasks", "read_research_guide",
          *(name for names in FILES.values() for name in names))
 MAX_BYTES = 16 * 1024
 SOCKET_BYTES = 96 * 1024  # 8,000文字の日本語本文と列の値を一緒に渡せる大きさ。
@@ -115,6 +116,18 @@ FIGURE_SIZE = {"width_mm": {"type": "number", "minimum": 45, "maximum": 250},
                "font_pt": {"type": "number", "minimum": 6, "maximum": 16}}
 
 
+def _guide_topics(context):
+    """通常の対話、定期実行、実験報告で参照先を限定する。"""
+    if context.get("scheduled_research"):
+        return list(LITERATURE)
+    if not (context.get("experiments") or context.get("report")):
+        return []
+    topics = list(figures.GUIDES) if context.get("report") else [*LITERATURE, *figures.GUIDES]
+    if context.get("experiments"):
+        topics.append(EXPERIMENT_GUIDE)
+    return topics
+
+
 def _tools(context):
     listing = _tool("list_tasks", "このスレッドの予定と、本人が管理する研究チャンネルの週報を一覧にする。"
                     "ID、次回予定、実行・配信状態、確認待ちの案（pending）を含む。", {}, [])
@@ -127,39 +140,31 @@ def _tools(context):
                       {"thread_key": _text(64), "metric": _text(128),
                        "offset": {"type": "integer", "minimum": 0, "maximum": 2**53 - 1}}, ["thread_key"])]
     tools = _notion_tools(context) if "notion" in context else []
-    if context.get("scheduled_research") or (context.get("experiments") and not context.get("report")):
+    if topics := _guide_topics(context):
         tools.append(_tool(
-            "read_literature_guide",
-            "literature-review スキルを読む。研究の出発点、実験前の比較、新着論文の調査に使う。",
-            {"topic": {"type": "string", "enum": list(LITERATURE)}}, ["topic"],
+            "read_research_guide",
+            "今回の作業に合う手順を読む。論文の探索・読む順・先行例の確認・新着調査は「先行研究を調べる」から。"
+            if not context.get("report") else "図の確認や次の実験に必要な手順を読む。",
+            {"topic": {"type": "string", "enum": topics}}, ["topic"],
         ))
     if context.get("scheduled_research"):
         tools.append(_tool(
             "read_paper_history",
-            "既出の論文を確認する。配信先スレッドの Bot 投稿に含まれる文献 ID と投稿日時。"
+            "新着調査では read_research_guide の「先行研究を調べる」を読み、ここで既出の論文を確認する。"
+            "配信先スレッドの Bot 投稿に含まれる文献 ID と投稿日時。"
             "続きは next_after を after に指定。incomplete や truncated は一部未取得。",
             {"after": _text(24)}, [],
         ))
     if context.get("scheduled_research") or context.get("scheduled_notion"):
         return tools
     if context.get("experiments"):
-        tools.append(_tool(
-            "read_figure_guide",
-            "scientific-figures スキルを読む。比較の設計や図表の作成・確認に必要な資料を選ぶ。",
-            {"topic": {"type": "string", "enum": list(figures.GUIDES)}}, ["topic"],
-        ))
         experiment = {"title": _text(50), "question": _text(180), "command": _text(1000),
                       "estimated_seconds": {"type": "integer", "minimum": 1, "maximum": 365 * 86400},
                       "gpu_index": {"type": "integer", "minimum": -1, "maximum": 999}}
         tools.append(_tool(
             "propose_experiment",
-            "実験の開始を本人に提案。開始ボタンには title だけが出る。何を比べるか短く平易に書く。先頭の▶︎はBotが付ける。"
-            "どの問いを確かめ、結果によって次の判断がどう変わるかを question に一文で残し、終了分析に引き継ぐ。"
-            "過去の実測や処理件数と実測速度から所要時間を見積もれるときだけ estimated_seconds を秒で指定。"
-            "同じ条件の実績は Bot が優先して使う。"
-            "command は python ファイル.py または python -m モジュール と引数。uv run は使えない。"
-            "Bot が作業場の .venv（なければ Bot）の Python に -E -s を付けて詳細に出す。"
-            "GPU は物理番号を1つ、CPU は -1。Bot が空きを再確認して開始し、終了後に結果を届ける。",
+            "実験の開始を本人に提案する。まず read_research_guide の「実験の準備」で起動と記録の条件を確認。"
+            "title は短い実験名、question は問いと次の判断。実行は承認後に Bot が行う。",
             experiment, ["title", "command", "gpu_index"], report=context.get("report"),
         ))
     if context.get("report"):
@@ -489,10 +494,13 @@ def _call(directory, context, name, args, reader_key=None):
             if name == "add_notion_page":
                 return _result("作成結果が不明です。再作成せず Notion の登録状況を確認してください。", True)
             return _result("資料の読み取り依頼を完了できませんでした。", True)
-    if name == "read_figure_guide":
-        return _result(figures.instructions(args["topic"]))
-    if name == "read_literature_guide":
-        return _result(skill_text(AGENTS_DIR / "skills" / "literature-review" / LITERATURE[args["topic"]]))
+    if name == "read_research_guide":
+        topic = args["topic"]
+        if topic == EXPERIMENT_GUIDE:
+            return _result(skill_text(PROFILES_DIR / "research" / "experiment.md"))
+        if topic in LITERATURE:
+            return _result(skill_text(AGENTS_DIR / "skills" / "literature-review" / LITERATURE[topic]))
+        return _result(figures.instructions(topic))
     if name == "list_tasks":
         if context is None:
             return _result("定期実行の設定を確認できませんでした。", True)

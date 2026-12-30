@@ -17,7 +17,7 @@ description: 比較の設計、可視化に必要な測定の準備、論文図�
 
 ## 必要なときに読む資料
 
-Slack では `read_figure_guide` の `topic` に右欄の資料名を渡す。
+Slack では `read_research_guide` の `topic` に右欄の資料名を渡す。
 
 | 読みたいこと | 見せ方の例 | 資料 |
 | --- | --- | --- |
