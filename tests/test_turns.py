@@ -25,10 +25,10 @@ class TurnsInAThreadTest(BotTestCase):
         with (
             mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"test"}),
             mock.patch.object(self.bot, "run_claude", side_effect=claude),
-            mock.patch.object(self.bot, "post_reply") as post,
+            mock.patch.object(self.bot, "post_reply", return_value="300.1") as post,
             mock.patch.object(profiles, "for_channel", return_value=profile),
         ):
-            self.bot.handle_request(mock.MagicMock(), {"channel": "C1", "ts": "100.1"}, "長い依頼", "sonnet")
+            self.bot.handle_request(mock.MagicMock(), {"channel": "C1", "ts": "100.1", "user": "test"}, "長い依頼", "sonnet")
         self.assertEqual(calls, [None, "session-1"])
         self.assertEqual(post.call_args.args[3], "返答")
         record = json.loads((self.folder / "usage.jsonl").read_text())

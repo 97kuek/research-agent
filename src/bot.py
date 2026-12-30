@@ -8,7 +8,6 @@
 bot の再起動で止まったターンは、次の起動でスレッドに知らせて、同じセッションで 1 回だけ続けさせる（resume_thread）。
 """
 
-import hashlib
 import json
 import logging
 import re
@@ -32,7 +31,7 @@ from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
 from . import notion, onboarding, profiles, ratings, request_tools, research_review, review_card
-from . import scheduler, sessions, slack_reader, threadstate, workspace
+from . import replies, scheduler, sessions, slack_reader, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -165,6 +164,9 @@ def accept(event):
     event_key = f"{event['channel']}:{event['ts']}"
     with _events_lock:
         if event_key in seen_events:
+            return False
+        state = threadstate.get(sessions.thread_key(event["channel"], event.get("thread_ts") or event["ts"]))
+        if event["ts"] in state.get("replies", {}) or event["ts"] in state.get("deliveries", {}):
             return False
         seen_events.add(event_key)
     return True
@@ -595,7 +597,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if profile is None:
         return
     # CLI の履歴には以前許可されていた人の投稿や添付もある。利用者の範囲が変わったら再開しない。
-    members = hashlib.sha256(json.dumps(sorted(ALLOWED_USER_IDS)).encode()).hexdigest()
+    members = replies.members(ALLOWED_USER_IDS)
     if feedback_mode and profile.external:
         return
     base_scope = [*profiles.workspace_key(profile), profile.guard, members]
@@ -653,13 +655,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if owner and owner not in ALLOWED_USER_IDS:
             return False
         try:
-            if linked:
-                current_profile = notion.checked_channel(client, owner, channel)
-                if notion.connection(owner) != linked:
-                    return False
-            else:
-                current_profile = profiles.for_channel(client, channel)
-            return current_profile is not None and controls.scope(current_profile) == target
+            return replies.destination(client, channel, owner, linked, target)
         except Exception as exc:
             log.warning("reply destination unconfirmed (%s)", type(exc).__name__)
             return False
@@ -771,10 +767,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     log.warning("session unavailable, starting a new one reply_id=%s", usage.reply_id)
                     result, session_id, is_error = execute(None)
             if not is_error and prepared and owner in ALLOWED_USER_IDS:
-                if linked and not can_share():
-                    result, is_error = "Notion の共有範囲を確認できないため、回答を保留しました。", True
-                else:
-                    result, requests = controls.prepare_reply(key, ts, directory, prepared[0], result)
+                result, requests = controls.prepare_reply(key, ts, directory, prepared[0], result, can_share=can_share)
                 # 管理者への依頼など、同時に頼まれた別の操作が先に失敗する場合もある。
                 if any(item["name"] == "propose_experiment" for item in requests):
                     experiments.withdraw_preview(client, key, owner)
@@ -787,7 +780,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if prepared and prepared[0].get("weekly_read"):
             usage.weekly = True
         footer = usage.finish(is_error)
-        if not can_share():
+        if (requests or feedback_mode) and not can_share():
             status.clear()
             if outbox:
                 workspace.hold(outbox)
@@ -799,6 +792,15 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 save_session(session_id)
 
         try:
+            through = ts if not resumed and complete else None
+            if not requests and not feedback_mode:
+                reply = dict(text=result, footer=footer, reply_id=usage.reply_id, error=is_error,
+                             owner=owner, scope=scope, target=target, members=members, linked=linked,
+                             research=bool(research), provider=provider, request=request[:1000], summary=result[:3000],
+                             files=list(map(str, files)), review=review, through=through)
+                if not replies.deliver(client, key, ts, reply, ALLOWED_USER_IDS, post_reply, upload_outbox):
+                    status.clear()
+                return
             result, figure = _deliver_answer(
                 client, key, ts, result, requests, footer, usage, status,
                 owner=owner, model=model, schedule_selection=schedule_selection,
@@ -816,7 +818,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 if research:
                     research_review.track(channel, owner, target, thread_ts)
                 threadstate.remember(key, scope, provider, owner, request, result, files, review=review,
-                                     attachments_through=ts if not resumed and complete else None)
+                                     attachments_through=through, ts=ts)
             upload_outbox(client, channel, thread_ts, outbox, can_share=can_share)
             if figure and owner in ALLOWED_USER_IDS:
                 try:
@@ -836,6 +838,22 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     post_approval_requests(client, channel, thread_ts, key, can_share=can_share)
                 except Exception:
                     log.exception("failed to post approval requests")
+
+
+def retry_replies(client):
+    """通常の依頼と同じロックを使い、応答を生成中のスレッドは次に回す。"""
+    for key, ts in threadstate.due_replies(time.time()):
+        lock = thread_locks[key]
+        if not lock.acquire(blocking=False):
+            continue
+        try:
+            reply = threadstate.get(key).get("replies", {}).get(ts)
+            if reply and reply.get("retry_at", 0) <= time.time():
+                replies.deliver(client, key, ts, reply, ALLOWED_USER_IDS, post_reply, upload_outbox, retry=True)
+        except Exception:
+            log.exception("could not resume reply delivery")
+        finally:
+            lock.release()
 
 
 def _deliver_answer(client, key, ts, answer, requests, footer, usage, status, *, owner, model, schedule_selection,
@@ -1175,7 +1193,7 @@ def main():
         notion.account()  # 削除・変更された鍵に紐づく連携を無効にする。
     model_updates.restore()
     unfinished = threadstate.take_unfinished_turns()
-    scheduler.start(app.client, run_turn, post_reply, upload_outbox)
+    scheduler.start(app.client, run_turn, post_reply, upload_outbox, retry_replies)
     for key, turns in unfinished.items():
         threading.Thread(target=resume_thread, args=(key, turns), daemon=True, name=f"resume-{key}").start()
     _serve_slack()

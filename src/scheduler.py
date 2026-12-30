@@ -177,7 +177,7 @@ def sync_review(store):
                              timezone=config.SCHEDULE_TIMEZONE, now=time.time())
 
 
-def start(client, run_turn, post_reply, upload_outbox):
+def start(client, run_turn, post_reply, upload_outbox, retry_replies):
     """起動時に一度だけ復旧する。CLI の完了を待つ間も準備済みの結果は配信できる。"""
     store = controls.store()
     store.recover()
@@ -186,11 +186,16 @@ def start(client, run_turn, post_reply, upload_outbox):
 
     def loop(claim, process, *callbacks):
         recover = True
+        next_reply_check = 0
+        pending_replies = None
         next_check = 0
         while True:
             run = None
             try:
                 if process is deliver:
+                    if time.monotonic() >= next_reply_check and (pending_replies is None or pending_replies.done()):
+                        next_reply_check = time.monotonic() + 5
+                        pending_replies = reports.submit(retry_replies, client)
                     try:
                         experiments.poll(client, run_turn, post_reply, reports.submit, recover=recover)
                         recover = False

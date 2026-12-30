@@ -71,7 +71,7 @@ class RestartTestCase(BotTestCase):
         self.during_claude(on_event)
         return REPLY, SESSION, False
 
-    def fake_post(self, client, channel, thread_ts, text, footer=None, *, reply_id=None):
+    def fake_post(self, client, channel, thread_ts, text, footer=None, *, reply_id=None, metadata=None):
         self._append("posts.jsonl", text)
         return "300.1"
 
@@ -123,6 +123,93 @@ class RestartTestCase(BotTestCase):
 
 
 class ResumeTest(RestartTestCase):
+    def test_reconnect_only_sends_the_saved_answer_and_its_attachments(self):
+        def prepare(_):
+            outbox = self.profile.work_dir / "outbox/reply-C1-200.1"
+            outbox.mkdir(parents=True)
+            (outbox / "result.csv").write_text("123")
+
+        self.during_claude = prepare
+        self.client.files_upload_v2.return_value = {"ok": True}
+        with mock.patch.object(self.bot, "post_reply", side_effect=ConnectionRefusedError()):
+            self.request()
+        pending = threadstate.get(KEY)["replies"]["200.1"]
+        self.assertNotIn("receipt", pending)
+        self.start_bot()
+        self.assertFalse(self.bot.accept({"user": "U1", "channel": "C1", "thread_ts": "100.1", "ts": "200.1"}))
+        with (mock.patch.object(profiles, "current", return_value=self.profile),
+              mock.patch("time.time", return_value=pending["retry_at"] + 1)):
+            self.bot.retry_replies(self.client)
+            self.bot.retry_replies(self.client)
+        self.assertEqual(self.posts(), [REPLY])
+        self.assertEqual(len(self.runs()), 1)
+        self.client.files_upload_v2.assert_called_once()
+        state = threadstate.get(KEY)
+        self.assertNotIn("replies", state)
+        self.assertEqual(state["deliveries"]["200.1"], {"status": "sent", "reply_id": pending["reply_id"]})
+        self.assertIn(REPLY, state["context"]["exchanges"][0]["text"])
+
+    def test_crash_after_slack_receives_a_chunk_only_posts_the_remainder(self):
+        def accepted(*args, metadata, **kwargs):
+            self._append("posts.jsonl", args[3])
+            self._append("metadata.jsonl", metadata)
+            die()
+
+        def request():
+            with (mock.patch.object(self.bot, "post_reply", accepted),
+                  mock.patch("src.config.SLACK_CHUNK", 1)):
+                self.request()
+
+        self.killed_in(request)
+        self.start_bot()
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        self.client.conversations_replies.return_value = {"messages": [
+            dict(ts="300.2", thread_ts="100.1", bot_id="B1", metadata=self._read("metadata.jsonl")[0])]}
+        with mock.patch.object(profiles, "current", return_value=self.profile):
+            self.bot.retry_replies(self.client)
+        self.assertEqual(len(self.runs()), 1)
+        self.assertEqual(self.posts(), list(REPLY))
+        self.assertNotIn("replies", threadstate.get(KEY))
+
+    def test_crash_after_receipt_resumes_only_the_unsent_attachment(self):
+        outbox = self.profile.work_dir / "outbox/reply-C1-200.1"
+        outbox.mkdir(parents=True)
+        (outbox / "result.csv").write_text("123")
+        with mock.patch.object(threadstate, "remember", side_effect=lambda *args, **kwargs: die()):
+            self.killed_in(self.request)
+        self.start_bot()
+        self.client.files_upload_v2.return_value = {"ok": True}
+        with mock.patch.object(profiles, "current", return_value=self.profile):
+            self.bot.retry_replies(self.client)
+            self.bot.retry_replies(self.client)
+        self.assertEqual(self.posts(), [REPLY])
+        self.client.files_upload_v2.assert_called_once()
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_a_deferred_reply_never_follows_a_changed_workspace(self):
+        with mock.patch.object(self.bot, "post_reply", side_effect=ConnectionRefusedError()):
+            self.request()
+        later = threadstate.get(KEY)["replies"]["200.1"]["retry_at"] + 1
+        with (mock.patch.object(profiles, "current", return_value=replace(self.profile, work_dir=self.folder)),
+              mock.patch("time.time", return_value=later)):
+            self.bot.retry_replies(self.client)
+        self.assertEqual(self.posts(), [])
+        self.assertEqual(threadstate.get(KEY)["deliveries"]["200.1"]["status"], "access_changed")
+        self.assertNotIn("replies", threadstate.get(KEY))
+
+    def test_late_delivery_does_not_reopen_a_later_request_on_restart(self):
+        with mock.patch.object(self.bot, "post_reply", side_effect=ConnectionRefusedError()):
+            self.request()
+        self.request("次の依頼", ts="200.2")
+        later = threadstate.get(KEY)["replies"]["200.1"]["retry_at"] + 1
+        with (mock.patch.object(profiles, "current", return_value=self.profile),
+              mock.patch("time.time", return_value=later)):
+            self.bot.retry_replies(self.client)
+        self.start_bot()
+        for ts in ("200.1", "200.2"):
+            self.assertFalse(self.bot.accept(dict(channel="C1", thread_ts="100.1", ts=ts, user="U1")))
+        self.assertEqual(threadstate.get(KEY)["context"]["last_ts"], "200.2")
+
     def test_killed_turn_continues_once_in_the_same_session(self):
         self.during_claude = init_and_die
         self.killed_in(self.request)

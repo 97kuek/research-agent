@@ -64,10 +64,13 @@ def send_chunk(client, channel, thread, report, post_reply, save):
     # 新しい親投稿から始めた報告は、再開時もその投稿に続きをつなげる。
     if thread is None:
         thread = report.get("first_ts")
-    chunk, rest = report["text"][:config.SLACK_CHUNK], report["text"][config.SLACK_CHUNK:]
     check = bool(report.get("receipt"))
+    # 中断前の投稿を履歴と照合するときは、当時送った文字数だけを消費する。
+    size = report.get("chunk_size", config.SLACK_CHUNK) if check else config.SLACK_CHUNK
+    chunk, rest = report["text"][:size], report["text"][size:]
     if not check:
         report["receipt"] = secrets.token_hex(16)
+        report["chunk_size"] = len(chunk)
         save()
     metadata = {"event_type": "research_agent_report", "event_payload": {"receipt": report["receipt"]}}
     ts = None
@@ -95,6 +98,7 @@ def send_chunk(client, channel, thread, report, post_reply, save):
         return True
     report["text"] = rest
     del report["receipt"]
+    report.pop("chunk_size", None)
     report.pop("checks", None)
     save()
     return False

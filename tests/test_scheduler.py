@@ -317,7 +317,7 @@ class SchedulerTest(SchedulerCase):
             clock.time.return_value = at
             clock.monotonic.return_value = 100
             clock.sleep.side_effect = StopIteration
-            scheduler.start(self.client, self.turn, self.post, self.upload)
+            scheduler.start(self.client, self.turn, self.post, self.upload, mock.Mock())
             delivery = next(c.kwargs for c in workers.call_args_list if c.kwargs["name"] == "schedule-delivery")
             with self.assertLogs(scheduler.log, level="ERROR"), self.assertRaises(StopIteration):
                 delivery["target"](*delivery["args"])

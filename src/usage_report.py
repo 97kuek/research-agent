@@ -125,7 +125,7 @@ def _lines(key, stats):
     n = stats["runs"]
     failed = sum(stats[k] for k in FAILURES) + stats["unknown"]
     yield f"{TASKS.get(task, '対話')} / {provider} / {model} / {effort}"
-    yield f"  成功 {n - failed}/{n}件　合計 {stats['seconds']:.3f}秒　平均 {stats['seconds']/n:.3f}秒"
+    yield f"  モデル実行成功 {n - failed}/{n}件　合計 {stats['seconds']:.3f}秒　平均 {stats['seconds']/n:.3f}秒"
     if failed:
         reasons = {**FAILURES, "unknown": "理由不明"}
         yield "  失敗　" + "、".join(f"{label} {stats[k]}件" for k, label in reasons.items() if stats[k])
@@ -137,8 +137,9 @@ def _lines(key, stats):
         tokens = f"{total:,}（入力 {incoming:,}、出力 {outgoing:,}、キャッシュ {cache:,}）"
     yield f"  トークン {tokens}　計測 {stats['measured']}/{n}件"
     if task not in ("probe", "review"):
+        yield f"  Slack 本文の投稿確認 {n - stats['unmatched']}/{n}件　照合なし {stats['unmatched']}件"
         yield (f"  ボタン評価 {stats['rated']}件（👍 {stats['up']}票、👎 {stats['down']}票）"
-               f"　票なし {stats['unrated']}件　照合なし {stats['unmatched']}件")
+               f"　票なし {stats['unrated']}件")
 
 
 def report(runtime):

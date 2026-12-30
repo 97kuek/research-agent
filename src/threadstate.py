@@ -5,6 +5,7 @@
 - review_questions: 本人にだけ表示した棚卸しの質問と時刻。通常の会話とは分けて持つ。
 - mentions_only, watch_since: メンション限定か、最後に返信範囲を指定した投稿の時刻
 - turns: 受けたのに、まだ終わっていない依頼（順番待ちも含む）。bot が途中で止まるとここに残り、次の起動で続きをさせる（bot.resume_thread）
+- replies: モデルの処理が終わり、Slack の受領を待っている通常の返信。再起動後も配信だけを続ける。
 - approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、エージェントが取り下げたときに消す（bot.clear_approval_messages）
 """
 
@@ -96,6 +97,12 @@ def end_turn(key, ts):
             state_file.write(THREADS_FILE, state)
 
 
+def due_replies(now):
+    with _lock:
+        return [(key, ts) for key, row in _load().items() for ts, reply in row.get("replies", {}).items()
+                if reply.get("retry_at", 0) <= now]
+
+
 def take_unfinished_turns():
     """記録が残っている依頼を {スレッド: {ts: 記録}} で取り出して消す。
 
@@ -137,7 +144,7 @@ def handoff(key, scope, provider, allowed, *, owner=None, target=None):
     return "\n\n" + render("handoff") + "\n" + "\n".join(lines), files
 
 
-def remember(key, scope, provider, user, request, reply, files, *, attachments_through=None, review=None):
+def remember(key, scope, provider, user, request, reply, files, *, attachments_through=None, review=None, ts=None):
     """Slack での会話を短く保持する。本人だけに見せた相談は共有する本文と分ける。"""
     with edit(key) as thread:
         # 応答を届けるまでは再開に備えて残し、同じターンで新たに表示した相談は消さない。
@@ -147,8 +154,12 @@ def remember(key, scope, provider, user, request, reply, files, *, attachments_t
             if not questions:
                 del thread["review_questions"]
         context = thread.get("context", {})
+        # 遅れて届いた回答で添付先や夜間の相談相手を過去に戻さない。
+        if ts and context.get("last_ts") and Decimal(ts) <= Decimal(context["last_ts"]):
+            return False
         if context.get("scope") != scope:
             context = {"scope": scope}
+        context["last_ts"] = ts
         exchanges = context.setdefault("exchanges", [])
         # 旧形式は全往復が同じ CLI のもの。次の切り替えでも消さずに残す。
         if previous := context.pop("provider", None):
@@ -163,6 +174,7 @@ def remember(key, scope, provider, user, request, reply, files, *, attachments_t
         context["files"] = list(known.items())[-20:]
         context["attachments_through"] = attachments_through
         thread["context"] = context
+        return True
 
 
 def review_targets():

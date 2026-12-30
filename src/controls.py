@@ -403,7 +403,7 @@ def respond_notion(client, key, owner, message_ts, action):
     client.chat_update(channel=channel, ts=message_ts, text=text, blocks=[plain(text)])
 
 
-def prepare_reply(key, ts, directory, context, answer):
+def prepare_reply(key, ts, directory, context, answer, *, can_share):
     """カードや管理先への送信結果だけで答えられるときは、モデルの説明を省く。"""
     try:
         requests = {item["name"]: item for item in request_tools.read_requests(Path(directory), context)}
@@ -414,6 +414,8 @@ def prepare_reply(key, ts, directory, context, answer):
     if include and len(include) == len(requests) and not any(include):
         return None, list(requests.values())
     if watch := requests.pop("set_thread_watch", None):
+        if not can_share():
+            return "返信先を確認できなかったため、返信範囲を維持しました。", []
         if not threadstate.set_watch(key, ts, **watch["arguments"]):
             answer = "新しい依頼で指定した返信範囲を維持しています。"
     return answer, list(requests.values())

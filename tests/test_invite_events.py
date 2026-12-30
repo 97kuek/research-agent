@@ -67,7 +67,7 @@ class InvitationTest(BotTestCase):
         for suffix, engine, model in [(2, "run_claude", "sonnet"), (3, "run_codex", "astra")]:
             threadstate.update(self.KEY, model=model)
             with (patch.object(self.bot, engine, return_value=("次の比較", None, False)) as run,
-                  patch.object(self.bot, "post_reply")):
+                  patch.object(self.bot, "post_reply", return_value=f"200.{suffix}")):
                 self.bot.on_thread_message({"channel": "C1", "thread_ts": "100.1", "ts": f"100.{suffix}",
                                             "user": "U1", "text": "検索の精度を比べたい"}, self.client, self.context)
                 self.assertIn("本人が決めた問い", run.call_args.args[0])
@@ -85,8 +85,8 @@ class InvitationTest(BotTestCase):
         self.assertEqual(self.generation.call_args.args[2], config.MODELS["astra"]["id"])
         self.assertEqual(self.generation.call_args.args[3].effort, "medium")
         self.assertTrue(sessions.is_registered(self.KEY))
-        with (patch.object(self.bot, "post_reply"), patch.object(self.bot, "run_codex",
-                                                                return_value=("まず", None, False)) as turn):
+        with (patch.object(self.bot, "post_reply", return_value="200.3"),
+              patch.object(self.bot, "run_codex", return_value=("まず", None, False)) as turn):
             self.bot.on_thread_message({"channel": "C1", "thread_ts": "100.1", "ts": "100.3",
                                         "user": "U1", "text": "何ができる？"}, self.client, self.context)
             self.assertIn("初回案内", turn.call_args.args[0])
@@ -124,7 +124,7 @@ class InvitationTest(BotTestCase):
         self.assertNotIn(secret, threadstate.get(self.KEY)["opening"])
         self.assertFalse(json.loads((self.folder / "usage.jsonl").read_text())["success"])
         self.generation.side_effect = None
-        with patch.object(self.bot, "post_reply"):
+        with patch.object(self.bot, "post_reply", return_value="200.2"):
             self.bot.on_thread_message({"channel": "C1", "thread_ts": "100.1", "ts": "100.2",
                                         "user": "U1", "text": "次に何を試す？"}, self.client, self.context)
         self.assertEqual(self.generation.call_count, 2)
