@@ -83,7 +83,10 @@ class ReviewTest(unittest.TestCase):
         self.client.chat_postMessage.assert_called_once()
         card = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(card["channel"], "C9")
-        self.assertIn(IDEA["instruction"], str(card))
+        self.assertEqual(card["blocks"][1]["text"]["text"], IDEA["instruction"])
+        self.assertIn(IDEA["reason"] + "（本人の説明）", str(card))
+        for vote in ("👍", "👎"):
+            self.assertNotIn(vote, str(card))
         self.assertNotIn("U1", str(card))
         for word in ("架空の結果", "非公開の回答", "単位をそろえてほしい"):
             self.assertNotIn(word, str(card))
@@ -91,7 +94,7 @@ class ReviewTest(unittest.TestCase):
                 self.assertNotIn(word.encode(), path.read_bytes())
         manager = controls.improvements()
         self.assertEqual(manager.instructions("C1"), "")
-        button = card["blocks"][1]["elements"][0]
+        button = card["blocks"][-1]["elements"][0]
         body = {"channel": {"id": "C9"}, "message": {"ts": "5.1"}, "actions": [button]}
         manager.respond(self.client, body | {"user": {"id": "U1"}})
         self.assertEqual(manager.instructions("C1"), IDEA["instruction"])
@@ -123,7 +126,8 @@ class ReviewTest(unittest.TestCase):
         self.assertNotIn("非公開の回答C1", second.args[3])
         self.client.chat_postMessage.assert_called_once()
         card = self.client.chat_postMessage.call_args.kwargs
-        self.assertEqual(card["blocks"][1]["elements"][0]["action_id"], "improvement_code")
+        self.assertIn("AIの推測", str(card))
+        self.assertEqual(card["blocks"][-1]["elements"][0]["action_id"], "improvement_code")
 
     def test_withdrawal_during_analysis_prevents_delivery_and_keeps_other_votes(self):
         self.press(user="U2")

@@ -52,7 +52,11 @@ class ReviewCardTest(unittest.TestCase):
         self.assertFalse(any(c.kwargs.get("replace_original") for c in reply.call_args_list))
         self.press("keep", reply=reply)
         self.assertIn(self.pending["lesson"], self.agents.read_text())
-        reply.assert_called_with(delete_original=True)
+        remaining = reply.call_args.kwargs
+        self.assertEqual(remaining["response_type"], "ephemeral")
+        self.assertTrue(remaining["replace_original"])
+        self.assertEqual(remaining["text"], self.pending["question"])
+        self.assertNotIn(self.pending["lesson"], str(remaining))
 
     def test_only_owner_can_request_an_anonymized_proposal_once(self):
         threadstate.update(self.key, pending=self.pending | dict(action="add", before="", shareable=True))
@@ -61,7 +65,11 @@ class ReviewCardTest(unittest.TestCase):
         self.show()
         self.show()
         self.client.chat_postEphemeral.assert_called_once()
-        self.assertEqual(self.client.chat_postEphemeral.call_args.kwargs["user"], "U1")
+        shown = self.client.chat_postEphemeral.call_args.kwargs
+        self.assertEqual(shown["user"], "U1")
+        self.assertEqual(shown["blocks"][0]["text"]["text"], self.pending["question"])
+        self.assertEqual(shown["blocks"][1]["type"], "divider")
+        self.assertIn("チャンネルID", shown["text"])
         self.press("share", owner="U2")
         self.press("share", token="previous")
         self.client.chat_postMessage.assert_not_called()
@@ -77,12 +85,15 @@ class ReviewCardTest(unittest.TestCase):
         self.assertEqual(self.agents.read_text(), "既存の原則")
 
     def test_private_research_keeps_local_choice_when_access_changes(self):
+        threadstate.update(self.key, pending=self.pending | dict(question=""))
         self.show()
         self.assertIn("share", threadstate.get(self.key)["pending"]["choices"])  # 旧カード
         self.info["C1"]["is_private"] = True
         self.press("share")
         self.client.chat_postMessage.assert_not_called()
-        self.press("keep")
+        reply = Mock()
+        self.press("keep", reply=reply)
+        reply.assert_called_once_with(delete_original=True)
         self.press("keep")
         self.assertEqual(self.agents.read_text().count(self.pending["lesson"]), 1)
         self.assertIn("既存の原則", self.agents.read_text())

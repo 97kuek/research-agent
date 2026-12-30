@@ -29,6 +29,19 @@ def plain(text):
     return {"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}
 
 
+def proposal_blocks(title, instruction, reason, previous=""):
+    """研究者と管理者に、判断する文面をそのまま先に見せる。削除時は対象の原文だけを示す。"""
+    blocks = [dict(plain(title), type="header")]
+    if instruction:
+        blocks.append(plain(instruction))
+    if previous:
+        # 手書きの教訓も、確認前に途中で切り捨てない。
+        current = ("これまで　" if instruction else "") + previous
+        blocks.extend(plain(current[i:i + 3000]) for i in range(0, len(current), 3000))
+    blocks.append(plain("理由　" + reason))
+    return blocks
+
+
 def actions(prefix, token, choices):
     """同じカードのボタンには提案を特定する同一の値を使う。"""
     return {"type": "actions", "elements": [

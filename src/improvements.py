@@ -11,7 +11,7 @@ from pathlib import Path
 from slack_sdk.errors import SlackApiError
 
 from . import slack_delivery, slack_reader
-from .slack_blocks import actions, plain, posted_ts
+from .slack_blocks import actions, plain, posted_ts, proposal_blocks
 
 log = logging.getLogger(__name__)
 
@@ -52,14 +52,8 @@ def _choices(row):
 
 def _card(proposal, notice=""):
     state = proposal["state"]
-    if proposal["target_id"]:
-        change = "変更" if proposal["instruction"] else "削除"
-        scope = "全チャンネル" if proposal["target_scope"] == "all" else proposal["source"] + " のみ"
-        title = f"指示の{change}　{_STATUS[state]}"
-        text = (f"{title}\n適用範囲　{scope}\n変更前　{proposal['previous']}\n"
-                f"変更後　{proposal['instruction'] or '（削除）'}\n理由　{proposal['reason']}")
-        blocks = [plain(text + ("\n" + notice if notice else ""))]
-    elif state in ("source", "all"):
+    labels = _LABELS
+    if state in ("source", "all"):
         title = f"✅ {_STATUS[state]}"
         source = f"　<#{proposal['source']}>" if state == "source" else ""
         # 書式を使うのは見出しだけ。承認した指示はそのまま表示する。
@@ -68,15 +62,26 @@ def _card(proposal, notice=""):
             plain(proposal["instruction"]),
         ]
     else:
-        kind = "Bot の修正案" if state in ("proposed", "code") else "応答の改善案"
-        title = f"{kind}　{_STATUS[state]}"
-        text = (f"{title}\n提案元　{proposal['source']}\n理由　{proposal['reason']}\n"
-                f"変更内容　{proposal['instruction']}")
-        blocks = [plain(text + ("\n" + notice if notice else ""))]
+        source = f"<#{proposal['source']}>"
+        detail = f"提案元　{source}"
+        if proposal["target_id"]:
+            change = "変更" if proposal["instruction"] else "削除"
+            scope = proposal["target_scope"]
+            detail = "対象　全チャンネル" if scope == "all" else f"対象　{source} のみ"
+            title = f"指示を{change}しますか？" if state == "pending" else f"指示　{_STATUS[state]}"
+            labels = {**labels, scope: change + "を承認"}
+        elif state == "pending":
+            title = "この指示をどこに適用しますか？"
+        elif state == "proposed":
+            title = "Bot の修正案を作りますか？"
+        else:
+            title = f"改善案　{_STATUS[state]}"
+        blocks = proposal_blocks(title, proposal["instruction"], proposal["reason"], proposal["previous"])
+        # 書式を使うのは Bot が照合したチャンネルの参照だけ。
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": detail, "verbatim": True}]})
+    if notice:
+        blocks.append(plain(notice))
     if choices := _choices(proposal):
-        labels = _LABELS
-        if proposal["target_id"] and state == "pending":
-            labels = {**labels, proposal["target_scope"]: change + "を承認"}
         blocks.append(actions("improvement", proposal["id"], ((key, labels[key]) for key in choices)))
     return {"text": title, "blocks": blocks}
 

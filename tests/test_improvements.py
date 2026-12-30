@@ -31,7 +31,7 @@ class ImprovementTest(unittest.TestCase):
 
     def click(self, choice, *, index=1, user="U1", channel="C9", ts=None, value=None):
         card = self.client.chat_postMessage.call_args_list[index - 1].kwargs
-        value = value or card["blocks"][1]["elements"][0]["value"]
+        value = value or card["blocks"][-1]["elements"][0]["value"]
         self.manager.respond(self.client, {
             "user": {"id": user}, "channel": {"id": channel}, "message": {"ts": ts or str(index)},
             "actions": [{"action_id": f"improvement_{choice}", "value": value}],
@@ -90,11 +90,11 @@ class ImprovementTest(unittest.TestCase):
             posted = deepcopy(self.client.chat_postMessage.call_args.kwargs)
             posted.update(bot_id="B1", ts="100.1")
             posted["blocks"][0]["block_id"] = "generated"
-            posted["blocks"][1]["elements"][0]["text"]["emoji"] = True
+            posted["blocks"][-1]["elements"][0]["text"]["emoji"] = True
             changed = deepcopy(posted)
-            changed["blocks"][0]["text"]["text"] = "別の内容"
+            changed["blocks"][1]["text"]["text"] = "別の内容"
             wrong = deepcopy(posted)
-            wrong["blocks"][1]["elements"][0]["value"] = "other"
+            wrong["blocks"][-1]["elements"][0]["value"] = "other"
             return {"messages": [changed, wrong, posted | {"bot_id": "B2"}, posted | {"channel": "C1"},
                                  posted | {"thread_ts": "99.1"}, posted]}
 
@@ -180,9 +180,12 @@ class ImprovementTest(unittest.TestCase):
         self.assertEqual(submit("C4"), "access_changed")
         self.assertEqual(submit(action="delete"), "failed")
         self.assertEqual(submit(), "sent")
-        text, buttons = self.client.chat_postMessage.call_args.kwargs["blocks"]
-        for field in (RULE, new, reason):
-            self.assertIn(field, text["text"]["text"])
+        *body, buttons = self.client.chat_postMessage.call_args.kwargs["blocks"]
+        lines = [b["text"]["text"] for b in body if b["type"] == "section" and b["text"]["type"] == "plain_text"]
+        self.assertEqual(lines[0], new)
+        self.assertIn(RULE, lines[1])
+        self.assertIn(reason, lines[2])
+        self.assertIn("<#C3>", str(body))
         self.assertEqual([b["action_id"] for b in buttons["elements"]], ["improvement_source", "improvement_reject"])
         self.assertEqual(submit(action="delete", instruction=""), "sent")
         self.click("source", index=2, user="U42")
@@ -212,7 +215,7 @@ class ImprovementTest(unittest.TestCase):
                                             instruction="", target_id=target, reason="見直しにより不要。")
             self.assertEqual(result, status)
         card = str(self.client.chat_postMessage.call_args.kwargs["blocks"])
-        for field in (RULE, "（削除）", "全チャンネル", "見直しにより不要。", "improvement_all"):
+        for field in (RULE, "削除を承認", "全チャンネル", "見直しにより不要。", "improvement_all"):
             self.assertIn(field, card)
         for field in ("C3", "非公開の理由", "improvement_source"):
             self.assertNotIn(field, card)

@@ -3,7 +3,7 @@
 import logging
 
 from . import config, controls, profiles, research_memory, slack_delivery, threadstate
-from .slack_blocks import actions, plain
+from .slack_blocks import actions, plain, proposal_blocks
 
 log = logging.getLogger(__name__)
 
@@ -43,26 +43,26 @@ def show(client, channel, thread, owner, target):
     try:
         if not _current(profiles.current(client, channel), item):
             return
-        lines = [item["question"]] if item.get("question") else []
+        blocks = [plain(item["question"])] if item.get("question") else []
         choices = []
         action = item.get("action", "add")
         if item.get("lesson") or action == "delete":
-            label = {"add": "追加", "edit": "変更", "delete": "削除"}[action]
-            if action == "add":
-                lines.append(f"この研究に追加する教訓　{item['lesson']}")
-            else:
-                lines.extend([f"この研究の教訓を{label}する案", f"変更前　{item['before']}",
-                              f"変更後　{item['lesson'] or '（削除）'}"])
-            lines.append(f"理由　{item['reason']}")
-            choices.append(("keep", label + "する"))
+            title, label = {
+                "add": ("この研究の決まりに追加しますか？", "この研究に追加"),
+                "edit": ("この研究の進め方を変更しますか？", "変更する"),
+                "delete": ("この決まりを削除しますか？", "削除する"),
+            }[action]
+            if blocks:
+                blocks.append({"type": "divider"})
+            blocks.extend(proposal_blocks(title, item["lesson"], item["reason"], item.get("before")))
+            choices.append(("keep", label))
             if (_shareable(item) and config.ADMIN_USER_IDS and config.ADMIN_CHANNEL_ID
                     and config.ADMIN_CHANNEL_ID == item["admin"]
                     and controls.improvements().proposal_source(client, channel)):
                 choices.append(("share", "管理者に提案"))
-                lines.append("提案すると、教訓と理由、提案元のチャンネル ID が管理チャンネルに届きます。")
+                blocks.append(plain("「管理者に提案」は、この研究には保存せず、案と理由、チャンネルIDを管理チャンネルに送ります。"))
             choices.append(("skip", "見送る"))
-        text = "\n".join(lines)
-        blocks = [plain(text)]
+        text = "\n".join(block["text"]["text"] for block in blocks if "text" in block)
         shown = None
         if choices:
             blocks.append(actions("research_review", item["token"], choices))
@@ -129,7 +129,11 @@ def respond(client, body, reply=None):
         _replace(key, None, item)
     elif reply:
         try:
-            reply(delete_original=True)
+            # ボタンで決めるのは教訓だけ。研究の方針についての質問は本人の手元に残す。
+            if question := item.get("question"):
+                reply(text=question, blocks=[plain(question)], replace_original=True, response_type="ephemeral")
+            else:
+                reply(delete_original=True)
         except Exception:
             log.warning("確認済みの一時カードを閉じられませんでした。")
     if notice:
