@@ -66,15 +66,19 @@ class InvitationTest(BotTestCase):
         self.assertTrue(threadstate.get(self.KEY)["research_intro"])
         for suffix, engine, model in [(2, "run_claude", "sonnet"), (3, "run_codex", "astra")]:
             threadstate.update(self.KEY, model=model)
-            with (patch.object(self.bot, engine, return_value=("次の比較", None, False)) as run,
+            with (patch.object(self.bot, engine, return_value=("比較する検索条件は？", None, False)) as run,
                   patch.object(self.bot, "post_reply", return_value=f"200.{suffix}")):
+                text = "検索の精度を比べたい" if suffix == 2 else "上位5件と10件で比べたい"
                 self.bot.on_thread_message({"channel": "C1", "thread_ts": "100.1", "ts": f"100.{suffix}",
-                                            "user": "U1", "text": "検索の精度を比べたい"}, self.client, self.context)
-                self.assertIn("本人が決めた問い", run.call_args.args[0])
+                                            "user": "U1", "text": text}, self.client, self.context)
+                prompt = run.call_args.args[0]
                 if suffix == 2:
-                    self.assertIn(self.opening, run.call_args.args[0])
+                    self.assertIn("初回案内", prompt)
+                    self.assertIn(self.opening, prompt)
                 else:
-                    self.assertNotIn(self.opening, run.call_args.args[0])
+                    self.assertNotIn("初回案内", prompt)
+                    self.assertNotIn(self.opening, prompt)
+                    self.assertIn("比較する検索条件は？", prompt)
                 self.assertEqual(run.call_args.args[3].work_dir, self.folder / "research" / "paper-review")
 
     def test_first_admin_invite_gets_a_tutorial_and_model_reply_without_mention(self):

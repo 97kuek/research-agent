@@ -120,13 +120,16 @@ def _greet(client, info, ts, inviter, admin, run_turn):
 
 
 def intro(state, channel, profile):
+    """最初の相談を始める。続きの質問と回答は通常の会話として両 CLI に引き継ぐ。"""
+    if state.get("context"):
+        return ""
     if state.get("admin_intro") and channel == config.ADMIN_CHANNEL_ID:
         text = render("admin_intro")
     elif state.get("research_intro") and profile.name == "research":
         text = render("research_intro")
     else:
         return ""
-    if not state.get("context") and state.get("opening"):
+    if state.get("opening"):
         text += "\n最初に送った案内（参考）　" + json.dumps(state["opening"], ensure_ascii=False)
     return text
 
