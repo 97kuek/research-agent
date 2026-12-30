@@ -99,6 +99,25 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
         self.turn.assert_not_called()
         self.assertFalse(self.api.method_calls)
 
+    def test_each_notion_operation_checks_slack_once_and_rechecks_before_writing(self):
+        self.schedule("add:" + self.papers.key)
+        run = self.store.claim(self.start)
+        with (mock.patch.object(request_tools, "serve_reader") as serve,
+              test_scheduler.scheduler._scheduled_tools(self.client, self.store, run, self.profile, {})):
+            call = serve.call_args.args[-1]
+            call("search_notion", {"database": self.papers.key, "query": "比較"})
+            self.client.conversations_info.assert_called_once_with(channel="C1")
+            self.client.conversations_info.reset_mock()
+
+            def revoke(*args, **kwargs):
+                self.schedule("read:" + self.papers.key, cancel_due_at=self.due)
+                self.api.before_write()
+
+            self.api.create.side_effect = revoke
+            with self.assertRaisesRegex(notion.NotionError, "書き込んでいません"):
+                call("add_notion_page", {"database": self.papers.key, "properties": {"題名": "比較"}})
+            self.assertEqual(self.client.conversations_info.call_count, 2)
+
     def test_delivery_rechecks_notion_without_repeating_the_task(self):
         self.schedule("read:" + self.papers.key)
         self.prepare()

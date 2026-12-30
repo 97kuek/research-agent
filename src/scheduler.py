@@ -21,6 +21,12 @@ from .usage import Usage
 log = logging.getLogger(__name__)
 
 
+def _current(store, run, profile):
+    if profile is None or controls.scope(profile) != run["scope"] or not store.current(run["run_id"]):
+        return False
+    return bool(run["thread"]) or (run["id"] == jobs.weekly_id(run["channel"]) and profile.research)
+
+
 def _target(client, store, run, *, delivering=False):
     """実行前・配信前に登録者、チャンネル、作業場と予定の版を再確認する。"""
     if run["owner"] not in config.ALLOWED_USER_IDS or not store.current(run["run_id"]):
@@ -41,11 +47,7 @@ def _target(client, store, run, *, delivering=False):
             return None
     else:
         profile = profiles.current(client, run["channel"])
-    if profile is None or controls.scope(profile) != run["scope"] or not store.current(run["run_id"]):
-        return None
-    if not run["thread"] and (run["id"] != jobs.weekly_id(run["channel"]) or not profile.research):
-        return None
-    return profile
+    return profile if _current(store, run, profile) else None
 
 
 @contextmanager
@@ -64,14 +66,14 @@ def _scheduled_tools(client, store, run, profile, env):
         return
 
     def call(name, args):
-        if _target(client, store, run) is None:
-            if name == "read_paper_history":
-                raise ValueError("予定や権限を確認できません。")
-            raise notion.NotionError("予定や権限を確認できないため、Notion には書き込んでいません。")
         if name == "read_paper_history":
+            if _target(client, store, run) is None:
+                raise ValueError("予定や権限を確認できません。")
             return slack_reader.paper_history(client, channel, run["thread"], **args)
+        if not grant:
+            raise notion.NotionError("この予定には Notion の操作が登録されていません。")
         return notion.tool(client, owner, channel, name, args, scheduled=grant,
-                           current=lambda: _target(client, store, run) is not None)
+                           current=lambda profile: _current(store, run, profile))
 
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)

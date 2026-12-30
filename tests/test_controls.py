@@ -88,6 +88,25 @@ class ControlsTest(BotTestCase):
             api.update.assert_called_once_with(binding.source_id, page=args["page"], properties=args["properties"])
             self.assertIn("更新済み", self.client.chat_update.call_args.kwargs["text"])
 
+    def test_notion_card_can_retry_only_before_the_update_is_sent(self):
+        binding = self.connect_notion()
+        self.request("propose_notion_change", {"database": binding.key, "page": "2" * 32, "properties": {"既読": True}})
+        card = self.posted_card()
+        api = self.enterContext(mock.patch.object(notion, "Notion", autospec=True)).return_value
+        send = mock.Mock(side_effect=notion.NotionTemporaryError("送信後に応答が途切れました。"))
+        api.update.side_effect = lambda *a, **kw: api.before_write() or send()
+        info = self.client.conversations_info(channel="C1")
+        for checks in ([TimeoutError()], [info, TimeoutError()]):
+            with mock.patch.object(self.client, "conversations_info", side_effect=checks):
+                self.press(card)
+            self.assertIn("同じボタン", self.client.chat_postEphemeral.call_args.kwargs["text"])
+            self.client.chat_update.assert_not_called()
+            send.assert_not_called()
+        self.press(card)
+        self.press(card)
+        send.assert_called_once()
+        self.assertIn("送信後", self.client.chat_update.call_args.kwargs["text"])
+
     def test_notion_change_and_schedule_cannot_be_approved_after_key_rotation(self):
         binding = self.connect_notion()
         self.request("schedule_task", {**self.schedule, "notion": "add:" + binding.key})

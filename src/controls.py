@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, jobs, model_updates, notion, profiles, request_tools, slack_reader, threadstate
+from . import config, jobs, model_updates, notion, profiles, request_tools, slack_delivery, slack_reader, threadstate
 from .improvements import Improvements
 from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 
@@ -138,12 +138,9 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *, 
             context["weekly_read"] = True
             return report
         if name in request_tools.NOTION_TOOLS:
-            def current():
-                profile = profiles.current(client, channel)
-                return profile is not None and scope(profile) == target and notion.connection(owner) == connection
+            def current(profile):
+                return connection and scope(profile) == target and notion.connection(owner) == connection
 
-            if name != "manage_notion" and (not connection or not current()):
-                raise notion.NotionError("作業場または Notion の接続が変わったため、操作していません。")
             return notion.tool(client, owner, channel, name, args, current=current)
         if name == "search_slack":
             return slack_reader.search_slack(client, channel, allowed, **args)
@@ -384,22 +381,36 @@ def respond(client, key, owner, message_ts, action):
 
 def respond_notion(client, key, owner, message_ts, action):
     """既存の列を変更する場合だけ、本人が見た内容を一度だけ反映する。"""
-    card = matching_card(key, owner, "notion", message_ts, action.get("value"))
+    def match(*, consume=True):
+        return matching_card(key, owner, "notion", message_ts, action.get("value"), consume=consume)
+
+    card = match(consume=False)
     if not card:
         return
-    channel, _ = key.split(":", 1)
+    channel, thread = key.split(":", 1)
     text = "Notion の更新を見送りました。"
     if action["action_id"] == "notion_confirm":
         values = card["values"]
+
+        def current(profile):
+            if scope(profile) != values["scope"] or time.time() - values["at"] > 3600:
+                raise notion.NotionError("期限か権限が変わりました。更新内容を再確認してください。")
+            return True
+
         try:
-            profile = profiles.current(client, channel)
-            if not profile or scope(profile) != values["scope"] or time.time() - values["at"] > 3600:
-                text = "期限か権限が変わりました。更新内容を再確認してください。"
-            else:
-                text = notion.write(client, owner, channel, values["args"])
+            text = notion.write(client, owner, channel, values["args"], current=current, consume=match)
         except Exception as exc:
-            log.warning("Notion update unconfirmed (%s)", type(exc).__name__)
-            text = "更新を確認できません。Notion で対象のページを確認してください。"
+            # PATCH の直前にカードを消費する。送信後に応答が途切れても更新を繰り返さない。
+            if (slack_delivery.temporary(exc) or isinstance(exc, notion.NotionTemporaryError)) and match(consume=False):
+                client.chat_postEphemeral(channel=channel, thread_ts=thread, user=owner,
+                                          text="接続を確認できず、更新前に止まりました。同じボタンでもう一度お試しください。")
+                return
+            if isinstance(exc, notion.NotionError):
+                text = str(exc)
+            else:
+                log.warning("Notion update unconfirmed (%s)", type(exc).__name__)
+                text = "更新を確認できません。Notion で対象のページを確認してください。"
+    match()
     client.chat_update(channel=channel, ts=message_ts, text=text, blocks=[plain(text)])
 
 

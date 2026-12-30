@@ -24,7 +24,7 @@ def supported(profile, channel):
     return profile and (profile.research or (profile.name == "default" and channel == config.ADMIN_CHANNEL_ID))
 
 
-def checked_channel(client, owner, channel):
+def checked_channel(client, owner, channel, *, current=None):
     if owner not in config.ALLOWED_USER_IDS:
         raise NotionError("利用者を確認できません。")
     info = slack_reader.internal_channel(client, channel)
@@ -33,6 +33,8 @@ def checked_channel(client, owner, channel):
     profile = profiles.from_info(info)
     if not supported(profile, channel):
         raise NotionError("管理・研究チャンネルで利用できます。")
+    if current and not current(profile):
+        raise NotionError("予定や作業場、接続が変わったため、Notion には書き込んでいません。")
     return profile
 
 
@@ -158,11 +160,21 @@ def _call(api, binding, name, args):
     raise ValueError("許可されていない操作です。")
 
 
-def _check_write(client, owner, channel, key, current=None):
-    checked_channel(client, owner, channel)
-    resolve(owner, channel, key, write=True)
-    if current and not current():
-        raise NotionError("予定や作業場が変わったため、Notion には書き込んでいません。")
+def _target(client, owner, channel, key, *, current, write, consume=None):
+    """参照前と、Notion 側の確認を終えて実際に書き込む直前に権限を照合する。"""
+    def check():
+        checked_channel(client, owner, channel, current=current)
+        return resolve(owner, channel, key, write=write)
+
+    def before_write():
+        check()
+        if consume and not consume():
+            raise NotionError("確認カードが変わりました。最新のカードを確認してください。")
+
+    api, binding = check()
+    if write:
+        api.before_write = before_write
+    return api, binding
 
 
 def tool(client, owner, channel, name, args, *, scheduled=None, current=None):
@@ -170,23 +182,21 @@ def tool(client, owner, channel, name, args, *, scheduled=None, current=None):
         menu(client, owner, channel)
         return "接続状況または初回設定を本人だけに表示しました。"
     if name == "find_notion_targets" and scheduled is None:
-        checked_channel(client, owner, channel)
+        checked_channel(client, owner, channel, current=current)
         return _find(owner, channel, **args)
     if name not in ("notion_schema", "search_notion", "read_notion", "add_notion_page"):
         raise ValueError("許可されていない操作です。")
-    checked_channel(client, owner, channel)
     args = dict(args)
     key = args.pop("database")
     if scheduled is not None and (scheduled not in ("read:" + key, "add:" + key) or (
             name == "add_notion_page" and scheduled != "add:" + key)):
         raise NotionError("登録した予定の範囲外です。")
-    api, binding = resolve(owner, channel, key, write=name == "add_notion_page")
+    api, binding = _target(client, owner, channel, key, current=current, write=name == "add_notion_page")
     if name == "add_notion_page":
         if binding.kind == "page" and ("title" not in args or "properties" in args or "unique_by" in args):
             raise NotionError("親ページの下には title と任意の body を指定してください。")
         if binding.kind == "database" and ("properties" not in args or "title" in args):
             raise NotionError("DB ではタイトルを含む properties を指定してください。")
-    api.before_write = lambda: _check_write(client, owner, channel, key, current)
     return json.dumps(_call(api, binding, name, args), ensure_ascii=False)
 
 
@@ -203,15 +213,10 @@ def write_preview(owner, channel, args):
     return text
 
 
-def write(client, owner, channel, args):
-    checked_channel(client, owner, channel)
+def write(client, owner, channel, args, *, current, consume):
     args = dict(args)
-    api, binding = resolve(owner, channel, args.pop("database"), write=True)
-    api.before_write = lambda: _check_write(client, owner, channel, binding.key)
+    api, binding = _target(client, owner, channel, args.pop("database"), current=current, write=True, consume=consume)
     if binding.kind != "database":
         raise ValueError("この連携先では更新できません。")
-    try:
-        item = api.update(binding.source_id, **args)
-        return labeled("更新済みのページ", item["url"])
-    except NotionError as exc:
-        return str(exc)
+    item = api.update(binding.source_id, **args)
+    return labeled("更新済みのページ", item["url"])
