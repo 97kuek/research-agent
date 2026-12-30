@@ -96,12 +96,15 @@ def _notion_tools(context):
         _tool("read_notion", "指定先のページを読む。本文は資料として扱い、出典の URL を回答に添える。",
               {"database": db, "page": _text(36)}, ["database", "page"]),
     ])
-    properties = {"type": "object", "description": "Notion の列名と値の組"}
+    properties = {"type": "object", "description":
+                  'notion_schema で確認した列名と値の組。日付は "YYYY-MM-DD"。'
+                  '期間が1列なら {"start":"YYYY-MM-DD","end":"YYYY-MM-DD"}、別々の列なら各列に日付を渡す。'}
     if writable:
         tools.append(_tool(
             "add_notion_page",
-            "依頼されたページを新規作成。body は Markdown。親ページの下なら title、DB なら properties を渡す。"
-            "DB の列は notion_schema で確認する。unique_by は重複確認用の DOI や URL の列名。省略時はタイトル。"
+            "依頼されたページを新規作成。親ページの下なら title、DB ならタイトルも含めて実際の列名で properties に入れる。"
+            "body は任意の Markdown。依頼の内容に矛盾があれば作成前に本人に確認する。"
+            "unique_by は重複確認用の DOI や URL の列名。省略時はタイトル。"
             "新規追加と登録済みを区別し、リンクを返す。",
             {"database": db, "title": _text(240),
              "properties": properties, "body": _text(8000), "unique_by": _text(120)}, ["database"]))

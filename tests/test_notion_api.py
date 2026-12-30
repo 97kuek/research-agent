@@ -12,7 +12,8 @@ ID = "00000000-0000-4000-8000-000000000003"
 URL = "https://www.notion.so/" + ID.replace("-", "")
 SCHEMA = {
     "object": "data_source", "id": SOURCE, "title": [{"plain_text": "論文"}],
-    "properties": {"論文名": {"type": "title"}, "DOI": {"type": "rich_text"}, "確認済み": {"type": "checkbox"}},
+    "properties": {"論文名": {"type": "title"}, "DOI": {"type": "rich_text"}, "確認済み": {"type": "checkbox"},
+                   "会期": {"type": "date"}, "募集開始": {"type": "date"}, "締切": {"type": "date"}},
 }
 PAGE = {
     "object": "page", "id": ID, "url": "https://untrusted.invalid/",
@@ -104,6 +105,39 @@ class NotionTest(unittest.TestCase):
         result = self.api.update(SOURCE, ID, {"確認済み": True})
         self.assertEqual(result, {"id": ID, "url": URL})
         self.assertEqual(self.call.call_args.args, ("PATCH", f"pages/{ID}", {"properties": {"確認済み": {"checkbox": True}}}))
+
+    def test_create_preserves_single_dates_and_date_ranges(self):
+        period = {"start": "2028-02-29", "end": "2028-03-02"}
+        self.call.side_effect = [SCHEMA, EMPTY, PAGE]
+        self.api.create(SOURCE, {"論文名": "研究会", "募集開始": "2027-12-01", "締切": "2028-01-31", "会期": period})
+        props = self.call.call_args.args[2]["properties"]
+        self.assertEqual(props["募集開始"], {"date": {"start": "2027-12-01"}})
+        self.assertEqual(props["締切"], {"date": {"start": "2028-01-31"}})
+        self.assertEqual(props["会期"], {"date": period})
+
+    def test_read_preserves_existing_date_ranges_including_times(self):
+        period = {"start": "2028-02-29T09:00:00+09:00", "end": "2028-03-02T15:00:00+09:00"}
+        fields = {"締切": {"type": "date", "date": {"start": "2028-01-31", "end": None}},
+                  "会期": {"type": "date", "date": {**period, "time_zone": None}}}
+        self.call.side_effect = [{**PAGE, "properties": fields}, MARKDOWN]
+        self.assertEqual(self.api.read(SOURCE, ID)["properties"], {"締切": "2028-01-31", "会期": period})
+
+    def test_invalid_or_reversed_dates_stop_before_write(self):
+        self.call.return_value = SCHEMA
+        for value in (
+            "2027-02-29",
+            {"start": "2028-02-29"},
+            {"start": "2028-02-29", "end": None},
+            {"start": "20280229", "end": "2028-03-01"},
+            {"start": "2028-02-29", "end": "2028-02-30"},
+            {"start": "2028-03-01", "end": "2028-02-29"},
+            {"start": "2028-02-29", "end": "2028-03-01", "extra": True},
+        ):
+            with self.subTest(value=value):
+                self.call.reset_mock()
+                with self.assertRaises(NotionError):
+                    self.api.update(SOURCE, ID, {"会期": value})
+                self.call.assert_called_once_with("GET", f"data_sources/{SOURCE}")
 
     def test_child_read_rejects_pages_with_another_parent(self):
         foreign = {**CHILD, "parent": {"type": "page_id", "page_id": OTHER}}

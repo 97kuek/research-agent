@@ -108,6 +108,8 @@ def _plain(prop):
     if kind == "multi_select":
         return [option["name"] for option in value]
     if kind == "date":
+        if value.get("end") is not None:
+            return {"start": value["start"], "end": value["end"]}
         return value["start"]
     return value
 
@@ -149,11 +151,19 @@ def _encode(field, value):
         return {kind: value}
     if kind == "number" and type(value) in (int, float) and abs(value) < 1e308 and math.isfinite(value):
         return {kind: value}
-    if kind == "date" and isinstance(value, str):
+    if kind == "date":
         try:
-            return {"date": {"start": date.fromisoformat(value).isoformat()}}
-        except ValueError:
+            if isinstance(value, str):
+                return {"date": {"start": date.fromisoformat(value).isoformat()}}
+            if isinstance(value, dict) and value.keys() == {"start", "end"}:
+                start = date.fromisoformat(value["start"])
+                end = date.fromisoformat(value["end"])
+                period = {"start": start.isoformat(), "end": end.isoformat()}
+                if start <= end and period == value:
+                    return {"date": period}
+        except (TypeError, ValueError):
             pass
+        raise NotionError("日付は YYYY-MM-DD 形式で指定し、期間の終了日は開始日以降にしてください。")
     if kind in ("select", "multi_select"):
         # 名前を直接書くと Notion が新しい選択肢を追加するため、既存の ID で指定する。
         ids = {opt["name"]: opt["id"] for opt in field[kind]["options"]}
