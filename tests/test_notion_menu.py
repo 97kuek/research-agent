@@ -82,6 +82,7 @@ class NotionMenuTest(unittest.TestCase):
     def test_discovery_from_another_channel_uses_a_separate_key_for_the_same_target(self):
         key = self.target()["database"]
         self.assertEqual(key, self.target()["database"])
+        self.assertFalse(self.target()["used_before"])
         self.api.create.return_value = {"created": True}
         for owner, channel in (("U1", "C2"), ("U2", "C1")):
             with self.subTest(owner=owner, channel=channel):
@@ -92,8 +93,26 @@ class NotionMenuTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.add(args, owner=owner, channel=channel)
                 self.add(dict(args, database=found), owner=owner, channel=channel)
+                self.assertTrue(self.target(owner=owner, channel=channel)["used_before"])
+                self.assertFalse(self.target()["used_before"])
         self.assertEqual(self.api.create.call_count, 2)
         self.client.chat_postEphemeral.assert_not_called()
+
+    def test_only_currently_shared_targets_can_show_previous_use(self):
+        self.api.sources.return_value = {"items": []}
+        empty = notion.tool(self.client, "U1", "C1", "find_notion_targets", {"kind": "database", "query": "会議"})
+        self.assertIn("query", json.loads(empty)["hint"])
+        self.api.sources.return_value = {"items": [MINUTES]}
+        item = self.target()
+        self.api.read.return_value = {"title": "議事録"}
+        notion.tool(self.client, "U1", "C1", "read_notion", {"database": item["database"], "page": "page"})
+        self.assertTrue(self.target()["used_before"])
+        self.api.sources.return_value = {"items": []}
+        self.assertEqual(json.loads(notion.tool(self.client, "U1", "C1", "find_notion_targets",
+                                               {"kind": "database"}))["items"], [])
+        self.api.sources.return_value = {"items": [MINUTES]}
+        self.tokens["U1"] = "mock-new-key"
+        self.assertFalse(self.target()["used_before"])
 
     def test_denied_before_write_is_reported_as_not_written(self):
         args = {"database": self.target()["database"], "properties": {"題名": "例"}}

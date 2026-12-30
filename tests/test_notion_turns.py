@@ -88,12 +88,13 @@ class NotionTurnsTest(BotTestCase):
 
     def test_both_clis_discover_then_write_in_the_same_admin_or_research_turn(self):
         name = "架空の週報保管庫"
-        fields = {"題名": "今週の測定"}
+        fields = {"題名": "今週の測定", "集計対象": {"start": "2028-01-03", "end": "2028-01-09"}}
         self.api.create.return_value = {"created": True, "url": "https://example.invalid/weekly"}
 
         def add(result):
             target, = result["items"]
             self.assertEqual(target["title"], name)
+            self.assertFalse(target["used_before"])
             return "add_notion_page", {"database": target["database"], "properties": fields}
 
         for number, (profile_name, model) in enumerate((("default", "astra"), ("research", "opus"))):
@@ -107,8 +108,9 @@ class NotionTurnsTest(BotTestCase):
                 self.api.reset_mock()
                 self.api.sources.return_value = {"items": [{"id": source, "title": name}]}
                 seen = self.turn(model, thread=thread, request=f"Notion の「{name}」に今週の測定を追加して",
-                                 tool=("find_notion_targets", {"query": name, "kind": "database"}), followup=add,
+                                 tool=("find_notion_targets", {"kind": "database"}), followup=add,
                                  reply="今週の測定を保存しました。")
+                self.api.sources.assert_called_once_with(None, query=None)
                 self.api.create.assert_called_once_with(source, properties=fields)
                 self.assertEqual(seen["followup"], self.api.create.return_value)
                 self.assertEqual(self.post.call_args.args[1:4], ("C1", thread, "今週の測定を保存しました。"))

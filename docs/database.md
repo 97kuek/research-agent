@@ -10,7 +10,7 @@
 | 予定のどの回が実行・配信されたか | `runtime/jobs.sqlite3` | `jobs`、`runs`、`weekly_defaults`、`deleted_weekly` |
 | どの指示が有効で、誰が承認したか | `runtime/improvements.sqlite3` | `improvements` |
 | どの実行の回答が届いたか | `runtime/ratings.sqlite3` | `replies` |
-| 誰がどのチャンネルでどの保存先を使えるか | `runtime/notion/bindings.sqlite3` | `accounts`、`bindings`、`read_only` |
+| 誰がどのチャンネルでどの保存先を使えるか | `runtime/notion/bindings.sqlite3` | `accounts`、`bindings`、`used_targets`、`read_only` |
 
 Slack の投稿時刻は識別子として文字列のまま扱う。実験と予定の時刻は Unix 秒の実数、改善案の時刻は Unix 秒の整数で保存する。主キー以外で `NULL` を許す列に `?` を付けた。各ファイルの `run_id` は独立しており、実験と定期実行を結合するキーには使えない。
 
@@ -122,9 +122,12 @@ ORDER BY j.next_at, j.id;
 |---|---|---|
 | `accounts` | `owner` | `fingerprint`、`version` |
 | `bindings` | `owner`、`channel`、`source_id` | `key`、`name`、`writable`、`kind` |
+| `used_targets` | `key` | 対話でページを閲覧・追加・更新した保存先。対応する `bindings` の削除時に一緒に消える |
 | `read_only` | `owner`、`channel`、`source_id` | 以前から閲覧のみに制限した接続先を記録 |
 
 接続の変更は `fingerprint` で検出し、`version` で同じ接続か確認する。トークン本体は設定から読む。`bindings.key` は一意で、`kind` は `database` または `page`。予定の `jobs.notion` は連携なしなら空文字、連携する場合は `read:<key>` または `add:<key>`。Bot が本人、チャンネル、操作権限も照合する。
+
+検索候補は毎回 Notion から取得する。本人とチャンネルに対応するキーが `used_targets` にあれば、候補に `used_before: true` を付ける。導入前の記録では検索と利用を区別できないため、導入後の利用分から印を付ける。
 
 トークン変更・削除時は `accounts` の旧行を削除し、外部キー `bindings.owner` の `ON DELETE CASCADE` で本人の全チャンネルの接続先を消す。閲覧制限だけは `read_only` に移し、次の検索で復元する。旧キーを使う予定は接続先を再設定する。復旧時はディレクトリを `0700`、ファイルを `0600` に保つ。
 

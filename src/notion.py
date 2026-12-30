@@ -1,7 +1,9 @@
 """本人の Notion 接続で保存先を探す。定期実行には承認された保存先だけを渡す。"""
 
 import json
+import logging
 import shlex
+import sqlite3
 import sys
 
 from . import config, profiles, slack_reader
@@ -104,14 +106,26 @@ def check_connection(client, body):
         menu(client, owner, channel)
 
 
-def _find(owner, channel, kind, query, cursor=None):
+def _find(owner, channel, kind, query=None, cursor=None):
+    if kind == "page" and query is None:
+        raise NotionError("親ページの検索にはタイトルの一部を指定してください。")
     auth = account()
     version = auth.version(owner)
     api = Notion(auth.access_token(owner, version=version))
     listing = (api.parents if kind == "page" else api.sources)(cursor, query=query)
+    if query and not cursor and not listing["items"] and not listing.get("truncated"):
+        listing["hint"] = "保存先の名前が違う場合は kind=database で query を省き、共有済み DB の一覧から探せます。"
     # 検索中のキー交換を反映し、古い接続の結果は保存先にも応答にも使わない。
     items = account().discover(owner, channel, listing["items"], kind=kind, version=version)
     return json.dumps({**listing, "items": items}, ensure_ascii=False)
+
+
+def _remember(owner, channel, key):
+    # 履歴だけの障害で、成功済みの操作を失敗として再実行させない。
+    try:
+        account().remember(owner, channel, key)
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).warning("Notion の保存先の利用履歴を記録できませんでした。")
 
 
 def resolve(owner, channel, key, *, write=False):
@@ -197,7 +211,10 @@ def tool(client, owner, channel, name, args, *, scheduled=None, current=None):
             raise NotionError("親ページの下には title と任意の body を指定してください。")
         if binding.kind == "database" and ("properties" not in args or "title" in args):
             raise NotionError("DB ではタイトルを含む properties を指定してください。")
-    return json.dumps(_call(api, binding, name, args), ensure_ascii=False)
+    result = _call(api, binding, name, args)
+    if scheduled is None and (name == "read_notion" or name == "add_notion_page" and result.get("created")):
+        _remember(owner, channel, key)
+    return json.dumps(result, ensure_ascii=False)
 
 
 def write_preview(owner, channel, args):
@@ -219,4 +236,5 @@ def write(client, owner, channel, args, *, current, consume):
     if binding.kind != "database":
         raise ValueError("この連携先では更新できません。")
     item = api.update(binding.source_id, **args)
+    _remember(owner, channel, binding.key)
     return labeled("更新済みのページ", item["url"])

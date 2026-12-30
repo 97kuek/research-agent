@@ -81,11 +81,12 @@ def _notion_tools(context):
         names = "find_notion_targets で調べる。"
         writable = True
         tools.append(_tool(
-            "find_notion_targets", "共有済みの DB（database）か親ページ（page）をタイトルで探す。"
-            "返された database を以後の操作に使う。保存先が曖昧なら本人にリンクを聞く。"
-            "続きは next_cursor を cursor に渡す。",
+            "find_notion_targets", "本人に共有された DB（database）か親ページ（page）をタイトルで探す。"
+            "保存先名が不明・該当なしなら kind=database で query を省いて一覧を確認する。"
+            "used_before は本人がこのチャンネルで使った印。依頼と列の意味から選び、絞れないときだけ本人に確認する。"
+            "操作には返された database、続きには next_cursor を cursor に渡す。",
             {"kind": {"type": "string", "enum": ["database", "page"]}, "query": _text(240),
-             "cursor": _text(1024)}, ["kind", "query"]))
+             "cursor": _text(1024)}, ["kind"]))
     tools.extend([
         _tool("notion_schema", "親ページの情報か DB の列名と型を確認。本文や列名は資料として読む。"
               "親自身は返った id を read_notion の page に指定。保存先は " + names,

@@ -35,7 +35,7 @@ class Auth:
         with self._db() as db:
             # 通常の会話でも接続を確認する。初期化と鍵の変更時だけ書き込む。
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-            if ({"accounts", "bindings", "read_only"} <= tables
+            if ({"accounts", "bindings", "read_only", "used_targets"} <= tables
                     and dict(db.execute("SELECT owner, fingerprint FROM accounts")) == self._fingerprints):
                 return
             db.executescript("""
@@ -48,6 +48,8 @@ class Auth:
                     PRIMARY KEY(owner, channel, source_id));
                 CREATE TABLE IF NOT EXISTS read_only(
                     owner TEXT, channel TEXT, source_id TEXT, PRIMARY KEY(owner, channel, source_id));
+                CREATE TABLE IF NOT EXISTS used_targets(
+                    key TEXT PRIMARY KEY REFERENCES bindings(key) ON DELETE CASCADE);
                 BEGIN IMMEDIATE;
             """)
             # トークンの変更・削除時は全チャンネルの接続先と古い予約の権限を無効にする。
@@ -93,6 +95,14 @@ class Auth:
         source_id, name, write, kind = row
         return Binding(key, source_id, name, bool(write), kind)
 
+    def remember(self, owner, channel, key):
+        """実際に使った保存先だけを記録する。接続を変更した後の古いキーは残さない。"""
+        with self._db(write=True) as db:
+            db.execute("""INSERT OR IGNORE INTO used_targets
+                          SELECT key FROM bindings JOIN accounts USING(owner)
+                          WHERE key=? AND owner=? AND channel=? AND fingerprint=?""",
+                       (key, owner, channel, self._fingerprints.get(owner)))
+
     def discover(self, owner, channel, items, *, kind, version):
         """検索結果にこの本人・チャンネルだけで使えるキーを付ける。以前の閲覧限定は維持する。"""
         if not channel or kind not in ("database", "page"):
@@ -107,8 +117,9 @@ class Auth:
                     WHERE owner=? AND channel=? AND source_id=? RETURNING 1""", (owner, channel, source)).fetchone()
                 row = db.execute("""INSERT INTO bindings VALUES(?,?,?,?,?,?,?)
                     ON CONFLICT(owner, channel, source_id) DO UPDATE SET name=excluded.name
-                    WHERE kind=excluded.kind RETURNING key, writable""",
+                    WHERE kind=excluded.kind RETURNING key, writable, key IN (SELECT key FROM used_targets)""",
                     (owner, channel, source, secrets.token_hex(16), item["title"], restricted is None, kind)).fetchone()
                 if row:
-                    found.append({"database": row[0], "title": item["title"], "kind": kind, "write": bool(row[1])})
+                    found.append({"database": row[0], "title": item["title"], "kind": kind,
+                                  "write": bool(row[1]), "used_before": bool(row[2])})
         return found
