@@ -317,8 +317,7 @@ class ControlsTest(BotTestCase):
         self.request("schedule_task", {"task": args["task"], "cron": "0 9 * * 1-5"}, "100.2", "opus")
         revised = self.client.chat_update.call_args.kwargs
         self.assertEqual(revised["ts"], original["ts"])
-        self.assertIn("（対象は予測。手法は問わない）。\n・出典を確認する。\n・既出は除く。",
-                      revised["blocks"][0]["text"]["text"])
+        self.assertIn(task, revised["blocks"][0]["text"]["text"])
         self.client.chat_postMessage.assert_called_once()
         self.bot.StatusReporter.return_value.clear.assert_called_once()
         history = threadstate.get(self.KEY)["context"]["exchanges"][-1]["text"]
@@ -332,6 +331,20 @@ class ControlsTest(BotTestCase):
         self.assertEqual(job["task"], task)
         self.assertEqual((job["cron"], job["timezone"], job["lead_minutes"], job["model"], job["effort"]),
                          ("0 9 * * 1-5", "UTC", 10, "astra", "high"))
+
+    def test_schedule_shows_both_tasks_when_only_formatting_changes(self):
+        before = "論文を紹介する。既出は除く。"
+        after = "論文を紹介する。\n・既出は除く。"
+        self.request("schedule_task", {**self.schedule, "task": before})
+        self.press()
+        job, = self.tasks()
+        self.request("schedule_task", {"job_id": job["id"], "task": after}, "100.2")
+        body = self.posted_card()["blocks"][0]["text"]["text"]
+        self.assertIn("これまでの作業内容\n" + before, body)
+        self.assertIn("これからの作業内容\n" + after, body)
+        self.assertEqual(self.tasks()[0]["task"], before)
+        self.press()
+        self.assertEqual(self.tasks()[0]["task"], after)
 
     def test_pending_schedule_requires_same_owner_scope_and_current_revision(self):
         self.request("schedule_task", self.schedule)

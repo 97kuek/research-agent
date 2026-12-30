@@ -22,7 +22,7 @@ class UsageReportTest(unittest.TestCase):
         with self.usage.open("a") as out:
             print(json.dumps(row | changes), file=out)
 
-    def test_weekly_ranking_uses_only_identifiable_successful_runs_in_this_channel(self):
+    def test_weekly_counts_use_only_identifiable_successful_runs_in_this_channel(self):
         def log(reply_id, **changes):
             self.log(reply_id=reply_id, **({"timestamp": "1970-01-01T09:00:10+09:00"} | changes))
 
@@ -51,10 +51,10 @@ class UsageReportTest(unittest.TestCase):
             """)
         for i in range(3):
             log(f"job{i}", channel="C1", scheduled=True, model="gpt-6.2-sol")
-        log("experiment", channel="C1", experiment=True, model="claude-opus-5-5", provider="claude")
         log("fourth", channel="C1", model="gpt-6-luna")
+        log("experiment", channel="C1", experiment=True, model="claude-opus-5-5", provider="claude")
         self.assertEqual(weekly_models(self.root, "C1", 10, 20),
-                         [("gpt-6.2-sol", 3), ("gpt-6.3-astra", 2), ("claude-opus-5-5", 1)])
+                         [("gpt-6.2-sol", 3), ("gpt-6.3-astra", 2), ("claude-opus-5-5", 1), ("gpt-6-luna", 1)])
         self.assertEqual(weekly_models(self.root, "C2", 10, 20), [("gpt-6.3-astra", 1)])
 
     def test_votes_do_not_multiply_usage_or_expose_ids(self):

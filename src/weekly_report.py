@@ -78,13 +78,12 @@ def materials(run):
                                             リンク=item.get("permalink"))
     count = len(experiments)
     succeeded = sum(item["成功"] for item in experiments.values())
-    ranking = usage_report.weekly_models(threadstate.THREADS_FILE.parent, channel, start, end)
+    models = usage_report.weekly_models(threadstate.THREADS_FILE.parent, channel, start, end)
     data = {
         "期間": [datetime.fromtimestamp(t, zone).isoformat(timespec="minutes") for t in (start, end)],
         "終了した実験": dict(合計=count, 成功=succeeded, 失敗=count - succeeded),
         "実験": list(experiments.values()),
-        "使用したモデル": [dict(順位=i, モデル=model_name(model), 回数=n)
-                       for i, (model, n) in enumerate(ranking, 1)],
+        "使用したモデル": [dict(モデル=model_name(model), 回数=n) for model, n in models],
         "今週反映した改善": controls.improvements().applied_since(channel, start, end),
         "更新のあったスキル": updated_skills(start, end),
     }

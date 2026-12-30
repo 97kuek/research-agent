@@ -51,7 +51,7 @@ def _reply_channels(path):
 
 
 def weekly_models(runtime, channel, start, end):
-    """対象チャンネルで期間内に完了した回答のうち、よく使ったモデルを最大3つ返す。"""
+    """対象チャンネルで期間内に完了した回答をモデル別に数え、回数順で返す。"""
     if not channel:
         return []
     legacy = None
@@ -83,7 +83,8 @@ def weekly_models(runtime, channel, start, end):
                     replies[rid] = None
     except OSError:
         return []
-    return Counter(item[1] for item in replies.values() if item and item[0] == channel).most_common(3)
+    counts = Counter(item[1] for item in replies.values() if item and item[0] == channel)
+    return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
 
 
 def _add(groups, record, ratings):

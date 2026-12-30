@@ -3,7 +3,6 @@
 import hashlib
 import json
 import logging
-import re
 import secrets
 import time
 from dataclasses import replace
@@ -152,21 +151,13 @@ def _zone(timezone):
     return "日本時間" if timezone == "Asia/Tokyo" else timezone
 
 
-def _task_text(task):
-    """改行のない従来の依頼は、表示時だけ文を分ける。括弧や引用の中は保つ。"""
-    if "\n" in task:
-        return task
-    return re.sub(r"（[^（）]*）|「[^「」]*」|。(?=\S)",
-                  lambda m: "。\n・" if m[0] == "。" else m[0], task, count=24)
-
-
 def _schedule_fields(values, *, identify_target):
     timing = jobs.describe(values["cron"])
     lead = values["lead_minutes"]
     zone = _zone(values["timezone"])
     note = f"に配信予定（{zone}）\n・準備は{lead}分前に開始" if lead else f"に開始（{zone}）"
     fields = {
-        "作業内容": _task_text(values["task"]),
+        "作業内容": values["task"],
         "時刻": f"{timing}{note}",
         "モデル": f"{config.MODELS[values['model']]['label']}（{values['effort']}）",
     }

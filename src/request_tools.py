@@ -214,8 +214,8 @@ def _tools(context):
     if context.get("weekly_report"):
         tools.append(_tool(
             "read_usage_report",
-            "Research Agent 利用レポート（週報）を今このスレッドで答えるため、登録済みの形式と"
-            "直近7日間の実験・利用モデル・改善の集計を取得する。予定の変更や別投稿はしない。",
+            "この研究の利用レポート（週報）や個別の質問に答えるため、登録済みの形式と"
+            "直近7日間の実験・全モデル別の利用回数・改善の集計を取得する。予定の変更や別投稿はしない。",
             {}, [],
         ))
     if context.get("research") and context.get("paper") is True:
@@ -521,11 +521,8 @@ def _call(directory, context, name, args, reader_key=None):
         return _result("このスレッドの次の投稿から適用。返信の範囲だけ一言で伝えてください。")
     if name == "propose_experiment" and context.get("report"):
         return _result("次の実験案を受け付けました。今回の実験結果を報告してください。")
-    if name == "propose_improvement":
-        return _result("要望の内容と送信結果は Bot が自動で返信します。最終回答は、要望とは別に聞かれた質問の答えだけにしてください。"
-                       "改善案の説明や送信状況を書くと同じ返信に重複します。")
     if name in CARD_KINDS or name in ADMIN_REQUESTS:
-        return _result("候補を保存しました。確認と送信は Bot が行います。別の質問や結果があれば、その回答だけを書いてください。")
+        return _result("提案内容と送信結果は Bot が伝えます。別の質問や結果があれば、その回答だけを書いてください。")
     if name == "prepare_paper_figure":
         return _result("論文用の図の指定を受け付けました。")
     raise ValueError("提案の種類を確認してください。")

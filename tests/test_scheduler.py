@@ -85,7 +85,8 @@ class SchedulerTest(SchedulerCase):
                                                  ("undo", "C1"), ("code", "C1")]):
                 db.execute("""INSERT INTO improvements (id,admin,source,reason,instruction,reviewed,state)
                               VALUES (?,'C9',?,'確認',?,?,?)""", (str(i), source, f"変更{i}", due - 10, state))
-        self.enterContext(mock.patch.object(weekly_report.usage_report, "weekly_models", return_value=[("gpt-6.2-sol", 3)]))
+        models = [("gpt-6.2-sol", 3), ("gpt-6.3-astra", 2), ("claude-opus-5-5", 1), ("gpt-6-luna", 1)]
+        self.enterContext(mock.patch.object(weekly_report.usage_report, "weekly_models", return_value=models))
         with mock.patch.object(weekly_report.time, "time", return_value=due):
             context, _ = controls.prepare(self.root, "U1", "C1", "100.3", scope, research=True)
             env = {}
@@ -111,7 +112,10 @@ class SchedulerTest(SchedulerCase):
         self.assertEqual(data["終了した実験"], {"合計": 2, "成功": 1, "失敗": 1})
         self.assertEqual({r["リンク"] for r in data["実験"]}, {"https://test/0", "https://test/1"})
         self.assertEqual(data["今週反映した改善"], ["変更0", "変更1"])
-        self.assertEqual(data["使用したモデル"], [{"順位": 1, "モデル": "Sol 6.2", "回数": 3}])
+        self.assertEqual(data["使用したモデル"], [
+            {"モデル": "Sol 6.2", "回数": 3}, {"モデル": "Astra 6.3", "回数": 2},
+            {"モデル": "Opus 5.5", "回数": 1}, {"モデル": "Luna 6", "回数": 1},
+        ])
         self.assertNotIn("削減時間", prompt)
         self.assertIsNone(self.turn.call_args.args[6].request_dir)
         self.deliver(self.store.take_ready(due))
