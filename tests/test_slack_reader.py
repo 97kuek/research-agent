@@ -201,6 +201,100 @@ class SlackReaderTest(unittest.TestCase):
                 result = json.loads(slack_reader.paper_history(self.client, "C1", PARENT))
                 self.assertEqual([post["ids"] for post in result["posts"]], [[expected]], (ref, offset))
 
+    def channel_papers(self, after=None):
+        return json.loads(slack_reader.paper_history(self.client, "C1", "90.1", after, scope="channel"))
+
+    def test_channel_papers_include_bot_replies_under_other_people_without_exposing_text(self):
+        self.client.conversations_info.return_value["channel"]["is_ext_shared"] = False
+        reply = message("104.1", "内部メモ DOI:10.1234/abc", bot_id="BBOT", thread_ts="101.1")
+        self.client.conversations_history.return_value = {"messages": [
+            message("105.1", "PMID:123", user="UBOT"),
+            {**reply, "subtype": "thread_broadcast"},
+            message("103.1", "PMID:456", bot_id="BBOT", channel="C2", reply_count=1),
+            message("102.1", "PMID:234", bot_id="BBOT", hidden=True),
+            message("101.1", "PMID:789", reply_count=6),
+        ]}
+        excluded = [{**reply, "ts": f"101.{i}", **fields} for i, fields in enumerate((
+            {}, {"bot_id": "B9"}, {"hidden": True}, {"channel": "C2"},
+            {"thread_ts": "102.1"}, {"is_ephemeral": True}), 1)]
+        self.client.conversations_replies.return_value = {"messages": [*excluded, reply]}
+        self.assertEqual(self.channel_papers(), {"posts": [
+            {"thread_key": "C1:105.1", "posted_at": "1970-01-01T00:01:45+00:00", "ids": ["PMID:123"]},
+            {"thread_key": "C1:101.1", "posted_at": "1970-01-01T00:01:44+00:00", "ids": ["doi:10.1234/abc"]},
+        ]})
+        self.client.conversations_replies.assert_called_once_with(channel="C1", ts="101.1", limit=100)
+
+    def test_channel_papers_resume_replies_then_older_parents_without_duplicates(self):
+        self.client.conversations_info.return_value["channel"]["is_ext_shared"] = False
+        parent = message("101.1", "PMID:1", bot_id="BBOT", reply_count=2)
+        page = {"messages": [parent], "has_more": True}
+        history = self.client.conversations_history
+        history.side_effect = [page, page, {"messages": [message("90.1", "PMID:4", bot_id="BBOT")]}]
+        replies = self.client.conversations_replies
+        replies.side_effect = [
+            {"messages": [parent, message("102.1", "PMID:2", thread_ts="101.1", bot_id="BBOT")],
+             "response_metadata": {"next_cursor": "next"}},
+            {"messages": [parent, message("103.1", "PMID:3", thread_ts="101.1", bot_id="BBOT")]},
+        ]
+        first = self.channel_papers()
+        second = self.channel_papers(first["next_after"])
+        third = self.channel_papers(second["next_after"])
+        self.assertEqual(first["next_after"], "101.1:102.1")
+        self.assertEqual(second["next_after"], "101.1")
+        self.assertNotIn("next_after", third)
+        self.assertEqual([post["ids"] for data in (first, second, third) for post in data["posts"]],
+                         [["PMID:1"], ["PMID:2"], ["PMID:3"], ["PMID:4"]])
+        self.assertTrue(history.call_args_list[1].kwargs["inclusive"])
+        self.assertEqual(replies.call_args.kwargs["oldest"], "102.1")
+        history.assert_called_with(channel="C1", latest="101.1", limit=100)
+
+    def test_channel_papers_restrict_access_and_bound_reply_requests(self):
+        info = self.client.conversations_info.return_value["channel"]
+        for flag in (None, True):
+            info["is_ext_shared"] = flag
+            with self.assertRaises(ValueError):
+                self.channel_papers()
+        info["is_ext_shared"] = False
+        for cursor in ("C2:101.1", "101.1:invalid", "101.1:100.1"):
+            with self.assertRaises(ValueError):
+                self.channel_papers(cursor)
+        history = self.client.conversations_history
+        history.assert_not_called()
+        history.return_value = {"messages": [message(f"{i}.1", "依頼", reply_count=1) for i in range(6, 0, -1)]}
+        replies = self.client.conversations_replies
+        replies.side_effect = lambda ts, **kw: {"messages": [message("9.1", "返信", thread_ts=ts)]}
+        self.assertEqual(self.channel_papers(), {"posts": [], "next_after": "2.1"})
+        self.assertEqual(replies.call_count, 5)
+
+    def test_channel_papers_can_stop_after_the_parent_before_the_first_reply(self):
+        self.client.conversations_info.return_value["channel"]["is_ext_shared"] = False
+        parents = [message(f"{i}.1", f"PMID:{i}", bot_id="BBOT") for i in range(50, 0, -1)]
+        parents[-1]["reply_count"] = 1
+        self.client.conversations_history.side_effect = [{"messages": parents}, {"messages": parents[-1:]}]
+        self.client.conversations_replies.return_value = {
+            "messages": [message("51.1", "PMID:51", thread_ts="1.1", bot_id="BBOT")]}
+        first = self.channel_papers()
+        self.assertEqual(len(first["posts"]), 50)
+        self.assertEqual(first["next_after"], "1.1:1.1")
+        second = self.channel_papers(first["next_after"])
+        self.assertEqual([p["ids"] for p in second["posts"]], [["PMID:51"]])
+        self.assertNotIn("next_after", second)
+
+    def test_channel_papers_report_failures_and_do_not_repeat_stalled_cursors(self):
+        self.client.conversations_info.return_value["channel"]["is_ext_shared"] = False
+        parent = message("101.1", "PMID:1", bot_id="BBOT", reply_count=1)
+        history = self.client.conversations_history
+        history.side_effect = [{"messages": [parent]}] * 3 + [{"messages": [], "has_more": True},
+                                                             ConnectionError("内部メモ")]
+        self.client.conversations_replies.side_effect = [
+            ConnectionError("内部メモ"), {"messages": []}, {"messages": [parent], "has_more": True},
+        ]
+        for cursor in (None, None, "101.1:103.1", "101.1", None):
+            data = self.channel_papers(cursor)
+            self.assertIn("incomplete", data)
+            self.assertNotIn("next_after", data)
+            self.assertNotIn("内部メモ", str(data))
+
     def test_invalid_or_foreign_thread_never_reads_messages(self):
         for thread in (f"C2:{PARENT}", "C1:invalid", "", f"C1:{PARENT}:extra",
                        "https://workspace.slack.com/archives/C2/p1700000000000001"):

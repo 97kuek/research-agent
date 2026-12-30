@@ -343,29 +343,122 @@ _PAPER_ID = re.compile(
 )
 
 
-def paper_history(client, channel, thread, after=None):
-    """配信先の当 Bot 投稿から文献 ID と時刻を返す。既出かどうかはモデルが照合する。"""
+def _paper_ids(post):
+    ids = []
+    # URL 内の区切りを戻す。途中で切れた ID を別の文献として渡さない。
+    text = re.sub("%2[fF]", "/", post["text"])
+    for match in _PAPER_ID.finditer(text):
+        if post.get("truncated") and match.end() == len(text):
+            continue
+        kind = match.lastgroup
+        value = match[kind]
+        if contains_credential(value) or "//" in value:
+            continue
+        if kind == "doi":
+            value = value.lower().rstrip(".;:")
+            if value.endswith(")") and value.count(")") > value.count("("):
+                value = value[:-1]
+        ids.append(f"{kind}:{value}")
+    return list(dict.fromkeys(ids))
+
+
+def _channel_papers(client, channel, after):
+    """親は新しい順、各スレッドの返信は古い順。返信の途中だけ同じ親を再取得する。"""
+    before, separator, resume = (after or "").partition(":")
+    options = {"latest": _timestamp(before)} if after is not None else {}
+    if separator:
+        if Decimal(_timestamp(resume)) < Decimal(before):
+            raise ValueError("返信の続きの指定を確認してください。")
+        options["inclusive"] = True
+    if not internal_channel(client, channel):
+        raise ValueError("内部の研究チャンネルを確認できません。")
+    bot = client.auth_test()
+    posts = []
+    result = {"posts": posts}
+    budget = 12000
+
+    def add(message, thread):
+        nonlocal budget
+        post = _post(message, set(), bot)
+        if not post or message.get("is_ephemeral"):
+            return True
+        if len(post["text"]) > 12000:
+            post.update(text=post["text"][:12000], truncated=True)
+        if ids := _paper_ids(post):
+            size = sum(map(len, ids))
+            if posts and (len(posts) >= 50 or size > budget):
+                return False
+            posts.append({"thread_key": f"{channel}:{thread}", "posted_at": post["posted_at"], "ids": ids})
+            budget -= size
+        if post.get("truncated"):
+            result["truncated"] = True
+        return True
+
+    try:
+        page = client.conversations_history(channel=channel, limit=100, **options)
+    except Exception:
+        return {**result, "incomplete": "チャンネルの履歴を取得できませんでした。"}
+    last, threads = None, 0
+    for parent in page["messages"]:
+        if parent.get("channel", channel) != channel:
+            continue
+        ts = _timestamp(parent["ts"])
+        if before and Decimal(ts) >= Decimal(before) and not (resume and ts == before):
+            continue
+        if resume and ts != before:
+            result["incomplete"] = "続きを読むスレッドを確認できませんでした。"
+            resume = ""
+        if parent.get("thread_ts") not in (None, ts):
+            # チャンネルにも表示された返信は、親の返信一覧で一度だけ数える。
+            last = ts
+            continue
+        if threads >= 5 or (not resume and not add(parent, ts)):
+            return {**result, "next_after": last}
+        last = ts
+        if not parent.get("reply_count") and not resume:
+            continue
+        threads += 1
+        options = {"oldest": resume} if resume else {}
+        start = previous = resume or ts
+        resume = ""
+        try:
+            replies = client.conversations_replies(channel=channel, ts=ts, limit=100, **options)
+        except Exception:
+            result["incomplete"] = "返信を取得できないスレッドがあります。"
+            threads = 5  # 制限時に API を続けて呼ばない。
+            continue
+        for message in replies["messages"]:
+            if message.get("channel", channel) != channel or message.get("thread_ts") != ts:
+                continue
+            current = _timestamp(message["ts"])
+            if Decimal(current) <= Decimal(previous):
+                continue
+            if not add(message, ts):
+                return {**result, "next_after": f"{ts}:{previous}"}
+            previous = current
+        if previous == start:
+            result["incomplete"] = "返信を確認できないスレッドがあります。"
+        elif _more(replies):
+            return {**result, "next_after": f"{ts}:{previous}"}
+    if resume or (_more(page) and not last):
+        result["incomplete"] = "チャンネルの履歴の続きを確認できませんでした。"
+    if last and _more(page):
+        result["next_after"] = last
+    return result
+
+
+def paper_history(client, channel, thread, after=None, *, scope="thread"):
+    """当 Bot 投稿から文献 ID と時刻を返す。既出かどうかはモデルが照合する。"""
+    if scope == "channel":
+        return json.dumps(_channel_papers(client, channel, after), ensure_ascii=False)
+    if scope != "thread":
+        raise ValueError("文献履歴の範囲を確認してください。")
     page = json.loads(read_thread(client, channel, set(), thread, after))
     result = {key: page[key] for key in ("next_after", "incomplete") if key in page}
     posts = []
     for post in page["messages"]:
         if post.get("truncated"):
             result["truncated"] = True
-        ids = []
-        # URL 内の区切りを戻す。途中で切れた ID を別の文献として渡さない。
-        text = re.sub("%2[fF]", "/", post["text"])
-        for match in _PAPER_ID.finditer(text):
-            if post.get("truncated") and match.end() == len(text):
-                continue
-            kind = match.lastgroup
-            value = match[kind]
-            if contains_credential(value) or "//" in value:
-                continue
-            if kind == "doi":
-                value = value.lower().rstrip(".;:")
-                if value.endswith(")") and value.count(")") > value.count("("):
-                    value = value[:-1]
-            ids.append(f"{kind}:{value}")
-        if ids:
-            posts.append({"posted_at": post["posted_at"], "ids": list(dict.fromkeys(ids))})
+        if ids := _paper_ids(post):
+            posts.append({"posted_at": post["posted_at"], "ids": ids})
     return json.dumps({"posts": posts, **result}, ensure_ascii=False)

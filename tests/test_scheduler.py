@@ -27,7 +27,7 @@ class SchedulerCase(unittest.TestCase):
         work.mkdir()
         self.profile = profiles.load("research", dict(work_dir=str(work), model="opus", effort="low"))
         self.lookup = self.enterContext(mock.patch.object(profiles, "from_info", return_value=self.profile))
-        self.client = mock.Mock(spec=["conversations_info", "auth_test", "conversations_replies"])
+        self.client = mock.Mock(spec=["conversations_info", "auth_test", "conversations_replies", "conversations_history"])
         self.client.auth_test.return_value = {"bot_id": "B1"}
         self.client.conversations_replies.return_value = {"messages": []}
         self.info = {"id": "C1", "is_member": True, "is_archived": False, "is_ext_shared": False}
@@ -159,7 +159,7 @@ class SchedulerTest(SchedulerCase):
         self.prepare(offset=86400)
         self.assertNotEqual(self.turn.call_args.args[6].edit_dir, outbox)
 
-    def test_scheduled_paper_history_is_bound_to_the_delivery_thread_and_rechecks_access(self):
+    def test_scheduled_paper_history_defaults_to_delivery_thread_and_rechecks_channel_access(self):
         run = self.store.claim(self.start)
         self.client.conversations_replies.return_value = {"messages": [
             dict(ts="101.1", thread_ts="100.1", text="前回 <https://arxiv.org/abs/2401.12345>", bot_id="B1")
@@ -179,9 +179,15 @@ class SchedulerTest(SchedulerCase):
             with self.assertRaises(ValueError):
                 read(thread="200.2")
             self.assertEqual(json.loads(read()["content"][0]["text"])["posts"][0]["ids"], ["arXiv:2401.12345"])
+            self.client.conversations_history.return_value = {"messages": [
+                dict(ts="99.1", bot_id="B1", text="手動で紹介 PMID:1234"),
+            ]}
+            history = json.loads(read(scope="channel")["content"][0]["text"])
+            self.assertEqual(history["posts"][0]["ids"], ["PMID:1234"])
             self.info["is_ext_shared"] = True
             with self.assertLogs("src.request_tools", level="WARNING"):
-                self.assertTrue(read()["isError"])
+                self.assertTrue(read(scope="channel")["isError"])
+            self.client.conversations_history.assert_called_once_with(channel="C1", limit=100)
             self.client.conversations_replies.assert_called_once_with(channel="C1", ts="100.1", limit=100)
 
     def test_failed_turn_holds_partial_attachment(self):

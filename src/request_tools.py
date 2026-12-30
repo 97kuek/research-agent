@@ -151,12 +151,13 @@ def _tools(context, *, topics=None):
             "スキル名で手順を読む。参考資料はスキル名/相対パスで指定する。",
             {"topic": {"type": "string", "enum": list(topics)}}, ["topic"],
         ))
-    if context.get("scheduled_research") or (context.get("research") and context.get("paper_thread")):
+    if context.get("scheduled_research") or context.get("paper_thread"):
         tools.append(_tool(
             "read_paper_history",
-            "このスレッドで Bot が紹介した文献の ID と投稿日時。"
-            "続きは next_after を after に指定。incomplete や truncated は一部未取得。",
-            {"after": _text(24)}, [],
+            "Bot が紹介した文献の ID と投稿日時。既定はこのスレッド。"
+            "scope=channel で同じ研究チャンネルの別スレッドも含む。"
+            "続きは同じ範囲で next_after を after に指定。incomplete や truncated は一部未取得。",
+            {"scope": {"type": "string", "enum": ["thread", "channel"]}, "after": _text(47)}, [],
         ))
     if context.get("scheduled_research") or context.get("scheduled_notion"):
         return tools

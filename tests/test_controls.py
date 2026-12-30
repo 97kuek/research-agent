@@ -217,8 +217,15 @@ class ControlsTest(BotTestCase):
                 data = json.loads(history()["content"][0]["text"])
                 self.assertEqual(data["posts"][0]["ids"], ["doi:10.1234/bot"])
                 self.assertEqual(self.client.conversations_replies.call_args.kwargs["ts"], "100.1")
+                self.client.conversations_history.return_value = {"messages": [
+                    {"ts": "80.1", "bot_id": "B1", "text": "前回の定期調査 PMID:5678"},
+                ]}
+                data = json.loads(history(scope="channel")["content"][0]["text"])
+                self.assertEqual(data["posts"][0]["ids"], ["PMID:5678"])
                 with self.assertRaises(ValueError):
                     history(thread="200.1")
+                with self.assertRaises(ValueError):
+                    history(scope="channel", channel="C2")
                 current.return_value = None
                 self.assertTrue(history()["isError"])
         self.assertTrue(request_tools._call(self.folder, context, "read_thread", {"thread": self.KEY}, key)["isError"])
