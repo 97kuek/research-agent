@@ -6,6 +6,30 @@
 
 [GitHub の prompt-optimizer](https://github.com/github/awesome-copilot/tree/72b50b3a8e3730d0d4f715cb8202740894414f74/skills/prompt-optimizer) をクローンし、目的と読み手の確認、役割の使い分け、具体的な行動の書き方を日本語で再構成した。[MIT ライセンス](prompt-engineering/LICENSE)を同梱している。再利用する指示では実行時に渡す変数を保つ。例の比較は [OpenAI の指針](https://help.openai.com/en/articles/6654000-best-practices-for-prompt-engineering-with-the-openai-api)、例と資料の区切り方は [Anthropic の指針](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices)も参照した。
 
+## 先行研究の調査
+
+[literature-review](literature-review/SKILL.md) は Claude Code と Codex が共通で使う。研究チャンネルでは、モデルが必要に応じて `read_literature_guide` で手順を読む。スキル名を指定する必要はない。
+
+| 研究者の依頼 | 判断に使う情報 |
+| --- | --- |
+| 「このテーマは何から読めばいい？」 | 手法の違い、最初に読む論文と該当箇所、まだ答えが分かれている問い |
+| 「この実験と同じ比較をした人はいる？」 | 最も近い研究の方法や結果表、比較相手と条件の差、追加実験が必要か |
+| 「毎朝、新しい論文を3本まで紹介して」 | 期間内の初出と未紹介の区別、重要な訂正、現在の計画への影響 |
+
+定期実行は[通常の予定](../../docs/operations.md#実行の条件)を使う。Bot が配信先のスレッドに投稿した文献 ID は `read_paper_history` で確認する。検索や候補選びの段階では紹介済みの記録を作らない。
+
+### 土台にした手順と変更点
+
+[K-Dense の literature-review](https://github.com/K-Dense-AI/scientific-agent-skills/tree/cf1d86a151032053f89089b79f24642240b754cb/skills/literature-review) をクローンし、[MIT ライセンス](literature-review/LICENSE)を同梱した。
+
+| クローン元の範囲 | 反映先 |
+| --- | --- |
+| 問いと選定基準、書誌と主張の検証、版の照合、テーマ別の整理 | [基本手順](literature-review/SKILL.md)。Slack では読む順と実験への影響を先に示す。 |
+| 検索先の使い分け、本文の採否、偏りの確認、系統的レビューの記録 | [検索と検証](literature-review/references/search.md)。詳しい調査で追加する。 |
+| 検索結果を加工するスクリプト、DOI 確認、PDF や模式図の生成 | 収録は手順に絞った。検索と原文の確認には各 CLI で使える手段を使い、図は作図スキルが扱う。 |
+
+実験前に条件を照合する手順は、[Microsoft ResearchStudio の scoop-check](https://github.com/microsoft/ResearchStudio/blob/main/ResearchStudio-Idea/skills/scoop_check/SKILL.md) も参考にした。新規性を点数にせず、確認した条件と残る違いを示す。
+
 ## 論文の図
 
 [scientific-figures](scientific-figures/SKILL.md) は最初から論文図を作り、Slack にも同じ図を届ける。図の種類や強調する値は、研究の目的と読者に合わせてモデルが選ぶ。Claude Code と Codex で同じ資料と作図用ツールを使う。作業場へのコピーや Slack でのスキル名の指定は不要。
