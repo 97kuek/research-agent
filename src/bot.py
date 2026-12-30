@@ -682,6 +682,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             profile = replace(profile, request_dir=Path(directory),
                               prompt=profile.prompt + "\n\n" + interactive(tool_context))
         review = None
+        extra = ""
         if not feedback_mode:
             research = prepared and prepared[0]["experiments"] and not profile.external
             if research and not rejected:
@@ -695,28 +696,18 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 prompt += "\n\n" + thread_brief(client, channel, thread_ts, key)
             if introduction := onboarding.intro(current, channel, profile):
                 prompt += "\n\n" + introduction
-            history, prior = threadstate.handoff(key, scope, provider if resume else None, ALLOWED_USER_IDS,
-                                                 owner=owner, target=target)
-            # 復旧用に保存した依頼は引き継ぎを含まない。起動前に中断した場合もここで付ける。
-            prompt += history
-            prompt += experiments.context(key, run, event.get("user"), ALLOWED_USER_IDS, target,
-                                          paper=prepared and prepared[0]["paper"])
+            extra = experiments.context(key, run, owner, ALLOWED_USER_IDS, target,
+                                        paper=prepared and prepared[0]["paper"])
             if research:
-                prompt += experiments.research_context(profile.work_dir)
+                extra += experiments.research_context(profile.work_dir)
                 if review:
                     text = json.dumps(review["question"], ensure_ascii=False)
-                    prompt += "\n\n" + render("review_question", question=text)
+                    extra += "\n\n" + render("review_question", question=text)
                 elif not rejected:
                     review_card.show(client, channel, thread_ts, owner, target)
-            if prior and history:
-                prompt += "\n前の添付ファイル\n" + "\n".join(prior)
-            files_for_cli = [*map(Path, prior), *files]
-        else:
-            files_for_cli = files
-        profile = replace(profile, attachments=tuple(dict.fromkeys(files_for_cli)))
         pending = {} if feedback_mode or approved_scopes else pending_commands(key, scope_for, owner)
         if pending:
-            prompt += "\n\n" + render("pending_review", commands=json.dumps(pending, ensure_ascii=False))
+            extra += "\n\n" + render("pending_review", commands=json.dumps(pending, ensure_ascii=False))
         usage = Usage(key, model, profile.effort, resume, feedback_mode)
 
         def save_session(session):
@@ -724,7 +715,15 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             sessions.save(key, session, provider, cli_scope)
 
         def execute(session):
-            return run_turn(client, channel, thread_ts, prompt, session, model, profile, usage, env,
+            # セッションが見つからず新しく始めるときは、同じ CLI の過去の回答も必要になる。
+            history, prior = "", []
+            if not feedback_mode:
+                history, prior = threadstate.handoff(key, scope, provider if session else None, ALLOWED_USER_IDS,
+                                                     owner=owner, target=target)
+                if prior and history:
+                    history += "\n前の添付ファイル\n" + "\n".join(prior)
+            inputs = replace(profile, attachments=tuple(dict.fromkeys([*map(Path, prior), *files])))
+            return run_turn(client, channel, thread_ts, prompt + history + extra, session, model, inputs, usage, env,
                             0 if feedback_mode else TIMEOUT_CONTINUES, on_session=None if feedback_mode else save_session)
 
         status = StatusReporter(client, channel, thread_ts)
@@ -734,7 +733,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             with reader:
                 result, session_id, is_error = execute(resume)
                 if provider == "claude" and is_error and resume and "No conversation found" in result:
-                    # 作業場を変えたチャンネルでは、前の作業場で始めたセッションを再開できないので、新しく始める
                     log.warning("session unavailable, starting a new one reply_id=%s", usage.reply_id)
                     result, session_id, is_error = execute(None)
             if not is_error and prepared and owner in ALLOWED_USER_IDS:

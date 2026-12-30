@@ -155,6 +155,39 @@ class ModelSelectionTest(BotTestCase):
         self.mention("100.6", "sol 続き")
         self.assertEqual([c.args[1] for c in self.codex.call_args_list], [None, "X", "X"])
 
+    def test_lost_claude_session_rebuilds_the_thread_even_after_a_model_switch(self):
+        path = self.folder / "conditions.txt"
+        path.write_text("検索件数")
+        with mock.patch.object(self.bot.attachments, "download", return_value=[(path, "text/plain")]):
+            self.claude.return_value = ("5件で比べますか？", "C", False)
+            self.mention("100.1", "opus 条件を選んで", thread=None)
+        # 更新前から続いているスレッドは provider を往復ごとに持たない。
+        with threadstate.edit(self.KEY) as state:
+            context = state["context"]
+            context["provider"] = context["exchanges"][0].pop("provider")
+
+        missing = ("No conversation found", None, True)
+        self.claude.side_effect = [missing, ("5件で進めます", "D", False), missing, ("一覧", "E", False)]
+        self.reply("100.2", "そうして")
+        initial, retry = self.claude.call_args_list[-2:]
+        self.assertEqual(initial.args[:2], ("そうして", "C"))
+        self.assertIsNone(retry.args[1])
+        self.assertIn("5件で比べますか？", retry.args[0])
+        self.assertIn(str(path), retry.args[0])
+        self.assertEqual(retry.args[3].attachments, (path,))
+
+        self.codex.return_value = ("比較相手は10件です", "X", False)
+        self.mention("100.3", "astra 比較相手は？")
+        self.mention("100.4", "opus 両方を表にして")
+        initial, retry = self.claude.call_args_list[-2:]
+        self.assertEqual(initial.args[1], "D")
+        self.assertNotIn("5件で進めます", initial.args[0])
+        self.assertIn("比較相手は10件です", initial.args[0])
+        self.assertIsNone(retry.args[1])
+        for text in ("条件を選んで", "5件で進めます", "比較相手は10件です", "両方を表にして", str(path)):
+            self.assertEqual(retry.args[0].count(text), 1)
+        self.assertEqual(sessions.get(self.KEY), "E")
+
     def show_review(self, question):
         self.bot.ALLOWED_USER_IDS.add("U2")
         self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", self.bot.ALLOWED_USER_IDS))

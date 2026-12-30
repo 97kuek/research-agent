@@ -116,10 +116,12 @@ def handoff(key, scope, provider, allowed, *, owner=None, target=None):
     if context.get("scope") != scope:
         return "", []
     files = [path for path, user in context.get("files", []) if user in allowed]
-    if context.get("provider") == provider:
-        return "", files
     lines = []
-    for exchange in context["exchanges"]:
+    for exchange in context.get("exchanges", []):
+        if provider and exchange.get("provider", context.get("provider")) == provider:
+            # 再開できた CLI は、自分が最後に答えた時点までの会話を知っている。
+            lines.clear()
+            continue
         if exchange["user"] not in allowed:
             continue
         if review := personal_review(exchange, owner, target):
@@ -142,10 +144,12 @@ def remember(key, scope, provider, user, request, reply, files, *, attachments_t
         context = thread.get("context", {})
         if context.get("scope") != scope:
             context = {"scope": scope}
-        if context.get("provider") != provider:
-            context.update(provider=provider, exchanges=[])
-        exchanges = context["exchanges"]
-        exchanges.append({"user": user, "text": f"依頼: {request[:1000]}\n回答: {reply[:3000]}"})
+        exchanges = context.setdefault("exchanges", [])
+        # 旧形式は全往復が同じ CLI のもの。次の切り替えでも消さずに残す。
+        if previous := context.pop("provider", None):
+            for row in exchanges:
+                row.setdefault("provider", previous)
+        exchanges.append({"provider": provider, "user": user, "text": f"依頼: {request[:1000]}\n回答: {reply[:3000]}"})
         if review:
             exchanges[-1]["review"] = review
         context["exchanges"] = exchanges[-6:]
