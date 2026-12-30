@@ -8,7 +8,8 @@ import matplotlib.path as mpath
 import numpy as np
 from matplotlib import rcParams
 from matplotlib.collections import FillBetweenPolyCollection, LineCollection, PathCollection, PolyCollection
-from matplotlib.container import BarContainer
+from matplotlib.container import BarContainer, ErrorbarContainer
+from matplotlib.colors import to_rgba
 from matplotlib.contour import ContourSet
 from matplotlib.transforms import Bbox
 from matplotlib.lines import AxLine
@@ -357,15 +358,31 @@ def _series_marks(a):
             return
         s = series.setdefault(label, {"shape": set(), "colors": []})
         s["shape"].add((kind, style, marker))
-        s["colors"] += [palette._over_white(c) for c in colors]
+        s["colors"] += [palette._over(c) for c in colors]
 
-    for line in a.get_lines():
-        style, marker = str(line.get_linestyle()), str(line.get_marker())
-        add(line.get_label(), "line", [line.get_color()], None if style in ("None", "none", "") else style,
-            None if marker in ("None", "none", "") else marker)
+    # errorbar の系列名は点や線ではなくコンテナに付く。両方に名前があっても一度だけ数える。
+    error_labels = {}
     for c in a.containers:
         if isinstance(c, BarContainer) and c.patches:
             add(str(c.get_label()), "bar", [p.get_facecolor() for p in c.patches])
+        elif isinstance(c, ErrorbarContainer) and c.get_label() and not c.get_label().startswith("_"):
+            line, _, bars = c.lines
+            if line is not None:
+                error_labels[line] = c.get_label()
+            else:  # fmt="none" は区間だけを描く。
+                colors = [color for bar in bars if bar.get_visible() for color in bar.get_colors()]
+                if colors:
+                    add(c.get_label(), "interval", colors, (c.has_xerr, c.has_yerr))
+    for line in a.get_lines():
+        style, marker = str(line.get_linestyle()), str(line.get_marker())
+        style = None if style in ("None", "none", "") else style
+        marker = None if marker in ("None", "none", "") else marker
+        color = line.get_color()
+        if marker and not style:
+            color = line.get_markerfacecolor()
+            if to_rgba(color)[3] == 0:
+                color = line.get_markeredgecolor()
+        add(error_labels.get(line, line.get_label()), "line", [to_rgba(color, line.get_alpha())], style, marker)
     # histograms (step outlines or filled shapes), translucent fills as seen over white. Parts of one whole
     # (wedges, stacked bands) are not series: their place and the seams between them tell them apart
     for p in a.patches:

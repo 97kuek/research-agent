@@ -265,8 +265,9 @@ class ExperimentTest(unittest.TestCase):
             draft = code
             if revise:
                 draft += ("\nprint('draft debug')"
+                          "\nassert paper.contrast_ratio('black') == 21"
                           "\nax.plot([10,15],[81,84],color='blue',label='A')"
-                          "\nax.plot([15,40],[84,90],color='blue',label='B')"
+                          "\nax.errorbar([15,40],[84,90],yerr=1,fmt='-',color='blue',label='B')"
                           "\npaper.finalize_figure(fig, ax)")
             preview = call("render_figure", code=draft)
             if not preview["isError"]:

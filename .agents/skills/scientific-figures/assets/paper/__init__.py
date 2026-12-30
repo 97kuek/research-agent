@@ -9,9 +9,9 @@ from pathlib import Path
 from . import design as _design
 from .helpers import add_legend_rows
 from .layout import finalize_figure
-from .palette import make_part_colors, make_shades, shift_lightness
+from .palette import contrast_ratio, make_part_colors, make_shades, shift_lightness
 
-__all__ = ["finalize_figure", "shift_lightness", "make_shades", "make_part_colors", "add_legend_rows", "width_inches"]
+__all__ = ["finalize_figure", "contrast_ratio", "shift_lightness", "make_shades", "make_part_colors", "add_legend_rows", "width_inches"]
 
 # 指定した作業場の祖先にある別用途の DESIGN.md は適用しない。
 _design.apply_design(Path(__file__).resolve().parent.parent / "DESIGN.md")
