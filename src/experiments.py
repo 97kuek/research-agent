@@ -546,6 +546,10 @@ def _deliver_figure(client, key, run, profile):
             if figures.source_digest(groups, image["code"]) != image["source"]:
                 raise ValueError("作図時の測定値と一致しません。")
     except Exception as exc:
+        if isinstance(exc, experiment_records.NotebookBusy) and report.get("figure_retries", 0) < 2:
+            # まだ添付を始めていない。確認済みの画像を保ち、次回は照合からやり直す。
+            report["figure_retries"] = report.get("figure_retries", 0) + 1
+            raise
         log.error("experiment figure preparation failed (%s)", type(exc).__name__)
         del report["image"]
         report["text"] += failure
@@ -625,7 +629,7 @@ def _deliver(client, key, run, post_reply):
             if slack_delivery.send_chunk(client, channel, thread, report, post_reply, save):
                 break
     except Exception as exc:
-        if slack_delivery.temporary(exc):
+        if isinstance(exc, experiment_records.NotebookBusy) or slack_delivery.temporary(exc):
             _retry(key, run, exc)
             return
         log.error("experiment report unconfirmed (%s)", type(exc).__name__)

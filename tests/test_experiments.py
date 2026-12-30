@@ -929,11 +929,39 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_called_once()
         self.turn.assert_called_once()
 
-    def test_post_retry_after_a_successful_figure_does_not_upload_it_again(self):
+    def test_figure_retry_stops_if_measurements_changed_while_locked(self):
+        with mock.patch.object(experiment_records, "figure_data", side_effect=experiment_records.NotebookBusy):
+            self.finish_with_plot()
+        with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db, db:
+            db.execute("UPDATE metrics SET value=999 WHERE thread_key=?", (self.run_key,))
+        with self.assertLogs(experiments.log, "ERROR"):
+            self.retry_delivery()
+        self.client.files_upload_v2.assert_not_called()
+        self.post.assert_called_once()
+        self.turn.assert_called_once()
+
+    def test_figure_lock_wait_is_bounded(self):
+        with mock.patch.object(experiment_records, "figure_data", side_effect=experiment_records.NotebookBusy):
+            self.finish_with_plot()
+            self.retry_delivery()
+            with self.assertLogs(experiments.log, "ERROR"):
+                self.retry_delivery()
+        self.client.files_upload_v2.assert_not_called()
+        self.post.assert_called_once()
+        self.assertIn("図の添付を確認できませんでした", self.post.call_args.args[3])
+        self.turn.assert_called_once()
+
+    def test_retry_first_checks_the_saved_figure_then_only_retries_text_after_upload(self):
         self.post.side_effect = [SlackApiError("limit", {"error": "rate_limited"}), "201.1"]
-        self.finish_with_plot()
+        with mock.patch.object(experiment_records, "figure_data", side_effect=experiment_records.NotebookBusy):
+            self.finish_with_plot()
+        self.client.files_upload_v2.assert_not_called()
+        self.post.assert_not_called()
+        self.retry_delivery()
         self.retry_delivery()
         self.client.files_upload_v2.assert_called_once()
+        self.assertEqual(self.client.files_upload_v2.call_args.kwargs["file"], self.drawn[0])
+        self.assertEqual(len(self.drawn), 1)
         self.turn.assert_called_once()
         self.assertEqual(self.post.call_count, 2)
         self.assertIn("figure", threadstate.get(self.run_key)["experiment"])
