@@ -1,11 +1,15 @@
 // Slide Craft の CHECK_JS を研究発表用に抜粋。ブラウザのページ上で式を評価する。
 (async () => {
   await document.fonts.ready;
+  const noto = name => name.split(',')[0].replace(/["']/g, '').trim() === 'Noto Sans JP';
+  const loaded = [...document.fonts].some(face => noto(face.family) && face.status === 'loaded');
   const out = [], sizes = new Map();
   document.querySelectorAll('.slide:not(.memo-page)').forEach((s, i) => {  // メモページは PDF に出ないので対象外
     const sr = s.getBoundingClientRect(), issues = [];
     const zoom = sr.width / s.offsetWidth || 1;
     const ttl = s.querySelector('.ttl');
+    if (!loaded || [s, ttl, s.querySelector('.big'), s.querySelector('.body')].some(
+        el => el && !noto(getComputedStyle(el).fontFamily))) issues.push('Noto Sans JP の埋め込みと書体を確認');
     const title = ((ttl && ttl.innerText) || s.innerText.trim().split('\n')[0] || '').replace(/\s+/g, ' ').trim().slice(0, 40);
     const foot = s.querySelector('.foot');
     const limit = (s.querySelector('.cite') || foot)?.getBoundingClientRect().top ?? sr.bottom;
@@ -93,7 +97,7 @@
     if (small) issues.push(`本文の文字が小さい ${small.fs}px「${small.t}」（本文は16px以上、行数の多い表は15px以上）`);
     out.push({n: i + 1, title, issues});
   });
-  const drafts = document.querySelectorAll('.sb-ph, .fig-ph, [data-ph]').length;
+  const drafts = document.querySelectorAll('.sb-ph, .fig-ph, [data-ph], img[src^="ph:"]').length;
   const unresolved = document.body.innerText.match(/【[^】]*】/g) || [];
   const missing = [...document.images].filter(img => !img.naturalWidth).length;
   return {slides: out, sizes: [...sizes.keys()], drafts, unresolved, missing};
