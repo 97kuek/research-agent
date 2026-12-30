@@ -3,6 +3,7 @@
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import yaml
 from slack_sdk.errors import SlackApiError
@@ -29,6 +30,12 @@ class InvitationTest(BotTestCase):
 
     def test_bolt_passes_own_joins_but_filters_own_replies(self):
         manifest = yaml.safe_load((config.CONFIG_DIR / "slack-manifest.yaml").read_text())
+        # README のリンクから作成したアプリでも、手動設定と同じイベントと権限を使う。
+        readme = (config.ROOT_DIR / "README.md").read_text()
+        link = readme.split("[slack-app]: ", 1)[1].splitlines()[0]
+        params = parse_qs(urlsplit(link).query)
+        self.assertEqual(params["new_app"], ["1"])
+        self.assertEqual(json.loads(params["manifest_json"][0]), manifest)
         self.assertIn("member_joined_channel", manifest["settings"]["event_subscriptions"]["bot_events"])
         middleware = self.bot.IgnoreSelfExceptJoin()
         req = MagicMock()

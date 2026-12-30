@@ -2,57 +2,147 @@
 
 ## 概要
 
-Slack のスレッドで研究を進める Bot。Claude Code と Codex を切り替えながら、依頼、添付、進捗、承認、結果を同じ場所で扱う。繰り返す作業は定期実行できる。Socket Mode で待ち受けるので公開 URL は不要。[機能一覧と制約](docs/features.md)
+Slack で研究の問いを相談し、実験を始め、結果を確かめるための常駐 Bot です。**1チャンネルに1研究、1スレッドに1実験**。Claude Code と Codex を途中で切り替えても、同じスレッドで続きを頼めます。
 
-[実験・定期実行・改善の承認](docs/operations.md) · [エージェントの設定とスキル](.agents/README.md) · [設計思想](AGENTS.md) · [開発ガイド](CONTRIBUTING.md) · [競合調査と改善案](docs/always-on-research.md)
+**[初めて導入する](#初回セットアップ)**　·　[すでに招待済み](#呼び出し方)　·　[全機能と使える場所](docs/features.md)
 
 ## 呼び出し方
 
-初めて招待すると、[▶︎オンボーディング](docs/research-memory.md#招待して研究を始める) のスレッドで質問が届く。「検索精度を比べたい」「添付のメモの続きから」のように、そのまま返信する。**使い方を見る** で本人だけに操作例が出る。
+研究チャンネルで `@Research Agent` を入力し、Slack の候補からアプリを選びます。初回の「▶︎オンボーディング」には、そのまま返信できます。
 
-| 同じスレッドでの投稿例 | 動き |
+> **あなた**　@Research Agent 検索結果を5件から10件に増やす価値があるか、何を比べればいい？
+>
+> **Research Agent**　同じ100問で正答数と平均回答時間を比べましょう。正答数が変わらず遅くなるなら、5件を維持する判断ができます。
+>
+> **あなた**　その条件で実験を提案して。
+
+実験案が届いたら **詳細** で条件を確認します。**開始** を押すと専用スレッドができ、報告が届くと元のカードから **結果を見る** を開けます。[実験の手順](docs/operations.md#実験を開始する)
+
+| やりたいこと | Slack に送る文 |
 | --- | --- |
-| `@Research Agent` | 使い方や記録の場所を本人だけに表示。管理・研究チャンネルで [Notion を接続](docs/notion.md)できる |
-| `@Research Agent opus high 仮説を整理して` | Opus で開始 |
-| `@Research Agent astra medium この仮説を検証して` | 直近のやりとりを引き継いで Astra に切り替え |
-| `結果を図にして` | メンションなしで Astra を継続 |
-| `ここからは呼ぶまで見なくていいよ` | このスレッドだけ、次の投稿からメンション時に返信 |
-| `@Research Agent また普通に返事して` | このスレッドでメンションなしの返信を再開 |
-| `@Research Agent --low` | エフォートだけ変更。モデル呼び出しなし |
-| `@Research Agent opus` | Opus に戻す。エフォートは low のまま |
-| `学習データを増やして GPU 1 で試して` | 空きと条件を確認し、本人が「開始」を押すと `▶︎学習データを増やした効果を調べる` のスレッドを作成 |
-| `このチャンネルの既定モデルを Sol にしたい` | 利用可否を調べ、管理チャンネルに変更を提案 |
-| `このチャンネルの既定のエフォートを high にして` | 既定モデルはそのままで、管理者の承認後に新しいスレッドから high を使う |
-| `毎週金曜17時に今週の実験を集計して` | 内容と日時を確認し、本人がボタンで登録 |
-| `今後は実験条件ごとの比較を表にしてほしい` | 会話中のモデルが指示の変更かコードの修正かを判断し、管理チャンネルに提案 |
+| 自分だけに使い方を表示 | `@Research Agent` |
+| このスレッドでモデルと考える深さを指定 | `@Research Agent opus high 結果を検討して` |
+| 続きを Codex に依頼 | `@Research Agent astra medium 先週の実験と比べて` |
+| 定期実行を依頼 | `@Research Agent 毎週金曜17時に、今週の実験をまとめて` |
 
-実際のアプリをメンションし、直後にモデル名、その次にエフォートを書く。どちらも省略可。エフォートだけを指定して依頼するときは `--high 調べて` のように書く。
-
-- Claude Code は `opus`、`sonnet`、`haiku`。Codex は `astra`、`sol`、`luna`、`terra`。
-- エフォートは `low`、`medium`、`high`、`xhigh`、`max`。利用可否は CLI・モデル・契約による。
-- 指定はスレッドごとに保持する。未指定の項目は [channels.toml](config/channels.toml) の設定を使い、既定は Sonnet・medium。承認や修正案の確認中は先に回答する。
-- 最終回答の末尾に実行時間、モデル、指定エフォート、合計トークン数を表示する。取得できない値は「未取得」。[計測と引き継ぎの範囲](CONTRIBUTING.md#セッションと計測)も参照。
+[モデルの指定と会話の引き継ぎ](docs/features.md#会話とモデル) · [研究の記録](docs/research-memory.md) · [Notion 連携](docs/notion.md)
 
 ## 権限
 
-`ALLOWED_USER_IDS` に信頼できる人だけを登録する。両 CLI から Bot の Slack・GitHub トークンを除き、研究用コマンドには共通の [guard.toml](.agents/profiles/research/guard.toml) を使う。ガードは操作ミスを防ぐための照合で、スクリプト内部の処理までは検査しない。
+**研究用コマンドはサーバー上で、Bot と同じ Linux ユーザーの権限で実行されます。** 研究専用のユーザーを用意し、依頼を許可する人と作業フォルダを絞ってください。実験の開始や Git の push には本人の承認が必要です。[操作の制限](docs/operations.md#ボタンが必要な操作)はスクリプトの内部まで検査しません。
 
-**研究チャンネルのコマンドは、どちらの CLI でも Bot と同じ Linux ユーザー権限でホスト上で動く。** Claude Code は Bash フック、Codex はガード付きの専用ツールを通す。作業場外のファイルや API へのアクセスもこのユーザーの権限に従う。研究専用のユーザーと信頼できる作業場で運用する。GPU は[実験の開始](docs/operations.md#実験を開始する)時に割り当てる。会話や添付は Git 管理外の `runtime/` と各 CLI の履歴に残る。
+返信や添付はチャンネルの参加者が読めます。会話や資料は Git 管理外の `runtime/` や各 CLI の履歴にも残ります。トークンはサーバーの `config/.env` にだけ保存し、Slack やチャットには貼りません。
 
 ## 初回セットアップ
 
-1. Linux に [uv](https://docs.astral.sh/uv/) と tmux を用意し、使う CLI に Bot の実行ユーザーでログインする。Claude Code は 2.1.295 以降、Codex CLI の動作確認版は 0.177.4。[実験終了後の作図](docs/operations.md#実験の図を論文に使う)には bubblewrap、Office 添付の PDF 変換には LibreOffice が必要。
-2. [Slack アプリ管理画面](https://api.slack.com/apps) で [マニフェスト](config/slack-manifest.yaml) を使う。新規なら **Create New App → From a manifest** で作成してワークスペースにインストールする。既存アプリなら **App Manifest** で差分を確認して保存し、権限を追加したら再インストールする。[Slack の更新手順](https://docs.slack.dev/app-manifests/#updating-configurations-via-manifests)
-3. 下記を実行し、`config/.env` に同じアプリの **OAuth & Permissions** にある Bot User OAuth Token（`SLACK_BOT_TOKEN`）、**Basic Information → App-Level Tokens** で発行する `connections:write` 付きトークン（`SLACK_APP_TOKEN`）、依頼者の Slack メンバー ID（`ALLOWED_USER_IDS`）を設定する。
+管理者が一度行います。Linux サーバーと、Slack アプリをインストールできるワークスペースが必要です。[Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/) を使うため、サーバーに公開 URL は不要です。
 
-   ```bash
-   git clone https://github.com/97kuek/research-agent.git
-   cd research-agent
-   cp -n config/.env.example config/.env
-   chmod 600 config/.env
-   ```
+### 1. サーバーを準備する
 
-   管理者を `ADMIN_USER_IDS` に指定する。既存の研究フォルダを使う場合だけ、招待前に [設定例](config/channels.toml) に沿って `config/channels.local.toml` に対応を書く。
+Git、[uv](https://docs.astral.sh/uv/getting-started/installation/)、tmux を用意し、Bot を動かすユーザーで [Claude Code](https://code.claude.com/docs/en/quickstart) か [Codex CLI](https://developers.openai.com/codex/cli/) にログインします。両方使う場合は両方にログインします。[対応バージョンと追加ソフト](CONTRIBUTING.md#動作環境)
 
-4. `tmux new-session -d -s research-agent scripts/run.sh` で起動し、管理者が最初に管理チャンネルへ **Research Agent** を招待する。既に [管理先](docs/operations.md#改善案を管理する) を指定していればそちらが優先される。
-5. 研究チャンネルへ招待する。新しい研究では `~/research/チャンネル名` が作られる。[最初の案内](docs/research-memory.md#招待して研究を始める)のスレッドに、確かめたいことを一文で返信する。案内が届かなければ `@Research Agent` だけ送る。
+```bash
+git clone https://github.com/97kuek/research-agent.git
+cd research-agent
+uv sync --locked
+cp -n config/.env.example config/.env
+chmod 600 config/.env
+```
+
+### 2. Slack アプリを作成する
+
+**[設定済みの作成画面を開く][slack-app]**。Slack にログインし、利用するワークスペースを選びます。アプリ名が **Research Agent** であることと権限を確認して **Create** を押します。
+
+<details>
+<summary>作成画面に設定が入っていない場合・既存のアプリを更新する場合</summary>
+
+[Slack アプリ管理画面](https://api.slack.com/apps) の **Create New App** から **From an app manifest** を選びます。
+
+<img src="docs/images/slack/manifest.png" width="454" alt="Slack アプリを設定ファイルから作る選択肢 From an app manifest">
+
+ワークスペースを選び、**YAML** タブの中身を [slack-manifest.yaml](config/slack-manifest.yaml) 全文に置き換えます。既存アプリは **App Manifest** で差分を確認し、権限を増やしたら再インストールします。[Slack の公式手順](https://docs.slack.dev/app-manifests/)
+
+</details>
+
+作成したアプリの **Install App** でインストールを選び、Slack の確認画面で許可します。
+
+<img src="docs/images/slack/install.png" width="170" alt="Install to Workspace ボタン">
+
+### 3. トークン2つと自分の ID を保存する
+
+サーバー上の `config/.env` をエディタで開き、次の3つを保存します。
+
+**① Bot 用（`SLACK_BOT_TOKEN`）**
+
+**OAuth & Permissions** にある `xoxb-` から始まるトークンをコピーします。
+
+<img src="docs/images/slack/bot-token.png" width="460" alt="OAuth & Permissions の Bot User OAuth Token と右端の Copy">
+
+**② 接続用（`SLACK_APP_TOKEN`）**
+
+同じアプリの **Basic Information → App-Level Tokens** で **Generate Token and Scopes** を押します。
+
+<img src="docs/images/slack/app-token.png" width="219" alt="Generate Token and Scopes ボタン">
+
+名前を入力し、**Add Scope → `connections:write` → Generate** を選び、`xapp-` から始まるトークンをコピーします。
+
+**③ 自分の Slack メンバー ID**
+
+Slack で自分のプロフィールを開き、**… → メンバー ID をコピー** を選びます。初めて管理者になる人は、同じ ID を下の2か所に入れます。[ID の確認方法](https://docs.slack.dev/messaging/formatting-message-text/#mentioning-users)
+
+```dotenv
+SLACK_BOT_TOKEN=xoxb-...
+SLACK_APP_TOKEN=xapp-...
+ALLOWED_USER_IDS=U12345678
+ADMIN_USER_IDS=U12345678
+ADMIN_CHANNEL_ID=
+```
+
+上は記入例です。末尾の管理チャンネル ID だけ空欄のままにすると、次の手順で最初の招待先が管理用になります。共同利用者は `ALLOWED_USER_IDS` にカンマ区切りで追加します。
+
+### 4. 起動して2か所に招待する
+
+`research-agent` フォルダで Bot を1つだけ起動します。
+
+```bash
+tmux new-session -d -s research-agent ./scripts/run.sh
+tail -F runtime/bot.log
+```
+
+`Slack Socket Mode hello received` が出たら接続完了です。Ctrl+C でログ表示を閉じても Bot は動き続けます。
+
+Slack のチャンネルで `@Research Agent` を候補から選んで送信し、確認が出たら **チャンネルに追加** を押します。[チャンネル名 → エージェントとアプリ](https://slack.com/intl/ja-jp/help/articles/360001537467) からも追加できます。
+
+<img src="docs/images/slack/invite.png" width="301" alt="招待するには右側の Add to Channel を選択">
+
+1. **最初は管理チャンネル**　管理者が招待し、「▶︎オンボーディング」が届くのを待ちます。ここで改善案や既定モデルの変更を確認します。非公開の研究からも改善案を受け取るなら、管理用も非公開にします。
+2. **次は研究チャンネル**　**既存の研究フォルダを使う場合は招待前に** [接続先を指定](docs/research-memory.md#既存フォルダを使うときとチャンネル名を変えるとき)してください。新しい研究なら、例えば `#paper-review` に招待するだけで `~/research/paper-review` が作られます。
+
+### 5. 研究チャンネルで一問試す
+
+「▶︎オンボーディング」のスレッドで、使いたい方を1つ送ります。**質問への回答と、末尾のモデル名** が確認できれば完了です。
+
+- Claude Code　`@Research Agent sonnet 検索の速さと精度を比べる方法を一つ教えて`
+- Codex　`@Research Agent astra 検索の速さと精度を比べる方法を一つ教えて`
+
+初期設定は Sonnet・medium です。Codex だけを使う場合は、同じスレッドで「このチャンネルの既定を Astra にして」と頼みます。利用できることを Bot が確認し、管理者が承認すると、その研究の新しいスレッドでも Astra から始められます。
+
+<details>
+<summary>案内が来ない・挨拶の後に返信がないとき</summary>
+
+| 症状 | 確認すること |
+| --- | --- |
+| 接続完了のログが出ない | 2つのトークンが同じアプリのものか、接続用に `connections:write` が付いているかを確認します。 |
+| 招待済みで案内がない | 管理者の ID を2か所に設定したか確認し、`@Research Agent` だけ送ります。未設定なら **管理チャンネルにする** または **研究フォルダを作る** を選べます。外部共有チャンネルや DM は自動設定の対象外です。 |
+| 挨拶だけ届く | 挨拶は定型文でも届きます。サーバーで Bot と同じユーザーが使う CLI にログインし、手順5のモデルを明示して試してください。 |
+| フォルダを作れない | 同名の既存フォルダには自動接続しません。[既存フォルダの指定方法](docs/research-memory.md#既存フォルダを使うときとチャンネル名を変えるとき)を確認してください。 |
+
+[設定変更と再起動の注意](docs/operations.md#更新時の注意) · [ボタンを押しても反応がないとき](docs/operations.md#ボタンを押しても反応がないとき)
+
+</details>
+
+画面例は Slack 公式の[アプリ作成と接続用トークン](https://docs.slack.dev/tools/bolt-js/tutorials/custom-steps-workflow-builder-new/#create-app)、[Bot 用トークン](https://docs.slack.dev/tools/bolt-python/creating-an-app/)、[インストールと招待](https://docs.slack.dev/tools/python-slack-sdk/tutorial/uploading-files/#installing)から該当箇所を撮影しました。言語や表示形式でボタン名が異なる場合があります。
+
+[設計思想](AGENTS.md) · [プロンプトとスキル](.agents/README.md) · [開発・動作環境](CONTRIBUTING.md)
+
+[slack-app]: https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Research%20Agent%22%2C%22description%22%3A%22Claude%20Code%20%E3%81%BE%E3%81%9F%E3%81%AF%20Codex%20%E3%81%AB%E7%A0%94%E7%A9%B6%E3%82%BF%E3%82%B9%E3%82%AF%E3%82%92%E4%BE%9D%E9%A0%BC%E3%81%99%E3%82%8B%22%2C%22background_color%22%3A%22%232c2d30%22%7D%2C%22features%22%3A%7B%22bot_user%22%3A%7B%22display_name%22%3A%22Research%20Agent%22%2C%22always_online%22%3Atrue%7D%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22bot%22%3A%5B%22app_mentions%3Aread%22%2C%22chat%3Awrite%22%2C%22files%3Awrite%22%2C%22files%3Aread%22%2C%22channels%3Ahistory%22%2C%22groups%3Ahistory%22%2C%22channels%3Aread%22%2C%22groups%3Aread%22%5D%7D%7D%2C%22settings%22%3A%7B%22event_subscriptions%22%3A%7B%22bot_events%22%3A%5B%22app_mention%22%2C%22member_joined_channel%22%2C%22message.channels%22%2C%22message.groups%22%5D%7D%2C%22interactivity%22%3A%7B%22is_enabled%22%3Atrue%7D%2C%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Atrue%2C%22token_rotation_enabled%22%3Afalse%7D%7D

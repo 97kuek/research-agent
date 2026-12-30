@@ -2,11 +2,22 @@
 
 [設計思想](AGENTS.md)は Claude Code と Codex で共通。`CLAUDE.md` は `AGENTS.md` を参照する。
 
+## 動作環境
+
+- Linux、Python 3.12 以降、Git、uv、tmux を使う。[初回セットアップ](README.md#初回セットアップ)の `uv sync --locked` で Python の依存関係をそろえる。
+- Claude Code は 2.1.295 以降。Codex CLI の動作確認版は 0.177.4。どちらか一方でも使える。
+- [実験終了後の作図](docs/operations.md#実験の図を論文に使う)には bubblewrap、Office 添付の PDF 変換には LibreOffice が必要。
+
 ## 変更するときの約束
 
 - `config/.env` の値は読まない・表示しない。非公開の会話や研究記録、`runtime/` のログをテスト、デモ、Git に持ち込まない。外部への投稿や共有には利用者の明示的な許可が必要。
 - Python コードは `src/` 直下に置く。CLI の処理から Slack の処理を呼ばない。変更は論理単位でコミットし、メッセージは英語の命令形で書く。
 - コメント、docstring、利用者向けの説明は日本語で書く。[README](README.md) は概要、呼び出し方、権限、初回セットアップの4節に絞る。
+- [Slack の設定](config/slack-manifest.yaml)を変えたら、README 末尾の `[slack-app]` の `manifest_json=` 以降を次の出力に置き換える。招待のテストで両方の設定を照合する。
+
+```bash
+uv run python -c 'import json, yaml, urllib.parse as u; print(u.quote(json.dumps(yaml.safe_load(open("config/slack-manifest.yaml")), ensure_ascii=False, separators=(",", ":")), safe=""))'
+```
 
 ## コードの構成
 
