@@ -48,10 +48,14 @@
 | 元の手順・機能 | Research Agent での扱い |
 | --- | --- |
 | 調査、計画、作図、実行、確認 | [研究の問いから決める](scientific-figures/SKILL.md)。実験を始める前に問いを残し、結果から主張を再検討する。 |
-| 12種類の図と複数パネルの解説 | [比較と構成](scientific-figures/references/comparisons.md)、[推移と関係](scientific-figures/references/relationships.md)、[分布とばらつき](scientific-figures/references/distributions.md) に整理。 |
+| 棒・円・レーダー・複数パネル | [比較と内訳](scientific-figures/references/comparisons.md)。校正図、条件の対応、共通の軸と凡例を含む。 |
+| 折れ線・積み上げ面・散布図・等高線・ヒートマップ | [推移と関係](scientific-figures/references/relationships.md)。PR 曲線の階段は再現率の順序に合わせ、面積を報告値と照合する。 |
+| 箱ひげ・誤差棒・ヒストグラム・バイオリン | [分布とばらつき](scientific-figures/references/distributions.md)。個々の値と要約の重ね方、反復数に応じた統計量を含む。 |
 | 配色、文字、余白、図の検査 | [掲載用の設定と実行例](scientific-figures/assets/DESIGN.md) と [元の描画ライブラリ](scientific-figures/assets/paper/) を同梱。日本語フォントを補い、他の研究の設定を継承しない。 |
 | 投稿先と強調の決定 | 寸法は対象年の公式資料で確かめる。強調する対象は問いに合わせ、提案手法の優位を仮定しない。 |
 | Research Agent での追加 | [論文の図表](scientific-figures/references/communication.md) で手法図、比較例、キャプションも扱う。[実験終了時](../../docs/operations.md#実験の図を論文に使う)は実験が作った図を確認して選ぶか、実測値から直接描く。 |
+
+更新時は元の [描画テスト](https://github.com/bigohofone/paper-figure-skill/blob/c814b23db96e8bdbd83b676b04f95fc227083137/test_paper.py) と [作図例](https://github.com/bigohofone/paper-figure-skill/tree/c814b23db96e8bdbd83b676b04f95fc227083137/examples/chart-types) を同じ環境で比べる。警告文の照合は日本語に合わせる。モデルの評価では図の見た目に加え、必要な資料を参照できたか、比較した値と分母が合うかを確かめる。
 
 読者の問いに応じた情報の選び方は Rougier らの [Ten Simple Rules for Better Figures](https://doi.org/10.1371/journal.pcbi.1003833) を参考にした。例は[論文の図表](scientific-figures/references/communication.md)を参照。
 
