@@ -19,7 +19,7 @@ class ModelSelectionTest(BotTestCase):
         self.profile = profiles.load("default", {"work_dir": str(self.folder), "model": "Opus"})
         self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"U1"}))
         self.enterContext(mock.patch.object(self.bot.feedback, "pending", return_value=None))
-        self.enterContext(mock.patch.object(self.bot, "post_reply"))
+        self.enterContext(mock.patch.object(self.bot, "post_reply", return_value="300.1"))
         self.lookup = self.enterContext(mock.patch.object(profiles, "for_channel", return_value=self.profile))
         self.claude = self.enterContext(mock.patch.object(self.bot, "run_claude", return_value=("答え", "C", False)))
         self.codex = self.enterContext(mock.patch.object(self.bot, "run_codex", return_value=("答え", "X", False)))
@@ -120,6 +120,21 @@ class ModelSelectionTest(BotTestCase):
         self.assertEqual(self.codex.call_args.args[1], "X")
         self.mention("200.1", "そのまま", thread=None)
         self.assertEqual(self.claude.call_args.args[:3], ("そのまま", None, "opus"))
+
+    def test_live_channel_defaults_and_thread_choice_are_distinct_on_resume(self):
+        with mock.patch.object(self.bot.model_updates, "defaults_for", return_value=("astra", "high")) as defaults:
+            self.mention("100.1", "sol low 既定と今のモデルは？", thread=None)
+            current = self.codex.call_args.args[3].turn_input("")
+            self.assertIn("チャンネルの既定（新しいスレッド）　gpt-6.3-astra（high）", current)
+            self.assertIn("今回の実行　gpt-6.2-sol（low）", current)
+            defaults.return_value = ("opus", "medium")
+            self.reply("100.2", "既定は変わった？")
+            self.assertEqual(self.codex.call_args.args[1], "X")
+            current = self.codex.call_args.args[3].turn_input("")
+            self.assertIn("opus（medium）", current)
+            self.assertIn("gpt-6.2-sol（low）", current)
+            self.mention("100.3", "sonnet 続き")
+            self.assertIn("今回の実行　sonnet（low）", self.claude.call_args.args[3].turn_input(""))
 
     def test_switch_effort_alone_and_inherit_across_models(self):
         self.mention("100.1", "Opus HIGH", thread=None)

@@ -564,11 +564,11 @@ def _request_profile(client, channel, thread_ts):
     return profile
 
 
-def _thread_settings(channel, profile, selected):
+def _thread_settings(defaults, profile, selected):
     """既存の会話は開始時の設定を使う。以前の記録で省略された effort は設定ファイルの値。"""
     if selected.get("model"):
         return selected["model"], selected.get("effort") or profile.effort
-    model, effort = model_updates.defaults_for(channel, profile)
+    model, effort = defaults
     return model, selected.get("effort") or effort
 
 
@@ -612,11 +612,12 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         return
     # 新しい予定に引き継ぐのは今回メンションで指定した項目だけ。再開時にも会話の設定と区別する。
     schedule_selection = schedule_selection or (model, effort)
+    defaults = model_updates.defaults_for(channel, profile)
     if feedback_mode:
         # 提案を話し合ったスレッドでの一時的な指定は、管理者が始める修正に持ち込まない。
-        model, effort, resume = feedback.session(*model_updates.defaults_for(channel, profile))
+        model, effort, resume = feedback.session(*defaults)
     else:
-        default_model, default_effort = _thread_settings(channel, profile, selected)
+        default_model, default_effort = _thread_settings(defaults, profile, selected)
         model = model or default_model
         effort = effort or default_effort
         if "model" not in selected or "effort" not in selected:
@@ -670,6 +671,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         # 投稿ごとに分け、再起動から同じ依頼を再開するときだけ作成済みの資料を引き継ぐ。
         outbox = workspace.outbox_dir(profile.work_dir, f"reply-{channel}-{ts}")
         profile = profiles.with_outbox(profile, outbox)
+    settings = render("model_settings", default=MODELS[defaults[0]]["id"], default_effort=defaults[1],
+                      model=MODELS[model]["id"], effort=effort)
+    profile = replace(profile, turn_hint="\n".join(filter(None, (profile.turn_hint, settings))))
     env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope, "AGENT_OWNER": event.get("user") or ""}
     turn = nullcontext()
     if not feedback_mode:
@@ -1066,7 +1070,8 @@ def on_mention(event, client, context=None):
             if defaults is None:
                 return
             selected = threadstate.get(key)
-            current_model, current_effort = _thread_settings(channel, defaults, selected)
+            current_model, current_effort = _thread_settings(model_updates.defaults_for(channel, defaults),
+                                                             defaults, selected)
             changing = approvals.pending(key) and (
                 (model and model != selected.get("model"))
                 or (effort and effort != current_effort)
