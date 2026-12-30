@@ -267,18 +267,35 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
             values["notion"] = args["notion"]
         elif previous and previous.get("notion"):
             values["notion"] = ""
-    return _schedule_card(client, key, owner, values, action, before_card=before_card)
+    return _schedule_card(client, key, owner, values, action, before_card=before_card,
+                          revise_pending=args.get("revise_pending", True))
 
 
-def _schedule_card(client, key, owner, values, action, *, before_card=None, replace_ts=None):
+def _unchanged(job):
+    note = f"すでに{jobs.describe(job['cron'])}（{_zone(job['timezone'])}）の設定です。"
+    return note if job["active"] else note + "現在は一時停止中です。"
+
+
+def _schedule_card(client, key, owner, values, action, *, before_card=None, replace_ts=None, revise_pending=True):
     previous = None
     if "job_id" in values:
         # モデルが提案を作る間に、結果の準備や配信が終わることがある。
         rows = store().list(owner, values["channel"], values["thread"])
         previous = next((r for r in rows if r["id"] == values["job_id"] and r["revision"] == values["revision"]), None)
-        if not previous:
+        if not previous or previous["scope"] != values["scope"]:
             raise ValueError("この予定は変更済みです。最新の一覧を確認してください。")
         values.pop("cancel_due_at", None)
+        if action == "update" and jobs.same_schedule(previous, values):
+            note = _unchanged(previous)
+            if before_card:
+                before_card()
+            # 確認中の変更を元の条件に戻したときだけ、その案を閉じる。別の案は残す。
+            pending = _cards(key, "schedule").get(owner, {})
+            if (revise_pending and pending.get("action") == "update"
+                    and all(pending["values"].get(k) == values[k] for k in ("job_id", "revision", "scope"))):
+                _finish_card(client, key, owner, "schedule", pending, note)
+                return note
+            raise ValueError(note)
     if action in ("save", "update"):
         due = jobs.next_time(values["cron"], values["timezone"], values["lead_minutes"], time.time())
         text = _description(values, previous)
@@ -344,11 +361,14 @@ def respond(client, key, owner, message_ts, action):
             else:
                 row = store().change(**{k: v for k, v in values.items() if k != "scope"},
                                      action=operation, now=time.time())
-            text = f"定期実行を{_ACTIONS[operation]}しました。\n\n{_description(row)}"
-            if row["active"]:
-                text += "\n\n" + labeled("次回予定", _when(row["next_at"], row["timezone"]))
-            elif operation != "delete":
-                text += "\n\n一時停止中"
+            if operation == "update" and row["revision"] == values["revision"]:
+                text = _unchanged(row)
+            else:
+                text = f"定期実行を{_ACTIONS[operation]}しました。\n\n{_description(row)}"
+                if row["active"]:
+                    text += "\n\n" + labeled("次回予定", _when(row["next_at"], row["timezone"]))
+                elif operation != "delete":
+                    text += "\n\n一時停止中"
         except jobs.PendingDelivery:
             # 古いボタンは使用済み。提案内容を保ち、同じ投稿で新しい結果の取り消しを確認する。
             try:
@@ -357,45 +377,86 @@ def respond(client, key, owner, message_ts, action):
                 text = str(exc)
         except ValueError as exc:
             text = str(exc)
+    _finish_card(client, key, owner, "schedule", card, text)
+
+
+def _save_result(key, owner, kind, card, text):
+    """実行内容を手放し、同じ投稿の表示を直すための情報だけを残す。"""
+    values = {"scope": card["values"]["scope"]}
+    if kind == "notion":
+        values["database"] = card["values"]["args"]["database"]
+    with threadstate.edit(key) as state:
+        state.setdefault(f"{kind}_cards", {})[owner] = dict(
+            ts=card["ts"], token=card["token"], values=values, result=text)
+
+
+def _finish_card(client, key, owner, kind, card, text):
+    channel, thread = key.split(":", 1)
+    message_ts = card["ts"]
     if "result" not in card:
-        # 更新中に停止しても、再押下で許すのは確定済みの表示だけ。
-        with threadstate.edit(key) as state:
-            state.setdefault("schedule_cards", {})[owner] = dict(
-                ts=message_ts, token=card["token"], values={"scope": values.get("scope")}, result=text)
+        _save_result(key, owner, kind, card, text)
     try:
         updated = client.chat_update(channel=channel, ts=message_ts, text=text, blocks=[plain(text)])
         posted_ts(updated, channel, expected=message_ts)
     except Exception as exc:
-        log.warning("schedule card update failed (%s)", type(exc).__name__)
+        log.warning("%s card update failed (%s)", kind, type(exc).__name__)
         client.chat_postEphemeral(channel=channel, thread_ts=thread, user=owner,
                                   text="カードの表示を更新できませんでした。同じボタンで結果を確認できます。")
     else:
-        matching_card(key, owner, "schedule", message_ts, card["token"])
+        matching_card(key, owner, kind, message_ts, card["token"])
+
+
+def notion_target(client, owner, channel, grant, *, delivering):
+    if delivering:
+        notion.checked_channel(client, owner, channel)
+        notion.grant(owner, channel, grant, verify=True)
+    # Notion の応答を待つ間に Slack の共有範囲や接続キーが変わることもある。
+    profile = notion.checked_channel(client, owner, channel)
+    notion.grant(owner, channel, grant)
+    return profile
 
 
 def respond_notion(client, key, owner, message_ts, action):
     """既存の列を変更する場合だけ、本人が見た内容を一度だけ反映する。"""
-    def match(*, consume=True):
-        return matching_card(key, owner, "notion", message_ts, action.get("value"), consume=consume)
+    def match():
+        return matching_card(key, owner, "notion", message_ts, action.get("value"), consume=False)
 
-    card = match(consume=False)
+    card = match()
     if not card:
         return
     channel, thread = key.split(":", 1)
+    values = card["values"]
+    unknown = "更新を確認できません。Notion で対象のページを確認してください。"
+    if "result" in card:
+        try:
+            profile = notion_target(client, owner, channel, "read:" + values["database"], delivering=True)
+            text = card["result"] if scope(profile) == values["scope"] else unknown
+        except Exception as exc:
+            if slack_delivery.temporary(exc) or isinstance(exc, notion.NotionTemporaryError):
+                client.chat_postEphemeral(channel=channel, thread_ts=thread, user=owner,
+                                          text="接続を確認できません。同じボタンで結果をもう一度確認できます。")
+                return
+            text = unknown
+        return _finish_card(client, key, owner, "notion", card, text)
+
     text = "Notion の更新を見送りました。"
     if action["action_id"] == "notion_confirm":
-        values = card["values"]
-
         def current(profile):
             if scope(profile) != values["scope"] or time.time() - values["at"] > 3600:
                 raise notion.NotionError("期限か権限が変わりました。更新内容を再確認してください。")
             return True
 
+        def consume():
+            # PATCH の直前に実行権を消す。送信中に停止しても、再押下で許すのは結果表示だけ。
+            if match() != card:
+                return False
+            _save_result(key, owner, "notion", card, unknown)
+            return True
+
         try:
-            text = notion.write(client, owner, channel, values["args"], current=current, consume=match)
+            text = notion.write(client, owner, channel, values["args"], current=current, consume=consume)
         except Exception as exc:
-            # PATCH の直前にカードを消費する。送信後に応答が途切れても更新を繰り返さない。
-            if (slack_delivery.temporary(exc) or isinstance(exc, notion.NotionTemporaryError)) and match(consume=False):
+            if (slack_delivery.temporary(exc) or isinstance(exc, notion.NotionTemporaryError)) and match() == card:
                 client.chat_postEphemeral(channel=channel, thread_ts=thread, user=owner,
                                           text="接続を確認できず、更新前に止まりました。同じボタンでもう一度お試しください。")
                 return
@@ -403,9 +464,8 @@ def respond_notion(client, key, owner, message_ts, action):
                 text = str(exc)
             else:
                 log.warning("Notion update unconfirmed (%s)", type(exc).__name__)
-                text = "更新を確認できません。Notion で対象のページを確認してください。"
-    match()
-    client.chat_update(channel=channel, ts=message_ts, text=text, blocks=[plain(text)])
+                text = unknown
+    _finish_card(client, key, owner, "notion", card, text)
 
 
 def prepare_reply(key, ts, directory, context, answer, *, can_share):

@@ -14,6 +14,7 @@ from slack_sdk.errors import SlackApiError
 
 from bot_case import config
 from src import controls, profiles, request_tools, scheduler, sessions, threadstate, weekly_report, workspace
+from src.prompts import render
 
 
 class SchedulerCase(unittest.TestCase):
@@ -106,6 +107,8 @@ class SchedulerTest(SchedulerCase):
             scheduler.execute(self.client, self.store, self.store.claim(due), self.turn)
         prompt = self.turn.call_args.args[3]
         reply = manual["content"][0]["text"]
+        self.assertNotIn("Tips", job["task"])
+        self.assertIn(render("weekly_format").strip(), reply)
         self.assertIn(job["task"], reply)
         self.assertEqual(reply[reply.index(job["task"]):], prompt[prompt.index(job["task"]):])
         data = json.loads(prompt.splitlines()[-1])

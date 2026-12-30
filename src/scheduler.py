@@ -33,13 +33,8 @@ def _target(client, store, run, *, delivering=False):
         return None
     if run.get("notion"):
         try:
-            owner, channel, grant = run["owner"], run["channel"], run["notion"]
-            if delivering:
-                notion.checked_channel(client, owner, channel)
-                notion.grant(owner, channel, grant, verify=True)
-            # Notion の応答を待つ間に Slack の共有範囲や接続キーが変わることもある。
-            profile = notion.checked_channel(client, owner, channel)
-            notion.grant(owner, channel, grant)
+            profile = controls.notion_target(client, run["owner"], run["channel"], run["notion"],
+                                             delivering=delivering)
         except notion.NotionTemporaryError as exc:
             # 配信直前の読み取りだけ再試行する。ページ作成やモデルの実行は繰り返さない。
             raise ConnectionError("Notion の共有状態を確認できません。") from exc
@@ -60,7 +55,6 @@ def _scheduled_tools(client, store, run, profile, env):
         binding, add = notion.grant(owner, channel, grant)
         context["scheduled_notion"] = True
         context["notion"] = {binding.key: {"name": binding.name, "write": add, "kind": binding.kind}}
-        profile = replace(profile, prompt=profile.prompt + "\n\n" + render("notion"))
     if not context:
         yield profile
         return

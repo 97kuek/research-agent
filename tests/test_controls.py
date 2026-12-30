@@ -8,6 +8,7 @@ from unittest import mock
 
 from bot_case import BotTestCase, discover_notion
 from src import config, controls, feedback, jobs, notion, profiles, request_tools, threadstate, weekly_report
+from src.prompts import render
 
 
 class ControlsTest(BotTestCase):
@@ -106,6 +107,31 @@ class ControlsTest(BotTestCase):
         self.press(card)
         send.assert_called_once()
         self.assertIn("送信後", self.client.chat_update.call_args.kwargs["text"])
+
+    def test_notion_update_retries_only_the_display_and_rechecks_access(self):
+        binding = self.connect_notion()
+        api = self.enterContext(mock.patch.object(notion, "Notion", autospec=True)).return_value
+        link = "https://www.notion.so/example"
+        api.update.side_effect = lambda *args, **kw: api.before_write() or {"url": link}
+        for i, revoke in enumerate((False, True), 1):
+            self.request("propose_notion_change", {"database": binding.key, "page": "2" * 32,
+                                                  "properties": {"既読": True}}, f"100.{i}")
+            card = self.posted_card()
+            update = self.client.chat_update
+            update.reset_mock()
+            update.side_effect = [TimeoutError(), {"ts": card["ts"], "channel": "C1"}]
+            self.press(card)
+            self.assertIn(link, update.call_args.kwargs["text"])
+            self.assertNotIn("args", threadstate.get(self.KEY)["notion_cards"]["U1"]["values"])
+            self.press(card, owner="U2")
+            self.press(card, token="wrong")
+            if revoke:
+                config.NOTION_TOKENS.clear()
+            self.press(card)
+            self.press(card)
+            self.assertEqual(update.call_count, 2)
+            self.assertEqual(link in update.call_args.kwargs["text"], not revoke)
+            self.assertEqual(api.update.call_count, i)
 
     def test_notion_change_and_schedule_cannot_be_approved_after_key_rotation(self):
         binding = self.connect_notion()
@@ -292,6 +318,29 @@ class ControlsTest(BotTestCase):
         self.assertEqual(update.call_args_list, [shown, shown, shown])
         self.assertEqual(self.tasks(), [saved])
 
+    def test_unchanged_schedule_skips_confirmation_without_cancelling_a_report(self):
+        self.request("schedule_task", self.schedule)
+        self.press()
+        job, = self.tasks()
+        store = controls.store()
+        run = store.claim(job["next_at"])
+        store.complete(run["run_id"], "{}", run["due_at"])
+        same = {"job_id": job["id"], "cron": job["cron"]}
+        self.request("schedule_task", same, "100.2")
+        notice = self.client.chat_postMessage.call_args.kwargs
+        self.assertIn("すでに月〜金曜 8:00", notice["text"])
+        self.assertNotIn("予定を変更", str(notice))
+        self.request("schedule_task", {**same, "cron": "0 9 * * *"}, "100.3")
+        pending = self.posted_card()
+        self.request("schedule_task", {**same, "revise_pending": False}, "100.4")
+        self.assertIn("U1", threadstate.get(self.KEY)["schedule_cards"])
+        self.request("schedule_task", same, "100.5")
+        self.assertEqual(self.client.chat_update.call_args.kwargs["ts"], pending["ts"])
+        self.assertNotIn("U1", threadstate.get(self.KEY)["schedule_cards"])
+        self.press(pending)
+        self.assertEqual(self.tasks()[0]["revision"], job["revision"])
+        self.assertEqual(store.take_ready(run["due_at"])["run_id"], run["run_id"])
+
     def test_deleted_weekly_is_manual_until_owner_confirms_reinstatement(self):
         self.experiment_args()
         store = controls.store()
@@ -315,6 +364,35 @@ class ControlsTest(BotTestCase):
         self.assertEqual((job["id"], job["thread"], job["cron"]), (weekly, "", "0 18 * * 5"))
         self.assertGreater(job["revision"], 1)
         self.assertIsNone(store.deleted_weekly("U1", "C1", scope))
+
+    def test_weekly_time_edit_shortens_only_the_old_default(self):
+        self.experiment_args()
+        scope = controls.scope(profiles.for_channel(self.client, "C1"))
+        store = controls.store()
+        old = """「Research Agent 利用レポート」とねぎらいの一言で始め、このチャンネルの直近7日間を短く振り返る。見出しごとに改行する。
+- 今週の実験　終了件数と内訳。研究の問いに関わる発見を実験ノート（EXPERIMENTS.sqlite3）で確認できたら、数値と元の実験へのリンクを一つ添える。
+- 使用したモデル　モデル名と回数を利用の多い順に示す。件数と詳しさは今週の利用状況に合わせる。
+- 今週改善したこと　この研究で変わったことを、次の依頼で何が楽になるかが伝わる一文で示す。
+- Tips　来週この Bot に頼めることを、Slack にそのまま書ける一文で。利用回数だけでモデルの得意分野を決めない。"""
+        store.ensure_weekly(owner="U1", channel="C1", scope=scope, task=old, timezone=jobs.WEEKLY_ZONE,
+                            model="opus", effort="medium", now=0)
+        weekly = jobs.weekly_id("C1")
+        self.request("schedule_task", {"job_id": weekly, "cron": "0 18 * * 5"})
+        body = self.posted_card()["blocks"][0]["text"]["text"]
+        self.assertIn(render("weekly_task").strip(), body)
+        self.assertNotIn("Tips", body)
+        for label in ("19:00", "18:00", "チャンネルの新しい親投稿"):
+            self.assertIn(label, body)
+        self.press()
+        custom = old + "\n- 今週の追試を別にまとめる。"
+        self.request("schedule_task", {"job_id": weekly, "task": custom}, "100.2")
+        self.assertIn(custom, self.posted_card()["blocks"][0]["text"]["text"])
+        self.press()
+        self.assertEqual(self.tasks()[0]["task"], custom)
+        self.assertIn(custom, weekly_report.on_demand(store, "U1", "C1", scope))
+        claim = store.claim(self.tasks()[0]["next_at"])
+        self.assertEqual(claim["task"], custom)
+        self.assertNotIn("Tips", weekly_report.materials(claim))
 
     def test_schedule_edit_reconfirms_the_specific_delivery_prepared_after_preview(self):
         self.request("schedule_task", {**self.schedule, "notion": "add:" + self.connect_notion().key})

@@ -82,4 +82,7 @@ def materials(run):
         "使用したモデル": [dict(モデル=model_name(model), 回数=n) for model, n in models],
         "今週反映した改善": controls.improvements().applied_since(channel, start, end),
     }
-    return render("weekly_data", data=json.dumps(data, ensure_ascii=False))
+    summary = render("weekly_data", data=json.dumps(data, ensure_ascii=False))
+    if run["task"] == render("weekly_task").strip():
+        return render("weekly_format").strip() + "\n\n" + summary
+    return summary

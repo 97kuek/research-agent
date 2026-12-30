@@ -70,6 +70,7 @@ class ScheduledNotionTest(test_scheduler.SchedulerCase):
                 call("search_notion", database=notes.key, query="別の資料")
 
         self.exercise(check)
+        self.assertNotIn("add_notion_page", self.turn.call_args.args[6].prompt)
         self.api.search.assert_called_once_with(self.papers.source_id, query="比較")
         self.api.create.assert_not_called()
 

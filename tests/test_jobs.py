@@ -143,7 +143,7 @@ class StoreTest(unittest.TestCase):
 
     def test_edit_during_preparation_needs_consent_and_blocks_overlap(self):
         run = self.store.claim(self.start)
-        edit = dict(self.params, job_id=self.job["id"], revision=1)
+        edit = dict(self.params, job_id=self.job["id"], revision=1, task="論文を3本調べる")
         for due in (None, self.due + 86400):
             with self.assertRaises(PendingDelivery):
                 self.store.save(**edit, cancel_due_at=due)
@@ -155,6 +155,18 @@ class StoreTest(unittest.TestCase):
         self.store.complete(run["run_id"], "{}", self.start)
         self.assertIsNone(self.store.take_ready(self.due))
         self.assertEqual(self.store.claim(self.due)["revision"], 2)
+
+    def test_unchanged_settings_preserve_ready_delivery_even_with_old_confirmation(self):
+        prepared = self.prepare()
+        edit = dict(self.params, job_id=self.job["id"], revision=1, now=self.due)
+        for changed in ({"scope": "other"}, {"revision": 2}):
+            with self.assertRaises(ValueError):
+                self.store.save(**(edit | changed), cancel_due_at=self.due)
+        for consent in (None, self.due):
+            row = self.store.save(**edit, cancel_due_at=consent)
+            self.assertEqual((row["revision"], row["next_at"]), (1, self.due + 86400))
+        self.assertEqual(self.store.take_ready(self.due)["run_id"], prepared)
+        self.assertIsNone(self.store.take_ready(self.due))
 
     def test_resuming_an_active_job_does_not_repeat_prepared_work(self):
         prepared = self.prepare()

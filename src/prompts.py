@@ -60,7 +60,7 @@ def interactive(context):
             parts.append(hints["paper_figure"])
     if "notion" in context:
         if context.get("notion_search"):
-            parts.extend([hints["notion"], render("notion")])
+            parts.append(hints["notion"])
         else:
             parts.append("Notion を使う依頼では manage_notion で本人に初回設定を案内する。")
     if context["improvements"]:

@@ -1,5 +1,6 @@
 """定期実行の予定と履歴。準備済みの返信は、配信の続きだけを引き継ぐ。"""
 
+import hashlib
 import re
 import sqlite3
 from contextlib import closing, contextmanager
@@ -9,6 +10,8 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter
+
+from .prompts import render
 
 REVIEW_JOB = "rating-review"  # 登録済みの予定と停止中の実行を引き継ぐ固定 ID
 WEEKLY_CRON = "0 19 * * 5"
@@ -27,6 +30,32 @@ class PendingDelivery(ValueError):
 def weekly_id(channel):
     """週報はチャンネルごとに同じ ID を使い、手動登録の UUID と区別する。"""
     return "weekly-" + uuid5(NAMESPACE_URL, f"slack://channel?id={channel}").hex
+
+
+def _weekly_task(task):
+    # 書式を丸ごと保存していた旧標準2版だけを読み替える。個別編集と配信中の版は保つ。
+    if hashlib.sha256(task.encode()).hexdigest() in {
+        "d4155bad496eb844b907234815140a20dd160d38ff81bc005319866b5ea915e3",
+        "0eac78ab2bc52e11f88ce385167ac0ba01bb86ad81460bee4531a4c89c214d83",
+    }:
+        return render("weekly_task").strip()
+    return task
+
+
+def _job(row):
+    job = dict(row)
+    if job["thread"] == "" and job["id"] == weekly_id(job["channel"]):
+        job["task"] = _weekly_task(job["task"])
+    return job
+
+
+def same_schedule(job, values):
+    """本人・対象・版の照合後に、実行条件と外部連携を比較する。"""
+    # 更新前に出した確認カードも、旧書式との差だけで配信を取り消さない。
+    task = _weekly_task(values["task"]) if not job["thread"] else values["task"]
+    fields = ("cron", "timezone", "lead_minutes", "model", "effort")
+    return (job["task"] == task and all(job[k] == values[k] for k in fields)
+            and job["notion"] == values.get("notion", ""))
 
 
 def _schedule(cron, timezone, now):
@@ -181,11 +210,11 @@ class Store:
                 WHERE j.owner=? AND j.channel=? AND (j.thread=? OR (j.thread='' AND j.id=?))
                 ORDER BY j.next_at, j.id
             """, (owner, channel, thread, weekly_id(channel)))
-            return [{k: row[k] for k in row.keys() if not k.startswith("last_") or row[k] is not None}
+            return [_job({k: row[k] for k in row.keys() if not k.startswith("last_") or row[k] is not None})
                     for row in rows]
 
     @staticmethod
-    def _edit(db, job_id, revision, owner, channel, thread, cancel_due_at, *, action=None):
+    def _edit(db, job_id, revision, owner, channel, thread):
         # 週報だけは同じ研究のどのスレッドからでも管理でき、配信先はチャンネルのまま。
         if job_id == weekly_id(channel):
             thread = ""
@@ -195,8 +224,10 @@ class Store:
         ).fetchone()
         if not row or job_id == REVIEW_JOB:
             raise ValueError("この予定は変更できません。元のスレッドで最新の一覧を確認してください。")
-        if action == "resume" and row["active"]:
-            raise ValueError("この予定はすでに稼働中です。")
+        return _job(row)
+
+    @staticmethod
+    def _cancel_pending(db, job_id, revision, cancel_due_at):
         # 同じ回の準備が終わっても確認は有効。送信に入ったら途中で打ち切らない。
         pending = db.execute("""SELECT due_at, status FROM runs WHERE job_id=? AND revision=?
                                 AND status IN ('waiting','running','ready','sending')""", (job_id, revision)).fetchone()
@@ -207,7 +238,6 @@ class Store:
             if pending["status"] in ("waiting", "ready"):
                 db.execute("UPDATE runs SET status='cancelled', result=NULL WHERE job_id=? AND revision=? AND due_at=?",
                            (job_id, revision, cancel_due_at))
-        return dict(row)
 
     def save(self, *, owner, channel, thread, task, cron, timezone, lead_minutes=0, model, effort,
              scope, now, job_id=None, revision=None, notion="", cancel_due_at=None, restore_weekly=None):
@@ -230,17 +260,26 @@ class Store:
                            (job_id, revision, owner, channel, thread, task, cron, timezone, lead_minutes,
                             model, effort, scope, due, notion))
             else:
-                self._edit(db, job_id, revision, owner, channel, thread, cancel_due_at)
+                previous = self._edit(db, job_id, revision, owner, channel, thread)
+                if previous["scope"] != scope:
+                    raise ValueError("作業場か権限が変わりました。改めて依頼してください。")
+                if same_schedule(previous, dict(task=task, cron=cron, timezone=timezone, lead_minutes=lead_minutes,
+                                                model=model, effort=effort, notion=notion)):
+                    return previous
+                self._cancel_pending(db, job_id, revision, cancel_due_at)
                 db.execute("""UPDATE jobs SET revision=revision+1, task=?, cron=?, timezone=?,
                               lead_minutes=?, model=?, effort=?, scope=?, next_at=?, notion=? WHERE id=?""",
                            (task, cron, timezone, lead_minutes, model, effort, scope, due, notion, job_id))
-            return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+            return _job(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
 
     def change(self, job_id, revision, owner, channel, thread, action, now, *, cancel_due_at=None):
         if action not in ("pause", "resume", "delete"):
             raise ValueError("予定の操作は休止、再開、削除から選んでください。")
         with self._db(write=True) as db:
-            job = self._edit(db, job_id, revision, owner, channel, thread, cancel_due_at, action=action)
+            job = self._edit(db, job_id, revision, owner, channel, thread)
+            if action == "resume" and job["active"]:
+                raise ValueError("この予定はすでに稼働中です。")
+            self._cancel_pending(db, job_id, revision, cancel_due_at)
             job.update(active=int(action == "resume"), revision=job["revision"] + 1)
             if action == "delete":
                 db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
@@ -264,7 +303,7 @@ class Store:
                 db.execute("UPDATE runs SET status=?, result=NULL WHERE run_id=?",
                            ("running" if retry else "skipped", waiting["run_id"]))
                 if retry:
-                    return dict(waiting)
+                    return _job(waiting)
             row = db.execute("""
                 SELECT * FROM jobs WHERE active=1 AND next_at - lead_minutes*60 <= ?
                 AND NOT EXISTS (SELECT 1 FROM runs WHERE job_id=jobs.id AND status IN ('waiting','running','ready','sending'))
@@ -272,7 +311,7 @@ class Store:
             """, (now,)).fetchone()
             if row is None:
                 return None
-            job = dict(row)
+            job = _job(row)
             # 準備時間が周期より長くても、次回予告した未来の配信を飛ばさない。
             schedule = _schedule(job["cron"], job["timezone"], max(now, job["next_at"]))
             job["next_at"] = schedule.get_next(float)
