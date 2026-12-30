@@ -20,7 +20,10 @@ Claude Code の Opus と Codex の Sol を medium で使い、約7,000字の架�
 
 同じ2モデルに架空の依頼4件を渡した。製品紹介とゼミの骨子には `slides`、発表にも使う論文図1枚には `scientific-figures` を選んだ。実験開始時刻の問い合わせでは、どちらもスキルを選ばなかった。
 
-Slide Craft の[元の HTML と CSS](../.agents/skills/README.md#スライド)と、[同梱の雛形](../.agents/skills/slides/assets/template.html)をローカルの Chromium で描画した。同じ日本語フォントとフッターにそろえ、見本3枚と部品12枚を画面幅1440pxと980pxで比較した全30画面で画像が一致した。[表示検査](../.agents/skills/slides/assets/check.js)は両方の幅でタイトルの折り返し、主張の行数超過、本文のはみ出し、重なり、余白不足を検出した。主張の妥当性や投影時の読みやすさは人が評価する。
+- 研究、管理、研究スレッドの定期実行で、両スキルと作図・スライドの資料を合わせて各9件、`read_research_guide` で読み出して原本と照合した。
+- Slide Craft の[元の HTML と CSS](../.agents/skills/README.md#スライド)と、[同梱の雛形](../.agents/skills/slides/assets/template.html)に同じ Noto Sans JP を埋め込み、フッターをそろえた。Chromium で見本13枚と部品12枚を幅1440pxと980pxで描画し、全50画面で画像が一致した。
+- [表示検査](../.agents/skills/slides/assets/check.js)で書体の埋め込みが抜けた例を検出した。タイトルの折り返し、主張の行数超過、本文のはみ出し、重なり、余白不足も検査する。主張の妥当性や投影時の読みやすさは人が評価する。
+- 旧雛形では CSS コメントの記載例を原版の PDF 変換処理が仮画像と判定した。修正後の架空の見本2枚は原版の事前検査を通過し、ブラウザ起動部を Linux の Chromium に替えて印刷すると、Noto Sans JP を含む2ページになった。
 
 ## 配信と添付
 

@@ -67,9 +67,11 @@
 
 ## スライド
 
-[slides](slides/SKILL.md) は研究発表、進捗報告、製品紹介や提案の骨子作成から、HTML の編集・点検までを扱う。論文用の図だけを頼まれたときは [scientific-figures](scientific-figures/SKILL.md) を使う。
+[slides](slides/SKILL.md) は研究発表、進捗報告、製品紹介や提案の骨子作成から、HTML の編集・点検までを扱う。スライドに載せるグラフや手法図も [scientific-figures](scientific-figures/SKILL.md) で作り、完成図を画像として貼る。
 
-[本人の Slide Craft](https://github.com/97kuek/slide-craft/tree/d67236a60e8ff24df02421efd7a8ad0c78520640/skill/slide-craft) をクローンし、骨子・文章・図表・点検の手順を整理した。[ラボセミナーの雛形と CSS](https://github.com/97kuek/slide-craft/tree/d67236a60e8ff24df02421efd7a8ad0c78520640/templates/lab-seminar)を単体の [HTML](slides/assets/template.html) にまとめ、見本から[部品](slides/assets/components.html)、build.py から[ブラウザでの表示検査](slides/assets/check.js)を抽出した。[使い方](slides/assets/layout.md)に沿って作業場で使う。専用アプリの起動や外部への公開は不要。
+[本人の Slide Craft](https://github.com/97kuek/slide-craft/tree/d67236a60e8ff24df02421efd7a8ad0c78520640/skill/slide-craft) をクローンし、[骨子](slides/references/story.md)・[文章](slides/references/writing.md)・[図表](slides/references/diagrams.md)・[点検](slides/references/review.md)を Slack 向けに整えた。[ラボセミナーの雛形と CSS](https://github.com/97kuek/slide-craft/tree/d67236a60e8ff24df02421efd7a8ad0c78520640/templates/lab-seminar)を単体の [HTML](slides/assets/template.html) にまとめ、見本から[部品](slides/assets/components.html)、build.py から[ブラウザでの表示検査](slides/assets/check.js)を抽出した。[使い方](slides/assets/layout.md)に沿って作業場で使う。専用アプリの起動や外部への公開は不要。
+
+書体は原版と同じ [Noto Sans JP 5.3.0](https://www.npmjs.com/package/@fontsource-variable/noto-sans-jp/v/5.3.0) を使う。同梱の [配布パッケージ](slides/assets/noto-sans-jp-5.3.0.tgz) からフォントと SIL Open Font License を [HTML に埋め込む](slides/scripts/embed_font.py)。
 
 ## スキルを追加するとき
 
