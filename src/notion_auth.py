@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
+from .notion_api import NotionError
+
 
 @dataclass(frozen=True)
 class Binding:
@@ -79,21 +81,22 @@ class Auth:
         with self._db() as db:
             return self._version(db, owner)
 
-    def access_token(self, owner, *, version=None):
-        current = self.version(owner)
-        if not current or (version is not None and version != current):
-            raise ValueError("Notion の接続設定を確認してください。")
-        return self._tokens[owner]
+    def credentials(self, owner):
+        version = self.version(owner)
+        return version, self._tokens[owner] if version else None
 
-    def binding(self, owner, channel, key):
+    def authorize(self, owner, channel, key, *, write=False):
+        """1回の照会で現在の鍵、依頼者、チャンネル、保存先の権限を照合する。"""
         with self._db() as db:
             row = db.execute("""SELECT source_id, name, writable, kind FROM bindings JOIN accounts USING(owner)
                                 WHERE key=? AND owner=? AND channel=? AND fingerprint=?""",
                              (key, owner, channel, self._fingerprints.get(owner))).fetchone()
         if row is None:
-            return None
-        source_id, name, write, kind = row
-        return Binding(key, source_id, name, bool(write), kind)
+            raise NotionError("保存先を確認できません。Notion の共有設定を確認してから再検索してください。")
+        source_id, name, writable, kind = row
+        if write and not writable:
+            raise NotionError("この保存先には以前の閲覧限定の設定が残っています。書き込みは行っていません。")
+        return self._tokens[owner], Binding(key, source_id, name, bool(writable), kind)
 
     def remember(self, owner, channel, key):
         """実際に使った保存先だけを記録する。接続を変更した後の古いキーは残さない。"""

@@ -75,8 +75,6 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
         if memories:
             context.update(memories.tools())
     if notion_access is not None:
-        # 保存先の名前は必要なときにだけ検索し、予定には登録された1件だけを渡す。
-        context["notion"] = {}
         context["notion_search"] = notion_access
     deleted = None
     if research:

@@ -25,8 +25,8 @@ class SetupNotionTest(unittest.TestCase):
         self.tty.isatty.return_value = True
         self.prompt = self.enterContext(patch.object(setup.getpass, "getpass", return_value="new-example"))
         self.confirm = self.enterContext(patch("builtins.input", return_value=""))
-        self.api = self.enterContext(patch.object(setup, "Notion"))
-        self.api.return_value.sources.return_value = {"items": []}
+        self.api = self.enterContext(patch.object(setup, "Notion", autospec=True))
+        self.api.return_value.targets.return_value = {"items": []}
 
     def command(self, *args, success=False):
         stream = io.StringIO()
@@ -59,7 +59,7 @@ class SetupNotionTest(unittest.TestCase):
     def test_failed_or_uncertain_check_never_changes_key_or_shows_api_error(self):
         for response in (TimeoutError("new-example"), None):
             with self.subTest(response=response):
-                self.api.return_value.sources.side_effect = [response]
+                self.api.return_value.targets.side_effect = [response]
                 self.command("W23456789")
                 self.confirm.assert_not_called()
 

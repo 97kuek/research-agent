@@ -36,7 +36,7 @@ def _register(owner):
     if not token or not token.isascii() or not token.isprintable() or " " in token:
         return "Notion の内部接続キーを確認してください。"
     try:
-        listing = Notion(token).sources()
+        listing = Notion(token).targets("database")
     except Exception:
         return "Notion に接続できません。キーと読み取り権限を確認してください。"
     if not isinstance(listing, dict) or not isinstance(listing.get("items"), list):

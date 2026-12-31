@@ -106,11 +106,11 @@ class NotionTurnsTest(BotTestCase):
                 thread = f"200.{number}"
                 source = f"33333333-3333-4333-8333-33333333333{number}"
                 self.api.reset_mock()
-                self.api.sources.return_value = {"items": [{"id": source, "title": name}]}
+                self.api.targets.return_value = {"items": [{"id": source, "title": name}]}
                 seen = self.turn(model, thread=thread, request=f"Notion の「{name}」に今週の測定を追加して",
                                  tool=("find_notion_targets", {"kind": "database"}), followup=add,
                                  reply="今週の測定を保存しました。")
-                self.api.sources.assert_called_once_with(None, query=None)
+                self.api.targets.assert_called_once_with("database", None, query=None)
                 self.api.create.assert_called_once_with(source, properties=fields)
                 self.assertEqual(seen["followup"], self.api.create.return_value)
                 self.assertEqual(self.post.call_args.args[1:4], ("C1", thread, "今週の測定を保存しました。"))
@@ -119,7 +119,7 @@ class NotionTurnsTest(BotTestCase):
     def test_same_title_targets_have_distinct_keys_private_to_the_requester(self):
         name = "架空の合同ゼミ"
         sources = [PAGE, "44444444-4444-4444-8444-444444444444"]
-        self.api.sources.return_value = {"items": [{"id": uid, "title": name} for uid in sources]}
+        self.api.targets.return_value = {"items": [{"id": uid, "title": name} for uid in sources]}
         seen = self.turn("astra", tool=("find_notion_targets", {"kind": "database", "query": name}),
                          reply=f"「{name}」が2件あります。どちらに追加しますか？")
         keys = [item["database"] for item in seen["result"]["items"]]
@@ -137,7 +137,8 @@ class NotionTurnsTest(BotTestCase):
         self.client.conversations_info.side_effect = lambda channel: {
             "channel": {"id": channel, "is_member": True, "is_ext_shared": True}}
         seen = self.turn("opus", request="こんにちは")
-        self.assertNotIn("notion", seen["context"])
+        self.assertNotIn("notion_search", seen["context"])
+        self.assertFalse(set(request_tools.NOTION_TOOLS) & {t["name"] for t in request_tools._tools(seen["context"])})
         self.assertNotIn("架空の非公開資料", seen["prompt"])
         self.assertEqual(self.post.call_args.args[3], "応答")
 

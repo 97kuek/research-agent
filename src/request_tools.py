@@ -75,17 +75,19 @@ def _tool(name, description, properties=None, required=(), *, report=False):
 
 
 def _notion_tools(context):
-    scheduled = context.get("scheduled_notion")
+    scheduled = context.get("notion")
     tools = []
     if scheduled:
         # 定期実行には登録時に本人が承認した1件だけを渡す。
-        if len(context["notion"]) != 1:
+        if len(scheduled) != 1:
             return []
-        (key, target), = context["notion"].items()
+        (key, target), = scheduled.items()
         db = _choice([key])
-        names = json.dumps(context["notion"], ensure_ascii=False)
+        names = json.dumps(scheduled, ensure_ascii=False)
         writable = target["write"]
     else:
+        if "notion_search" not in context:
+            return []
         tools.append(_tool(
             "manage_notion", "本人の Notion 接続を確認し、結果を会話で答える。",
             {"setup": {"type": "boolean", "description":
@@ -154,7 +156,7 @@ def _tools(context, *, topics=None):
         return [_task_listing()]
     if "nightly_metrics" in context:
         return [_metrics_tool(nightly=True)]
-    tools = _notion_tools(context) if "notion" in context else []
+    tools = _notion_tools(context)
     if context.get("memory") or context.get("shared_memory"):
         tools.append(_tool(
             "read_shared_memory", "このチャンネルのメモリーを読む。承認済みの共有事項だけを返す。"
@@ -176,7 +178,7 @@ def _tools(context, *, topics=None):
             "続きは同じ範囲で next_after を after に指定。incomplete や truncated は一部未取得。",
             {"scope": _choice(["thread", "channel"]), "after": _text(47)},
         ))
-    if context.get("scheduled_research") or context.get("scheduled_notion") or context.get("scheduled_memory"):
+    if context.get("scheduled_research") or context.get("notion") or context.get("scheduled_memory"):
         return tools
     if context.get("experiments"):
         experiment = {"title": _text(50), "question": _text(180), "command": _text(1000),

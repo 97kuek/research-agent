@@ -73,7 +73,7 @@ class RequestToolsTest(unittest.TestCase):
             self.assertEqual(skills.read(guides, "seminar"), "当番表を確認。")
             self.assertEqual(skills.read(guides, "seminar/references/schedule.md"), "金曜日")
             self.assertNotIn("seminar/references/link.md", skills.guides(context))
-        for context in ({"report": True}, {"nightly_metrics": {}}, {"scheduled_notion": True},
+        for context in ({"report": True}, {"nightly_metrics": {}}, {"notion": {"a" * 32: {"write": False}}},
                         {**CONTEXT, "experiments": False, "research": False}):
             self.assertNotIn("seminar", skills.instructions(context))
             with self.assertRaises(ValueError):

@@ -118,6 +118,16 @@ def _title(fields):
     return next((_plain(p) for p in fields.values() if p["type"] == "title"), "") or ""
 
 
+def _parent(row, expected=None):
+    return {**_page(row, expected=expected), "title": _title(row["properties"])[:120] or "無題"}
+
+
+def _query(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 240:
+        raise NotionError("Notion の検索語を指定してください。")
+    return value.strip()
+
+
 def _rich(value):
     return [{"type": "text", "text": {"content": value}}]
 
@@ -219,30 +229,25 @@ class Notion:
         # 書き込みの成否が不明なら、同じ書き込みを自動では繰り返さない。
         raise NotionError(uncertain)
 
-    def _search_titles(self, kind, cursor, query):
-        body = {"filter": {"property": "object", "value": kind}, "page_size": 25, **_cursor(cursor)}
+    def targets(self, kind, cursor=None, *, query=None):
+        """共有されたデータベースか親ページを探す。DB の各行は親ページ候補から外す。"""
+        if kind not in ("database", "page"):
+            raise NotionError("Notion の保存先を確認してください。")
+        obj = "data_source" if kind == "database" else "page"
+        body = {"filter": {"property": "object", "value": obj}, "page_size": 25, **_cursor(cursor)}
         if query is not None:
-            if not isinstance(query, str) or not query.strip() or len(query) > 240:
-                raise NotionError("Notion の検索語を指定してください。")
-            body["query"] = query.strip()
-        return self._request("POST", "search", body)
-
-    def sources(self, cursor=None, *, query=None):
-        """接続に共有されたデータソースをタイトルで探す。"""
-        data = self._search_titles("data_source", cursor, query)
-        return _listing(data, [_source(row) for row in data["results"] if not _removed(row)])
-
-    def parents(self, cursor=None, *, query=None):
-        """親に使える通常のページをタイトルで探す。データベースの行は含めない。"""
-        data = self._search_titles("page", cursor, query)
-        items = [{**_page(row), "title": _title(row["properties"])[:120] or "無題"} for row in data["results"]
-                 if row.get("parent", {}).get("type") in _REGULAR and not _removed(row)]
+            body["query"] = _query(query)
+        data = self._request("POST", "search", body)
+        active = (row for row in data["results"] if not _removed(row))
+        if kind == "database":
+            items = [_source(row) for row in active]
+        else:
+            items = [_parent(row) for row in active if row.get("parent", {}).get("type") in _REGULAR]
         return _listing(data, items)
 
     def parent(self, page):
         page = _id(page)
-        row = self._request("GET", f"pages/{page}")
-        return {**_page(row, expected=page), "title": _title(row["properties"])[:120] or "無題"}
+        return _parent(self._request("GET", f"pages/{page}"), page)
 
     def _children(self, source, cursor, size):
         params = urlencode({"page_size": size, **_cursor(cursor)})
@@ -302,9 +307,7 @@ class Notion:
         return self._matches(query, data, pages)
 
     def _matches(self, query, data, pages):
-        if not isinstance(query, str) or not query.strip() or len(query) > 240:
-            raise NotionError("Notion の検索語を指定してください。")
-        query = query.strip().casefold()
+        query = _query(query).casefold()
         items, truncated = [], False
         for page in pages:
             title = page["title"]
@@ -317,34 +320,31 @@ class Notion:
         return _listing(data, items, truncated)
 
     def read(self, source, page):
-        source, page = _id(source), _id(page)
-        row = self._request("GET", f"pages/{page}")
-        item = _page(row, source, page)
-        return self._content(item, row["properties"])
+        return self._content(_id(source), _id(page), kind="data_source_id")
 
     def read_child(self, source, page):
         """指定先の親ページ自身または直下の子ページを読む。孫やリンク先をたどらない。"""
         source, page = _id(source), _id(page)
-        if page != source:
-            self.parent(source)
-        row = self._request("GET", f"pages/{page}")
-        item = _page(row, source if page != source else None, page, kind="page_id")
-        return self._content(item, row["properties"])
+        parent = self.parent(source)["id"] if page != source else None
+        return self._content(parent, page, kind="page_id")
 
-    def _content(self, item, fields):
-        text, partial = self._body(item["id"])
-        title = _title(fields)
+    def _content(self, parent, page, *, kind):
+        row = self._request("GET", f"pages/{page}")
+        item = _page(row, parent, page, kind=kind)
+        text, partial = self._body(page)
+        title = _title(row["properties"])
         properties = {}
         budget = 16000
-        for key, field in fields.items():
-            if field["type"] in _TYPES:
-                value = _plain(field)
-                size = len(key) + len(json.dumps(value, ensure_ascii=False))
-                if size > budget:
-                    partial = True
-                    continue
-                budget -= size
-                properties[key] = value
+        for key, field in row["properties"].items():
+            if field["type"] not in _TYPES:
+                continue
+            value = _plain(field)
+            size = len(key) + len(json.dumps(value, ensure_ascii=False))
+            if size > budget:
+                partial = True
+                continue
+            budget -= size
+            properties[key] = value
         return {**item, "title": title[:240], "properties": properties, "text": text[:16000],
                 "truncated": partial or len(text) > 16000 or len(title) > 240}
 

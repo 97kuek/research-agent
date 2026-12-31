@@ -441,6 +441,7 @@ class ScheduledNotionTest(SchedulerCase):
                 self.assertIsNotNone(directory)
                 context = json.loads((directory / "context.json").read_text())
                 self.assertEqual(list(context["notion"]), [self.papers.key])
+                self.assertNotIn("notion_search", context)
                 self.assertNotIn("fake", repr(context) + repr(env))
                 tools = {item["name"] for item in request_tools._tools(context)}
                 if not (directory / "reader.sock").is_socket():

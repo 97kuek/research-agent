@@ -24,7 +24,8 @@ def discover_notion(auth, title, *, kind="database"):
     """架空の検索結果を U1 の C1 で使える保存先にする。"""
     item = {"id": str(uuid4()), "title": title}
     target, = auth.discover("U1", "C1", [item], kind=kind, version=auth.version("U1"))
-    return auth.binding("U1", "C1", target["database"])
+    _, binding = auth.authorize("U1", "C1", target["database"])
+    return binding
 
 
 class BotTestCase(unittest.TestCase):

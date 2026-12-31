@@ -50,14 +50,14 @@ def checked_channel(client, owner, channel, *, current=None):
     return profile
 
 
-def _connection_status(auth, owner, version):
+def _connection_status(token):
     """保存先や API の応答本文をモデルに渡さず、確認できた範囲だけを返す。"""
-    if not version:
+    if not token:
         return {"status": "not_configured"}
     try:
-        api = Notion(auth.access_token(owner, version=version))
-        for lookup in (api.sources, api.parents):
-            listing = lookup()
+        api = Notion(token)
+        for kind in ("database", "page"):
+            listing = api.targets(kind)
             if listing["items"]:
                 return {"status": "connected"}
             if listing.get("truncated") or listing.get("next_cursor"):
@@ -74,11 +74,10 @@ def _connection_status(auth, owner, version):
 
 def _check_connection(client, owner, channel, current, *, setup=False):
     profile = checked_channel(client, owner, channel)
-    auth = account()
-    version = auth.version(owner)
+    version, token = account().credentials(owner)
     if version and current and not current(profile):
         raise NotionError("作業場か接続が変わりました。改めて確認してください。")
-    result = _connection_status(auth, owner, version)
+    result = _connection_status(token)
     if connection(owner) != version:
         raise NotionError("Notion の接続が変わりました。改めて確認してください。")
     if result["status"] in ("not_configured", "invalid_key"):
@@ -97,10 +96,8 @@ def _check_connection(client, owner, channel, current, *, setup=False):
 def _find(owner, channel, kind, query=None, cursor=None):
     if kind == "page" and query is None:
         raise NotionError("親ページの検索にはタイトルの一部を指定してください。")
-    auth = account()
-    version = auth.version(owner)
-    api = Notion(auth.access_token(owner, version=version))
-    listing = (api.parents if kind == "page" else api.sources)(cursor, query=query)
+    version, token = account().credentials(owner)
+    listing = Notion(token).targets(kind, cursor, query=query)
     if query and not cursor and not listing["items"] and not listing.get("truncated"):
         listing["hint"] = "保存先の名前が違う場合は kind=database で query を省き、共有済み DB の一覧から探せます。"
     # 検索中のキー交換を反映し、古い接続の結果は保存先にも応答にも使わない。
@@ -116,26 +113,14 @@ def _remember(owner, channel, key):
         logging.getLogger(__name__).warning("Notion の保存先の利用履歴を記録できませんでした。")
 
 
-def resolve(owner, channel, key, *, write=False):
-    """会話の開始後でも、権限を外した接続や再設定前のキーは使わない。"""
-    auth = account()
-    version = auth.version(owner)
-    binding = auth.binding(owner, channel, key) if version else None
-    if binding is None:
-        raise NotionError("保存先を確認できません。Notion の共有設定を確認してから再検索してください。")
-    if write and not binding.write:
-        raise NotionError("この保存先には以前の閲覧限定の設定が残っています。書き込みは行っていません。")
-    return Notion(auth.access_token(owner, version=version)), binding
-
-
 def grant(owner, channel, value, *, verify=False):
     action, _, key = value.partition(":")
     if action not in ("read", "add"):
         raise ValueError("Notion の操作を確認してください。")
-    api, binding = resolve(owner, channel, key, write=action == "add")
+    token, binding = account().authorize(owner, channel, key, write=action == "add")
     if verify:
         # 準備後に Notion 側で共有を解除された場合も、配信前に検知する。
-        _call(api, binding, "notion_schema", {})
+        _call(Notion(token), binding, "notion_schema", {})
     return binding, action == "add"
 
 
@@ -150,14 +135,15 @@ def _target(client, owner, channel, key, *, current, write, consume=None):
     """参照前と、Notion 側の確認を終えて実際に書き込む直前に権限を照合する。"""
     def check():
         checked_channel(client, owner, channel, current=current)
-        return resolve(owner, channel, key, write=write)
+        return account().authorize(owner, channel, key, write=write)
 
     def before_write():
         check()
         if consume and not consume():
             raise NotionError("確認カードが変わりました。最新のカードを確認してください。")
 
-    api, binding = check()
+    token, binding = check()
+    api = Notion(token)
     if write:
         api.before_write = before_write
     return api, binding
@@ -202,7 +188,7 @@ def _preview_value(value):
 
 
 def write_preview(owner, channel, args):
-    _, binding = resolve(owner, channel, args["database"], write=True)
+    _, binding = account().authorize(owner, channel, args["database"], write=True)
     if binding.kind != "database":
         raise ValueError("更新できるのはデータベースの項目だけです。")
     # 改行と引用符をエスケープし、列名や本文が次の項目に見えるのを防ぐ。

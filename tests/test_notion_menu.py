@@ -30,7 +30,7 @@ class NotionMenuTest(unittest.TestCase):
         self.addCleanup(self.client.chat_postMessage.assert_not_called)
         self.connection = self.enterContext(patch.object(notion, "Notion", autospec=True))
         self.api = self.connection.return_value
-        self.api.sources.return_value = {"items": [MINUTES]}
+        self.api.targets.return_value = {"items": [MINUTES]}
 
     def target(self, owner="U1", channel="C1"):
         result = notion.tool(self.client, owner, channel, "find_notion_targets", {"kind": "database", "query": "議事録"})
@@ -81,9 +81,8 @@ class NotionMenuTest(unittest.TestCase):
         self.client.chat_postEphemeral.assert_not_called()
 
     def test_status_distinguishes_authentication_from_temporary_failure_and_missing_share(self):
-        self.api.sources.side_effect = [notion.NotionUnauthorized(), notion.NotionTemporaryError("内部情報"),
-                                        notion.NotionError("内部情報"), {"items": []}]
-        self.api.parents.return_value = {"items": []}
+        self.api.targets.side_effect = [notion.NotionUnauthorized(), notion.NotionTemporaryError("内部情報"),
+                                        notion.NotionError("内部情報"), {"items": []}, {"items": []}]
         for expected in ("invalid_key", "temporarily_unavailable", "unverified", "connected"):
             with self.subTest(expected=expected):
                 result = notion.tool(self.client, "U1", "C1", "manage_notion", {})
@@ -124,18 +123,18 @@ class NotionMenuTest(unittest.TestCase):
         self.client.chat_postEphemeral.assert_not_called()
 
     def test_only_currently_shared_targets_can_show_previous_use(self):
-        self.api.sources.return_value = {"items": []}
+        self.api.targets.return_value = {"items": []}
         empty = notion.tool(self.client, "U1", "C1", "find_notion_targets", {"kind": "database", "query": "会議"})
         self.assertIn("query", json.loads(empty)["hint"])
-        self.api.sources.return_value = {"items": [MINUTES]}
+        self.api.targets.return_value = {"items": [MINUTES]}
         item = self.target()
         self.api.read.return_value = {"title": "議事録"}
         notion.tool(self.client, "U1", "C1", "read_notion", {"database": item["database"], "page": "page"})
         self.assertTrue(self.target()["used_before"])
-        self.api.sources.return_value = {"items": []}
+        self.api.targets.return_value = {"items": []}
         self.assertEqual(json.loads(notion.tool(self.client, "U1", "C1", "find_notion_targets",
                                                {"kind": "database"}))["items"], [])
-        self.api.sources.return_value = {"items": [MINUTES]}
+        self.api.targets.return_value = {"items": [MINUTES]}
         self.tokens["U1"] = "mock-new-key"
         self.assertFalse(self.target()["used_before"])
 
@@ -175,6 +174,6 @@ class NotionMenuTest(unittest.TestCase):
             self.tokens["U1"] = "mock-new-key"
             return {"items": [MINUTES]}
 
-        self.api.sources.side_effect = rotate
+        self.api.targets.side_effect = rotate
         with self.assertRaisesRegex(ValueError, "接続が変わりました"):
             self.target()

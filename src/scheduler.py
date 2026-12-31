@@ -54,7 +54,6 @@ def _scheduled_tools(client, store, run, profile, env, memories=None):
         context["scheduled_research"] = True
     if grant:
         binding, add = notion.grant(owner, channel, grant)
-        context["scheduled_notion"] = True
         context["notion"] = {binding.key: {"name": binding.name, "write": add, "kind": binding.kind}}
     if not context:
         yield profile

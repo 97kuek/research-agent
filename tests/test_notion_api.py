@@ -34,16 +34,21 @@ class NotionTest(unittest.TestCase):
         self.call = self.enterContext(patch.object(self.api, "_request"))
 
     def test_search_only_returns_active_targets_of_the_requested_kind(self):
-        for search, row, removed in (
-            (self.api.sources, SCHEMA, [{**SCHEMA, "is_archived": True}]),
-            (self.api.parents, PARENT, [PAGE, {**CHILD, "in_trash": True}]),
+        with self.assertRaises(NotionError):
+            self.api.targets("block")
+        self.call.assert_not_called()
+        for kind, row, removed in (
+            ("database", SCHEMA, [{**SCHEMA, "is_archived": True}]),
+            ("page", PARENT, [PAGE, {**CHILD, "in_trash": True}]),
         ):
-            with self.subTest(search=search.__name__):
+            with self.subTest(kind=kind):
                 self.call.return_value = {"results": [row, *removed], "next_cursor": "more"}
-                result = search(query="例")
+                result = self.api.targets(kind, "start", query=" 例 ")
                 self.assertEqual([item["id"] for item in result["items"]], [SOURCE])
                 self.assertEqual(result["next_cursor"], "more")
-                self.assertEqual(self.call.call_args.args[2]["query"], "例")
+                self.call.assert_called_with("POST", "search", {
+                    "filter": {"property": "object", "value": row["object"]}, "page_size": 25,
+                    "start_cursor": "start", "query": "例"})
 
     def test_archived_source_cannot_be_written(self):
         self.call.return_value = {**SCHEMA, "is_archived": True}
@@ -137,11 +142,12 @@ class NotionTest(unittest.TestCase):
 
     def test_child_read_rejects_pages_with_another_parent(self):
         foreign = {**CHILD, "parent": {"type": "page_id", "page_id": OTHER}}
-        self.call.side_effect = [PARENT, CHILD, MARKDOWN, PARENT, foreign]
+        self.call.side_effect = [PARENT, MARKDOWN | {"id": SOURCE}, PARENT, CHILD, MARKDOWN, PARENT, foreign]
+        self.assertEqual(self.api.read_child(SOURCE, SOURCE)["id"], SOURCE)
         self.assertEqual(self.api.read_child(SOURCE, ID)["text"], MARKDOWN["markdown"])
         with self.assertRaises(NotionError):
             self.api.read_child(SOURCE, ID)
-        self.assertEqual(sum("/markdown" in c.args[1] for c in self.call.call_args_list), 1)
+        self.assertEqual(sum("/markdown" in c.args[1] for c in self.call.call_args_list), 2)
 
     def test_child_creation_checks_following_pages_and_stops_on_uncertainty(self):
         first = {"results": [], "next_cursor": "next", "has_more": True}

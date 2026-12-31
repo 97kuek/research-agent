@@ -64,7 +64,7 @@ def interactive(context):
         parts.append(hints["experiment"] if context["experiments"] else templates["no_start"])
         if context["paper"]:
             parts.append(hints["paper_figure"])
-    if "notion" in context:
+    if "notion_search" in context:
         if context.get("notion_search"):
             parts.append(hints["notion"])
         else:
