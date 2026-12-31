@@ -747,7 +747,7 @@ class ExperimentTest(unittest.TestCase):
 
     def test_long_research_notes_retain_the_criterion_for_conversation_and_report(self):
         self.require_reader()
-        research = self.work / "RESEARCH.md"
+        research = self.work / "AGENTS.md"
         threshold = "正答率95%以上なら採用"
         research.write_text("解説" * 1300 + threshold + "例" * 1800)
         self.assertIn(threshold, experiments.research_context(self.work))
@@ -759,17 +759,17 @@ class ExperimentTest(unittest.TestCase):
         def analyze(client, channel, thread, prompt, session, model, profile, usage, env, continues):
             directory = profile.request_dir
             ctx = json.loads((directory / "context.json").read_text())
-            self.assertEqual(ctx["research_notes"], ["RESEARCH.md"])
+            self.assertEqual(ctx["research_notes"], ["AGENTS.md"])
             self.assertNotIn(threshold, str(ctx) + prompt)
             token = env[request_tools.READER_KEY]
 
             def read(offset):
-                args = dict(name="RESEARCH.md", offset=offset)
+                args = dict(name="AGENTS.md", offset=offset)
                 reply = request_tools._call(directory, ctx, "read_research_note", args, token)
                 return json.loads(reply["content"][0]["text"])
 
             with self.assertRaises(ValueError):
-                request_tools._call(directory, ctx, "read_research_note", {"name": "AGENTS.md"}, token)
+                request_tools._call(directory, ctx, "read_research_note", {"name": "RESEARCH.md"}, token)
             self.assertIn(threshold, read(read(0)["next_offset"])["text"])
             return "基準を確認しました。", "session", False
 
@@ -792,9 +792,8 @@ class ExperimentTest(unittest.TestCase):
 
         sessions.save(self.key, "manual-session")
         self.turn.side_effect = analyze
-        research = self.work / "RESEARCH.md"
-        for name in ("RESEARCH.md", "AGENTS.md"):
-            shutil.copyfile(registry.TEMPLATES / name, self.work / name)
+        research = self.work / "AGENTS.md"
+        shutil.copyfile(registry.TEMPLATES / research.name, research)
         self.assertEqual(experiments.research_context(self.work), "")
         research.write_text("暫定の基準")
         self.assertIn("暫定の基準", experiments.research_context(self.work))
@@ -806,8 +805,8 @@ class ExperimentTest(unittest.TestCase):
         self.turn.assert_called_once()
         # 開始後の変更を、長いファイルの先頭の問いと末尾の現在地から確認できる。
         docs = json.loads(self.turn.call_args.args[3].rsplit("\n", 1)[1])["研究全体の資料"]
-        self.assertNotIn("AGENTS.md", docs)
-        material = docs["RESEARCH.md"]
+        self.assertNotIn("RESEARCH.md", docs)
+        material = docs["AGENTS.md"]
         self.assertIn("合計の下限を決める", material)
         self.assertIn("合意した下限は12", material)
         self.assertLess(len(material), len(research.read_text()))
@@ -864,7 +863,7 @@ class ExperimentTest(unittest.TestCase):
             # 不正なリンク先を読まず、実験の失敗自体は報告できる。
             private = self.root / "private"
             private.write_text("他の研究の記録")
-            (self.work / "RESEARCH.md").symlink_to(private)
+            (self.work / "AGENTS.md").symlink_to(private)
             threadstate.update(self.run_key, model="astra", effort="medium")
             self.poll(recover=True)
             self.turn.assert_not_called()

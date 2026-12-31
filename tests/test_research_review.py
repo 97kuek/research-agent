@@ -30,7 +30,6 @@ class ResearchReviewTest(unittest.TestCase):
         self.enterContext(patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, ADMIN_USER_IDS={"U1"},
                                          ADMIN_CHANNEL_ID="C9", RUNTIME_DIR=root, RESEARCH_ROOT=root / "research"))
         self.work = registry.create("C1", "lab")
-        self.paper = self.work / "RESEARCH.md"
         self.agents = self.work / "AGENTS.md"
         self.scope = controls.scope(profiles.load("research", dict(work_dir=self.work)))
         self.client = Mock()
@@ -99,7 +98,7 @@ class ResearchReviewTest(unittest.TestCase):
         self.turn.side_effect = review
         with patch.object(research_review, "INLINE_METRICS_BYTES", 1):
             self.night()
-        self.assertIn("variant　87 %（実験ノート C1:9.0、ログ 78 行目）", self.paper.read_text())
+        self.assertIn("variant　87 %（実験ノート C1:9.0、ログ 78 行目）", self.agents.read_text())
         self.assertFalse(self.turn.call_args.args[6].request_dir.exists())
 
     def test_night_can_cite_an_intermediate_value_without_expanding_the_initial_summary(self):
@@ -122,10 +121,10 @@ class ResearchReviewTest(unittest.TestCase):
 
         self.turn.side_effect = review
         self.night()
-        self.assertIn("score　70 %（実験ノート C1:9.0、ログ 8 行目）", self.paper.read_text())
+        self.assertIn("score　70 %（実験ノート C1:9.0、ログ 8 行目）", self.agents.read_text())
 
         # 途中の測定値が元ログと一致しない場合、先頭と末尾が一致しても転記しない。
-        original = self.paper.read_text()
+        original = self.agents.read_text()
         self.evidence(day=1, metrics=[("score", n) for n in range(10, 140, 10)])
 
         different = {"rows": [dict(name="score", value=71, unit="%", line_no=8)], "invalid_metrics": 0}
@@ -133,7 +132,7 @@ class ResearchReviewTest(unittest.TestCase):
                 self.assertLogs(experiment_records.logger, "WARNING"):
             self.assertEqual(self.night(day=1)["through"], MIDNIGHT)
         self.assertEqual(observed, [70, 71])
-        self.assertEqual(self.paper.read_text(), original)
+        self.assertEqual(self.agents.read_text(), original)
 
     def night(self, day=0):
         run = self.store.claim(MIDNIGHT + 86400 * day)
@@ -148,18 +147,16 @@ class ResearchReviewTest(unittest.TestCase):
         self.night()
         self.turn.assert_not_called()
         goal = "固定の標本で正解率が90%以上なら採用する。"
-        self.paper.write_text(goal)
-        self.paper.chmod(0o640)
-        agents = self.agents.read_text()
+        self.agents.write_text(goal)
+        self.agents.chmod(0o640)
         self.evidence(1)
         # 最後に会話した U2 が離れても、U1 の実験は U1 に引き継ぐ。
         with patch.object(config, "ALLOWED_USER_IDS", {"U1"}):
             state = self.night(1)
         self.assertEqual(state["pending"]["owner"], "U1")
         self.assertNotIn("非公開の本文", self.turn.call_args.args[3])
-        self.assertEqual(self.agents.read_text(), agents)
-        self.assertEqual(self.paper.stat().st_mode & 0o777, 0o640)
-        text = self.paper.read_text()
+        self.assertEqual(self.agents.stat().st_mode & 0o777, 0o640)
+        text = self.agents.read_text()
         self.assertTrue(text.startswith(goal))
         for part in ("未評価", "accuracy", "91", "C1:9.1", "ログ 2 行目", "別の標本"):
             self.assertIn(part, text)
@@ -167,29 +164,43 @@ class ResearchReviewTest(unittest.TestCase):
         self.night(2)
         self.turn.assert_called_once()
         self.evidence(3)
-        self.night(3)
-        self.assertEqual(self.paper.read_text().count("未評価"), 1)
-        self.assertIn("C1:9.3", self.paper.read_text())
-        self.assertNotIn("C1:9.1", self.paper.read_text())
+        item = self.night(3)["pending"]
+        updated = self.agents.read_text()
+        head, _, progress = updated.partition("## 夜間の棚卸し")
+        self.assertEqual(head.strip(), goal)
+        self.assertEqual(updated.count("## 夜間の棚卸し"), 1)
+        self.assertEqual(updated.count("未評価"), 1)
+        self.assertIn("C1:9.3", updated)
+        self.assertNotIn("C1:9.1", updated)
+        self.assertFalse((self.work / "RESEARCH.md").exists())
+        # 教訓の見出しがない研究でも、最初の教訓は未評価欄より前に入る。
+        saved = research_memory.apply_lesson(self.work, item["fingerprint"], "add", "", item["lesson"])
+        self.assertEqual(research_memory.lessons(saved), {"L1": item["lesson"]})
+        self.assertTrue(saved["AGENTS.md"].endswith("## 夜間の棚卸し" + progress))
 
     def test_existing_research_retries_unknown_sources_but_respects_manual_edits(self):
         self.evidence()
-        original = self.paper.read_text()
+        original = self.agents.read_text()
         bad = {"proposal": dict(kind="lesson", action="add", instruction=None, reason="確認用")}
         with patch.object(self, "turn", side_effect=[('{"evidence":["invented"]}', None, False),
                                                      (json.dumps(bad), None, False)]):
             with self.assertLogs(research_review.log, "WARNING"):
                 self.night()
                 self.assertNotIn("pending", self.night(1))
-        self.assertEqual(self.paper.read_text(), original)
+        self.assertEqual(self.agents.read_text(), original)
         self.night(2)
-        self.assertIn("C1:9.0", self.paper.read_text())
-        edited = self.paper.read_text().replace("別の標本", "本人の追記")
-        self.paper.write_text(edited)
+        self.assertEqual(self.agents.read_text().count("## 夜間の棚卸し"), 1)
+        self.assertIn("C1:9.0", self.agents.read_text())
+        edited = self.agents.read_text().replace("別の標本", "本人の追記")
+        self.agents.write_text(edited)
         self.evidence(3)
         state = self.night(3)
         self.assertIn("pending", state)
-        self.assertEqual(edited, self.paper.read_text())
+        self.assertEqual(edited, self.agents.read_text())
+        # 今回の出力が偶然本人の編集と同じでも、以後の自動置換の対象に戻さない。
+        note = edited.split("**AI による整理（未評価）**\n\n")[1].split("\n" + research_memory.END)[0]
+        _, digest = research_memory.update_progress(self.work, state["fingerprint"], note, state["progress"])
+        self.assertEqual(digest, state["progress"])
         self.night(4)
         self.assertEqual(self.turn.call_count, 2)
 
@@ -256,7 +267,7 @@ class ResearchReviewTest(unittest.TestCase):
         self.night(1)
         self.night(2)
         self.turn.assert_called_once()
-        self.assertIn("C1:9.0", self.paper.read_text())
+        self.assertIn("C1:9.0", self.agents.read_text())
         self.assertEqual(notebook.read_bytes(), before)
 
     def test_delayed_reply_includes_just_the_missing_request_from_before_midnight(self):
@@ -304,8 +315,7 @@ class ResearchReviewTest(unittest.TestCase):
         self.assertEqual(self.client.conversations_replies.call_count, 2)
 
     def test_one_review_uses_experiment_conversation_and_existing_lesson_together(self):
-        self.agents.write_text("## 合意した教訓\n- 全例で評価する。\n")
-        self.paper.write_text("task-specific と risk-based の手法を比較する。")
+        self.agents.write_text("task-specific と risk-based の手法を比較する。\n\n## 合意した教訓\n- 全例で評価する。\n")
         self.assertIn("task-specific", experiments.research_context(self.work))
         self.evidence(metrics=[("Hit@1", 85)])
         research_review.track("C1", "U1", self.scope, "3.1", str(MIDNIGHT - 40))
@@ -317,9 +327,9 @@ class ResearchReviewTest(unittest.TestCase):
             instruction="本比較のみ全例の Hit@1 と Recall@5 を示す。"))), None, False)
         item = self.night()["pending"]
         data = json.loads(self.turn.call_args.args[3])
-        self.assertIn("risk-based", data["研究の資料"]["RESEARCH.md"])
+        self.assertIn("risk-based", data["研究の資料"]["AGENTS.md"])
         self.assertIn("Recall@5", item["lesson"])
-        self.assertIn("Hit@1", self.paper.read_text())
+        self.assertIn("Hit@1", self.agents.read_text())
         self.assertIn("本比較のみ", data["会話"][0]["会話"][0]["本文"])
         self.assertEqual(data["教訓"]["L1"], item["before"])
         self.assertEqual(item["action"], "edit")
@@ -330,10 +340,15 @@ class ResearchReviewTest(unittest.TestCase):
         fallback, _ = research_review._proposal(unsafe, data, {})
         self.assertNotIn("subject", fallback)
         self.assertEqual(fallback["lesson"], item["lesson"])
-        self.assertIn("C1:9.0", self.paper.read_text())
-        self.assertNotIn("本比較のみ", self.agents.read_text())
+        before = self.agents.read_text()
+        self.assertIn("C1:9.0", before)
+        self.assertNotIn("本比較のみ", before)
         self.night(1)
         self.turn.assert_called_once()
+        # 夜間の実測値が加わった後でも、承認した教訓だけを変更できる。
+        self.assertEqual(research_memory.lessons(research_memory.documents(self.work)), data["教訓"])
+        research_memory.apply_lesson(self.work, item["fingerprint"], item["action"], item["before"], item["lesson"])
+        self.assertEqual(self.agents.read_text(), before.replace("全例で評価する。", item["lesson"]))
 
     def test_unsafe_proposal_does_not_discard_measurements_or_question(self):
         self.evidence()
@@ -344,16 +359,16 @@ class ResearchReviewTest(unittest.TestCase):
             item = self.night()["pending"]
         self.assertEqual(item["question"], question)
         self.assertNotIn("lesson", item)
-        self.assertIn("accuracy", self.paper.read_text())
+        self.assertIn("accuracy", self.agents.read_text())
 
     def test_unwritable_progress_does_not_repeat_the_same_analysis(self):
         self.evidence()
         original = "a" * research_memory.LIMIT
-        self.paper.write_text(original)
+        self.agents.write_text(original)
         with self.assertLogs(level="WARNING"):
             state = self.night()
         self.night(1)
-        self.assertEqual(self.paper.read_text(), original)
+        self.assertEqual(self.agents.read_text(), original)
         self.assertEqual(state["through"], MIDNIGHT)
         self.turn.assert_called_once()
         self.assertIn("pending", state)
@@ -366,12 +381,12 @@ class ResearchReviewTest(unittest.TestCase):
         self.evidence()
 
         def update(*args):
-            self.paper.write_text("新しい問い")
+            self.agents.write_text("新しい問い")
             return self.turn.return_value
 
         self.turn.side_effect = update
         self.assertNotIn("pending", self.night())
-        self.assertEqual(self.paper.read_text(), "新しい問い")
+        self.assertEqual(self.agents.read_text(), "新しい問い")
         self.info["is_ext_shared"] = True
         self.assertNotIn("pending", self.night(1))
         self.turn.assert_called_once()

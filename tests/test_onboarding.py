@@ -145,6 +145,8 @@ class OnboardingTest(unittest.TestCase):
         details = self.client.chat_postEphemeral.call_args.kwargs
         self.assertEqual((details["user"], details["channel"]), ("U2", "C2"))
         self.assertIn(f"研究フォルダ\n{registry.lookup('C2')}", details["text"])
+        self.assertIn("AGENTS.md", details["text"])
+        self.assertNotIn("RESEARCH.md", details["text"])
         profiles.CHANNELS_FILE.with_suffix(".local.toml").write_text('C2 = { experiments = false }\n')
         with patch.dict(self.channels["C2"], name="renamed"):
             self.assertIn("論文", self.guide("C2", "U2")[0])

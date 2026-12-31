@@ -298,8 +298,8 @@ def respond(client, body, *, run_turn=None):
         return
     text = "\n\n".join((
         labeled("研究フォルダ", profile.work_dir),
-        labeled("RESEARCH.md", "研究の目的と問い、判断の目安、方針と理由、現在地"),
-        labeled("AGENTS.md", "固有の前提、制約、合意した教訓"),
+        labeled("AGENTS.md", "今の問いと次の判断、決めた方針と理由、研究の前提、合意した教訓"
+                "\n夜間の棚卸しは末尾の未評価欄にまとめます。"),
         labeled("実験ノート", "条件と測定値は最初の実験から EXPERIMENTS.sqlite3 に自動記録"
                 if profile.experiments else "新規の開始は無効です。過去の記録は引き続き参照できます。"),
     ))

@@ -394,7 +394,7 @@ def _research_material(work_dir, *, notes=None):
     try:
         documents = research_memory.written_documents(research_memory.documents(work_dir))
     except (OSError, ValueError):
-        return {"注意": "研究資料を確認できません（各128 KiBまで）。判断を左右する条件が不明なら本人に確認する。"}
+        return {"注意": "研究資料を確認できません（AGENTS.md は128 KiBまで）。判断を左右する条件が不明なら本人に確認する。"}
     material = {name: research_memory.excerpt(text) for name, text in documents.items()}
     if material != documents:
         if notes is None:

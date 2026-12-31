@@ -11,7 +11,7 @@ from . import config, state_file
 from .prompts import AGENTS_DIR
 
 TEMPLATES = AGENTS_DIR / "templates" / "research"
-_FILES = ("AGENTS.md", "CLAUDE.md", "RESEARCH.md")
+_FILES = ("AGENTS.md", "CLAUDE.md")
 _INVALID = "研究フォルダの登録先を確認できません。"
 
 

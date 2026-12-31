@@ -178,12 +178,12 @@ def _tools(context, *, topics=None):
             {"after": _text(24)}, [],
         ))
         tools.append(_metrics_tool())
-        if names := [n for n in ("AGENTS.md", "RESEARCH.md") if n in context.get("research_notes", ())]:
+        if "AGENTS.md" in context.get("research_notes", ()):
             tools.append(_tool(
                 "read_research_note",
-                "抜粋で判断基準が分からないときに研究資料を読み直す。offset は先頭からの文字位置。"
+                "抜粋で判断基準が分からないときに AGENTS.md を読み直す。offset は先頭からの文字位置。"
                 "続きは next_offset を offset に指定。",
-                {"name": {"type": "string", "enum": names},
+                {"name": {"type": "string", "enum": ["AGENTS.md"]},
                  "offset": {"type": "integer", "minimum": 0, "maximum": 131072}}, ["name"],
             ))
         if candidates := context.get("candidates"):

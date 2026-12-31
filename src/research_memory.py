@@ -1,4 +1,4 @@
-"""作業場の研究資料を読み、本人の決定を保って現在地と承認された教訓だけを書く。"""
+"""研究の AGENTS.md を読み、夜間の未評価欄と承認された教訓だけを更新する。"""
 
 import fcntl
 import hashlib
@@ -13,27 +13,26 @@ from . import config, registry, slack_reader
 
 LIMIT = 128 * 1024
 NOTE_PAGE = 6400
+FILE = "AGENTS.md"
+_NIGHTLY = "## 夜間の棚卸し"
 START = "<!-- research-agent:progress -->"
 END = "<!-- /research-agent:progress -->"
 
 
 def _read(directory):
-    result = {}
-    for name in ("AGENTS.md", "RESEARCH.md"):
-        try:
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-        except FileNotFoundError:
-            continue
-        with os.fdopen(fd, "rb") as f:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError("研究資料は通常ファイルだけを使えます。")
-            data = f.read(LIMIT + 1)
-            text = data.decode()
-            if len(data) > LIMIT or slack_reader.contains_credential(text):
-                raise ValueError("研究資料の大きさと非公開情報を確認してください。")
-            result[name] = text
-    return result
+    try:
+        fd = os.open(FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("研究資料は通常ファイルだけを使えます。")
+        data = f.read(LIMIT + 1)
+        text = data.decode()
+        if len(data) > LIMIT or slack_reader.contains_credential(text):
+            raise ValueError("研究資料の大きさと非公開情報を確認してください。")
+        return {FILE: text}
 
 
 def _check_location(work_dir):
@@ -45,8 +44,10 @@ def _check_location(work_dir):
 
 def written_documents(docs):
     """空欄と配布したままの雛形を、モデルへの参考資料からだけ外す。"""
-    return {name: text for name, text in docs.items()
-            if text.strip() and text != (registry.TEMPLATES / name).read_text()}
+    text = docs.get(FILE, "")
+    if not text.strip() or text == (registry.TEMPLATES / FILE).read_text(encoding="utf-8"):
+        return {}
+    return {FILE: text}
 
 
 def documents(work_dir):
@@ -80,7 +81,7 @@ def excerpt(text):
 
 def read_note(notes, name, offset=0):
     """資料として確認済みの本文を返す。モデルの指定をファイルパスに使わない。"""
-    if name not in notes:
+    if name != FILE or name not in notes:
         raise ValueError("今回の研究資料を指定してください。")
     text = notes[name]
     page = dict(name=name, offset=offset, text=text[offset:offset + NOTE_PAGE])
@@ -93,14 +94,14 @@ def fingerprint(docs):
     return hashlib.sha256(json.dumps(docs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _replace(work_dir, expected, name, change):
+def _replace(work_dir, expected, change):
     _check_location(work_dir)
     with registry.directory(work_dir) as directory:
         fcntl.flock(directory, fcntl.LOCK_EX)
         docs = _read(directory)
         if fingerprint(docs) != expected:
             raise ValueError("確認中に研究資料が変わりました。")
-        original = docs[name] if name in docs else (registry.TEMPLATES / name).read_text(encoding="utf-8")
+        original = docs[FILE] if FILE in docs else (registry.TEMPLATES / FILE).read_text(encoding="utf-8")
         updated = change(original)
         if updated is None:
             return docs
@@ -112,8 +113,8 @@ def _replace(work_dir, expected, name, change):
         try:
             with os.fdopen(fd, "wb") as out:
                 out.write(data)
-                if name in docs:
-                    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                if FILE in docs:
+                    info = os.stat(FILE, dir_fd=directory, follow_symlinks=False)
                     if info.st_uid != os.geteuid():
                         raise ValueError("研究資料の所有者が異なります。")
                     if info.st_gid != os.fstat(out.fileno()).st_gid:
@@ -121,30 +122,36 @@ def _replace(work_dir, expected, name, change):
                     os.fchmod(out.fileno(), info.st_mode & 0o777)
             if _read(directory) != docs or not os.path.samestat(os.fstat(directory), work_dir.lstat()):
                 raise ValueError("研究資料の保存先か内容が変わりました。")
-            os.replace(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+            os.replace(tmp, FILE, src_dir_fd=directory, dst_dir_fd=directory)
         finally:
             try:
                 os.unlink(tmp, dir_fd=directory)
             except FileNotFoundError:
                 pass
-        return {**docs, name: data.decode()}
+        return {FILE: updated}
 
 
 def update_progress(work_dir, expected, note, previous):
     """前回 Bot が書いたままの範囲に限り置換する。本人の追記や修正を保護する。"""
     block = f"{START}\n**AI による整理（未評価）**\n\n{note}\n{END}"
+    next_digest = previous
 
     def change(text):
+        nonlocal next_digest
         updated = merge(text)
-        if updated is not None and len(updated.encode()) > LIMIT:
+        if updated is None:
+            return None
+        if len(updated.encode()) > LIMIT:
             # 進捗欄が入らなくても、同じ評価や改善案を翌晩に繰り返さない。
             logging.getLogger(__name__).warning("研究メモの上限を超えるため、実測値の転記を見送りました。")
             return None
+        next_digest = fingerprint(block)
         return updated
 
     def merge(text):
         if START not in text and END not in text:
-            return text + "\n\n" + block + "\n"
+            heading = "" if _NIGHTLY in text.splitlines() else _NIGHTLY + "\n\n"
+            return text + ("\n" if text.endswith("\n") else "\n\n") + heading + block + "\n"
         head, _, tail = text.partition(START)
         body, _, rest = tail.partition(END)
         if (text.count(START) != 1 or text.count(END) != 1 or END not in tail
@@ -153,8 +160,8 @@ def update_progress(work_dir, expected, note, previous):
             return None
         return head + block + rest
 
-    docs = _replace(work_dir, expected, "RESEARCH.md", change)
-    return docs, fingerprint(block) if block in docs.get("RESEARCH.md", "") else previous
+    docs = _replace(work_dir, expected, change)
+    return docs, next_digest
 
 
 _LESSONS = "## 合意した教訓"
@@ -165,7 +172,7 @@ def _standalone(lines, i):
     j = i + 1
     while j < len(lines) and not lines[j].strip():
         j += 1
-    if j == len(lines):
+    if j == len(lines) or lines[j].strip() == START:
         return True
     if j > i + 1:
         return not lines[j].startswith((" ", "\t"))
@@ -177,6 +184,7 @@ def _section(lines):
     heading = fence = None
     active = comment = False
     entries = {}
+    end = len(lines)
     for i, raw in enumerate(lines):
         line = raw.rstrip("\r\n")
         if comment:
@@ -190,6 +198,10 @@ def _section(lines):
             marker = match[1]
             fence = re.compile(r" {0,3}" + marker + marker[0] + r"*[ \t]*")
             continue
+        # 夜間の測定行は、見出しや箇条書きの形でも承認済みの教訓に含めない。
+        if line.strip() in (_NIGHTLY, START):
+            end = i
+            break
         # コメント内の例や下線式見出しの次の節まで、変更対象に含めない。
         if "<!--" in line:
             comment = line.rfind("<!--") > line.rfind("-->")
@@ -216,12 +228,12 @@ def _section(lines):
             entries[sentence] = i
     if fence or comment:
         raise ValueError("コードブロックかコメントの終わりを確認できません。")
-    return heading, entries
+    return heading, entries, end
 
 
 def lessons(docs):
     try:
-        _, entries = _section(docs.get("AGENTS.md", "").splitlines(keepends=True))
+        _, entries, _ = _section(docs.get(FILE, "").splitlines(keepends=True))
     except ValueError:
         return {}
     unique = (text for text, i in entries.items() if i is not None)
@@ -234,19 +246,22 @@ def apply_lesson(work_dir, expected, action, before, lesson):
             or (action == "delete") != (lesson == "")):
         raise ValueError("教訓の変更内容を確認できません。")
     if lesson and (lesson != lesson.strip() or not lesson.isprintable() or lesson.startswith(("```", "~~~"))
+                   or "<!--" in lesson or "-->" in lesson
                    or slack_reader.contains_credential(lesson)):
         raise ValueError("教訓は1行の平文で指定してください。")
 
     def change(text):
         lines = text.splitlines(keepends=True)
-        heading, entries = _section(lines)
+        heading, entries, end = _section(lines)
         if lesson and lesson in entries:
             raise ValueError("同じ教訓があります。")
         if action == "add":
             nl = "\r\n" if "\r\n" in text else "\n"
             line = "- " + lesson + nl
             if heading is None:
-                return (text + nl * 2 if text else "") + _LESSONS + nl * 2 + line
+                prefix = (nl if lines[end - 1].endswith("\n") else nl * 2) if end else ""
+                lines.insert(end, prefix + _LESSONS + nl * 2 + line + (nl if end < len(lines) else ""))
+                return "".join(lines)
             pos = heading + 1
             if pos < len(lines) and not lines[pos].strip() and lines[pos].endswith("\n"):
                 pos += 1
@@ -263,4 +278,4 @@ def apply_lesson(work_dir, expected, action, before, lesson):
             lines[i] = "- " + lesson + ending if action == "edit" else ""
         return "".join(lines)
 
-    return _replace(work_dir, expected, "AGENTS.md", change)
+    return _replace(work_dir, expected, change)

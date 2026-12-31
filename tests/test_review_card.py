@@ -144,12 +144,13 @@ class ReviewCardTest(unittest.TestCase):
         original = ("~~~~markdown\n## 合意した教訓\n- 例\n~~~\n- 例の続き\n~~~~\n"
                     "## 合意した教訓\n- 変更前\n```\n- コード例\n```\n- 補足あり\n追記\n"
                     "- 親\n\n  - 子\n- 重複\n- 重複\n<!--\n- 下書き\n- 例文\n-->\n- 維持\n\n"
-                    "別の原則\n---\n\n- 別の節\n### 注記\n- 変更前\n- 対象外")
+                    "別の原則\n---\n\n- 別の節\n### 注記\n- 変更前\n- 対象外\n"
+                    f"## 夜間の棚卸し\n{research_memory.START}\n## 合意した教訓\n- 未評価\n{research_memory.END}")
         self.agents.write_text(original)
         docs = research_memory.documents(self.work)
         self.assertEqual(research_memory.lessons(docs), {"L1": "変更前", "L2": "維持"})
         expected = research_memory.fingerprint(docs)
-        for before in ("例", "例の続き", "コード例", "補足あり", "親", "子", "重複", "下書き", "別の節", "対象外", "変更"):
+        for before in ("例", "例の続き", "コード例", "補足あり", "親", "子", "重複", "下書き", "別の節", "対象外", "未評価", "変更"):
             with self.assertRaises(ValueError):
                 research_memory.apply_lesson(self.work, expected, "delete", before, "")
         with self.assertRaises(ValueError):
