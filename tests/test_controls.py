@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from unittest import mock
 
@@ -39,7 +40,9 @@ class ControlsTest(BotTestCase):
             if name:
                 self.assertFalse(request_tools._call(directory, context, name, args)["isError"])
             return "応答", None, False
-        with mock.patch.object(self.bot, "run_codex", run), mock.patch.object(self.bot, "run_claude", run):
+        # 提案はファイルで届く。読み取り用のソケットは実際に資料を取得する試験でだけ開く。
+        with (mock.patch.object(self.bot, "run_codex", run), mock.patch.object(self.bot, "run_claude", run),
+              mock.patch.object(controls, "reader", return_value=nullcontext())):
             self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts, "thread_ts": thread,
                                  "text": f"<@BOT> {model} いつもの集計、見やすくしてほしい"}, self.client)
         self.assertFalse(self.runs[-1][1].request_dir.exists())
@@ -59,6 +62,12 @@ class ControlsTest(BotTestCase):
 
     def tasks(self):
         return controls.store().list("U1", "C1", "100.1")
+
+    def register_schedule(self, **options):
+        self.request("schedule_task", self.schedule | options)
+        self.press()
+        job, = self.tasks()
+        return job
 
     def test_pending_actions_only_links_live_cards_for_this_person_and_channel(self):
         self.profile = profiles.load("research", {"work_dir": str(self.folder)})
@@ -167,9 +176,8 @@ class ControlsTest(BotTestCase):
                 self.assertIn("改善", str(posted["blocks"]))
 
     def connect_notion(self):
-        self.experiment_args()
+        research = self.research_profile()
         self.enterContext(mock.patch.multiple(config, RUNTIME_DIR=self.folder, NOTION_TOKENS={"U1": "example"}))
-        research = profiles.load("research", {"work_dir": str(self.folder)})
         self.enterContext(mock.patch.object(profiles, "from_info", return_value=research))
         return discover_notion(notion.account(), "論文DB")
 
@@ -263,10 +271,8 @@ class ControlsTest(BotTestCase):
 
     def test_notion_schedule_edits_preserve_grant_and_pending_removal(self):
         grant = "add:" + self.connect_notion().key
-        self.request("schedule_task", {**self.schedule, "notion": grant})
+        job = self.register_schedule(notion=grant)
         self.assertIn("論文DB", str(self.posted_card()["blocks"]))
-        self.press()
-        job, = self.tasks()
         self.assertEqual(job["notion"], grant)
         self.request("schedule_task", {"job_id": job["id"], "cron": "0 9 * * *"}, "100.2", "opus")
         self.press()
@@ -424,10 +430,8 @@ class ControlsTest(BotTestCase):
         self.assertEqual(len(self.tasks()), 1)
 
     def test_schedule_edit_pause_resume_and_delete_from_another_thread(self):
-        self.request("schedule_task", self.schedule)
+        job = self.register_schedule()["id"]
         original = self.posted_card()
-        self.press()
-        job = self.tasks()[0]["id"]
         origin = "https://example.slack.com/archives/C1/p100100000"
         self.client.chat_getPermalink.return_value = {"channel": "C1", "permalink": origin}
         self.request("schedule_task", {"job_id": job, "cron": "0 10 * * 1"}, "101.2", "opus", thread="101.1")
@@ -494,9 +498,7 @@ class ControlsTest(BotTestCase):
         self.assertEqual(self.tasks(), [saved])
 
     def test_unchanged_schedule_skips_confirmation_without_cancelling_a_report(self):
-        self.request("schedule_task", self.schedule)
-        self.press()
-        job, = self.tasks()
+        job = self.register_schedule()
         store = controls.store()
         run = store.claim(job["next_at"])
         store.complete(run["run_id"], "{}", run["due_at"])
@@ -517,9 +519,8 @@ class ControlsTest(BotTestCase):
         self.assertEqual(store.take_ready(run["due_at"])["run_id"], run["run_id"])
 
     def test_deleted_weekly_is_manual_until_owner_confirms_reinstatement(self):
-        self.experiment_args()
+        profile = self.research_profile()
         store = controls.store()
-        profile = profiles.for_channel(self.client, "C1")
         scope = controls.scope(profile)
         self.assertTrue(weekly_report.register(store, "C1", "U1", profile))
         weekly = jobs.weekly_id("C1")
@@ -541,8 +542,7 @@ class ControlsTest(BotTestCase):
         self.assertIsNone(store.deleted_weekly("U1", "C1", scope))
 
     def test_weekly_time_edit_shortens_only_the_old_default(self):
-        self.experiment_args()
-        scope = controls.scope(profiles.for_channel(self.client, "C1"))
+        scope = controls.scope(self.research_profile())
         store = controls.store()
         old = """「Research Agent 利用レポート」とねぎらいの一言で始め、このチャンネルの直近7日間を短く振り返る。見出しごとに改行する。
 - 今週の実験　終了件数と内訳。研究の問いに関わる発見を実験ノート（EXPERIMENTS.sqlite3）で確認できたら、数値と元の実験へのリンクを一つ添える。
@@ -571,9 +571,7 @@ class ControlsTest(BotTestCase):
         self.assertNotIn("Tips", weekly_report.materials(claim))
 
     def test_schedule_edit_reconfirms_the_specific_delivery_prepared_after_preview(self):
-        self.request("schedule_task", {**self.schedule, "notion": "add:" + self.connect_notion().key})
-        self.press()
-        job, = self.tasks()
+        job = self.register_schedule(notion="add:" + self.connect_notion().key)
         self.request("schedule_task", {"job_id": job["id"], "cron": "0 10 * * *"}, "100.2")
         original = self.posted_card()
         store = controls.store()
@@ -602,29 +600,32 @@ class ControlsTest(BotTestCase):
         self.assertIsNone(store.take_ready(later["due_at"]))
 
     def test_schedule_keeps_unspecified_settings_across_conversations(self):
-        args = {**self.schedule, "timezone": "UTC", "effort": "high"}
-        args["task"] = "前" * 800
-        self.request("schedule_task", {**args, "include_answer": True})
+        # 上限の800文字で、改行を含む書式だけの変更も新旧の全文を示す。
+        before = "論文を紹介する。 既出は除く。".rjust(800, "前")
+        after = before.replace(" ", "\n")
+        original = self.register_schedule(timezone="UTC", effort="high", task=before, include_answer=True)
         answer, card = self.client.chat_postMessage.call_args_list
         self.assertIn("応答", answer.kwargs["text"])
         self.assertIn("登録", card.kwargs["text"])
-        self.press()
-        changes = {"job_id": self.tasks()[0]["id"], "task": "後" * 800, "cron": "0 10 * * 1"}
+        changes = {"job_id": original["id"], "task": after}
         self.request("schedule_task", changes, "100.2", "opus")
         body = self.posted_card()["blocks"][0]["text"]["text"]
-        self.assertIn("これまでの作業内容\n" + args["task"], body)
-        self.assertIn("これからの作業内容\n" + changes["task"], body)
+        self.assertIn("これまでの作業内容\n" + before, body)
+        self.assertIn("これからの作業内容\n" + after, body)
         self.assertLessEqual(len(body), 3000)
+        self.assertEqual(self.tasks()[0]["task"], before)
         self.press()
         job, = self.tasks()
+        self.assertEqual(job["task"], after)
         self.assertEqual((job["model"], job["effort"], job["timezone"], job["lead_minutes"]),
                          ("astra", "high", "UTC", 10))
-        self.request("schedule_task", {"job_id": job["id"], "model": "Opus", "effort": "medium"}, "100.3")
+        self.request("schedule_task", {"job_id": job["id"], "model": "Opus", "effort": "medium",
+                                       "cron": "0 10 * * 1"}, "100.3")
         self.assertEqual(self.tasks()[0]["model"], "astra")
         self.press()
         job, = self.tasks()
         self.assertEqual((job["model"], job["effort"], job["cron"], job["task"]),
-                         ("opus", "medium", changes["cron"], changes["task"]))
+                         ("opus", "medium", "0 10 * * 1", after))
 
     def test_pending_schedule_task_and_time_change_keeps_settings_until_confirmation(self):
         task = "論文を紹介する（対象は予測。手法は問わない）。出典を確認する。既出は除く。"
@@ -650,24 +651,8 @@ class ControlsTest(BotTestCase):
         self.assertEqual((job["cron"], job["timezone"], job["lead_minutes"], job["model"], job["effort"]),
                          ("0 9 * * 1-5", "UTC", 10, "astra", "high"))
 
-    def test_schedule_shows_both_tasks_when_only_formatting_changes(self):
-        before = "論文を紹介する。既出は除く。"
-        after = "論文を紹介する。\n・既出は除く。"
-        self.request("schedule_task", {**self.schedule, "task": before})
-        self.press()
-        job, = self.tasks()
-        self.request("schedule_task", {"job_id": job["id"], "task": after}, "100.2")
-        body = self.posted_card()["blocks"][0]["text"]["text"]
-        self.assertIn("これまでの作業内容\n" + before, body)
-        self.assertIn("これからの作業内容\n" + after, body)
-        self.assertEqual(self.tasks()[0]["task"], before)
-        self.press()
-        self.assertEqual(self.tasks()[0]["task"], after)
-
     def test_pending_schedule_requires_same_owner_scope_and_current_revision(self):
-        self.request("schedule_task", self.schedule)
-        self.press()
-        job, = self.tasks()
+        job = self.register_schedule()
         self.request("schedule_task", {**self.schedule, "job_id": job["id"], "model": "opus"}, "100.2")
         old = self.posted_card()
 
@@ -758,12 +743,16 @@ class ControlsTest(BotTestCase):
         self.assertIn("送りました", reply["text"])
         self.assertNotIn("取得できません", reply["text"])
 
-    def experiment_args(self):
+    def research_profile(self):
         research = profiles.load("research", {"work_dir": str(self.folder)})
         self.enterContext(mock.patch.object(profiles, "for_channel", return_value=research))
         self.enterContext(mock.patch.object(profiles, "current", return_value=research))
         self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {self.owner}))
         self.client.conversations_replies.return_value = {"messages": []}
+        return research
+
+    def experiment_args(self):
+        self.research_profile()
         (self.folder / "compare.py").write_text("print(1)\n")
         return dict(title="二つの設定の精度を比較", command="python compare.py", gpu_index=-1)
 

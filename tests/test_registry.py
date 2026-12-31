@@ -6,10 +6,10 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from bot_case import config
-from src import registry
+from src import profiles, registry
 
 
 class RegistryTest(unittest.TestCase):
@@ -112,3 +112,42 @@ class RegistryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             registry.create("C5", "lab-0")
         self.assertIsNone(registry.lookup("C5"))
+
+
+class ChannelMappingTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shared = root / "channels.toml"
+        shared.write_text('example = "research"')
+        self.enterContext(patch.object(profiles, "CHANNELS_FILE", shared))
+        self.local = root / "channels.local.toml"
+
+    def test_private_mapping_replaces_examples_for_mentions_and_jobs(self):
+        self.assertEqual(profiles.from_info({"name": "example", "is_ext_shared": False}).name, "research")
+        self.local.write_text(
+            'one = { profile = "research", work_dir = "/work/one" }\n'
+            'two = { profile = "research", work_dir = "/work/two" }\n'
+        )
+        self.assertEqual(profiles.from_info({"name": "example", "is_ext_shared": False}).name, profiles.DEFAULT_PROFILE)
+        client = Mock()
+        # チャンネル ID は改名後も同じ。会話と実験が毎回同じ作業場を選ぶ。
+        for name in ("one", "two"):
+            info = {"id": "C1", "is_member": True, "name": name, "is_ext_shared": False}
+            client.conversations_info.return_value = {"channel": info}
+            profile = profiles.for_channel(client, "C1")
+            self.assertEqual(profile, profiles.current(client, "C1"))
+            self.assertTrue(profile.guard)
+            self.assertEqual(profile.work_dir, Path("/work") / name)
+            info["is_ext_shared"] = True
+            self.assertIsNone(profiles.current(client, "C1"))
+
+    def test_lookup_failure_never_falls_back_to_the_cached_or_default_workspace(self):
+        client = Mock()
+        client.conversations_info.return_value = {"channel": {"id": "C1", "is_member": True, "name_normalized": "example", "is_ext_shared": False}}
+        self.assertTrue(profiles.for_channel(client, "C1").guard)
+        client.conversations_info.side_effect = TimeoutError("private")
+        with self.assertLogs(profiles.log) as logs:
+            self.assertIsNone(profiles.for_channel(client, "C1"))
+        self.assertNotIn("private", str(logs.output))
+        with self.assertRaises(TimeoutError):
+            profiles.current(client, "C1")

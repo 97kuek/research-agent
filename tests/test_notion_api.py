@@ -69,13 +69,18 @@ class NotionTest(unittest.TestCase):
             self.api.search(OTHER, "検索")
         self.call.assert_called_once()
 
-    def test_page_is_created_in_the_selected_database_after_checking_the_title(self):
+    def test_create_checks_title_then_writes_dates_to_the_selected_database(self):
+        period = {"start": "2028-02-29", "end": "2028-03-02"}
         self.call.side_effect = [SCHEMA, EMPTY, PAGE]
-        result = self.api.create(SOURCE, {"論文名": "実験結果"})
+        result = self.api.create(SOURCE, {"論文名": "研究会", "募集開始": "2027-12-01", "締切": "2028-01-31", "会期": period})
         self.assertEqual(result, {"id": ID, "url": URL, "created": True})
         _, check, write = self.call.call_args_list
-        self.assertEqual(check.args[2]["filter"], {"property": "論文名", "title": {"equals": "実験結果"}})
+        self.assertEqual(check.args[2]["filter"], {"property": "論文名", "title": {"equals": "研究会"}})
         self.assertEqual(write.args[2]["parent"], PAGE["parent"])
+        props = write.args[2]["properties"]
+        self.assertEqual(props["募集開始"], {"date": {"start": "2027-12-01"}})
+        self.assertEqual(props["締切"], {"date": {"start": "2028-01-31"}})
+        self.assertEqual(props["会期"], {"date": period})
 
     def test_duplicate_doi_returns_existing_page_without_writing(self):
         self.call.side_effect = [SCHEMA, {**EMPTY, "results": [PAGE]}]
@@ -105,15 +110,6 @@ class NotionTest(unittest.TestCase):
         result = self.api.update(SOURCE, ID, {"確認済み": True})
         self.assertEqual(result, {"id": ID, "url": URL})
         self.assertEqual(self.call.call_args.args, ("PATCH", f"pages/{ID}", {"properties": {"確認済み": {"checkbox": True}}}))
-
-    def test_create_preserves_single_dates_and_date_ranges(self):
-        period = {"start": "2028-02-29", "end": "2028-03-02"}
-        self.call.side_effect = [SCHEMA, EMPTY, PAGE]
-        self.api.create(SOURCE, {"論文名": "研究会", "募集開始": "2027-12-01", "締切": "2028-01-31", "会期": period})
-        props = self.call.call_args.args[2]["properties"]
-        self.assertEqual(props["募集開始"], {"date": {"start": "2027-12-01"}})
-        self.assertEqual(props["締切"], {"date": {"start": "2028-01-31"}})
-        self.assertEqual(props["会期"], {"date": period})
 
     def test_read_preserves_existing_date_ranges_including_times(self):
         period = {"start": "2028-02-29T09:00:00+09:00", "end": "2028-03-02T15:00:00+09:00"}

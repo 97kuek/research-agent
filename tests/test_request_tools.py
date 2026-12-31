@@ -1,8 +1,8 @@
 """ターン内の MCP 提案と、bot 側の独立した再検査。"""
 
+import io
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -31,12 +31,11 @@ class RequestToolsTest(unittest.TestCase):
         if context is not None:
             (self.root / "context.json").write_text(json.dumps(context))
         lines = [json.dumps({"jsonrpc": "2.0", "id": i, **request}) for i, request in enumerate(requests)]
-        result = subprocess.run(
-            [sys.executable, "-I", "-m", "src.request_tools", self.root],
-            input="\n".join(lines) + "\n", text=True, capture_output=True, check=True,
-            cwd=self.root, env={"LANG": "C.UTF-8"}, timeout=10,
-        )
-        return [json.loads(line) for line in result.stdout.splitlines()]
+        with (patch.object(sys, "argv", ["request_tools", str(self.root)]), patch.object(os, "environ", {}),
+              patch.object(sys, "stdin", io.StringIO("\n".join(lines) + "\n")),
+              patch.object(sys, "stdout", io.StringIO()) as output):
+            request_tools.main()
+        return [json.loads(line) for line in output.getvalue().splitlines()]
 
     def test_research_guide_serves_only_the_topics_available_in_this_context(self):
         main, details, setup, invalid = self.run_stdio(*(

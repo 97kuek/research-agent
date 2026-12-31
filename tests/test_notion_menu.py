@@ -32,13 +32,6 @@ class NotionMenuTest(unittest.TestCase):
         self.api = self.connection.return_value
         self.api.sources.return_value = {"items": [MINUTES]}
 
-    def legacy_read_only_key(self):
-        # 旧版で「閲覧のみ」を選んだときの保存状態を再現する。
-        key = self.target()["database"]
-        with notion.account()._db(write=True) as db:
-            db.execute("UPDATE bindings SET writable=0 WHERE key=?", (key,))
-        return key
-
     def target(self, owner="U1", channel="C1"):
         result = notion.tool(self.client, owner, channel, "find_notion_targets", {"kind": "database", "query": "議事録"})
         item, = json.loads(result)["items"]
@@ -149,18 +142,29 @@ class NotionMenuTest(unittest.TestCase):
         with self.assertRaisesRegex(notion.NotionError, "書き込んでいません"):
             notion.tool(self.client, "U1", "C1", "add_notion_page", args, current=current)
 
-    def test_discovery_preserves_read_only_access_for_manual_and_scheduled_adds(self):
-        key = self.legacy_read_only_key()
-        target = self.target()
-        self.assertEqual(key, target["database"])
-        self.assertFalse(target["write"])
-        self.assertFalse(notion.grant("U1", "C1", "read:" + key)[0].write)
-        with self.assertRaises(ValueError):
-            notion.grant("U1", "C1", "add:" + key)
-        for scheduled in (None, "add:" + key):
-            with self.subTest(scheduled=scheduled), self.assertRaisesRegex(ValueError, "閲覧限定"):
-                self.add({"database": key, "properties": {"題名": "例"}}, scheduled=scheduled)
+    def test_discovery_preserves_read_only_access_even_after_reconnecting(self):
+        # 旧版で「閲覧のみ」を選んだときの保存状態を再現する。
+        original = self.target()["database"]
+        with notion.account()._db(write=True) as db:
+            db.execute("UPDATE bindings SET writable=0 WHERE key=?", (original,))
+        for reconnect in (False, True):
+            with self.subTest(reconnect=reconnect):
+                if reconnect:
+                    self.tokens["U1"] = "mock-new-key"
+                    with self.assertRaises(ValueError):
+                        notion.grant("U1", "C1", "read:" + original)
+                target = self.target()
+                key = target["database"]
+                self.assertEqual(key != original, reconnect)
+                self.assertFalse(target["write"])
+                self.assertFalse(notion.grant("U1", "C1", "read:" + key)[0].write)
+                with self.assertRaises(ValueError):
+                    notion.grant("U1", "C1", "add:" + key)
+                for scheduled in (None, "add:" + key):
+                    with self.subTest(scheduled=scheduled), self.assertRaisesRegex(ValueError, "閲覧限定"):
+                        self.add({"database": key, "properties": {"題名": "例"}}, scheduled=scheduled)
         self.api.create.assert_not_called()
+        self.assertTrue(self.target(channel="C2")["write"])
 
     def test_connection_change_during_search_discards_the_old_results(self):
         def rotate(*args, **kwargs):
@@ -170,14 +174,3 @@ class NotionMenuTest(unittest.TestCase):
         self.api.sources.side_effect = rotate
         with self.assertRaisesRegex(ValueError, "接続が変わりました"):
             self.target()
-
-    def test_reconnecting_cannot_promote_a_read_only_destination(self):
-        previous = self.legacy_read_only_key()
-        self.tokens["U1"] = "mock-new-key"
-        with self.assertRaises(ValueError):
-            notion.grant("U1", "C1", "read:" + previous)
-        target = self.target()
-        self.assertFalse(target["write"])
-        with self.assertRaises(ValueError):
-            notion.grant("U1", "C1", "add:" + target["database"])
-        self.assertTrue(self.target(channel="C2")["write"])

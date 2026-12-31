@@ -109,43 +109,44 @@ class StoreTest(unittest.TestCase):
         self.store.complete(run_id, "{}", self.start)
         return run_id
 
-    def test_prepare_early_and_deliver_once(self):
+    def test_competing_workers_prepare_early_and_deliver_once(self):
         self.assertIsNone(self.store.claim(self.start - 1))
-        run = self.store.claim(self.start)
-        self.store.complete(run["run_id"], '{"text":"準備完了"}', self.start + 1)
-        self.store.complete(run["run_id"], "duplicate", self.start + 2)
-        self.assertIsNone(self.store.take_ready(self.due - 1))
-        self.assertEqual(self.store.take_ready(self.due)["result"], '{"text":"準備完了"}')
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            run, = filter(None, pool.map(self.store.claim, [self.start] * 4))
+            self.store.complete(run["run_id"], '{"text":"準備完了"}', self.start + 1)
+            self.store.complete(run["run_id"], "duplicate", self.start + 2)
+            self.assertIsNone(self.store.take_ready(self.due - 1))
+            ready, = filter(None, pool.map(self.store.take_ready, [self.due] * 4))
+        self.assertEqual(ready["run_id"], run["run_id"])
+        self.assertEqual(ready["result"], '{"text":"準備完了"}')
         self.assertIsNone(self.store.take_ready(self.due))
         self.store.finish(run["run_id"], "sent")
         self.assertIsNone(self.store.claim(self.due))
 
-    def test_all_identity_fields_must_match(self):
-        for field in ("owner", "channel", "thread"):
-            params = {**self.params, field: "different"}
-            identity = [params[k] for k in ("owner", "channel", "thread")]
-            with self.subTest(field=field):
-                self.assertEqual(self.store.list(*identity), [])
-                with self.assertRaises(ValueError):
-                    self.store.change(self.job["id"], 1, *identity, "delete", self.start)
-                with self.assertRaises(ValueError):
-                    self.store.save(**params, job_id=self.job["id"], revision=1)
-        self.assertEqual(self.store.list(*self.identity), [self.job])
-
-    def test_channel_listing_includes_only_the_owners_tasks_and_weekly(self):
+    def test_only_the_owners_weekly_job_is_visible_across_threads(self):
         defaults = {k: self.params[k] for k in ("owner", "channel", "scope", "now")}
         self.store.ensure_weekly(**defaults)
         self.assertFalse(self.store.ensure_weekly(**dict(defaults, owner="U2")))
         self.store.sync_review(owner="U1", channel="C1", timezone="UTC", now=self.start)
         weekly, = self.store.list("U1", "C1", "200.2")
         self.assertEqual(weekly["id"], weekly_id("C1"))
-        for owner, channel in (("U2", "C1"), ("U1", "C2")):
-            self.assertEqual(self.store.list(owner, channel), [])
-            with self.assertRaises(ValueError):
-                self.store.change(weekly["id"], 1, owner, channel, "200.2", "delete", self.start)
-            with self.assertRaises(ValueError):
-                self.store.save(**dict(self.params, owner=owner, channel=channel), job_id=weekly["id"], revision=1)
         self.assertCountEqual(self.store.list("U1", "C1"), [self.job, weekly])
+        self.assertCountEqual(self.store.list(*self.identity), [self.job, weekly])
+        for owner, channel, thread, denied in (
+            ("U2", "C1", "100.1", [self.job, weekly]),
+            ("U1", "C2", "100.1", [self.job, weekly]),
+            ("U1", "C1", "200.2", [self.job]),
+        ):
+            if thread == self.job["thread"]:
+                self.assertEqual(self.store.list(owner, channel), [])
+                self.assertEqual(self.store.list(owner, channel, thread), [])
+            params = dict(self.params, owner=owner, channel=channel, thread=thread)
+            for job in denied:
+                with self.subTest(owner=owner, channel=channel, thread=thread, job=job["id"]):
+                    with self.assertRaises(ValueError):
+                        self.store.change(job["id"], 1, owner, channel, thread, "delete", self.start)
+                    with self.assertRaises(ValueError):
+                        self.store.save(**params, job_id=job["id"], revision=1)
 
     def test_skip_backlog_and_never_overlap(self):
         now = self.due + 20 * 86400 + 28
@@ -177,6 +178,9 @@ class StoreTest(unittest.TestCase):
 
     def test_unchanged_settings_preserve_ready_delivery_even_with_old_confirmation(self):
         prepared = self.prepare()
+        with self.assertRaises(ValueError):
+            self.store.change(self.job["id"], 1, *self.identity, "resume", self.start + 10)
+        self.assertIsNone(self.store.claim(self.start + 10))
         edit = dict(self.params, job_id=self.job["id"], revision=1, now=self.due)
         for changed in ({"scope": "other"}, {"revision": 2}):
             with self.assertRaises(ValueError):
@@ -186,13 +190,6 @@ class StoreTest(unittest.TestCase):
             self.assertEqual((row["revision"], row["next_at"]), (1, self.due + 86400))
         self.assertEqual(self.store.take_ready(self.due)["run_id"], prepared)
         self.assertIsNone(self.store.take_ready(self.due))
-
-    def test_resuming_an_active_job_does_not_repeat_prepared_work(self):
-        prepared = self.prepare()
-        with self.assertRaises(ValueError):
-            self.store.change(self.job["id"], self.job["revision"], *self.identity, "resume", self.start + 10)
-        self.assertIsNone(self.store.claim(self.start + 10))
-        self.assertEqual(self.store.take_ready(self.due)["run_id"], prepared)
 
     def test_recovery_keeps_ready_and_does_not_repeat_interrupted_work(self):
         first = self.store.claim(self.start)
@@ -216,10 +213,3 @@ class StoreTest(unittest.TestCase):
         self.store.finish(prepared, "sent")
         self.store.change(self.job["id"], 1, *self.identity, "delete", self.due)
         self.assertFalse(self.store.list(*self.identity))
-
-    def test_competing_workers_claim_and_send_only_once(self):
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            run, = filter(None, pool.map(self.store.claim, [self.start] * 4))
-            self.store.complete(run["run_id"], "{}", self.start)
-            ready, = filter(None, pool.map(self.store.take_ready, [self.due] * 4))
-        self.assertEqual(ready["run_id"], run["run_id"])
