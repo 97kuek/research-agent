@@ -212,22 +212,20 @@ def _started_card(run):
     return text, plain(text)
 
 
-def respond(client, body):
-    owner, channel = body["user"]["id"], body["channel"]["id"]
-    message, action = body["message"], body["actions"][0]
-    key = sessions.thread_key(channel, message.get("thread_ts", ""))
+def respond(client, key, owner, message_ts, action):
+    channel, thread = key.split(":", 1)
     if owner not in config.ALLOWED_USER_IDS:
         return
     details = action["action_id"] == "experiment_details"
     with _lock:
-        card = controls.matching_card(key, owner, "experiment", message.get("ts"), action.get("value"), consume=False)
+        card = controls.matching_card(key, owner, "experiment", message_ts, action.get("value"), consume=False)
         if not card:
             return
         run = card["values"]
         if run["owner"] != owner or run["channel"] != channel or run.get("source_thread", key) != key:
             return
         if details:
-            _show_details(client, run, message["thread_ts"])
+            _show_details(client, run, thread)
             return
         # クリックの遅延や再配信で、通信や GPU の空きが回復した直後に自動起動しない。
         if card.get("busy_at") and Decimal(action.get("action_ts") or 0) <= Decimal(card["busy_at"]):

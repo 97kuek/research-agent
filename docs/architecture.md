@@ -28,12 +28,14 @@
 
 ## どこを変更するか
 
+**カードの操作**　[bot.py](../src/bot.py) の `on_thread_card` が実験・定期実行・Notion のボタンを受け付け、同じスレッドの操作を順に処理する。[controls.py](../src/controls.py) の `matching_card` が依頼者、投稿 ID、提案の版を照合する。コマンドの承認・却下は `on_approval` で掲示したコマンドの ID を照合する。
+
 | 変更したいこと | モデルが使うツール | Bot の担当 |
 | --- | --- | --- |
 | 回答の文章・研究手順 | `read_research_guide` | [共通指示とスキル](../.agents/README.md)を選び、必要な手順だけを渡す。[スライド](../.agents/skills/slides/SKILL.md)もこの仕組みで雛形と点検手順を案内 |
 | Slack の参照と返信の停止 | `search_slack`、`read_thread`、`set_thread_watch` | [slack_reader.py](../src/slack_reader.py) が閲覧範囲を絞り、[threadstate.py](../src/threadstate.py) が設定を保存 |
 | 個人の設定と研究室の共有事項 | `manage_memory`、`read_shared_memory` | [memory.py](../src/memory.py) が閲覧範囲と版を検査。[memory_ui.py](../src/memory_ui.py) が本人向けの返答と管理者の承認、[memory_store.py](../src/memory_store.py) が保存を担当 |
-| 判断待ちの確認 | `show_pending_actions` | [pending_actions.py](../src/pending_actions.py) が、このチャンネルで依頼者が操作できる元の投稿を本人だけに示す |
+| 判断待ちの確認 | `show_pending_actions` | [pending_actions.py](../src/pending_actions.py) が本人の判断待ちを集める。元の投稿先は [slack_reader.py](../src/slack_reader.py) の `permalink` で確認する |
 | 回答の実行情報 | `read_reply_usage` | [reply_records.py](../src/reply_records.py) が確認済みの投稿を管理。[usage_report.py](../src/usage_report.py) がスレッドの回答別明細、週報、全体集計で同じ実行ログを読む |
 | 実験の提案・起動 | `propose_experiment` | [experiments.py](../src/experiments.py) が開始カードを管理。[experiment_command.py](../src/experiment_command.py) と [gpu.py](../src/gpu.py) が条件を照合し、[experiment_runner.py](../src/experiment_runner.py) が実行 |
 | 研究資料と測定値 | `read_research_note`、`read_metrics` | [research_memory.py](../src/research_memory.py) が終了分析で省略した研究フォルダの `AGENTS.md` の原文を返す。[experiment_records.py](../src/experiment_records.py) が実験ノートと元ログを照合する |

@@ -76,12 +76,9 @@ class ExperimentTest(unittest.TestCase):
         number, card = cards[-1]
         action = "experiment_details" if details else "experiment_dismiss" if dismiss else "experiment_start"
         button = next(b for b in card["blocks"][-1]["elements"] if b["action_id"] == action)
-        body = {
-            "user": {"id": owner}, "channel": {"id": channel},
-            "message": {"thread_ts": thread or card["thread_ts"], "ts": ts or f"200.{number}"},
-            "actions": [{**button, "value": nonce or button["value"], "action_ts": action_ts}],
-        }
-        experiments.respond(self.client, body)
+        key = sessions.thread_key(channel, thread or card["thread_ts"])
+        experiments.respond(self.client, key, owner, ts or f"200.{number}",
+                            {**button, "value": nonce or button["value"], "action_ts": action_ts})
 
     def wait_for_exit(self, key=None, code=0):
         run = threadstate.get(key or self.run_key)["experiment"]

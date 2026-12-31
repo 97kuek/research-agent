@@ -91,7 +91,9 @@ class ApprovalMessagesTest(BotTestCase):
             "actions": [{"action_id": action, "action_ts": action_ts, "value": ids}],
         }
         with mock.patch.object(self.bot.threading, "Thread") as thread:
-            self.bot.answer_approval_button(self.client, body, action == self.bot.APPROVE_ACTION)
+            ack = mock.Mock()
+            self.bot.on_approval(ack, body, self.client)
+            ack.assert_called_once_with()
         for call in thread.call_args_list:
             call.kwargs["target"](*call.kwargs["args"])
 

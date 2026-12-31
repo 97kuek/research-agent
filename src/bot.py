@@ -1120,14 +1120,12 @@ def resume_thread(key, turns):
             log.exception("failed to resume the turn %s in %s", ts, key)
 
 
-def answer_approval_button(client, body, approve):
-    """承認・却下のボタンを押した人と対象の投稿を確認する。
-
-    許可していない人のボタンは無視する。CLI を動かすあいだ Slack を待たせないよう、別スレッドで進める。
-    """
+@app.action(re.compile(rf"^({APPROVE_ACTION}|{REJECT_ACTION})$"))
+def on_approval(ack, body, client):
+    """コマンドの承認・却下。CLI の実行中も Slack に応答できるようにする。"""
+    ack()
     user = body["user"]["id"]
     if user not in ALLOWED_USER_IDS:
-        log.info("ignored an approval button from %s", user)
         return
     action, message = body["actions"][0], body["message"]
     event = {
@@ -1136,40 +1134,14 @@ def answer_approval_button(client, body, approve):
         "thread_ts": message.get("thread_ts") or message["ts"],
         "user": user,
     }
+    approve = action["action_id"] == APPROVE_ACTION
     args = (client, event, None, None, approve, action["value"].split(","), message["ts"])
     threading.Thread(target=finish_approval, args=args, daemon=True).start()
 
 
-@app.action(re.compile(r"^rate_reply(?:_up|_down)?$"))
-def ignore_legacy_rating(ack):
-    """過去の評価ボタンには Slack の受信確認だけを返す。"""
-    ack()
-
-
-@app.action(APPROVE_ACTION)
-def on_approve_button(ack, body, client):
-    ack()
-    answer_approval_button(client, body, True)
-
-
-@app.action(REJECT_ACTION)
-def on_reject_button(ack, body, client):
-    ack()
-    answer_approval_button(client, body, False)
-
-
-@app.action(re.compile(r"^experiment_(start|dismiss|details)$"))
-def on_experiment(ack, body, client):
-    ack()
-    log.info("experiment button received")
-    if thread := body["message"].get("thread_ts"):
-        with thread_locks[sessions.thread_key(body["channel"]["id"], thread)]:
-            experiments.respond(client, body)
-
-
-@app.action("model_targets")
-def on_model_targets(ack):
-    # 選択の途中では何も保存しない。適用ボタンに添付された選択を使う。
+@app.action(re.compile(r"^(model_targets|rate_reply(?:_up|_down)?)$"))
+def acknowledge_only(ack):
+    """適用前のチャンネル選択と受付終了した評価ボタンは、受信確認だけ返す。"""
     ack()
 
 
@@ -1205,20 +1177,21 @@ def on_improvement(ack, body, client):
             handle_request(client, event, f"【Bot の修正依頼】{request}", None, feedback_mode=True)
 
 
-@app.action(re.compile(r"^(schedule|notion)_(confirm|dismiss)$"))
-def on_schedule(ack, body, client):
+@app.action(re.compile(r"^(experiment_(start|dismiss|details)|(schedule|notion)_(confirm|dismiss))$"))
+def on_thread_card(ack, body, client):
+    """本人用の操作は同じスレッドの提案、変更、ボタン操作と直列化する。"""
     ack()
-    owner = body["user"]["id"]
-    message = body["message"]
+    owner, message, action = body["user"]["id"], body["message"], body["actions"][0]
     if owner not in ALLOWED_USER_IDS or not message.get("thread_ts"):
         return
     key = sessions.thread_key(body["channel"]["id"], message["thread_ts"])
+    kind = action["action_id"].split("_", 1)[0]
+    if kind == "experiment":
+        log.info("experiment button received")
     with thread_locks[key]:
-        action = body["actions"][0]
-        if action["action_id"].startswith("notion_"):
-            controls.respond_notion(client, key, owner, message["ts"], action)
-        else:
-            controls.respond(client, key, owner, message["ts"], action)
+        respond = {"experiment": experiments.respond, "schedule": controls.respond_schedule,
+                   "notion": controls.respond_notion}[kind]
+        respond(client, key, owner, message["ts"], action)
 
 
 @app.action(re.compile(r"^research_review_(keep|share|skip)$"))

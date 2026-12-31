@@ -395,7 +395,7 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
                      destination=destination)
 
 
-def respond(client, key, owner, message_ts, action):
+def respond_schedule(client, key, owner, message_ts, action):
     """呼び出し側で許可利用者を照合し、スレッドのロックを持って操作する。"""
     confirm = action["action_id"] == "schedule_confirm"
     card = matching_card(key, owner, "schedule", message_ts, action.get("value"), consume=False)

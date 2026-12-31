@@ -36,7 +36,7 @@ class ReplyRecordsTest(BotTestCase):
     def test_legacy_rating_only_acknowledges_slack_without_opening_storage(self):
         ack = mock.Mock()
         with mock.patch.object(self.bot.reply_records, "_db") as database:
-            self.bot.ignore_legacy_rating(ack)
+            self.bot.acknowledge_only(ack)
         ack.assert_called_once_with()
         database.assert_not_called()
 

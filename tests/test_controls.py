@@ -54,7 +54,7 @@ class ControlsTest(BotTestCase):
         body = {"user": {"id": owner}, "channel": {"id": channel}, "message": {"thread_ts": thread, "ts": card["ts"]},
                 "actions": [{**selected, "value": token or selected["value"]}]}
         ack = mock.Mock()
-        self.bot.on_schedule(ack, body, self.client)
+        self.bot.on_thread_card(ack, body, self.client)
         ack.assert_called_once()
 
     def tasks(self):
