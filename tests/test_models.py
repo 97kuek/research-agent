@@ -3,6 +3,8 @@
 import json
 import os
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest import mock
@@ -96,6 +98,67 @@ class ModelSelectionTest(BotTestCase):
         self.claude.assert_not_called()
         self.bot.post_reply.assert_not_called()
 
+    def test_replacement_file_and_correction_arrive_before_answer(self):
+        report = self.folder / "正しい資料.pptx"
+        report.touch()
+        def download(event, _):
+            if event.get("files"):
+                receiving.set()
+                release.wait(5)
+                return [(report, "pptx")]
+            return []
+        self.enterContext(mock.patch.object(self.bot.attachments, "download", side_effect=download))
+        check = self.bot._has_followups
+        def waiting(key, ts):
+            checking.set()
+            return check(key, ts)
+        self.enterContext(mock.patch.object(self.bot, "_has_followups", waiting))
+        for model, runner, thread in (("astra", self.codex, "101.1"), ("opus", self.claude, "102.1")):
+            key = f"C1:{thread}"
+            start, ready = threading.Event(), threading.Event()
+            receiving, release, checking = threading.Event(), threading.Event(), threading.Event()
+            out = self.folder / "outbox" / f"reply-C1-{thread}"
+            out.mkdir(parents=True)
+            def run(prompt, resume, *args):
+                if not resume:
+                    (out / "初稿.md").write_text("古い内容")
+                    start.set()
+                    ready.wait(5)
+                    return "古い回答", "session", False
+                return "改訂版", "session", False
+            runner.side_effect = run
+            self.bot.post_reply.reset_mock()
+            with self.subTest(model=model), ThreadPoolExecutor(3) as workers:
+                first = workers.submit(self.mention, thread, model + " 報告の骨子を考えて", None)
+                self.assertTrue(start.wait(5))
+                event = dict(channel="C1", user="U1", ts=thread+"1", thread_ts=thread, files=[{}])
+                second = workers.submit(self.bot.on_thread_message, event, self.client, self.context)
+                self.assertTrue(receiving.wait(5))
+                third = workers.submit(self.reply, thread+"2", "間違えたこれだ", thread)
+                for _ in range(300):
+                    if thread+"2" in threadstate.get(key)["turns"]:
+                        break
+                    time.sleep(0.01)
+                ready.set()
+                self.assertTrue(checking.wait(5))
+                release.set()
+                for future in (first, second, third):
+                    future.result(timeout=5)
+                self.assertEqual(runner.call_count, 2)
+                prompt, resume, _, profile, *_ = runner.call_args.args
+                self.assertEqual(resume, "session")
+                self.assertIn(report, profile.attachments)
+                self.assertLess(prompt.index(report.name), prompt.index("間違えたこれだ"))
+                self.assertTrue((out / "held" / "初稿.md").is_file())
+                self.bot.post_reply.assert_called_once()
+                self.assertEqual(self.bot.post_reply.call_args.args[3], "改訂版")
+                state = threadstate.get(key)
+                self.assertFalse(state["turns"])
+                self.assertIn([str(report), "U1"], state["context"]["files"])
+                self.assertEqual(state["context"]["last_ts"], thread+"2")
+                self.bot.seen_events.clear()
+                self.assertFalse(self.bot.accept(event))
+
     def test_seven_models_and_effort(self):
         for index, (name, runner, model) in enumerate([
             ("Astra", self.codex, "gpt-6.3-astra"), ("SOL", self.codex, "gpt-6.2-sol"),
@@ -165,6 +228,23 @@ class ModelSelectionTest(BotTestCase):
         self.assertTrue(self.codex.call_args_list[0].args[0].startswith("$literature-review 調査"))
         self.mention("100.6", "sol 続き")
         self.assertEqual([c.args[1] for c in self.codex.call_args_list], [None, "X", "X"])
+
+    def test_late_parent_correction_reaches_the_next_model_after_the_original_answer(self):
+        self.client.conversations_replies.return_value = [{"messages": [
+            {"ts": "100.1", "user": "U1", "text": "<@B1> Notion の予定ある？"}]}]
+        self.codex.return_value = ("予定が見つかりません", "X", False)
+        self.mention("100.2", "astra 反応してる？")
+        self.codex.return_value = ("開催期間を調べると3件あります", "X", False)
+        self.mention("100.1", "Notion の予定ある？", thread=None)
+        self.assertIn("後続の質問", self.codex.call_args.args[0])
+        self.mention("100.1", "Notion の予定ある？", thread=None)
+        self.assertEqual(self.codex.call_count, 2)
+        context = threadstate.get(self.KEY)["context"]
+        self.assertEqual(context["last_ts"], "100.2")
+        self.assertEqual(context["attachments_through"], "100.2")
+        self.mention("100.3", "opus それぞれいつ？")
+        prompt = self.claude.call_args.args[0]
+        self.assertLess(prompt.index("予定が見つかりません"), prompt.index("3件あります"))
 
     def test_lost_claude_session_rebuilds_the_thread_even_after_a_model_switch(self):
         path = self.folder / "conditions.txt"

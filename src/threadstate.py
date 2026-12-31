@@ -130,6 +130,37 @@ def end_turn(key, ts):
             thread_store.put(db, key, state)
 
 
+def record_delivery(state, ts, reply_id, status):
+    """再接続時に、回答済みの投稿と取り込み済みの追記を二重に扱わない。"""
+    deliveries = state.setdefault("deliveries", {})
+    deliveries[ts] = {"reply_id": reply_id, "status": status}
+    while len(deliveries) > 20:
+        del deliveries[next(iter(deliveries))]
+
+
+def take_followups(key, ts, reply_id):
+    """同じ人の連続した追記だけを、再起動時にも元の依頼と一緒に再開できる形にする。"""
+    with edit(key) as state:
+        turns = state.get("turns", {})
+        first = turns[ts]
+        batch = []
+        for stamp in sorted(turns, key=Decimal):
+            if stamp == ts:
+                continue
+            item = turns[stamp]
+            if (Decimal(stamp) <= Decimal((first["followups"] or [ts])[-1]) or not accepts_reply(state, stamp)
+                    or not item.get("automatic") or not item.get("deferred_history")
+                    or item.get("approved") or item.get("resumed")
+                    or any(item[k] != first[k] for k in ("user", "model", "effort", "scope", "target"))):
+                break
+            batch.append((stamp, turns.pop(stamp)))
+            first["prompt"] += "\n\n【追記】\n" + item["prompt"]
+            first["files"].extend(item["files"])
+            first["followups"].append(stamp)
+            record_delivery(state, stamp, reply_id, "grouped")
+        return batch
+
+
 def due_replies(now):
     with thread_store.connect(THREADS_FILE) as db:
         records = thread_store.pending(db)
@@ -186,17 +217,20 @@ def handoff(key, scope, provider, allowed, *, owner=None, target=None):
     return "\n\n" + render("handoff") + "\n" + "\n".join(lines), files
 
 
-def _append_exchange(context, ts, provider, user, text, review=None):
+def _append_exchange(context, ts, provider, user, text, review=None, *, after=None):
     exchanges = context.setdefault("exchanges", [])
     if previous := context.pop("provider", None):
         for row in exchanges:
             row.setdefault("provider", previous)
     entry = dict(ts=ts, provider=provider, user=user, text=text)
+    if after:
+        entry["after"] = after
     if review:
         entry["review"] = review
     exchanges.append(entry)
-    # 本文の配信をやり直したときも、先に届いたボタン操作を元の依頼より後に置く。
-    context["exchanges"] = sorted(exchanges, key=lambda row: Decimal(row.get("ts") or "0"))[-6:]
+    # 投稿自体が遅れて届いたら、先に答えた質問の後に置く。配信だけの再試行は元の順序を保つ。
+    exchanges.sort(key=lambda row: Decimal(row.get("after") or row.get("ts") or "0"))
+    context["exchanges"] = exchanges[-6:]
 
 
 def remember_rejection(key, ts, owner, items):
@@ -219,7 +253,8 @@ def remember_rejection(key, ts, owner, items):
             _append_exchange(thread["context"], ts, None, owner, text)
 
 
-def remember(key, scope, provider, user, request, reply, files, *, attachments_through=None, review=None, ts=None):
+def remember(key, scope, provider, user, request, reply, files, *, attachments_through=None, review=None,
+             ts=None, after=None):
     """Slack での会話を短く保持する。本人だけに見せた相談は共有する本文と分ける。"""
     with edit(key) as thread:
         # 応答を届けるまでは再開に備えて残し、同じターンで新たに表示した相談は消さない。
@@ -229,13 +264,22 @@ def remember(key, scope, provider, user, request, reply, files, *, attachments_t
             if not questions:
                 del thread["review_questions"]
         context = thread.get("context", {})
-        # 遅れて届いた回答で添付先や夜間の相談相手を過去に戻さない。
-        if ts and context.get("last_ts") and Decimal(ts) <= Decimal(context["last_ts"]):
+        last = context.get("last_ts")
+        late = ts and last and Decimal(ts) <= Decimal(last)
+        if late and (context.get("scope") != scope or ts == last or
+                     any(row.get("ts") == ts for row in context.get("exchanges", []))):
             return False
         if context.get("scope") != scope:
             context = {"scope": scope}
+        _append_exchange(context, ts, provider, user, f"依頼: {request[:1000]}\n回答: {reply[:3000]}", review, after=after)
+        # 古い投稿にも回答を残すが、添付の確認位置と夜間の相談相手は巻き戻さない。
+        if late:
+            if files:
+                known = {str(path): user for path in files}
+                known.update(context.get("files", []))
+                context["files"] = list(known.items())[-20:]
+            return False
         context["last_ts"] = ts
-        _append_exchange(context, ts, provider, user, f"依頼: {request[:1000]}\n回答: {reply[:3000]}", review)
         known = dict(context.get("files", []))
         known.update((str(path), user) for path in files)
         context["files"] = list(known.items())[-20:]

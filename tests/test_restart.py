@@ -108,7 +108,9 @@ class ResumeTest(RestartTestCase):
         self.start_bot()
         for ts in ("200.1", "200.2"):
             self.assertFalse(self.bot.accept(dict(channel="C1", thread_ts="100.1", ts=ts, user="U1")))
-        self.assertEqual(threadstate.get(KEY)["context"]["last_ts"], "200.2")
+        context = threadstate.get(KEY)["context"]
+        self.assertEqual(context["last_ts"], "200.2")
+        self.assertEqual([x["ts"] for x in context["exchanges"]], ["200.1", "200.2"])
 
     def test_killed_turn_continues_once_in_the_same_session(self):
         self.interrupt_turn()

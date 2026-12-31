@@ -19,7 +19,7 @@ import time
 import unicodedata
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -86,6 +86,31 @@ memory_ui.register(app)
 thread_locks = defaultdict(threading.RLock)
 seen_events = set()
 _events_lock = threading.Lock()
+_uploads = {}
+
+
+def _ready(key, ts):
+    with _events_lock:
+        if event := _uploads.pop((key, ts), None):
+            event.set()
+
+
+@contextmanager
+def _registered_turn(key, ts, **record):
+    with threadstate.turn(key, ts, **record):
+        # turn の保存後、同じスレッドの実行ロックを待つ前に知らせる。
+        _ready(key, ts)
+        yield
+
+
+def _has_followups(key, ts):
+    """後から届いた短い訂正文が、その直前のファイルを追い越すのを防ぐ。"""
+    with _events_lock:
+        waiting = [done for (thread, stamp), done in _uploads.items()
+                   if thread == key and Decimal(stamp) > Decimal(ts)]
+    deadline = time.monotonic() + attachments.CONVERT_TIMEOUT
+    return (all(done.wait(max(0, deadline - time.monotonic())) for done in waiting)
+            and len(threadstate.get(key).get("turns", {})) > 1)
 
 
 def pick_model(prompt):
@@ -188,11 +213,12 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
              and event.get("user") in ALLOWED_USER_IDS)
     pending = approvals.pending(key)
     # 承認待ちのときは、添付の取得中も古いボタンを処理しない。
-    with thread_locks[key] if pending or admin else nullcontext():
-        if automatic and (pending or admin) and not threadstate.accepts_reply(threadstate.get(key), event["ts"]):
+    editing = admin and (feedback.pending() or {}).get("thread") == key
+    with thread_locks[key] if pending or editing else nullcontext():
+        if automatic and (pending or editing) and not threadstate.accepts_reply(threadstate.get(key), event["ts"]):
             return
         answer = unicodedata.normalize("NFKC", prompt).strip()
-        if admin and (draft := feedback.pending()) and draft.get("thread") == key:
+        if editing and (draft := feedback.pending()) and draft.get("thread") == key:
             if not slack_reader.internal_channel(client, channel):
                 return
             if draft.get("commit") and draft["remote"] and answer == "差分を再表示":
@@ -222,7 +248,14 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
                     client.chat_postEphemeral(channel=channel, thread_ts=thread_ts, user=event["user"],
                                               text="この投稿より前に、あなたが回答できる承認依頼はありません。")
                 return
-        handle_request(client, event, prompt, model, effort, automatic=automatic, profile=profile)
+        # 承認や修正案のロックを待つ投稿を、実行中の依頼から待たない。
+        if automatic and event.get("files"):
+            with _events_lock:
+                _uploads[key, event["ts"]] = threading.Event()
+        try:
+            handle_request(client, event, prompt, model, effort, automatic=automatic, profile=profile)
+        finally:
+            _ready(key, event["ts"])
 
 
 def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
@@ -647,7 +680,7 @@ def _thread_settings(defaults, profile, selected):
 
 def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False,
                    saved_scope=None, saved_files=(), *, approval=(), automatic=False, profile=None,
-                   schedule_selection=None, deferred_history=None):
+                   schedule_selection=None, deferred_history=None, followups=()):
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
@@ -728,11 +761,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                   and (profile.research or channel == config.ADMIN_CHANNEL_ID) and owner in ALLOWED_USER_IDS)
     # 再起動前後でメモリーの設定が変わっても、保存済みの履歴を重ねて渡さない。
     if deferred_history is None:
-        deferred_history = use_memory and ts != thread_ts
+        deferred_history = ts != thread_ts and (use_memory or bool(automatic and selected.get("turns")))
     parent = {}
     prompt, files, complete = attachments.prepare(
         client, event, prompt, state=selected, scope=scope, saved_files=saved_files,
-        include_history=not feedback_mode and not resumed and not use_memory, parent=parent,
+        include_history=not feedback_mode and not resumed and not use_memory and not deferred_history, parent=parent,
     )
     outbox = None
     memories = memory.Context(channel, owner, target)
@@ -761,15 +794,18 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     turn = nullcontext()
     if not feedback_mode:
         # 順番待ちのあいだも記録する。CLI に届く前に止まっても続けられるよう、依頼の文も残す
-        turn = threadstate.turn(
+        turn = _registered_turn(
             key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort,
             schedule_selection=schedule_selection, deferred_history=deferred_history,
             automatic=automatic, resumed=resumed, approved=bool(approval),
-            scope=scope, files=[str(path) for path in files],
+            scope=scope, target=target, files=[str(path) for path in files], complete=complete,
+            followups=list(followups),
         )
     # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
     with turn, thread_locks[key], tempfile.TemporaryDirectory() as directory:
         current = threadstate.get(key)
+        if automatic and ts not in current.get("turns", {}):
+            return  # 先の依頼に取り込み済み
         # 待っている間に、先の依頼が自動返信を止めた可能性がある。
         if automatic and not threadstate.accepts_reply(current, ts):
             return
@@ -798,6 +834,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if use_memory:
             memories = memory.prepare(client, owner, channel, target, interactive=True)
             profile = memories.profile(profile)
+        memories.followups.extend(followups)
+        latest = followups[-1] if followups else ts
         if not feedback_mode and not approval and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts, target,
                                         memories=memories, defaults=defaults,
@@ -819,6 +857,11 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if research:
                 review = review_card.question_for(current, owner, ts, target)
             previous = current.get("context", {})
+            after = previous.get("last_ts") if previous.get("scope") == scope else None
+            if after and Decimal(ts) < Decimal(after):
+                prompt = render("late_request") + "\n" + prompt
+            else:
+                after = None
             prior_review = previous.get("scope") == scope and any(
                 threadstate.personal_review(row, owner, target) for row in previous.get("exchanges", []))
             resume, cli_scope = sessions.for_turn(key, provider, memories.session_scope(scope), owner, target,
@@ -889,8 +932,34 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 if provider == "claude" and is_error and resume and "No conversation found" in result:
                     log.warning("session unavailable, starting a new one reply_id=%s", usage.reply_id)
                     result, session_id, is_error = execute(None)
+                # 両 CLI とも入力は起動時に確定する。送信前の追記は同じセッションで反映する。
+                while (session_id and not is_error and prepared and not resumed and not profile.transient
+                       and not pending and not after and not memories.restricted
+                       and _has_followups(key, latest)
+                       and not prepared[0].get("notion_write") and not approvals.pending(key)
+                       and not any((Path(directory) / name).exists() for name in request_tools.FILES)
+                       and can_share()):
+                    batch = threadstate.take_followups(key, ts, usage.reply_id)
+                    if not batch:
+                        break
+                    updates = []
+                    for latest, item in batch:
+                        memories.followups.append(latest)
+                        updates.append(item["prompt"])
+                        files.extend(map(Path, item["files"]))
+                        complete = complete and item["complete"]
+                    # 前の下書きは保留し、モデルが改めて選んだファイルだけを送る。
+                    drafts = workspace.unsent(outbox)
+                    for path in drafts:
+                        workspace.archive(path, sent=False)
+                    prompt = render("thread_update", messages="\n\n".join(updates),
+                                    drafts=json.dumps([str(outbox / workspace.HELD / p.name) for p in drafts],
+                                                      ensure_ascii=False))
+                    request = request[:600] + "\n追記: " + "\n".join(updates)[-390:]
+                    extra = ""
+                    result, session_id, is_error = execute(session_id)
             if not is_error and prepared and owner in ALLOWED_USER_IDS:
-                result, requests = controls.prepare_reply(key, ts, directory, prepared[0], result, can_share=can_share)
+                result, requests = controls.prepare_reply(key, latest, directory, prepared[0], result, can_share=can_share)
                 if memories.restricted:
                     # メモリーの内容は別の宛先に転記しない。メモリーの変更は参照した版と照合する。
                     safe = [row for row in requests if row["name"] not in (
@@ -947,12 +1016,13 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 save_session(session_id, confirmed=not is_error)
 
         try:
-            through = ts if not resumed and complete else None
+            through = latest if not resumed and complete else None
             if not requests and not feedback_mode:
                 reply = dict(text=result, reply_id=usage.reply_id, error=is_error,
                              owner=owner, scope=scope, target=target, members=members, linked=linked,
                              research=bool(research), provider=provider, request=request[:1000], summary=result[:3000],
-                             files=list(map(str, files)), review=review, through=through, memory=memories.refs)
+                             files=list(map(str, files)), review=review, through=through, memory=memories.refs,
+                             after=after, latest=latest)
                 if not replies.deliver(client, key, ts, reply, ALLOWED_USER_IDS, post_reply, upload_outbox):
                     status.clear()
                 return
@@ -973,10 +1043,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 workspace.hold(outbox)
                 return
             if owner in ALLOWED_USER_IDS and not memories.restricted:
-                if research:
-                    research_review.track(channel, owner, target, thread_ts, request_ts=ts)
-                threadstate.remember(key, scope, provider, owner, request, result, files, review=review,
-                                     attachments_through=through, ts=ts)
+                current_answer = threadstate.remember(key, scope, provider, owner, request, result, files, review=review,
+                                                      attachments_through=through, ts=latest, after=after)
+                if current_answer and research:
+                    research_review.track(channel, owner, target, thread_ts, request_ts=latest)
             upload_outbox(client, channel, thread_ts, outbox, can_share=can_share)
             if figure is not None and owner in ALLOWED_USER_IDS:
                 try:
@@ -1105,6 +1175,7 @@ def resume_thread(key, turns):
             handle_request(
                 client, event, prompt, turn["model"], turn.get("effort"), resumed=True,
                 schedule_selection=turn.get("schedule_selection"), deferred_history=turn.get("deferred_history"),
+                followups=turn.get("followups", ()),
                 saved_scope=turn.get("scope"), saved_files=turn.get("files", ()), automatic=turn.get("automatic", False),
             )
         except Exception:

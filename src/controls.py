@@ -184,6 +184,8 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *,
             def current(profile):
                 return connection and scope(profile) == target and notion.connection(owner) == connection
 
+            if name == "add_notion_page":
+                context["notion_write"] = True
             return notion.tool(client, owner, channel, name, args, current=current)
         if name == "search_slack":
             return slack_reader.search_slack(client, channel, allowed, **args)

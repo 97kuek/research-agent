@@ -79,10 +79,12 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
         status = "sent"
 
     if status == "sent" and not reply["error"] and not memory.consulted(refs):
+        latest = reply.get("latest", ts)
         current = threadstate.remember(key, reply["scope"], reply["provider"], owner, reply["request"], reply["summary"],
-                                       reply["files"], review=reply["review"], attachments_through=reply["through"], ts=ts)
+                                       reply["files"], review=reply["review"], attachments_through=reply["through"],
+                                       ts=latest, after=reply.get("after"))
         if current and reply["research"]:
-            research_review.track(channel, owner, target, thread, request_ts=ts)
+            research_review.track(channel, owner, target, thread, request_ts=latest)
 
     # 添付を始める前に配信待ちを閉じる。送信途中で止まったファイルは自動で再送しない。
     with threadstate.edit(key) as state:
@@ -90,10 +92,7 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
         if not state["replies"]:
             del state["replies"]
         # 古い返信が遅れて届いても、再起動後に後続の依頼を再実行しない。
-        deliveries = state.setdefault("deliveries", {})
-        deliveries[ts] = {"reply_id": reply["reply_id"], "status": status}
-        if len(deliveries) > 20:
-            del deliveries[next(iter(deliveries))]
+        threadstate.record_delivery(state, ts, reply["reply_id"], status)
     if status != "sent" or reply["error"]:
         workspace.hold(outbox)
         return status == "sent"
