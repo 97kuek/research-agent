@@ -1,35 +1,28 @@
-"""Slack の1スレッドに実験を1件だけ結び付け、終了記録ができたときに一度報告する。"""
+"""実験の確認カード、開始と終了の監視、Slack への結果配信をスレッド単位で管理する。"""
 
-import json
 import logging
 import shlex
-import tempfile
 import threading
 import time
-from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
-from pathlib import Path
 from statistics import median
 from zoneinfo import ZoneInfo
 
-from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
-from . import figure_candidates, figures, profiles, request_tools, research_memory
-from . import memory, sessions, skills, slack_delivery, slack_reader, threadstate
-from .prompts import experiment_result, render
+from . import config, controls, experiment_command, experiment_records, experiment_report, experiment_run
+from . import experiment_runner, figures, memory, sessions, slack_delivery, slack_reader, threadstate
+from .experiment_report import can_publish, context, research_context
+from .experiment_run import current_profile as _profile, output_folder as _folder
 from .slack_blocks import actions, labeled, plain, posted_ts
-from .usage import Usage
+
+__all__ = (
+    "preview", "withdraw_preview", "respond", "capture_report_settings", "poll",
+    "context", "research_context", "can_publish", "publish_figure",
+)
 
 log = logging.getLogger(__name__)
 _lock = threading.RLock()
-_GPU_WAIT = "GPU は使用中です。空いたら「開始」を押してください。"
-_SLACK_WAIT = "Slack との通信に失敗しました。時間をおいてもう一度「開始」を押してください。"
-_ANALYSIS_FAILED = "結果の分析が途中で止まりました。このスレッドで「記録からもう一度分析して」と依頼できます。"
 _CHOICES = (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))
-
-
-def _folder(run):
-    return threadstate.THREADS_FILE.parent / "experiments" / run["id"]
 
 
 def capture_report_settings(thread):
@@ -38,26 +31,6 @@ def capture_report_settings(thread):
     if (run and run["phase"] in ("starting", "running") and "report_settings" not in run
             and (_folder(run) / "returncode").is_file()):
         run["report_settings"] = {name: thread.get(name) or run[name] for name in ("model", "effort")}
-
-
-def _profile(client, run, *, starting=False):
-    if run["owner"] not in config.ALLOWED_USER_IDS:
-        raise ValueError("依頼者の権限を確認できません。")
-    profile = profiles.current(client, run["channel"])
-    if profile is None:
-        raise ValueError("研究チャンネルを確認できません。")
-    if not profile.research or controls.scope(profile) != run["scope"]:
-        raise ValueError("作業場または権限が変わりました。実験を改めて確認してください。")
-    if starting and not profile.experiments:
-        raise ValueError("このチャンネルでは新しい実験の開始が無効です。")
-    return profile
-
-
-def _title(value):
-    name = " ".join(value.split()).lstrip("▶︎️ ").strip()
-    if not name or len(name) > 50 or any(c in name for c in "<>") or slack_reader.contains_private_text(name):
-        raise ValueError("実験名はメンションやリンクを含めず、50文字以内で簡潔に書いてください。")
-    return name
 
 
 def _close_message(client, channel, ts, text):
@@ -75,34 +48,6 @@ def _close_parent(client, run):
             return
         threadstate.set_watch(key, str(time.time()), enabled=False)
         _close_message(client, run["channel"], parent, f"▶︎{run['title']}（未開始）")
-
-
-def _prepare_preview(client, key, owner, model, effort, target, args):
-    channel = key.split(":", 1)[0]
-    run = dict(**args, owner=owner, channel=channel, source_thread=key,
-               model=model, effort=effort, scope=target)
-    run["title"] = _title(run["title"])
-    profile = _profile(client, run, starting=True)
-    notice = ""
-    run["uuid"] = None
-    if args["gpu_index"] >= 0:
-        try:
-            device = gpu.idle_gpu(args["gpu_index"])
-            run.update(uuid=device.uuid, gpu_preview=device.summary)
-        except gpu.Busy as exc:
-            # 機器を特定できたときだけ、空き次第本人が開始できる案を残す。
-            if not exc.uuid:
-                raise
-            run.update(uuid=exc.uuid, gpu_preview=str(exc))
-            notice = _GPU_WAIT
-    try:
-        argv, run["digest"] = experiment_command.prepare(profile, model, args["command"], args["gpu_index"])
-    except ValueError as exc:
-        log.warning("experiment preparation rejected (%s)", exc)
-        raise ValueError("実行方法を確認できず、開始カードを作れませんでした。実験は始まっていません。"
-                         "このスレッドで「実行方法を直して再提案して」と依頼できます。") from None
-    run["execution"] = shlex.join(argv)
-    return run, notice
 
 
 def _preview_text(run, action, notice):
@@ -137,7 +82,7 @@ def preview(client, key, owner, model, effort, target, args, *, before_card=None
         if previous and previous["phase"] in ("starting", "running", "recording", "retry", "reporting", "sending"):
             raise ValueError("このスレッドの実験が進行中です。別の実験は新しいスレッドから依頼してください。")
         try:
-            run, notice = _prepare_preview(client, key, owner, model, effort, target, args)
+            run, notice = experiment_run.prepare_preview(client, key, owner, model, effort, target, args)
         except Exception:
             if previous_ts:
                 _close_message(client, key.split(":", 1)[0], previous_ts, "条件が変わったため、前の案を取り下げました。")
@@ -236,8 +181,8 @@ def respond(client, key, owner, message_ts, action):
         if action["action_id"] == "experiment_start":
             run.setdefault("source_thread", key)
             try:
-                run_key, run = _start(client, card)
-            except _RetryStart as exc:
+                run_key, run = experiment_run.start(client, card)
+            except experiment_run.RetryStart as exc:
                 # 未開始が確実なときだけ同じカードを戻す。提案時刻と承認内容は変えない。
                 card["busy_at"] = action.get("action_ts")
                 with threadstate.edit(key) as state:
@@ -260,256 +205,6 @@ def respond(client, key, owner, message_ts, action):
         client.chat_update(channel=channel, ts=card["ts"], text=text, blocks=[plain(text)])
 
 
-class _RetryStart(ValueError):
-    """実験は未起動で、同じ承認内容を本人が再確認できる。"""
-
-
-def _start(client, card):
-    run = card["values"]
-    command, execution = run["command"], run.get("execution")
-
-    def checked_command(profile):
-        argv, digest = experiment_command.prepare(profile, run["model"], command, run["gpu_index"])
-        if digest != run["digest"]:
-            raise ValueError("実行ファイルが変わりました。変更を確認してください。")
-        if shlex.join(argv) != execution:
-            raise ValueError("Python または引数を再確認するため、実験を改めて依頼してください。")
-        return argv
-
-    def checked_profile():
-        try:
-            return _profile(client, run, starting=True)
-        except ValueError:
-            raise
-        except Exception as exc:
-            if slack_delivery.temporary(exc):
-                raise _RetryStart(_SLACK_WAIT) from exc
-            raise ValueError("実験の権限を確認できませんでした。") from exc
-
-    def checked_resources():
-        if time.time() - run["at"] > controls.CARD_TTL:
-            raise ValueError("確認から1時間を過ぎました。再度依頼してください。")
-        profile = checked_profile()
-        if run["uuid"]:
-            try:
-                current = gpu.idle_gpu(run["gpu_index"]).uuid
-            except gpu.Busy as exc:
-                if exc.uuid == run["uuid"]:
-                    raise _RetryStart(_GPU_WAIT) from exc
-                current = exc.uuid
-            if current != run["uuid"]:
-                raise ValueError("対象の GPU が変わりました。再度確認してください。")
-        return profile
-
-    checked_command(checked_resources())
-    # 開始操作は直列に処理する。自分の仮記録を作る前に他の実験の予約だけを調べる。
-    if run["uuid"] and any(other["uuid"] == run["uuid"] and other["phase"] in ("starting", "running")
-                           for other in threadstate.experiments().values()):
-        raise _RetryStart(_GPU_WAIT)
-    folder = _folder({"id": card["token"]})
-    if folder.exists():
-        raise ValueError("実験の保存先に以前の記録があります。")
-    # 親投稿の直後に GPU が埋まった場合、次のクリックでも同じ実験スレッドを使う。
-    reuse = "parent_ts" in run
-    if not reuse:
-        title = "▶︎" + run["title"]
-        # 二重投稿を避ける。Slack が受理していないと分かる場合だけ同じカードで確認し直す。
-        try:
-            parent = slack_delivery.without_retries(client).chat_postMessage(
-                channel=run["channel"], text=title, blocks=[plain(title)], mrkdwn=False)
-        except Exception as exc:
-            if slack_delivery.not_sent(exc):
-                raise _RetryStart(_SLACK_WAIT) from exc
-            raise
-        run["parent_ts"] = posted_ts(parent, run["channel"])
-    key = sessions.thread_key(run["channel"], run["parent_ts"])
-    if threadstate.get(key).get("experiment"):
-        raise ValueError("このスレッドにはすでに実験があります。")
-    if not reuse:
-        threadstate.update(key, model=run["model"], effort=run["effort"])
-    try:
-        run["permalink"] = slack_reader.permalink(client, run["channel"], run["parent_ts"])
-    except Exception as exc:
-        if reuse:
-            if slack_delivery.temporary(exc):
-                raise _RetryStart(_SLACK_WAIT) from exc
-            raise ValueError("実験スレッドを確認できません。改めて依頼してください。") from None
-        log.warning("could not get permalink for %s", key)
-    profile = checked_profile()
-    # 再試行用のカードには親投稿と元の依頼を残し、実験ノートには実行コマンドを残す。
-    run = run.copy()
-    run.pop("parent_ts")
-    run.update(id=card["token"], card=card["ts"], phase="starting", started=time.time(),
-               command=run.pop("execution"), output_variables=list(experiment_runner.OUTPUT_DIRS))
-    threadstate.update(key, experiment={**run, "start_card": {}})
-    try:
-        experiment_records.record(profile.work_dir, key, run, folder)
-    except Exception:
-        log.exception("could not create experiment record")
-        threadstate.update(key, experiment={**run, "phase": "not_started"})
-        raise ValueError("実験ノートに記録できません。作業場を確認してください。") from None
-    try:
-        # ノートの保存待ちに共有範囲、GPU の空き、実行ファイルが変わる場合がある。
-        argv = checked_command(checked_resources())
-        experiment_runner.launch(folder, profile.work_dir, argv, run["uuid"], config.CLI_ENV)
-    except (ValueError, FileExistsError) as exc:
-        # 取消の書き込み中に停止しても、起動や終了分析には戻さない。
-        run.update(phase="not_started", cancel_pending={})
-        threadstate.update(key, experiment=run)
-        # 同じカードで再試行できるのは、起動前の仮記録を取り消せたときだけ。
-        retry = isinstance(exc, _RetryStart)
-        if not _cancel_start(client, key, run, profile=profile, retry=retry):
-            raise ValueError("実験ノートの取り消しを確認できません。") from None
-        if isinstance(exc, FileExistsError):
-            raise ValueError("実験の保存先に以前の記録があります。") from None
-        raise
-    with threadstate.edit(key) as thread:
-        run = thread["experiment"]
-        run["phase"] = "running"
-    _register_started(key)
-    return key, run
-
-
-def _register_started(key):
-    """返信設定の保存に失敗しても、起動した実験の記録と報告を続ける。"""
-    try:
-        sessions.register(key)
-    except (OSError, ValueError):
-        log.warning("could not register experiment thread %s", key)
-
-
-def _cancel_start(client, key, run, *, profile=None, retry=False):
-    """未起動の仮記録だけを閉じる。復旧時にはカードも開始権も復元しない。"""
-    try:
-        if profile is None:
-            if key.split(":", 1)[0] != run["channel"] or _folder(run).exists():
-                raise ValueError("未起動の実験を確認できません。")
-            profile = _profile(client, run)
-        experiment_records.cancel_start(profile.work_dir, key, run, _folder(run), retry=retry)
-    except Exception as exc:
-        if isinstance(exc, experiment_records.NotebookBusy) or slack_delivery.temporary(exc):
-            slack_delivery.defer(run["cancel_pending"], exc)
-        else:
-            log.warning("could not cancel provisional experiment (%s)", type(exc).__name__)
-            del run["cancel_pending"]
-        threadstate.update(key, experiment=run)
-        return False
-    with threadstate.edit(key) as thread:
-        if retry:
-            del thread["experiment"]
-        else:
-            del thread["experiment"]["cancel_pending"]
-    return True
-
-
-def _research_material(work_dir, *, notes=None):
-    """終了報告は CLI のファイル操作を使えないので、長い資料の原文を手元に残す。"""
-    try:
-        documents = research_memory.written_documents(research_memory.documents(work_dir))
-    except (OSError, ValueError):
-        return {"注意": "研究資料を確認できません（AGENTS.md は128 KiBまで）。判断を左右する条件が不明なら本人に確認する。"}
-    material = {name: research_memory.excerpt(text) for name, text in documents.items()}
-    if material != documents:
-        if notes is None:
-            source = "同じ研究フォルダの元ファイル"
-        else:
-            notes.update({name: text for name, text in documents.items() if material[name] != text})
-            source = "read_research_note（name と offset）"
-        material["省略した箇所の確認先"] = source
-    return material
-
-
-def research_context(work_dir):
-    material = _research_material(work_dir)
-    if not material:
-        return ""
-    return "\n\n" + render("research_material", record=json.dumps(material, ensure_ascii=False))
-
-
-def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates):
-    """終了記録を資料として渡す。対話のセッションや承認、予定の変更権限は引き継がない。"""
-    channel, thread = key.split(":", 1)
-    choice = run.get("report_settings", run)
-    ctx = {"experiments": profile.experiments, "report": True}
-    # 参照権限は実験の設定と照合する。報告用の一時設定は CLI にだけ渡す。
-    base_profile = profile
-    memories = memory.prepare(client, run["owner"], channel, run["scope"])
-    if memories.shared:
-        ctx["shared_memory"] = True
-        profile = memories.profile(profile)
-    if profile.research:
-        ctx["paper_thread"] = thread
-    profile = controls.improved(profile, channel)
-    if groups:
-        ctx["metrics"] = figures.summary(groups)
-    if candidates:
-        ctx["candidates"] = {mid: name for mid, (name, _) in candidates.items()}
-    profile = replace(profile, prompt=profile.prompt + skills.instructions(ctx))
-    plots = figures.Review(groups, candidates)
-    notes = {}
-    research = None if profile.external else _research_material(profile.work_dir, notes=notes)
-    if notes:
-        ctx["research_notes"] = list(notes)
-    prompt = experiment_result(run, code, tail, ctx, research=research)
-    with tempfile.TemporaryDirectory() as folder:
-        root = Path(folder)
-        request_tools.write_context(root, ctx)
-        settings = json.loads(profile.settings)
-        settings["autoMemoryEnabled"] = False
-        settings["permissions"]["allow"] = []
-        settings["permissions"]["deny"].extend(["Bash", "Edit", "Write", "WebFetch", "WebSearch", "Agent"])
-        review = replace(profile, name="experiment-report", guard=False,
-                         settings=json.dumps(settings), effort=choice["effort"], request_dir=root)
-
-        def read(name, args):
-            if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, controls.scope(base_profile)):
-                raise ValueError("この実験を参照できません。")
-            if name == "read_memory":
-                return memories.read(client, **args)
-            if name in request_tools.FIGURE_TOOLS:
-                return plots.call(name, args)
-            if name == "read_research_note":
-                return research_memory.read_note(notes, **args)
-            if name == "read_paper_history":
-                _profile(client, run)
-                return slack_reader.paper_history(client, channel, thread, **args)
-            if name == "read_thread":
-                return slack_reader.read_thread(client, channel, config.ALLOWED_USER_IDS, thread,
-                                                after=args.get("after"), requester=run["owner"])
-            if name == "read_metrics":
-                return experiment_records.read_metrics(profile.work_dir, key, run, _folder(run), **args)
-            raise ValueError("この実験の会話か測定値を指定してください。")
-
-        env = {"AGENT_THREAD": "experiment:" + run["id"]}
-        usage = Usage(key, choice["model"], review.effort, None, False, experiment=True)
-        try:
-            with request_tools.serve_reader(root, ctx, env, read):
-                result, _, failed = run_turn(client, channel, thread, prompt, None, choice["model"], review, usage, env, 0)
-        except Exception as exc:
-            usage.failed(exc)
-            log.error("experiment analysis failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)
-            failed = True
-        if failed:
-            result = _ANALYSIS_FAILED
-        usage.finish(failed)
-        try:
-            requests = [] if failed else request_tools.read_requests(root, ctx)
-        except (OSError, ValueError):
-            log.warning("invalid experiment proposal reply_id=%s", usage.reply_id)
-            requests = []
-            result += "\n図や次の実験の提案を確認できませんでした。"
-        proposals = {item["name"]: item["arguments"] for item in requests}
-        if memories.refs:
-            proposals["memory"] = memories.refs
-        if not failed and plots.selected:
-            try:
-                proposals["image"] = plots.save(_folder(run))
-            except (OSError, ValueError):
-                log.exception("could not save reviewed figure")
-                result += "\n図を保存できませんでした。"
-        return result, usage.reply_id, proposals
-
-
 def _send_figure(client, key, run, content, *, paper=None):
     channel, thread = key.split(":", 1)
     if len(content) > config.MAX_ATTACHMENT_BYTES:
@@ -521,34 +216,6 @@ def _send_figure(client, key, run, content, *, paper=None):
                                       filename="figure.pdf" if paper else "figure.png", title=title)
     if not response.get("ok") or not response.get("files"):
         raise ValueError("図の添付を確認できませんでした。")
-
-
-def can_publish(run, owner, channel, target):
-    plot = run and run.get("figure")
-    return bool(plot and plot.get("code") and plot.get("source") and run["phase"] == "sent" and run.get("code") == 0
-                and run["owner"] == owner and run["channel"] == channel and run["scope"] == target)
-
-
-def context(key, run, owner, allowed, target, *, paper=False):
-    """同じ実験の続きで参照できる実行記録と図を案内する。"""
-    if not controls.readable_experiment(run, key.split(":", 1)[0], allowed, target):
-        return ""
-    if run.get("phase") == "not_started":
-        return f"\n\n{run['title']} は開始前に中止した。"
-    status = f"終了コード {run['code']}" if run.get("code") is not None else "終了は未確認"
-    text = (f"\n\n【実験ノート {key}】{run['title']}　{status}\n{run['command']}"
-            "\n実行時刻、ログの場所、測定値は作業場の EXPERIMENTS.sqlite3 で確認できる。")
-    if paper:
-        plot = run["figure"]
-        text += (f"\n終了時の図は測定値から作図済み（掲載幅 {plot.get('width_mm', 85)} mm、"
-                 f"基本の文字サイズ {plot.get('font_pt', 8)} pt）。")
-    elif run.get("figure") and run["owner"] == owner and not run["figure"].get("code"):
-        text += "\n以前の図は作図コードがないため、元の測定値から改めて作図する。"
-    elif run.get("artifact") and run["owner"] == owner:
-        image = run["artifact"]
-        filename = image.get("filename") or image["name"] + ".png"
-        text += f"\n実験が生成した図（資料）　{filename}　出所は同じ実験の出力ログを参照。"
-    return text
 
 
 def publish_figure(client, key, owner, target, args):
@@ -744,8 +411,8 @@ def _after_report(client, key, run, post_reply):
             post_reply(client, channel, thread, notice)
 
 
-def _finish(client, key, run, code, run_turn, post_reply):
-    channel = key.split(":", 1)[0]
+def _finish(client, key, run, run_turn, post_reply):
+    """記録、分析、配信の区切りごとに進捗を保存し、再起動後も完了した作業を繰り返さない。"""
     try:
         try:
             profile = _profile(client, run)
@@ -754,57 +421,10 @@ def _finish(client, key, run, code, run_turn, post_reply):
                 raise
             _retry(key, run, exc)
             return
-        resumed = run.get("resumed_from")
-        if (channel != run["channel"]
-                or code is not None and experiment_runner.inspect_run(_folder(run)) != ("finished", code)):
-            raise ValueError("実験の終了記録を照合できません。")
-        if code is not None:
-            # 起動からスレッド登録までの間に停止した実験も、終了報告への返信を受け取る。
-            _register_started(key)
-        points, tail = [], None
-        if resumed != "reporting":
-            try:
-                tail = experiment_records.record(profile.work_dir, key, run, _folder(run), code=code,
-                                                 finished=True, points=points)
-            except experiment_records.NotebookBusy:
-                raise
-            except Exception:
-                log.exception("could not update experiment record")
-        if resumed and tail is None:
-            # DB 確定直後に中断した場合も、確定済みの記録を上書きせず元ログから復元する。
-            tail, points = experiment_records.verified_output(profile.work_dir, key, run, _folder(run), report=True)
+        tail, points = experiment_run.record_result(key, run, profile)
         run["phase"] = "reporting"
         threadstate.update(key, experiment=run)
-        parts = []
-        if code is None:
-            parts.append("終了状態を確認できません。再実行は保留しました。")
-        elif code != 0:
-            parts.append("実験に失敗しました。")
-        reply_id, proposals = None, {}
-        if code is not None and tail is not None:
-            candidates = {}
-            if code == 0:
-                try:
-                    files = figure_candidates.collect(_folder(run))
-                    candidates = {f"f{i}": item for i, item in enumerate(files.items(), 1)}
-                except Exception:
-                    log.exception("could not read experiment figures")
-            try:
-                groups = figures.series(points)
-                del points
-                result, reply_id, proposals = _analyze(client, key, run, profile, code, tail, run_turn,
-                                                       groups, candidates)
-                parts.append(result or _ANALYSIS_FAILED)
-            except Exception:
-                log.exception("experiment analysis failed")
-                parts.append(_ANALYSIS_FAILED)
-        if tail is None:
-            parts.append("実験ノートまたはログを確認できず、自動分析を保留しました。")
-        report = dict(text="\n".join(parts), reply_id=reply_id, followup=proposals.get("propose_experiment"))
-        if "image" in proposals:
-            report["image"] = proposals["image"]
-        if "memory" in proposals:
-            report["memory"] = proposals["memory"]
+        report = experiment_report.prepare(client, key, run, profile, tail, points, run_turn)
         run.update(phase="sending", report=report)
         threadstate.update(key, experiment=run)
     except experiment_records.NotebookBusy:
@@ -833,7 +453,7 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
         if (recover and due is None) or (due is not None and time.time() >= due):
             pending.pop("retry_at", None)
             threadstate.update(key, experiment=run)
-            submit(_cancel_start, client, key, run)
+            submit(experiment_run.cancel_start, client, key, run)
         return
     if run["phase"] == "sent":
         # 更新中の重複を避ける。再起動後は同じカードだけを再度更新できる。
@@ -861,7 +481,7 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
     if (recover and run["phase"] in ("recording", "reporting")) or retry:
         run["phase"] = "recording"
         threadstate.update(key, experiment=run)
-        submit(_finish, client, key, run, run["code"], run_turn, post_reply)
+        submit(_finish, client, key, run, run_turn, post_reply)
         return
     if run["phase"] not in ("starting", "running"):
         return
@@ -869,7 +489,7 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
     if (recover and state == "running" and key.split(":", 1)[0] == run["channel"]
             and not sessions.is_registered(key)):
         _profile(client, run)
-        _register_started(key)
+        experiment_run.register_started(key)
     if state == "running":
         if "start_card" in run:
             due = run["start_card"].get("retry_at")
@@ -884,7 +504,7 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
             run = thread["experiment"]
             run.pop("start_card", None)
             run.update(phase="recording", code=code, ended=ended)
-        submit(_finish, client, key, run, code, run_turn, post_reply)
+        submit(_finish, client, key, run, run_turn, post_reply)
 
 
 def _expire_card(client, run, ts):
