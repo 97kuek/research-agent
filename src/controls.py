@@ -52,9 +52,9 @@ def scope(profile):
 
 def prepare(directory, owner, channel, thread, target, *, research=False, experiments=False, paper=False, mentions_only=False,
             notion_access=None, external=False, memories=None, defaults=None):
-    """実行先や権限を決める情報は Bot 側に残す。本人の予定のうち週報はチャンネル内で管理する。"""
+    """同じチャンネルと作業場で本人が管理する予定を渡す。配信先は Bot 側で照合する。"""
     schedules = store()
-    rows = [row for row in schedules.list(owner, channel, thread) if row["scope"] == target]
+    rows = [row for row in schedules.list(owner, channel) if row["scope"] == target]
     by_id = {row["id"]: row for row in rows}
     fields = ("task", "cron", "timezone", "lead_minutes", "model", "effort")
     research = research and not external
@@ -91,6 +91,10 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
             job["model"], job["effort"] = jobs.selection(row, defaults or ("channel", "channel"))
         if not row["thread"]:
             job["destination"] = "このチャンネルの新しい親投稿"
+        elif row["thread"] != thread:
+            job.update(destination="別のスレッド", thread_key=f"{channel}:{row['thread']}")
+        else:
+            job["destination"] = "このスレッド"
         if row["active"]:
             job["next_due_at"] = _when(row["next_at"], row["timezone"])
         if row.get("notion"):
@@ -105,8 +109,9 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
         new = new and values["restore_weekly"] == deleted
     update = (card.get("action") == "update" and previous is not None
               and values.get("revision") == previous["revision"])
+    destination = (previous and previous["thread"]) or thread
     if ((new or update) and card.get("ts") and card.get("token") and values.get("owner") == owner
-            and values.get("channel") == channel and values.get("thread") == thread
+            and values.get("channel") == channel and values.get("thread") == destination
             and values.get("scope") == target and all(k in values for k in fields)):
         # 確認待ちのカードで時刻だけを直すときも、既定への追従を固定値に変えない。
         context["pending_schedule"] = {k: values[k] if values[k] is not None else "channel" for k in fields}
@@ -231,13 +236,16 @@ def _cards(key, kind):
 
 
 def show_card(client, key, owner, kind, *, title, body, choices, values, action=None, before_card=None,
-              replace_ts=None):
+              replace_ts=None, destination=None):
     """呼び出し側で同じ種類の提案とボタン操作を直列化する。"""
     channel, thread = key.split(":", 1)
     cards = _cards(key, kind)
     ts = replace_ts or cards.get(owner, {}).get("ts")
     token = secrets.token_hex(16)
-    blocks = [plain(body), actions(kind, token, choices)]
+    blocks = [plain(body)]
+    if destination:
+        blocks.append(destination)
+    blocks.append(actions(kind, token, choices))
     if before_card:
         before_card()
     if ts:
@@ -277,7 +285,8 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
             raise ValueError("週報の設定が変わりました。最新の予定を確認してください。")
         values["restore_weekly"] = deleted
     if previous:
-        values.update(job_id=previous["id"], revision=previous["revision"])
+        # カードは依頼を受けたスレッドに出し、配信先は元の予定から引き継ぐ。
+        values.update(job_id=previous["id"], revision=previous["revision"], thread=previous["thread"] or thread)
     if action in ("save", "update"):
         def selection(key, mentioned, allowed):
             value = args.get(key, previous[key] if previous else mentioned)
@@ -302,6 +311,20 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
 def _unchanged(job):
     note = f"すでに{jobs.describe(job['cron'])}（{_zone(job['timezone'])}）の設定です。"
     return note if job["active"] else note + "現在は一時停止中です。"
+
+
+def _schedule_destination(client, job):
+    """依頼文は plain_text のまま、Slack が返した配信先だけをリンクにする。"""
+    channel, thread = job["channel"], job["thread"]
+    try:
+        result = client.chat_getPermalink(channel=channel, message_ts=thread)
+        url = result["permalink"]
+        if result.get("channel", channel) == channel and isinstance(url, str) and url.startswith("https://"):
+            return {"type": "section", "text": {"type": "mrkdwn", "text": f"配信先\n<{url}|元のスレッドを開く>"}}
+    except Exception as exc:
+        log.warning("schedule destination link unavailable (%s)", type(exc).__name__)
+    # 親投稿を削除済みでも、その予定を停止・削除できるようにする。
+    return plain("配信先\n元のスレッド（リンクを取得できませんでした）")
 
 
 def _schedule_card(client, key, owner, values, action, *, before_card=None, replace_ts=None, revise_pending=True):
@@ -339,8 +362,11 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
     title = f"この定期実行を{label}しますか？"
     if values.get("restore_weekly"):
         title = "週報をもう一度登録しますか？"
+    destination = None
     if values.get("restore_weekly") or (previous and not previous["thread"]):
         text += "\n\n配信先\nこのチャンネルの新しい親投稿"
+    elif previous and previous["thread"] != key.split(":", 1)[1]:
+        destination = _schedule_destination(client, previous)
     confirm = "予定を" + label
     status = previous and previous.get("last_status")
     if status in ("waiting", "running", "ready"):
@@ -357,7 +383,8 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
         title += f"\n\n現在、結果を配信中です。配信後に「{confirm}」を押してください。"
     choices = (("confirm", confirm), ("dismiss", "この案を見送る"))
     return show_card(client, key, owner, "schedule", title=title, body=title + "\n\n" + text,
-                     choices=choices, values=values, action=action, before_card=before_card, replace_ts=replace_ts)
+                     choices=choices, values=values, action=action, before_card=before_card, replace_ts=replace_ts,
+                     destination=destination)
 
 
 def respond(client, key, owner, message_ts, action):

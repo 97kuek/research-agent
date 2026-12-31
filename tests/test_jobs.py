@@ -130,19 +130,20 @@ class StoreTest(unittest.TestCase):
                     self.store.save(**params, job_id=self.job["id"], revision=1)
         self.assertEqual(self.store.list(*self.identity), [self.job])
 
-    def test_only_the_weekly_owner_can_manage_it_from_other_threads_in_the_same_channel(self):
+    def test_channel_listing_includes_only_the_owners_tasks_and_weekly(self):
         defaults = {k: v for k, v in self.params.items() if k not in ("thread", "cron", "lead_minutes")}
         self.store.ensure_weekly(**defaults)
         self.assertFalse(self.store.ensure_weekly(**dict(defaults, owner="U2")))
+        self.store.sync_review(owner="U1", channel="C1", timezone="UTC", now=self.start)
         weekly, = self.store.list("U1", "C1", "200.2")
         self.assertEqual(weekly["id"], weekly_id("C1"))
         for owner, channel in (("U2", "C1"), ("U1", "C2")):
-            self.assertEqual(self.store.list(owner, channel, "200.2"), [])
+            self.assertEqual(self.store.list(owner, channel), [])
             with self.assertRaises(ValueError):
                 self.store.change(weekly["id"], 1, owner, channel, "200.2", "delete", self.start)
             with self.assertRaises(ValueError):
                 self.store.save(**dict(self.params, owner=owner, channel=channel), job_id=weekly["id"], revision=1)
-        self.assertCountEqual(self.store.list(*self.identity), [self.job, weekly])
+        self.assertCountEqual(self.store.list("U1", "C1"), [self.job, weekly])
 
     def test_skip_backlog_and_never_overlap(self):
         now = self.due + 20 * 86400 + 28

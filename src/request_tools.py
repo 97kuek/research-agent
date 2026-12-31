@@ -138,8 +138,9 @@ def _metrics_tool(*, nightly=False):
 
 
 def _tools(context, *, topics=None):
-    listing = _tool("list_tasks", "このスレッドの予定と、本人が管理する研究チャンネルの週報を一覧にする。"
-                    "ID、次回予定、実行・配信状態、確認待ちの案（pending）を含む。", {}, [])
+    listing = _tool("list_tasks", "このチャンネルで本人が登録した予定と週報を一覧にする。"
+                    "ID、配信先、次回予定、実行・配信状態、このスレッドで確認待ちの案（pending）を含む。"
+                    "別スレッドの予定も配信先を保って変更できる。対象を絞れないときは本人に確認する。", {}, [])
     if context is None:
         return [listing]
     if "nightly_metrics" in context:

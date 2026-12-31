@@ -30,7 +30,7 @@ class ControlsTest(BotTestCase):
         self.schedule = dict(task="実験ごとの結果を集計する", cron="0 8 * * 1-5", lead_minutes=10)
         self.runs = []
 
-    def request(self, name, args, ts="100.1", model="astra"):
+    def request(self, name, args, ts="100.1", model="astra", *, thread="100.1"):
         def run(prompt, session, model, profile, on_event, env):
             directory = profile.request_dir
             context = json.loads((directory / "context.json").read_text())
@@ -39,7 +39,7 @@ class ControlsTest(BotTestCase):
                 self.assertFalse(request_tools._call(directory, context, name, args)["isError"])
             return "応答", None, False
         with mock.patch.object(self.bot, "run_codex", run), mock.patch.object(self.bot, "run_claude", run):
-            self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts, "thread_ts": "100.1",
+            self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts, "thread_ts": thread,
                                  "text": f"<@BOT> {model} いつもの集計、見やすくしてほしい"}, self.client)
         self.assertFalse(self.runs[-1][1].request_dir.exists())
 
@@ -308,14 +308,23 @@ class ControlsTest(BotTestCase):
         self.assertEqual(self.runs[-1][2]["jobs"], [])
         self.assertEqual(len(self.tasks()), 1)
 
-    def test_schedule_edit_pause_resume_and_delete(self):
+    def test_schedule_edit_pause_resume_and_delete_from_another_thread(self):
         self.request("schedule_task", self.schedule)
         original = self.posted_card()
         self.press()
         job = self.tasks()[0]["id"]
-        self.request("schedule_task", {**self.schedule, "job_id": job, "cron": "0 10 * * 1"}, "100.2", "opus")
+        origin = "https://example.slack.com/archives/C1/p100100000"
+        self.client.chat_getPermalink.return_value = {"channel": "C1", "permalink": origin}
+        self.request("schedule_task", {"job_id": job, "cron": "0 10 * * 1"}, "101.2", "opus", thread="101.1")
         self.assertNotEqual(self.posted_card()["ts"], original["ts"])
-        self.assertIn("next_due_at", self.runs[-1][2]["jobs"][0])
+        listing, = self.runs[-1][2]["jobs"]
+        self.assertIn("next_due_at", listing)
+        self.assertEqual(listing["thread_key"], self.KEY)
+        self.assertEqual(self.posted_card()["thread_ts"], "101.1")
+        self.assertIn(origin, str(self.posted_card()["blocks"]))
+        self.client.chat_getPermalink.assert_called_with(channel="C1", message_ts="100.1")
+        context, _ = controls.prepare(self.folder, "U1", "C1", "101.1", self.tasks()[0]["scope"])
+        self.assertEqual(context["pending_schedule"]["job_id"], job)
         body = self.posted_card()["blocks"][0]["text"]["text"]
         self.assertEqual(body.count(self.schedule["task"]), 1)
         self.assertIn("これまでの時刻\n月〜金曜 8:00", body)
@@ -324,9 +333,12 @@ class ControlsTest(BotTestCase):
         self.assertNotIn("配信待ち", body)
         labels = [b["text"]["text"] for b in self.posted_card()["blocks"][-1]["elements"]]
         self.assertEqual(labels, ["予定を変更", "この案を見送る"])
+        self.press(thread="100.1")
+        self.press(thread="101.1", owner="U2")
         self.assertEqual(self.tasks()[0]["cron"], self.schedule["cron"])
-        self.press()
+        self.press(thread="101.1")
         self.assertEqual(self.tasks()[0]["model"], "astra")
+        self.assertEqual(self.tasks()[0]["thread"], "100.1")
         self.assertEqual(self.tasks()[0]["cron"], "0 10 * * 1")
         self.assertIn("次回予定\n", self.client.chat_update.call_args.kwargs["text"])
         store = controls.store()
@@ -334,12 +346,15 @@ class ControlsTest(BotTestCase):
             if action != "resume":
                 run = store.claim(self.tasks()[0]["next_at"])
                 store.complete(run["run_id"], "{}", run["due_at"])
-            self.request("manage_task", {"job_id": job, "action": action}, f"100.{i}")
+            if action == "delete":
+                self.client.chat_getPermalink.side_effect = TimeoutError()
+            self.request("manage_task", {"job_id": job, "action": action}, f"101.{i}", thread="101.1")
             self.assertEqual(self.client.chat_postMessage.call_count, i)
+            self.assertIn("リンクを取得できません" if action == "delete" else origin, str(self.posted_card()["blocks"]))
             self.assertEqual("next_due_at" in self.runs[-1][2]["jobs"][0], action != "resume")
             body = self.posted_card()["blocks"][0]["text"]["text"]
             self.assertEqual("この結果は届きません" in body, action != "resume")
-            self.press()
+            self.press(thread="101.1")
             self.assertEqual([r["active"] for r in self.tasks()], [] if action == "delete" else [int(action == "resume")])
             if action != "resume":
                 self.assertIsNone(store.take_ready(run["due_at"]))

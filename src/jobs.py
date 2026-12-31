@@ -214,7 +214,8 @@ class Store:
                              (owner, channel, scope)).fetchone()
             return row["revision"] if row else None
 
-    def list(self, owner, channel, thread):
+    def list(self, owner, channel, thread=None):
+        """本人の予定をチャンネル全体か、指定した配信先と週報に絞って返す。"""
         with self._db() as db:
             rows = db.execute("""
                 SELECT j.*, r.due_at AS last_due_at,
@@ -223,15 +224,17 @@ class Store:
                 LEFT JOIN runs r ON r.run_id=(
                     SELECT run_id FROM runs WHERE job_id=j.id ORDER BY started_at DESC, rowid DESC LIMIT 1
                 )
-                WHERE j.owner=? AND j.channel=? AND (j.thread=? OR (j.thread='' AND j.id=?))
+                WHERE j.owner=:owner AND j.channel=:channel AND (
+                    (:thread IS NULL AND j.id<>:review) OR j.thread=:thread OR (j.thread='' AND j.id=:weekly)
+                )
                 ORDER BY j.next_at, j.id
-            """, (owner, channel, thread, weekly_id(channel)))
+            """, dict(owner=owner, channel=channel, thread=thread, review=REVIEW_JOB, weekly=weekly_id(channel)))
             return [_job({k: row[k] for k in row.keys() if not k.startswith("last_") or row[k] is not None})
                     for row in rows]
 
     @staticmethod
     def _edit(db, job_id, revision, owner, channel, thread):
-        # 週報だけは同じ研究のどのスレッドからでも管理でき、配信先はチャンネルのまま。
+        # 通常の予定は登録済みの配信先、週報はチャンネルへの配信を照合する。
         if job_id == weekly_id(channel):
             thread = ""
         row = db.execute(
@@ -239,7 +242,7 @@ class Store:
             (job_id, revision, owner, channel, thread),
         ).fetchone()
         if not row or job_id == REVIEW_JOB:
-            raise ValueError("この予定は変更できません。元のスレッドで最新の一覧を確認してください。")
+            raise ValueError("この予定は変更できません。最新の一覧を確認してください。")
         return _job(row)
 
     @staticmethod
