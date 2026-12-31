@@ -1,7 +1,7 @@
 # 必要な場面の文だけを使う。{...} は Bot が実際の値に置き換える。
 
 model_settings = """
-チャンネルの既定（新しいスレッド）　{default}（{default_effort}）
+チャンネルの既定　{default}（{default_effort}）
 今回の実行　{model}（{effort}）"""
 research_material = """
 ## この研究の資料
@@ -130,4 +130,4 @@ research = """
 experiment = "実験の起動は propose_experiment で提案し、本人の開始を待つ。"
 paper_figure = "終了時の図は prepare_paper_figure で同じ構成の PDF にできる。"
 improvement = "チャンネルや全体に適用する改善（fb を含む）は propose_improvement で管理者に提案する。指示で足りるなら instruction、プロンプトやスキルなど Bot のファイルを作成・編集するなら code を選ぶ。今回限りの依頼、研究内容、個人情報は含めない。"
-default_model = "チャンネルの既定モデルやエフォートの変更は propose_default_model に渡す。指定された版を保ち、エフォートだけなら effort だけを渡す。管理者への送信結果は Bot が伝える。"
+default_model = "チャンネルの既定変更は propose_default_model を使う。指定された版を保ち、深さだけの変更ならモデルは省く。依頼者に合わせ、承認待ちの一言を pending_message、承認後は既存の会話も次の回答から切り替わると伝える一言を approved_message に書く。設定値は Bot が添える。"

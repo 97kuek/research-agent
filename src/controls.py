@@ -576,7 +576,7 @@ def submit_admin(client, key, owner, item):
     try:
         if item["name"] == "propose_improvement":
             return improvements().propose(client, channel=channel, thread=thread, owner=owner, **args)
-        return model_updates.request(client, channel, args.get("model"), args.get("effort"))
+        return model_updates.request(client, channel, thread=thread, owner=owner, **args)
     except Exception as exc:
         log.warning("%s unconfirmed (%s)", item["name"], type(exc).__name__)
         return "管理チャンネルへの送信を確認できませんでした。"

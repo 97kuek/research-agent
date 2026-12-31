@@ -1,4 +1,4 @@
-"""管理者が新しいスレッドと定期実行の既定モデルとエフォートを選ぶ。"""
+"""管理者がチャンネルの既定モデルとエフォートを選ぶ。"""
 
 import json
 import logging
@@ -11,9 +11,9 @@ from itertools import batched
 
 from slack_sdk.errors import SlackApiError
 
-from . import config, model_catalog, profiles, slack_reader, threadstate
-from .slack_blocks import actions, labeled, posted_ts, publish_card
-from .usage import Usage
+from . import config, model_catalog, profiles, slack_delivery, slack_reader, thread_store, threadstate
+from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
+from .usage import Usage, model_name
 
 log = logging.getLogger(__name__)
 _lock = threading.RLock()
@@ -107,12 +107,17 @@ def _description(info):
     return f"{before}\n\n{after}"
 
 
+def _notice(message, info):
+    return f"{message}\n{model_name(info['model'])}（{info['effort']}）"
+
+
 def _source(info):
     return info["workspace"], info["old"], info.get("old_effort", info["effort"])
 
 
 def _effect(channels):
-    text = "\n定期実行は、チャンネルの既定を使う項目だけ次回から変わります。"
+    text = ("\nすべてのスレッドで、次の依頼や実験結果の報告から使います。"
+            "\n定期実行は、チャンネルの既定を使う項目だけ次回から変わります。")
     if config.ADMIN_CHANNEL_ID in channels:
         text += "\n管理チャンネルの既定を変えると、次の修正案と毎晩の棚卸しにも反映されます。"
     return text
@@ -128,7 +133,7 @@ def _message(candidate, group, token):
         card.pop("block", None)
         info = card["details"]
         text = (f"<#{info['channel']}> の既定を変更しますか？\n\n{_description(info)}\n\n"
-                f"CLI で応答を確認済み。新しいスレッドから使います。{link}")
+                f"CLI で応答を確認済み。{link}")
         labels = ("既定にする", "見送る")
     else:
         text = (f"*{model}* の設定を適用するチャンネルを選んでください。\n"
@@ -186,7 +191,24 @@ def _refresh_previous(client, admin, cards, ts):
             card["refresh"] = True
 
 
-def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=False):
+def _join_pending(cards, card_key, channel, pending_message, origins):
+    """同じ申請の依頼元だけを追加する。承認内容と管理カードのボタンは維持する。"""
+    card = cards[channel]
+    card["automatic"] = False
+    if origins:
+        card.setdefault("origins", {}).update(origins)
+    threadstate.update(KEY, **{card_key: cards})
+    if pending_message:
+        return _notice(pending_message, card["details"])
+    return "管理チャンネルでこの変更を提案済みです。"
+
+
+def _approval_fields(card):
+    """CLI の確認中に同じ提案へ依頼元が加わっても、承認内容は変わらない。"""
+    return {key: value for key, value in card.items() if key not in ("automatic", "origins")}
+
+
+def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=False, pending_message=None, origins=None):
     """同じ固定版の確認待ちの投稿には、後から届いた変更希望もまとめる。"""
     # エフォートだけの依頼は、確認待ちの新版と独立して現在のモデルで試す。
     admin = config.ADMIN_CHANNEL_ID
@@ -230,20 +252,22 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
                         continue
                     if existing[ts] is None:
                         return "管理チャンネルの提案を確認できませんでした。既定は変えていません。"
-                    # 同じ候補を明示的に依頼された場合も、新版で上書きしない。
-                    if previous.get("automatic"):
-                        with _lock:
-                            cards = threadstate.get(KEY).get(card_key, {})
-                            if cards.get(channel) != previous:
-                                return "新しい提案を管理チャンネルで確認してください。"
-                            cards[channel]["automatic"] = False
-                            threadstate.update(KEY, **{card_key: cards})
-                    return "管理チャンネルでこの変更を提案済みです。"
+                    with _lock:
+                        cards = threadstate.get(KEY).get(card_key, {})
+                        card = cards.get(channel, {})
+                        if card.get("status") != "pending" or card["details"] != details or card["ts"] != ts:
+                            return "新しい提案を管理チャンネルで確認してください。"
+                        return _join_pending(cards, card_key, channel, pending_message, origins)
         if requested not in verified:
             verified[requested] = _available(candidate, requested)
         if verified[requested]:
             additions[channel] = dict(details=details, status="pending", at=time.time(),
                                       automatic=automatic, url=candidate.get("url"))
+            # 削除された管理カードの再発行時にも、同じ変更を頼んだ各スレッドを引き継ぐ。
+            if same and previous["status"] == "pending" and previous.get("origins"):
+                additions[channel]["origins"] = previous["origins"].copy()
+            if origins:
+                additions[channel].setdefault("origins", {}).update(origins)
     if not additions:
         return "この環境で指定のモデルとエフォートを確認できませんでした。既定は変えていません。"
     if not slack_reader.internal_channel(client, admin):
@@ -256,6 +280,8 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
             now = cards.get(ch, {})
             if now == prior.get(ch, {}):
                 continue
+            if not automatic and now.get("status") == "pending" and now["details"] == card["details"]:
+                return _join_pending(cards, card_key, ch, pending_message, origins)
             if (automatic or not now.get("automatic") or now["status"] != "pending"
                     or now["details"]["admin"] != admin or _source(now["details"]) != _source(card["details"])):
                 del additions[ch]
@@ -291,22 +317,26 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
     # 依頼元に新しいカードが届いたときは、それを回答にする。既存投稿の更新時は控えを返す。
     if automatic or (admin in targets and ts is None):
         return None
-    return f"管理チャンネルで確認待ちです。承認後、新しいスレッドに適用されます。{_effect(targets)}\n\n{_description(details)}"
+    if pending_message:
+        return _notice(pending_message, details)
+    return f"管理チャンネルで確認待ちです。{_effect(targets)}\n\n{_description(details)}"
 
 
-def request(client, channel, model=None, effort=None):
+def request(client, channel, model=None, effort=None, *, thread=None, owner=None, pending_message=None,
+            approved_message=None):
     """会話で指定した版を別の版に読み替えない。送信先と対象は Bot が決める。"""
     profile = _profile(client, channel)
     if not profile or not config.ADMIN_CHANNEL_ID or not config.ADMIN_USER_IDS:
         return "管理チャンネルと変更先のチャンネルの設定を確認してください。"
     if effort is not None and effort not in config.EFFORTS:
         return "エフォートを確認してください。"
+    origins = {thread: {"owner": owner, "message": approved_message}} if thread and owner and approved_message else None
     if not model:
         if not effort:
             return "変更するモデルかエフォートを指定してください。"
         current, _ = defaults_for(channel, profile)
         return _offer(client, {channel: profile}, config.MODELS[current], automatic=False,
-                      effort=effort, effort_only=True)
+                      effort=effort, effort_only=True, pending_message=pending_message, origins=origins)
     model = model_catalog.normalize_name(model)
     family = model_catalog.family(model) or model
     if family not in config.MODELS:
@@ -317,7 +347,8 @@ def request(client, channel, model=None, effort=None):
         candidate = config.MODELS[family]
     if not candidate or model not in (family, candidate["id"]):
         return "その版を公式情報と CLI で確認できません。既定は変えていません。"
-    return _offer(client, {channel: profile}, candidate, automatic=False, effort=effort)
+    return _offer(client, {channel: profile}, candidate, automatic=False, effort=effort,
+                  pending_message=pending_message, origins=origins)
 
 
 def _selection(body, group):
@@ -369,6 +400,30 @@ def _validated(client, model, group, selected, effort_only):
     return changes
 
 
+def _still_applied(client, channel, info):
+    profile = _profile(client, channel)
+    if not profile or str(profile.work_dir.resolve()) != info["workspace"]:
+        return False
+    current, effort = defaults_for(channel, profile)
+    return (config.MODELS[current]["id"], effort) == (info["model"], info["effort"])
+
+
+def _notify_approved(client, channel, info, origins):
+    """依頼元だけに、申請時のモデルが用意した一言と確定した設定を返す。"""
+    for thread, origin in origins.items():
+        try:
+            if (origin["owner"] not in config.ALLOWED_USER_IDS or not _still_applied(client, channel, info)
+                    or slack_reader.card_exists(client, channel, thread) is not True):
+                continue
+            text = _notice(origin["message"], info)
+            sent = slack_delivery.without_retries(client).chat_postMessage(
+                channel=channel, thread_ts=thread, text=text, blocks=[plain(text)], mrkdwn=False,
+                unfurl_links=False, unfurl_media=False)
+            posted_ts(sent, channel)
+        except Exception as exc:
+            log.warning("model approval reply unconfirmed (%s)", type(exc).__name__)
+
+
 def _show_result(client, admin, ts, user, card_key, group, *, retry=False):
     """承認済みの選択から表示だけを作る。押し直したときの選択は使わない。"""
     model = next(iter(group.values()))["details"]["model"]
@@ -377,13 +432,8 @@ def _show_result(client, admin, ts, user, card_key, group, *, retry=False):
         # 別の提案に一部でも置き換わったカードは、残りだけで再表示しない。
         if any(card.get("display") != {"owner": user, "size": len(group)} for card in group.values()):
             return
-        for channel, info in applied.items():
-            profile = _profile(client, channel)
-            if not profile or str(profile.work_dir.resolve()) != info["workspace"]:
-                return
-            current, effort = defaults_for(channel, profile)
-            if (config.MODELS[current]["id"], effort) != (model, info["effort"]):
-                return
+        if not all(_still_applied(client, channel, info) for channel, info in applied.items()):
+            return
         if not slack_reader.internal_channel(client, admin):
             return
         cards = threadstate.get(KEY)[card_key]
@@ -391,7 +441,7 @@ def _show_result(client, admin, ts, user, card_key, group, *, retry=False):
             return
     if applied:
         names = "、".join(f"<#{ch}>（{applied[ch]['effort']}）" for ch in sorted(applied))
-        text = f"新しいスレッドで {model} を使います。\n{names}{_effect(applied)}"
+        text = f"既定を {model} に変更しました。\n{names}{_effect(applied)}"
     else:
         text = f"{model} の設定変更を見送りました。"
     try:
@@ -409,6 +459,22 @@ def _show_result(client, admin, ts, user, card_key, group, *, retry=False):
             if cards.get(ch) == card:
                 del cards[ch]["display"]
         threadstate.update(KEY, **{card_key: cards})
+
+
+def _save_decision(data, changes):
+    """承認記録と対象スレッドの設定を一緒に確定する。実行済みの記録は変えない。"""
+    from .experiments import capture_report_settings
+
+    with thread_store.connect(threadstate.THREADS_FILE, write=True) as db:
+        thread_store.put(db, KEY, data)
+        for channel, choice in changes.items():
+            for key, thread in thread_store.channel_rows(db, channel):
+                if not any(field in thread for field in ("model", "effort", "experiment", "experiment_cards")):
+                    continue
+                # 終了後、監視処理が拾う前に承認が届いた場合は終了時点の設定を保つ。
+                capture_report_settings(thread)
+                thread.update(model=choice["id"], effort=choice["effort"])
+                thread_store.put(db, key, thread)
 
 
 def respond(client, body):
@@ -464,21 +530,28 @@ def respond(client, body):
     with _lock:
         data = threadstate.get(KEY)
         cards = data.get(card_key, {})
-        if (any(cards.get(ch) != card for ch, card in group.items())
+        if (any(_approval_fields(cards.get(ch, {})) != _approval_fields(card) for ch, card in group.items())
                 or any(data["channels"].get(ch) != before["channels"].get(ch) for ch in changes)):
             return
+        group = {ch: cards[ch] for ch in group}
+        # 承認と同時に依頼元を取り出す。表示のやり直しで同じ通知を送らない。
+        origins = {}
         for channel, card in group.items():
+            origins[channel] = card.pop("origins", {})
             card.update(status="applied" if channel in changes else "dismissed",
                         display={"owner": user, "size": len(group)})
-        cards.update(group)
         if changes:
             data["channels"].update(changes)
             if not effort_only:
                 data["versions"] = sorted({model, *data.get("versions", [])})
-        threadstate.update(KEY, **data)
+        _save_decision(data, changes)
         if changes and not effort_only:
             restore()
-    _show_result(client, admin, ts, user, card_key, group)
+    try:
+        _show_result(client, admin, ts, user, card_key, group)
+    finally:
+        for channel in changes:
+            _notify_approved(client, channel, group[channel]["details"], origins[channel])
 
 
 def scan(client):

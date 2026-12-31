@@ -168,12 +168,17 @@ def read(db, key):
     return json.loads(row[0]) if row else {}
 
 
-def group(path, group_id):
+def channel_rows(db, group_id):
     # ':' から次の文字 ';' の直前まで。チャンネル ID や '_' を文字通りに比較する。
+    rows = db.execute("SELECT key, data FROM threads WHERE key>=? AND key<? ORDER BY rowid",
+                      (group_id + ":", group_id + ";"))
+    for key, data in rows:
+        yield key, json.loads(data)
+
+
+def group(path, group_id):
     with connect(path) as db:
-        rows = db.execute("SELECT key, data FROM threads WHERE key>=? AND key<? ORDER BY rowid",
-                          (group_id + ":", group_id + ";"))
-        return {key: json.loads(data) for key, data in rows}
+        return dict(channel_rows(db, group_id))
 
 
 def pending(db):

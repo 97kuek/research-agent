@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 
 
 def thread_settings(defaults, profile, selected):
-    """既存の会話は開始時の設定を使う。以前の記録で省略された effort は設定ファイルの値。"""
+    """管理者の承認とスレッドの明示指定のうち、最後に保存した設定を使う。"""
     if selected.get("model"):
         return selected["model"], selected.get("effort") or profile.effort
     model, effort = defaults

@@ -22,7 +22,7 @@ from slack_sdk.errors import SlackApiError
 
 from bot_case import config
 from src import controls, experiment_records, experiment_runner, experiments, figures, gpu
-from src import memory, profiles, registry, request_tools, sessions, threadstate
+from src import memory, model_updates, profiles, registry, request_tools, sessions, threadstate
 
 
 class ExperimentTest(unittest.TestCase):
@@ -936,6 +936,26 @@ class ExperimentTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status FROM experiments").fetchall(), [("succeeded",)])
             self.assertEqual(db.execute("SELECT name, value FROM metrics").fetchall(), [("count", 42)])
         self.client.files_upload_v2.assert_not_called()
+
+    def test_model_approval_before_start_during_run_and_after_exit(self):
+        def approve(model, effort):
+            changes = {"C1": {"id": model, "effort": effort}}
+            model_updates._save_decision({"channels": changes}, changes)
+
+        self.preview()
+        original = self.pending_cards()
+        approve("sol", "medium")
+        self.assertEqual(self.pending_cards(), original)
+        with mock.patch.object(experiment_runner, "launch") as launch:
+            self.press()
+        self.assertEqual(threadstate.get(self.run_key)["model"], "sol")
+        approve("astra", "high")
+        self.write_exit(launch.call_args.args[0], "sum = 10\n")
+        approve("opus", "low")
+        self.poll()
+        self.assertEqual((self.turn.call_args.args[5], self.turn.call_args.args[6].effort), ("astra", "high"))
+        self.assertEqual(threadstate.get(self.run_key)["model"], "opus")
+        launch.assert_called_once()
 
     def test_running_process_is_not_analyzed_or_replaced(self):
         with self.running_experiment(code=7):

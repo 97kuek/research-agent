@@ -32,7 +32,9 @@ class ModelUpdateTest(unittest.TestCase):
         self.profile_for = self.enterContext(patch.object(profiles, "from_info", side_effect=lambda info:
                                             self.admin_profile if info["id"] == "C9" else self.profile))
         self.discover = self.enterContext(patch.object(model_catalog, "discover", return_value={"sol": SOL, "opus": OPUS}))
-        self.run = self.enterContext(patch.object(subprocess, "run", return_value=Mock(returncode=0, stdout=CODEX_REPLY)))
+        self.run = Mock(return_value=Mock(returncode=0, stdout=CODEX_REPLY))
+        cli = Mock(run=self.run, TimeoutExpired=subprocess.TimeoutExpired)
+        self.enterContext(patch.object(updates, "subprocess", cli))
         self.clock = self.enterContext(patch.object(updates, "time"))
         self.clock.time.return_value = 1_800_000_000
         self.client = Mock()
@@ -118,6 +120,13 @@ class ModelUpdateTest(unittest.TestCase):
 
     def test_reclick_only_redisplays_the_saved_selection_to_the_original_admin(self):
         self.offer_to_both_channels()
+        self.enterContext(patch.object(config, "ALLOWED_USER_IDS", {"U1"}))
+        for channel, owner, thread in [("C1", "U1", "10.1"), ("C1", "U1", "10.1"), ("C1", "U1", "10.2"),
+                                       ("C1", "U2", "10.3"), ("C2", "U1", "10.4")]:
+            receipt = updates.request(self.client, channel, "sol", thread=thread, owner=owner,
+                                      pending_message="変更を申請しました。", approved_message="承認されました！")
+            self.assertIn("変更を申請しました。", receipt)
+        self.client.chat_postMessage.assert_called_once()
         with patch.object(self.client, "chat_update", side_effect=TimeoutError) as first:
             self.press(select=["C1"])
         self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
@@ -138,6 +147,10 @@ class ModelUpdateTest(unittest.TestCase):
         self.client.chat_update.assert_called_once_with(**first.call_args.kwargs)
         self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
         self.run.assert_called_once()
+        sent = [call.kwargs for call in self.client.chat_postMessage.call_args_list[1:]]
+        self.assertCountEqual([(post["channel"], post["thread_ts"]) for post in sent],
+                              [("C1", "10.1"), ("C1", "10.2")])
+        self.assertTrue(all(post["text"] == "承認されました！\nSol 6.3（high）" for post in sent))
 
     def test_stale_result_cannot_replace_a_new_offer_for_part_of_the_group(self):
         self.offer_to_both_channels()
@@ -150,6 +163,32 @@ class ModelUpdateTest(unittest.TestCase):
         self.press(number=2)
         self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
         self.assertEqual(self.client.chat_update.call_args.kwargs["ts"], "200.2")
+
+    def test_same_request_during_model_checks_keeps_only_the_live_origin_threads(self):
+        self.enterContext(patch.object(config, "ALLOWED_USER_IDS", {"U1"}))
+
+        def request(thread):
+            return updates.request(self.client, "C1", "sol", thread=thread, owner="U1",
+                                   pending_message="確認中です。", approved_message="承認されました！")
+
+        def concurrent_probe(*_):
+            with patch.object(updates, "_available", return_value=True):
+                request("10.1")
+            return True
+
+        with patch.object(updates, "_available", side_effect=concurrent_probe):
+            request("10.2")
+        self.client.chat_postMessage.assert_called_once()
+        self.assertNotIn("承認されました", str(self.client.chat_postMessage.call_args))
+        self.clock.time.return_value += updates.DAY + 1
+        self.client.conversations_replies.side_effect = lambda **kw: {
+            "messages": [{"ts": kw["ts"], "subtype": "tombstone" if kw["ts"] == "10.1" else ""}]}
+        with patch.object(updates, "_available", side_effect=lambda *_: bool(request("10.3"))):
+            self.press()
+        self.press()
+        self.assertEqual(self.default(), SOL["id"])
+        self.assertCountEqual([call.kwargs["thread_ts"] for call in self.client.chat_postMessage.call_args_list[1:]],
+                              ["10.2", "10.3"])
 
     def test_new_effort_offer_survives_redisplay_of_a_dismissed_card(self):
         updates.request(self.client, "C1", effort="low")

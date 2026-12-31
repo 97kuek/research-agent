@@ -198,7 +198,7 @@ class ModelSelectionTest(BotTestCase):
         with mock.patch.object(self.bot.model_updates, "defaults_for", return_value=("astra", "high")) as defaults:
             self.mention("100.1", "sol low 既定と今のモデルは？", thread=None)
             current = self.codex.call_args.args[3].turn_input("")
-            self.assertIn("チャンネルの既定（新しいスレッド）　gpt-6.3-astra（high）", current)
+            self.assertIn("チャンネルの既定　gpt-6.3-astra（high）", current)
             self.assertIn("今回の実行　gpt-6.2-sol（low）", current)
             defaults.return_value = ("opus", "medium")
             self.reply("100.2", "既定は変わった？")

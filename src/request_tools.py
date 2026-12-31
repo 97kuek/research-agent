@@ -286,8 +286,12 @@ def _interactive_tools(context):
             tools.append(_tool(
                 "propose_default_model",
                 "このチャンネルで今後使う既定のモデルやエフォートを管理者に提案する。"
-                "指定された項目だけ渡す。model は呼び名、版付きの表示名、公式 ID に対応。",
-                {"model": _text(64), "effort": _choice(EFFORTS)},
+                "model と effort は指定された項目だけ渡す。model は呼び名、版付きの表示名、公式 ID に対応。"
+                "依頼元への案内を各1行で書く。設定値は Bot が添える。",
+                {"model": _text(64), "effort": _choice(EFFORTS),
+                 "pending_message": {**_text(120), "description": "管理者の承認を待っていると伝える。"},
+                 "approved_message": {**_text(120), "description": "承認され、このスレッドでも次の依頼や実験報告から使えると伝える。"}},
+                ["pending_message", "approved_message"],
             ))
         tools.append(_tool(
             "propose_improvement",
@@ -428,8 +432,13 @@ def _validate(name, args, context, schemas):
     _check_fields(args, props)
     if "job_id" in args and not any(job["id"] == args["job_id"] for job in context["jobs"]):
         raise ValueError("一覧にある定期実行の ID を指定してください。")
-    if name == "propose_default_model" and not ("model" in args or "effort" in args):
-        raise ValueError("変更するモデルかエフォートを指定してください。")
+    if name == "propose_default_model":
+        from .slack_reader import contains_private_text
+
+        if not ("model" in args or "effort" in args):
+            raise ValueError("変更するモデルかエフォートを指定してください。")
+        if any(contains_private_text(args[field]) for field in ("pending_message", "approved_message")):
+            raise ValueError("案内はリンク、メンション、識別子、認証情報を含まない短文で書いてください。")
     if name == "propose_improvement":
         # CLI が依頼ごとに起動するため、Slack SDK や croniter は使う操作で読み込む。
         from .improvements import validate_improvement

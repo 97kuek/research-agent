@@ -5,7 +5,7 @@ import shlex
 import time
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
-from . import profiles, sessions, slack_delivery, slack_reader, threadstate
+from . import profiles, sessions, slack_delivery, slack_reader, thread_store, threadstate
 from .slack_blocks import plain, posted_ts
 
 log = logging.getLogger(__name__)
@@ -116,10 +116,15 @@ def _parent_thread(client, run):
             raise
         run["parent_ts"] = posted_ts(parent, run["channel"])
     key = sessions.thread_key(run["channel"], run["parent_ts"])
-    if threadstate.get(key).get("experiment"):
-        raise ValueError("このスレッドにはすでに実験があります。")
-    if not reuse:
-        threadstate.update(key, model=run["model"], effort=run["effort"])
+    # カードの作成後に承認されたモデル変更も反映する。実験コマンドや GPU は承認時のまま。
+    with thread_store.connect(threadstate.THREADS_FILE, write=True) as db:
+        thread = thread_store.read(db, key)
+        if thread.get("experiment"):
+            raise ValueError("このスレッドにはすでに実験があります。")
+        if not reuse:
+            source = thread_store.read(db, run["source_thread"])
+            thread.update(model=source.get("model") or run["model"], effort=source.get("effort") or run["effort"])
+            thread_store.put(db, key, thread)
     try:
         run["permalink"] = slack_reader.permalink(client, run["channel"], run["parent_ts"])
     except Exception as exc:
