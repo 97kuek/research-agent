@@ -1376,8 +1376,6 @@ def main():
     stop_leftovers()
     memory.start(app.client)
     approvals.expire_grants()
-    sessions.migrate_legacy_ids()
-    threadstate.migrate_experiment_cards()
     onboarding.restore()
     if config.notion_tokens() or (RUNTIME_DIR / "notion" / "bindings.sqlite3").exists():
         notion.account()  # 削除・変更された鍵に紐づく連携を無効にする。

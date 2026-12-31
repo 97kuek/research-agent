@@ -20,19 +20,16 @@ def is_registered(key):
     return key in load()
 
 
-def migrate_legacy_ids():
-    """起動時に旧 Claude ID を移す。記録にない作業場や権限は補わない。"""
-    with _lock:
-        sessions = load()
-        legacy = {key: {"claude": {"id": value}} for key, value in sessions.items() if isinstance(value, str)}
-        if legacy:
-            state_file.write(SESSIONS_FILE, sessions | legacy)
+def _providers(sessions, key):
+    # 未使用のスレッドや権限の記録がない旧 ID は、新しい会話から始める。
+    entry = sessions.get(key)
+    return entry if isinstance(entry, dict) else {}
 
 
 def for_turn(key, provider, scope, owner, target, *, review, prior_review):
     """本人だけに見せた相談を含む CLI の履歴は、以後も本人だけが再開する。"""
     personal = [*scope, {"owner": owner, "target": target}]
-    record = (load().get(key) or {}).get(provider, {})
+    record = _providers(load(), key).get(provider, {})
     if record.get("scope") == personal:
         return record["id"], personal
     if prior_review:
@@ -48,7 +45,7 @@ def for_turn(key, provider, scope, owner, target, *, review, prior_review):
 def save(key, session_id, provider="claude", scope=None):
     with _lock:
         sessions = load()
-        current = sessions.get(key) or {}
+        current = _providers(sessions, key)
         record = {"id": session_id}
         if scope is not None:
             record["scope"] = scope
@@ -71,7 +68,7 @@ def detach(key, provider):
     """今回の入力を含む CLI だけを切り離し、スレッドへの返信は引き続き受け取る。"""
     with _lock:
         sessions = load()
-        current = sessions.get(key)
-        if current and provider in current:
+        current = _providers(sessions, key)
+        if provider in current:
             del current[provider]
             state_file.write(SESSIONS_FILE, sessions)
