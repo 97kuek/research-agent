@@ -104,6 +104,22 @@ class MemoryTurnsTest(BotTestCase):
         self.assertNotIn("佐藤さん", str(threadstate.get(self.KEY)))
         self.assertIn("止めました", str(self.client.chat_postEphemeral.call_args))
 
+    def test_revoked_shared_text_never_becomes_a_personal_draft(self):
+        item = self.store.save("T1", "U1", "shared", "機器の予約は佐藤さん", targets={"C1": self.target}, admin=True)
+
+        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
+            root = profile.request_dir
+            context = json.loads((root / "context.json").read_text())
+            request_tools._call(root, context, "read_shared_memory", {}, env[request_tools.READER_KEY])
+            request_tools._call(root, context, "manage_memory", {"kind": "preference", "text": item["text"]})
+            self.store.delete("T1", "U1", item["id"], item["version"])
+            return item["text"], "session", False
+
+        self.ask("U2", "103.1", "覚えておいて", run)
+        self.client.chat_postMessage.assert_not_called()
+        self.assertIn("メモリー", str(self.client.chat_postEphemeral.call_args))
+        self.assertNotIn(item["text"], str(self.client.chat_postEphemeral.call_args))
+
     def test_membership_workspace_and_scope_must_still_match(self):
         self.store.save("T1", "U1", "shared", "共通事項", targets={"C1": self.target}, admin=True)
         self.store.save("T1", "U1", "preference", "表で比較する")

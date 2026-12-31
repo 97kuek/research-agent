@@ -896,9 +896,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if not is_error and prepared and owner in ALLOWED_USER_IDS:
                 result, requests = controls.prepare_reply(key, ts, directory, prepared[0], result, can_share=can_share)
                 if memories.refs.get("shared"):
-                    # 共有先を限った情報は、管理チャンネルや外部サービスへの提案に含めない。
+                    # 共有文を本人の設定や別の宛先に転記しない。設定画面は最新の一覧から開く。
                     safe = [row for row in requests if row["name"] not in (
-                        *request_tools.ADMIN_REQUESTS, "propose_notion_change", "schedule_task")]
+                        *request_tools.ADMIN_REQUESTS, "propose_notion_change", "schedule_task", "manage_memory")]
                     if len(safe) != len(requests):
                         result = "設定の変更や外部への書き込みは、共有事項の参照と分けて依頼してください。"
                         requests = safe
