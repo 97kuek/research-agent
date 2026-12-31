@@ -33,6 +33,8 @@
 | 回答の文章・研究手順 | `read_research_guide` | [共通指示とスキル](../.agents/README.md)を選び、必要な手順だけを渡す。[スライド](../.agents/skills/slides/SKILL.md)もこの仕組みで雛形と点検手順を案内 |
 | Slack の参照と返信の停止 | `search_slack`、`read_thread`、`set_thread_watch` | [slack_reader.py](../src/slack_reader.py) が閲覧範囲を絞り、[threadstate.py](../src/threadstate.py) が設定を保存 |
 | 個人の設定と研究室の共有事項 | `manage_memory`、`read_shared_memory` | [memory.py](../src/memory.py) が閲覧範囲と版を検査。[memory_ui.py](../src/memory_ui.py) が本人向けの返答と管理者の承認、[memory_store.py](../src/memory_store.py) が保存を担当 |
+| 判断待ちの確認 | `show_pending_actions` | [pending_actions.py](../src/pending_actions.py) が、このチャンネルで依頼者が操作できる元の投稿を本人だけに示す |
+| 回答の実行情報 | `read_reply_usage` | [usage_report.py](../src/usage_report.py) が現在のスレッドに届いた投稿と利用記録を照合する |
 | 実験の提案・起動 | `propose_experiment` | [experiments.py](../src/experiments.py) が開始カードを管理。[experiment_command.py](../src/experiment_command.py) と [gpu.py](../src/gpu.py) が条件を照合し、[experiment_runner.py](../src/experiment_runner.py) が実行 |
 | 研究資料と測定値 | `read_research_note`、`read_metrics` | [research_memory.py](../src/research_memory.py) が終了分析で省略した研究フォルダの `AGENTS.md` の原文を返す。[experiment_records.py](../src/experiment_records.py) が実験ノートと元ログを照合する |
 | 論文図 | `render_figure`、`view_figure`、`attach_figure`、`prepare_paper_figure` | [作図スキル](../.agents/skills/scientific-figures/SKILL.md) に沿ってモデルが表現と仕上げ方を決める。[figures.py](../src/figures.py) と [figure_candidates.py](../src/figure_candidates.py) が描画と選択した画像の再検査を担当 |
