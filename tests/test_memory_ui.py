@@ -52,6 +52,18 @@ class MemoryUITest(unittest.TestCase):
         ui.on_submit(Mock(), {"user": {"id": user}, "team": {"id": "T1"},
                               "view": {**modal, "state": {"values": values}}}, self.client)
 
+    def test_private_search_shows_only_the_speakers_matching_notes_across_pages(self):
+        self.store.save("T1", "U1", "note", "ゼミは水曜")
+        self.store.save("T1", "U2", "note", "先輩は田中さん")
+        for i in range(ui._PAGE + 1):
+            self.store.save("T1", "U1", "note", f"先輩の発表 {i}")
+        ui.show(self.client, "U1", "C1", query="先輩")
+        self.assertEqual(str(self.card()).count("先輩の発表"), ui._PAGE)
+        self.click(self.button("page"))
+        self.assertEqual(str(self.card()).count("先輩の発表"), 1)
+        self.assertNotIn("水曜", str(self.client.chat_postEphemeral.call_args_list))
+        self.assertNotIn("田中", str(self.client.chat_postEphemeral.call_args_list))
+
     def test_modal_is_owner_only_and_old_buttons_cannot_delete_an_edited_note(self):
         ui.show(self.client, "U1", "C1", thread="1.2", ts="1.2")
         self.assertIsNone(self.card()["thread_ts"])

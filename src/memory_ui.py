@@ -164,18 +164,25 @@ def _row(view, item):
     return blocks + [block]
 
 
-def _list(client, view, store, page=0):
-    rows = _rows(client, view, store)
+def _list(client, view, store, page=0, query=""):
+    if query:
+        rows = [i for i in store.own(view.team, view.owner)
+                if i["kind"] == "note" and query.casefold() in i["text"].casefold()]
+    else:
+        rows = _rows(client, view, store)
     page = min(page, max(0, (len(rows) - 1) // _PAGE))
-    blocks = [dict(plain("メモリー"), type="header")]
+    title = f"「{query}」を含む自分だけのメモ" if query else "メモリー"
+    blocks = [dict(plain(title), type="header")]
     for item in rows[page * _PAGE:(page + 1) * _PAGE]:
         blocks.extend(_row(view, item))
     if not rows:
-        blocks.append(plain("ここで使えるメモリーはまだありません。"))
+        blocks.append(plain("該当するメモはありません。" if query else "ここで使えるメモリーはまだありません。"))
     if page:
-        blocks.append(view.buttons([("page", "前へ")], page=page - 1))
+        blocks.append(view.buttons([("page", "前へ")], {"query": query}, page=page - 1))
     if len(rows) > (page + 1) * _PAGE:
-        blocks.append(view.buttons([("page", "次へ")], page=page + 1))
+        blocks.append(view.buttons([("page", "次へ")], {"query": query}, page=page + 1))
+    if query:
+        return view.post(client, *blocks, view.buttons([("page", "一覧を開く")]))
     blocks += [plain("追加するものを選んでください。入力画面は本人だけに表示されます。"),
                view.buttons(list(_LABEL.items())), view.buttons([("markdown", "MEMORY.md を見る")], page=page)]
     view.post(client, *blocks)
@@ -192,12 +199,12 @@ def suggest(client, owner, channel, *, thread=""):
             break
 
 
-def show(client, owner, channel, *, kind="list", text="", thread="", ts=""):
+def show(client, owner, channel, *, kind="list", text="", query="", thread="", ts=""):
     """親投稿だけのスレッドには Slack が一時返信を表示しないため、本人のチャンネル画面に出す。"""
     view, store = _open(client, owner, channel, "" if thread == ts else thread)
     kind = {"share": "shared", "private": "note", "suggestion": "preference"}.get(kind, kind)
     if kind not in _LABEL:
-        return _list(client, view, store)
+        return _list(client, view, store, query=query.strip())
     if len(text.strip()) > (60 if kind == "nickname" else 1000):
         text = ""
     draft = {"kind": kind, "text": text.strip(), "status": "draft",
@@ -359,7 +366,7 @@ def _handle(client, body, token, action, values=None):
             return _modal(client, body, view, data, page, action)
         store, item = _resolve(client, view, data, deleting=action == "forget")
         if action == "page":
-            return _list(client, view, store, page)
+            return _list(client, view, store, page, (item or {}).get("query", ""))
         if action in ("approve", "reject"):
             if not view.admin or view.channel != memory.admin_channel():
                 raise ValueError
