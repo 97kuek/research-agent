@@ -55,15 +55,14 @@ class OnboardingTest(unittest.TestCase):
         menu = self.client.chat_postEphemeral.call_args.kwargs
         self.assertEqual((menu["user"], menu["channel"]), (owner, channel))
         self.assertEqual(menu["text"].count("@Research Agent"), 1)
-        buttons = {b["action_id"]: b for b in menu["blocks"][-1]["elements"]}
-        self.assertNotIn("setup_guide", buttons)
+        self.assertFalse(any(b.get("elements") for b in menu["blocks"]))
         root = self.client.chat_postMessage.call_args_list[0].kwargs
         self.client.chat_postEphemeral.reset_mock()
         onboarding.respond(self.client, {"user": {"id": owner}, "channel": {"id": channel},
                                          "actions": root["blocks"][-1]["elements"],
                                          "message": {"text": root["text"], "ts": "100.1"}})
         self.client.chat_postEphemeral.assert_called_once_with(**menu)
-        return menu["text"], buttons
+        return menu["text"]
 
     def test_first_admin_invite_survives_restart_but_explicit_setting_wins(self):
         self.join("C1", inviter="U2")
@@ -81,9 +80,9 @@ class OnboardingTest(unittest.TestCase):
         self.assertTrue(threadstate.get("C1:100.1")["admin_intro"])
         root = self.client.chat_postMessage.call_args_list[0].kwargs
         self.assertEqual([b["action_id"] for b in root["blocks"][-1]["elements"]], ["setup_guide"])
-        text, buttons = self.guide("C1", "U1")
+        text = self.guide("C1", "U1")
         self.assertIn("改善案", text)
-        self.assertEqual(set(buttons), {"setup_notion"})
+        self.assertIn("Notion に接続したい", text)
         review, = controls.store().list("U1", "C1", jobs.REVIEW_JOB)
         self.assertEqual((review["active"], review["cron"]), (1, "0 0 * * *"))
         config.ADMIN_CHANNEL_ID = ""
@@ -128,37 +127,19 @@ class OnboardingTest(unittest.TestCase):
         self.join("C2")
         self.assertFalse(onboarding.help_menu(self.client, "C2", "U3"))
         self.client.chat_postEphemeral.assert_not_called()
-        text, choices = self.guide("C2", "U2")
-        self.assertIn("実験", text)
-
-        def click(action, owner="U2", channel="C2"):
-            onboarding.respond(self.client, {"user": {"id": owner}, "channel": {"id": channel},
-                                            "actions": [choices[action]]})
-
-        self.client.chat_postEphemeral.reset_mock()
-        click("setup_files", owner="U3")
-        click("setup_files", channel="G3")
         with patch.dict(self.channels["C2"], is_ext_shared=True):
-            click("setup_files")
+            self.assertFalse(onboarding.help_menu(self.client, "C2", "U2"))
         self.client.chat_postEphemeral.assert_not_called()
-        click("setup_files")
-        details = self.client.chat_postEphemeral.call_args.kwargs
-        self.assertEqual((details["user"], details["channel"]), ("U2", "C2"))
-        self.assertIn(f"研究フォルダ\n{registry.lookup('C2')}", details["text"])
-        self.assertIn("AGENTS.md", details["text"])
-        self.assertNotIn("RESEARCH.md", details["text"])
+        text = self.guide("C2", "U2")
+        self.assertIn(f"研究フォルダ\n{registry.lookup('C2')}", text)
+        self.assertIn("AGENTS.md", text)
+        self.assertIn("実験ノートに自動記録", text)
         profiles.CHANNELS_FILE.with_suffix(".local.toml").write_text('C2 = { experiments = false }\n')
         with patch.dict(self.channels["C2"], name="renamed"):
-            self.assertIn("論文", self.guide("C2", "U2")[0])
-            click("setup_files")
-            details = self.client.chat_postEphemeral.call_args.kwargs
-            self.assertIn(str(registry.lookup("C2")), details["text"])
-            self.assertNotIn("自動記録", details["text"])
-        with patch.object(onboarding.notion, "menu") as menu:
-            click("setup_notion", owner="U3")
-            click("setup_notion", channel="G3")
-            click("setup_notion")
-            menu.assert_called_once_with(self.client, "U2", "C2")
+            text = self.guide("C2", "U2")
+            self.assertIn("論文", text)
+            self.assertIn(str(registry.lookup("C2")), text)
+            self.assertNotIn("自動記録", text)
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
 
     def test_ambiguous_welcome_timeout_does_not_repost_or_register_a_guess(self):

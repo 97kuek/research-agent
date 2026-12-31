@@ -51,21 +51,39 @@ class NotionMenuTest(unittest.TestCase):
         file = config.RUNTIME_DIR / "synthetic.env"
         self.enterContext(patch.object(config, "dotenv_values", dotenv_values))
         self.enterContext(patch.object(config, "ENV_FILE", file))
-        notion.menu(self.client, "U3", "C1")
+        notion.tool(self.client, "U3", "C1", "manage_notion", {})
         posted = self.client.chat_postEphemeral.call_args.kwargs
         self.assertEqual((posted["user"], posted["channel"]), ("U3", "C1"))
-        check, = [el for block in posted["blocks"] for el in block.get("elements", [])
-                  if el["action_id"] == "notion_check"]
+        self.assertIn("src.setup_notion U3", posted["text"])
+        self.assertIn("@Research Agent Notion につながってる？", posted["text"])
+        self.assertEqual([block["type"] for block in posted["blocks"]], ["section"])
         file.write_text("NOTION_TOKEN_U3=synthetic-example\n")
-        notion.check_connection(self.client, {"user": {"id": "U2"}, "channel": {"id": "C1"}, "actions": [check]})
+        with self.assertRaises(notion.NotionError):
+            notion.tool(self.client, "U4", "C1", "manage_notion", {})
         self.connection.assert_not_called()
         with patch.object(notion.Auth, "discover") as discover:
-            notion.check_connection(self.client, {"user": {"id": "U3"}, "channel": {"id": "C1"}, "actions": [check]})
+            notion.tool(self.client, "U3", "C1", "manage_notion", {})
         discover.assert_not_called()
         self.connection.assert_called_once_with("synthetic-example")
+        posted = self.client.chat_postEphemeral.call_args.kwargs
+        self.assertEqual((posted["user"], posted["channel"]), ("U3", "C1"))
+        self.assertIn("接続済み", posted["text"])
         messages = str(self.client.chat_postEphemeral.call_args_list)
         self.assertNotIn("synthetic-", messages)
         self.assertNotIn(MINUTES["title"], messages)
+
+    def test_retry_by_conversation_after_failed_connection_or_missing_share(self):
+        self.api.sources.side_effect = [notion.NotionUnauthorized(), notion.NotionTemporaryError("一時的な障害"),
+                                        {"items": []}]
+        self.api.parents.return_value = {"items": []}
+        for expected in ("src.setup_notion U1", "一時的な障害", "接続を追加"):
+            with self.subTest(expected=expected):
+                notion.tool(self.client, "U1", "C1", "manage_notion", {})
+                posted = self.client.chat_postEphemeral.call_args.kwargs
+                self.assertEqual((posted["user"], posted["channel"]), ("U1", "C1"))
+                self.assertIn(expected, posted["text"])
+                self.assertIn("@Research Agent Notion につながってる？", posted["text"])
+                self.assertEqual([block["type"] for block in posted["blocks"]], ["section"])
 
     def test_discovery_rechecks_membership_sharing_and_profile_before_contacting_notion(self):
         for reason, change in (

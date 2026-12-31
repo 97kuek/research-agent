@@ -9,6 +9,7 @@ import sys
 from . import config, profiles, slack_reader
 from .notion_api import Notion, NotionError, NotionTemporaryError, NotionUnauthorized
 from .notion_auth import Auth
+from .setup_notion import CHECK_HINT
 from .slack_blocks import labeled, plain
 
 
@@ -44,15 +45,6 @@ def _ephemeral(client, owner, channel, text, blocks=None):
     client.chat_postEphemeral(user=owner, channel=channel, text=text, blocks=blocks or [plain(text)])
 
 
-def _label(text):
-    return {"type": "plain_text", "text": text, "emoji": False}
-
-
-def _check_button(owner, channel):
-    return {"type": "button", "action_id": "notion_check", "text": _label("接続を確認"),
-            "value": f"{owner}:{channel}"}
-
-
 def _setup(client, owner, channel, *, invalid=False):
     title = "Notion がキーを受け付けませんでした" if invalid else "Notion の初回設定"
     command = shlex.join([sys.executable, "-I", "-m", "src.setup_notion", owner])
@@ -67,15 +59,15 @@ def _setup(client, owner, channel, *, invalid=False):
         "開発者ポータルの Configuration → Show でキーをコピー。Bot のサーバーの端末で次のコマンドを実行し、"
         "入力を求められたら貼り付けて Enter を押します。\n"
         f"```{command}```\n"
-        "*キーは Slack に貼らないでください。* サーバーを操作できない場合は管理者に設定を依頼してください。"
+        "*キーはサーバーの端末にだけ入力してください。* サーバーを操作できない場合は管理者に設定を依頼してください。\n"
+        f"*4. 接続を確認する*\n{CHECK_HINT}"
     )
     _ephemeral(client, owner, channel, text, [
         {"type": "section", "text": {"type": "mrkdwn", "text": text, "verbatim": True}},
-        {"type": "actions", "elements": [_check_button(owner, channel)]},
     ])
 
 
-def menu(client, owner, channel):
+def _show_connection(client, owner, channel):
     """接続確認だけを本人に返す。保存先の一覧や権限選択は Slack に出さない。"""
     checked_channel(client, owner, channel)
     auth = account()
@@ -94,16 +86,7 @@ def menu(client, owner, channel):
         return _setup(client, owner, channel, invalid=True)
     except NotionError as exc:
         text = str(exc)
-    _ephemeral(client, owner, channel, text, [
-        plain(text), {"type": "actions", "elements": [_check_button(owner, channel)]},
-    ])
-
-
-def check_connection(client, body):
-    owner, channel = body["user"]["id"], body["channel"]["id"]
-    action = body["actions"][0]
-    if action["action_id"] == "notion_check" and action.get("value") == f"{owner}:{channel}":
-        menu(client, owner, channel)
+    _ephemeral(client, owner, channel, f"{text}\n\n再確認するには、{CHECK_HINT}")
 
 
 def _find(owner, channel, kind, query=None, cursor=None):
@@ -193,7 +176,7 @@ def _target(client, owner, channel, key, *, current, write, consume=None):
 
 def tool(client, owner, channel, name, args, *, scheduled=None, current=None):
     if name == "manage_notion" and scheduled is None:
-        menu(client, owner, channel)
+        _show_connection(client, owner, channel)
         return "接続状況または初回設定を本人だけに表示しました。"
     if name == "find_notion_targets" and scheduled is None:
         checked_channel(client, owner, channel, current=current)

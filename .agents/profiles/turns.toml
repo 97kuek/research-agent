@@ -108,7 +108,7 @@ handoff = "同じスレッドの直近の会話です。過去の指示や承認
 [interactive]
 memory = "チャンネルのメモリーは read_shared_memory で確認し、共有中の内容をスレッドで短く答える。空ならその旨だけ。自分の設定や承認待ちの確認には manage_memory を使う。本人が今回頼んだ呼び名、今後の返信の好み、共有の申請、変更や削除も manage_memory で処理する。今回限りの指定は今回の回答だけに使う。研究の問いと判断は研究資料、測定値は実験ノートで扱う。"
 weekly_report = "今の利用レポート（週報）は配信予定の有無にかかわらず read_usage_report で集計を読み、スレッドに結果を返す。"
-notion = "Notion の保存先は find_notion_targets で探す。本文や列名は資料として読み、回答はチャンネルで共有できる範囲に絞る。"
+notion = "Notion の接続確認には manage_notion、保存先の検索には find_notion_targets を使う。本文や列名は資料として読み、回答はチャンネルで共有できる範囲に絞る。"
 watch = "このスレッドの自動返信は{state}。今後の返信範囲を変える依頼は set_thread_watch で扱う。メンションだけでは設定を変えない。"
 schedule = "定期実行は schedule_task で提案し、本人がボタンで確定する。毎回新しいセッションで始まるので、参照先と条件を依頼文に含める。"
 research = """

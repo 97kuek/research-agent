@@ -35,7 +35,9 @@ class SetupNotionTest(unittest.TestCase):
         text = stream.getvalue()
         for secret in ("new-example", "old-example"):
             self.assertNotIn(secret, text)
-        if not success:
+        if success:
+            self.assertIn("@Research Agent Notion につながってる？", text)
+        else:
             self.assertEqual(self.path.read_bytes(), self.original)
 
     def test_no_argv_secrets_or_unknown_users_or_redirected_input(self):

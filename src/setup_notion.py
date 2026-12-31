@@ -13,6 +13,7 @@ import dotenv
 from .notion_api import Notion
 
 ENV_FILE = Path(__file__).resolve().parents[1] / "config" / ".env"
+CHECK_HINT = "Slack で「@Research Agent Notion につながってる？」と送ってください。"
 
 
 def _register(owner):
@@ -72,7 +73,7 @@ def main():
     if error:
         print(error)
         return 1
-    print("Slack で「接続を確認」を押すか、@Research Agent Notionを接続したい と送ってください。")
+    print(CHECK_HINT)
     return 0
 
 

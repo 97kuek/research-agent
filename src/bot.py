@@ -1177,13 +1177,6 @@ def on_improvement(ack, body, client):
             handle_request(client, event, f"【Bot の修正依頼】{request}", None, feedback_mode=True)
 
 
-@app.action("notion_check")
-def on_notion(ack, body, client):
-    ack()
-    if body["user"]["id"] in ALLOWED_USER_IDS:
-        notion.check_connection(client, body)
-
-
 @app.action(re.compile(r"^(schedule|notion)_(confirm|dismiss)$"))
 def on_schedule(ack, body, client):
     ack()
@@ -1211,7 +1204,7 @@ def on_join(event, client, context):
     onboarding.joined(client, event, context.bot_user_id, run_turn=run_turn)
 
 
-@app.action(re.compile(r"^setup_(guide|files|notion|admin|research)$"))
+@app.action(re.compile(r"^setup_(guide|admin|research)$"))
 def on_setup(ack, body, client):
     ack()
     onboarding.respond(client, body, run_turn=run_turn)

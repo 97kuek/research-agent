@@ -256,10 +256,10 @@ def help_menu(client, channel, owner, *, welcome=None):
             _recover_welcome(channel, welcome)
         text = _guide(admin, profile) + "\n\n初回案内のスレッドではメンションを省けます。"
         if research:
-            choices.append(("files", "記録の場所"))
+            note = "実験条件と測定値は実験ノートに自動記録します。" if profile.experiments else "過去の実験ノートを参照できます。"
+            text += "\n\n" + labeled("研究フォルダ", profile.work_dir) + "\n問いと方針は AGENTS.md に残します。\n" + note
         if notion.supported(profile, channel):
-            label = "Notion の接続状況" if owner in config.notion_tokens() else "Notion を接続"
-            choices.append(("notion", label))
+            text += "\n\n「Notion に接続したい」と送ると、本人だけに設定方法を案内します。"
     elif welcome is not None or profiles.configured(info):
         return False
     elif config.ADMIN_CHANNEL_ID:
@@ -285,22 +285,5 @@ def respond(client, body, *, run_turn=None):
     if action["action_id"] in ("setup_research", "setup_admin"):
         return _start(client, channel, owner, expected=action["action_id"].removeprefix("setup_"),
                       run_turn=run_turn)
-    if action["action_id"] == "setup_notion":
-        notion.menu(client, owner, channel)
-        return
     if action["action_id"] == "setup_guide":
         return help_menu(client, channel, owner, welcome=body.get("message", {}))
-    if action["action_id"] != "setup_files":
-        return
-    info = slack_reader.internal_channel(client, channel)
-    profile = profiles.from_info(info) if info else None
-    if not profile or not profile.research:
-        return
-    text = "\n\n".join((
-        labeled("研究フォルダ", profile.work_dir),
-        labeled("AGENTS.md", "今の問いと次の判断、決めた方針と理由、研究の前提、合意した教訓"
-                "\n夜間の棚卸しは末尾の未評価欄にまとめます。"),
-        labeled("実験ノート", "条件と測定値は最初の実験から EXPERIMENTS.sqlite3 に自動記録"
-                if profile.experiments else "新規の開始は無効です。過去の記録は引き続き参照できます。"),
-    ))
-    client.chat_postEphemeral(user=owner, channel=channel, text=text, blocks=[plain(text)])
