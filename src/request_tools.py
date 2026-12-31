@@ -36,7 +36,7 @@ FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propo
          "notion.json": ("propose_notion_change",),
          "model.json": ("propose_default_model",),
          "watch.json": ("set_thread_watch",),
-         "memory.json": ("manage_memory",),
+         "memory.json": ("manage_memory",), "pending.json": ("show_pending_actions",),
          "schedule.json": ("schedule_task", "manage_task"),
          "figure.json": ("prepare_paper_figure",)}
 NAMES = (*READERS, "list_tasks", "read_research_guide",
@@ -221,6 +221,7 @@ def _interactive_tools(context):
     tools = []
     if context.get("activity"):
         tools.extend([
+            _tool("show_pending_actions", "このチャンネルで今、本人の判断や承認を待つものを元の投稿と一緒に本人だけに表示。", {}, []),
             _tool("read_reply_usage", "このスレッドの過去の回答ごとのモデル、エフォート、生成時間、トークンの内訳。"
                   "新しい順。続きは next_before を before に指定。未取得は null。",
                   {"before": _text(24)}, []),
@@ -478,7 +479,7 @@ def read_requests(directory: Path, context: dict) -> list[dict]:
 def has_proposal(directory: Path) -> bool:
     """本文なしで終了したときの手掛かり。配信前に Bot が必ず内容と権限を再検査する。"""
     return any((directory / filename).is_file() for filename, names in FILES.items()
-               if any(name in CARD_KINDS or name in ADMIN_REQUESTS or name == "manage_memory" for name in names))
+               if any(name in CARD_KINDS or name in ADMIN_REQUESTS or name in ("manage_memory", "show_pending_actions") for name in names))
 
 
 def write_context(directory, context):
@@ -588,6 +589,8 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
         return _result("提案を保存できませんでした。", True)
     if name == "set_thread_watch":
         return _result("このスレッドの次の投稿から適用。返信の範囲だけ一言で伝えてください。")
+    if name == "show_pending_actions":
+        return _result("一覧は Bot が本人に表示します。同時に頼まれた他の作業があれば続けてください。")
     if name == "manage_memory":
         return _result("結果は Bot が依頼者本人に伝えます。ここで終了してください。")
     if name == "propose_experiment" and context.get("report"):

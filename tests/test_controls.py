@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from unittest import mock
 
@@ -59,6 +60,37 @@ class ControlsTest(BotTestCase):
     def tasks(self):
         return controls.store().list("U1", "C1", "100.1")
 
+    def test_pending_actions_only_links_live_cards_for_this_person_and_channel(self):
+        self.profile = profiles.load("research", {"work_dir": str(self.folder)})
+        profiles.for_channel.return_value = self.profile
+        self.request("schedule_task", self.schedule)
+        target = controls.scope(self.profile)
+        now = time.time()
+
+        def experiment(ts, **extra):
+            return dict(ts=ts, token="private", values={"at": now, "title": "検索件数", "scope": target, **extra})
+
+        threadstate.update("C1:101.0", experiment_cards={"U1": experiment("201.0"), "U2": experiment("202.0")},
+                           notion_cards={"U1": {**experiment("203.0"), "result": "完了"}})
+        threadstate.update("C1:102.0", experiment_cards={"U1": experiment("204.0", at=now-3601)})
+        threadstate.update("C1:103.0", experiment_cards={"U1": experiment("205.0", scope="other")})
+        threadstate.update("C2:104.0", experiment_cards={"U1": experiment("206.0")})
+        self.client.chat_getPermalink.side_effect = lambda channel, message_ts: {
+            "channel": channel, "permalink": f"https://example.slack.com/archives/{channel}/{message_ts}"}
+        self.client.chat_postMessage.reset_mock()
+        self.request("show_pending_actions", {}, "110.0", thread="110.0")
+        self.client.chat_postMessage.assert_not_called()
+        view = self.client.chat_postEphemeral.call_args.kwargs
+        self.assertEqual((view["user"], view["channel"]), ("U1", "C1"))
+        self.assertIn("2件", view["text"])
+        self.assertIn("検索件数", str(view["blocks"]))
+        self.assertIn("定期実行の登録", str(view["blocks"]))
+        self.assertNotIn("private", str(view))
+        self.assertNotIn("actions", str(view["blocks"]))
+        self.assertEqual({call.kwargs["message_ts"] for call in self.client.chat_getPermalink.call_args_list},
+                         {"200.1", "201.0"})
+        self.assertTrue(threadstate.get(self.KEY)["schedule_cards"]["U1"]["token"])
+
     def test_reply_usage_reads_the_last_confirmed_card_revision_in_this_thread(self):
         self.request("schedule_task", self.schedule)
         self.request("schedule_task", {"cron": "0 10 * * *"}, "100.2", "opus")
@@ -80,6 +112,38 @@ class ControlsTest(BotTestCase):
 
         current, = json.loads(thread_usage(self.KEY))["replies"]
         self.assertEqual(current["message_ts"], "200.2")
+
+    def test_pending_list_follows_the_revised_proposal_and_skips_deleted_messages(self):
+        args = self.experiment_args()
+        self.request("propose_experiment", args)
+        previous = threadstate.get(self.KEY)["experiment_cards"][self.owner]
+        requests = [{"name": "show_pending_actions", "arguments": {}},
+                    {"name": "propose_experiment", "arguments": {**args, "title": "別の条件で比較"}}]
+        with mock.patch.object(request_tools, "read_requests", return_value=requests):
+            self.request(None, {}, "100.2")
+        next_card = threadstate.get(self.KEY)["experiment_cards"][self.owner]
+        self.assertNotEqual(previous["token"], next_card["token"])
+        self.assertIn("別の条件で比較", str(self.client.chat_postEphemeral.call_args))
+        self.client.chat_getPermalink.side_effect = self.bot.SlackApiError("削除済み", {"error": "message_not_found"})
+        self.request("show_pending_actions", {}, "100.3")
+        self.assertIn("ありません", self.client.chat_postEphemeral.call_args.kwargs["text"])
+
+    def test_pending_admin_sees_one_item_per_model_card_and_only_unanswered_improvements(self):
+        from src import model_updates
+
+        card = dict(details={"admin": "C1"}, ts="202.1", token="x", status="pending")
+        threadstate.update(model_updates.KEY, cards={"C2": card, "C3": card, "C4": dict(card, status="applied", ts="203.1")})
+        with (mock.patch.object(config, "ADMIN_CHANNEL_ID", "C1"),
+              mock.patch.object(controls.Improvements, "pending_cards", return_value=[("204.1", "pending")]),
+              mock.patch.object(feedback, "pending", return_value=None)):
+            self.request("show_pending_actions", {})
+            self.assertIn("ありません", self.client.chat_postEphemeral.call_args.kwargs["text"])
+            with mock.patch.object(config, "ADMIN_USER_IDS", {self.owner}):
+                self.request("show_pending_actions", {}, "100.2")
+                posted = self.client.chat_postEphemeral.call_args.kwargs
+                self.assertIn("2件", posted["text"])
+                self.assertIn("既定モデル", str(posted["blocks"]))
+                self.assertIn("改善", str(posted["blocks"]))
 
     def connect_notion(self):
         self.experiment_args()

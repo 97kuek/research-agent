@@ -51,6 +51,8 @@ def interactive(context):
     hints = _templates()["interactive"]
     state = "メンション時のみ" if context.get("mentions_only") else "有効"
     parts = [hints["watch"].format(state=state), hints["schedule"]]
+    if context.get("activity"):
+        parts.append(hints["activity"])
     if context.get("memory"):
         parts.append(hints["memory"])
     if context.get("weekly_report"):

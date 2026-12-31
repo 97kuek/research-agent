@@ -40,6 +40,12 @@ def get(key):
         return _load().get(key, {})
 
 
+def channel_threads(channel):
+    """判断待ちを探すため、現在のチャンネルのスレッドを一度だけ読む。"""
+    with _lock:
+        return {key: value for key, value in _load().items() if key.startswith(channel + ":")}
+
+
 def migrate_experiment_cards():
     """起動時に旧カードを本人用の欄へ移す。同じ人の新しい提案や取り下げを優先する。"""
     with _lock:

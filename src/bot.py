@@ -31,7 +31,7 @@ from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
 from . import memory, memory_ui, notion, onboarding, profiles, ratings, request_tools, research_review, review_card
-from . import replies, scheduler, sessions, slack_reader, threadstate, workspace
+from . import pending_actions, replies, scheduler, sessions, slack_reader, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -705,7 +705,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             threadstate.update(key, model=model, effort=effort)
     target = controls.scope(profile)
 
-    def operation_scope(context):
+    def operation_scope(context, model=model):
         # 同じ作業場・モデル名でも、許可設定や実際のモデル ID が変われば再承認する。
         return json.dumps([*context, model, MODELS[model]["id"], target])
 
@@ -938,7 +938,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             draft = next((r["arguments"] for r in requests if r["name"] == "manage_memory"), {})
             _show_memory(client, event, memories, **draft)
             return
-        if (requests or feedback_mode) and not can_share():
+        show_pending = bool(prepared and prepared[0].get("show_pending"))
+        if (requests or feedback_mode or show_pending) and not can_share():
             status.clear()
             if outbox:
                 workspace.hold(outbox)
@@ -953,6 +954,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 save_session(session_id, confirmed=not is_error)
 
         try:
+            if show_pending and not requests and result is None:
+                status.clear()
+                workspace.hold(outbox)
+                return
             through = ts if not resumed and complete else None
             if not requests and not feedback_mode:
                 reply = dict(text=result, reply_id=usage.reply_id, error=is_error,
@@ -1001,6 +1006,13 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     post_approval_requests(client, channel, thread_ts, key, can_share=can_share)
                 except Exception:
                     log.exception("failed to post approval requests")
+                if show_pending and can_share():
+                    try:
+                        pending_actions.show(client, channel, thread_ts, owner, target,
+                                             experiments_enabled=prepared[0]["experiments"],
+                                             scope_for=lambda selected: operation_scope(scope, selected or defaults[0]))
+                    except Exception as exc:
+                        log.warning("pending actions delivery unconfirmed (%s)", type(exc).__name__)
 
 
 def retry_replies(client):

@@ -342,6 +342,15 @@ class Improvements:
                 ORDER BY state, rowid""", (self.admin_channel, channel))
             return {row["id"]: dict(scope=row["state"], instruction=row["instruction"]) for row in rows}
 
+    def pending_cards(self, channel, owner):
+        """管理者の確認待ち一覧には、管理先に届いた投稿の位置と種類だけを渡す。"""
+        if not channel or channel != self.admin_channel or owner not in self.admins or not self.path.exists():
+            return []
+        with self._db() as db:
+            return db.execute("""SELECT message_ts, state FROM improvements
+                WHERE admin=? AND state IN ('pending','proposed') AND message_ts IS NOT NULL""",
+                              (channel,)).fetchall()
+
     def pending_for(self, channel, *, client):
         """同じ研究から管理先に届いた未承認の案だけを、依頼者や投稿情報を除いて渡す。"""
         if not self.admin_channel or not self.admins or not self.path.exists():

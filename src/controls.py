@@ -16,6 +16,7 @@ from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 
 log = logging.getLogger(__name__)
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
+NOTION_CARD_TTL = 3600
 
 
 def store():
@@ -510,7 +511,7 @@ def respond_notion(client, key, owner, message_ts, action):
     text = "Notion の更新を見送りました。"
     if action["action_id"] == "notion_confirm":
         def current(profile):
-            if scope(profile) != values["scope"] or time.time() - values["at"] > 3600:
+            if scope(profile) != values["scope"] or time.time() - values["at"] > NOTION_CARD_TTL:
                 raise notion.NotionError("期限か権限が変わりました。更新内容を再確認してください。")
             return True
 
@@ -544,6 +545,11 @@ def prepare_reply(key, ts, directory, context, answer, *, can_share):
         return "提案の内容を読み取れなかったため、設定は変更していません。", []
     if draft := requests.get("manage_memory"):
         return None, [draft] if len(requests) == 1 else []
+    if requests.pop("show_pending_actions", None):
+        # 同時に頼まれた変更を先に反映してから、最新の一覧を本人にだけ表示する。
+        context["show_pending"] = True
+        if not requests:
+            return None, []
     include = [item["arguments"].pop("include_answer", False) for name, item in requests.items()
                if name in request_tools.CARD_KINDS or name in request_tools.ADMIN_REQUESTS]
     if include and len(include) == len(requests) and not any(include):
