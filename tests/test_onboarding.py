@@ -112,14 +112,14 @@ class OnboardingTest(unittest.TestCase):
 
     def test_concurrent_invitation_events_share_one_welcome(self):
         config.ADMIN_CHANNEL_ID = "C1"
-        with patch("shutil.which", return_value="/fake/claude"), ThreadPoolExecutor(max_workers=2) as workers:
+        with ThreadPoolExecutor(max_workers=2) as workers:
             invites = [workers.submit(self.join, "C2", subtype=subtype) for subtype in (None, "channel_join")]
             for invite in invites:
                 invite.result()
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.assertTrue(sessions.is_registered(sessions.thread_key("C2", "100.1")))
         weekly, = controls.store().list("U1", "C2", "any")
-        self.assertEqual((weekly["model"], weekly["effort"]), ("opus", "medium"))
+        self.assertEqual((weekly["model"], weekly["effort"]), (None, None))
         self.assertEqual((weekly["id"], weekly["cron"], weekly["timezone"]),
                          (jobs.weekly_id("C2"), "0 19 * * 5", "Asia/Tokyo"))
 

@@ -51,7 +51,7 @@ def scope(profile):
 
 
 def prepare(directory, owner, channel, thread, target, *, research=False, experiments=False, paper=False, mentions_only=False,
-            notion_access=None, external=False, memories=None):
+            notion_access=None, external=False, memories=None, defaults=None):
     """実行先や権限を決める情報は Bot 側に残す。本人の予定のうち週報はチャンネル内で管理する。"""
     schedules = store()
     rows = [row for row in schedules.list(owner, channel, thread) if row["scope"] == target]
@@ -85,6 +85,10 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
         if deleted:
             context["restore_weekly"] = True
     for job, row in zip(context["jobs"], rows):
+        inherited = [key for key in ("model", "effort") if row[key] is None]
+        if inherited:
+            job["channel_defaults"] = inherited
+            job["model"], job["effort"] = jobs.selection(row, defaults or ("channel", "channel"))
         if not row["thread"]:
             job["destination"] = "このチャンネルの新しい親投稿"
         if row["active"]:
@@ -104,7 +108,8 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
     if ((new or update) and card.get("ts") and card.get("token") and values.get("owner") == owner
             and values.get("channel") == channel and values.get("thread") == thread
             and values.get("scope") == target and all(k in values for k in fields)):
-        context["pending_schedule"] = {k: values[k] for k in fields}
+        # 確認待ちのカードで時刻だけを直すときも、既定への追従を固定値に変えない。
+        context["pending_schedule"] = {k: values[k] if values[k] is not None else "channel" for k in fields}
         if "restore_weekly" in values:
             context["pending_schedule"]["restore_weekly"] = True
         if "notion" in values:
@@ -171,15 +176,23 @@ def _zone(timezone):
     return "日本時間" if timezone == "Asia/Tokyo" else timezone
 
 
-def _schedule_fields(values, *, identify_target):
+def _schedule_fields(values, defaults, *, identify_target):
     timing = jobs.describe(values["cron"])
     lead = values["lead_minutes"]
     zone = _zone(values["timezone"])
     note = f"に配信予定（{zone}）\n・準備は{lead}分前に開始" if lead else f"に開始（{zone}）"
+    model, effort = jobs.selection(values, defaults)
+    selection = f"{config.MODELS[model]['label']}（{effort}）"
+    if values["model"] is None and values["effort"] is None:
+        selection += "　チャンネルの既定"
+    elif values["model"] is None:
+        selection += "　モデルはチャンネルの既定"
+    elif values["effort"] is None:
+        selection += "　エフォートはチャンネルの既定"
     fields = {
         "作業内容": values["task"],
         "時刻": f"{timing}{note}",
-        "モデル": f"{config.MODELS[values['model']]['label']}（{values['effort']}）",
+        "モデル": selection,
     }
     if values.get("notion"):
         try:
@@ -191,14 +204,14 @@ def _schedule_fields(values, *, identify_target):
     return fields
 
 
-def _description(values, previous=None):
+def _description(values, defaults, previous=None):
     """変更した項目だけ前後の内容を並べ、同じ設定は一度だけ表示する。"""
     # 同名の保存先もあるため、別の保存先への切り替えに限って ID を添える。
     target = values.get("notion") or ""
     prior = (previous or {}).get("notion") or ""
     changed = target and prior and target.partition(":")[2] != prior.partition(":")[2]
-    old = _schedule_fields(previous, identify_target=changed) if previous else {}
-    new = _schedule_fields(values, identify_target=changed)
+    old = _schedule_fields(previous, defaults, identify_target=changed) if previous else {}
+    new = _schedule_fields(values, defaults, identify_target=changed)
     lines = []
     for name in old | new:
         before, after = old.get(name, "なし"), new.get(name, "なし")
@@ -266,13 +279,17 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
     if previous:
         values.update(job_id=previous["id"], revision=previous["revision"])
     if action in ("save", "update"):
-        model, effort = config.schedule_defaults(model, effort)
-        model = args.get("model", (previous or {}).get("model") or model).lower()
-        effort = args.get("effort", (previous or {}).get("effort") or effort).lower()
-        if model not in config.MODELS or effort not in config.EFFORTS:
-            raise ValueError("モデル名とエフォートを確認してください。")
+        def selection(key, mentioned, allowed):
+            value = args.get(key, previous[key] if previous else mentioned)
+            if value is None or value.lower() == "channel":
+                return None
+            if value.lower() not in allowed:
+                raise ValueError("モデル名とエフォートを確認してください。")
+            return value.lower()
+
         values.update(**{k: args[k] for k in ("cron", "timezone", "lead_minutes", "task")},
-                      model=model, effort=effort)
+                      model=selection("model", model, config.MODELS),
+                      effort=selection("effort", effort, config.EFFORTS))
         if args.get("notion", "none") != "none":
             notion.grant(owner, channel, args["notion"])
             values["notion"] = args["notion"]
@@ -307,13 +324,17 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
                 _finish_card(client, key, owner, "schedule", pending, note)
                 return note
             raise ValueError(note)
+    profile = profiles.for_channel(client, values["channel"])
+    if not profile or scope(profile) != values["scope"]:
+        raise ValueError("作業場か権限が変わりました。改めて依頼してください。")
+    defaults = model_updates.defaults_for(values["channel"], profile)
     if action in ("save", "update"):
         due = jobs.next_time(values["cron"], values["timezone"], values["lead_minutes"], time.time())
-        text = _description(values, previous)
+        text = _description(values, defaults, previous)
         paused = previous and not previous["active"]
         text += "\n\n" + ("一時停止中" if paused else labeled("次回予定", _when(due, values["timezone"])))
     else:
-        text = _description(previous)
+        text = _description(previous, defaults)
     label = _ACTIONS[action]
     title = f"この定期実行を{label}しますか？"
     if values.get("restore_weekly"):
@@ -375,7 +396,8 @@ def respond(client, key, owner, message_ts, action):
             if operation == "update" and row["revision"] == values["revision"]:
                 text = _unchanged(row)
             else:
-                text = f"定期実行を{_ACTIONS[operation]}しました。\n\n{_description(row)}"
+                defaults = model_updates.defaults_for(channel, profile)
+                text = f"定期実行を{_ACTIONS[operation]}しました。\n\n{_description(row, defaults)}"
                 if row["active"]:
                     text += "\n\n" + labeled("次回予定", _when(row["next_at"], row["timezone"]))
                 elif operation != "delete":

@@ -26,9 +26,8 @@ def remember_inviter(channel, owner, scope):
 def register(store, channel, owner, profile):
     if owner not in config.ALLOWED_USER_IDS or not profile or not profile.research:
         return False
-    model, effort = config.schedule_defaults()
     return store.ensure_weekly(owner=owner, channel=channel, task=render("weekly_task").strip(),
-                               timezone=jobs.WEEKLY_ZONE, model=model, effort=effort,
+                               timezone=jobs.WEEKLY_ZONE,
                                scope=controls.scope(profile), now=time.time())
 
 

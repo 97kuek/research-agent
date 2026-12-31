@@ -249,23 +249,46 @@ class ControlsTest(BotTestCase):
         self.assertEqual((job["model"], job["timezone"], job["lead_minutes"]), ("astra", "Asia/Tokyo", 10))
         self.client.chat_update.assert_called_once()
 
-    def test_new_schedules_only_inherit_explicit_selections_from_the_current_message(self):
-        threadstate.update(self.KEY, model="astra", effort="high")
-        for i, (claude, prefix, fields, expected) in enumerate([
-            (True, "", {}, ("opus", "medium")),
-            (False, "", {}, ("sol", "medium")),
-            (True, "sol", {}, ("sol", "medium")),
-            (True, "--low", {}, ("opus", "low")),
-            (True, "astra high", {}, ("astra", "high")),
-            (True, "astra high", {"model": "sonnet", "effort": "low"}, ("sonnet", "low")),
+    def test_new_schedules_follow_the_channel_except_for_explicit_fields(self):
+        profile = profiles.load("research", {"work_dir": str(self.folder), "model": "sol"})
+        self.enterContext(mock.patch.object(profiles, "for_channel", return_value=profile))
+        threadstate.update(self.KEY, model="sonnet", effort="low")
+        threadstate.update(controls.model_updates.KEY, channels={
+            "C1": dict(id="astra", base="sol", effort="high", base_effort="medium")})
+        for i, (prefix, fields, expected) in enumerate([
+            ("", {}, (None, None)),
+            ("sol", {}, ("sol", None)),
+            ("--low", {}, (None, "low")),
+            ("astra high", {}, ("astra", "high")),
+            ("astra high", {"model": "sonnet", "effort": "low"}, ("sonnet", "low")),
         ], 1):
-            binary = sys.executable if claude else str(self.folder / "missing")
-            with self.subTest(prefix=prefix, expected=expected), mock.patch.object(config, "CLAUDE_BIN", binary):
+            with self.subTest(prefix=prefix, expected=expected):
                 task = f"集計 {i}"
                 self.request("schedule_task", {**self.schedule, "task": task, **fields}, f"100.{i}", prefix)
+                if i == 1:
+                    self.assertIn("Astra（high）　チャンネルの既定", self.posted_card()["blocks"][0]["text"]["text"])
                 self.press()
                 job = next(row for row in self.tasks() if row["task"] == task)
                 self.assertEqual((job["model"], job["effort"]), expected)
+        self.request("schedule_task", {"job_id": job["id"], "model": "channel"}, "100.6")
+        self.press()
+        self.request("list_tasks", {}, "100.7")
+        listed = {row["task"]: row for row in self.runs[-1][2]["jobs"]}
+        for task, effort in [("集計 1", "high"), ("集計 5", "low")]:
+            row = listed[task]
+            self.assertEqual((row["model"], row["effort"]), ("astra", effort))
+            self.assertIn("model", row["channel_defaults"])
+
+    def test_time_only_edits_preserve_channel_inheritance_before_and_after_approval(self):
+        self.request("schedule_task", self.schedule, model="")
+        self.request("schedule_task", {"cron": "0 9 * * *"}, "100.2", "sonnet low")
+        self.press(self.client.chat_update.call_args.kwargs)
+        job, = self.tasks()
+        self.assertEqual((job["model"], job["effort"], job["cron"]), (None, None, "0 9 * * *"))
+        self.request("schedule_task", {"job_id": job["id"], "cron": "0 10 * * *"}, "100.3", "opus high")
+        self.press()
+        edited, = self.tasks()
+        self.assertEqual((edited["model"], edited["effort"], edited["cron"]), (None, None, "0 10 * * *"))
 
     def test_schedule_confirmation_waits_for_lookup_and_rejects_a_changed_workspace(self):
         self.request("schedule_task", self.schedule)

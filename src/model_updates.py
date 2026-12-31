@@ -1,4 +1,4 @@
-"""管理者が新しいスレッドの既定モデルとエフォートを選ぶ。"""
+"""管理者が新しいスレッドと定期実行の既定モデルとエフォートを選ぶ。"""
 
 import json
 import logging
@@ -113,9 +113,10 @@ def _matches_source(info, workspace, settings):
 
 
 def _effect(channels):
+    text = "\n定期実行は、チャンネルの既定を使う項目だけ次回から変わります。"
     if config.ADMIN_CHANNEL_ID in channels:
-        return "\n管理チャンネルの既定を変えると、次の修正案と毎晩の棚卸しにも反映されます。"
-    return ""
+        text += "\n管理チャンネルの既定を変えると、次の修正案と毎晩の棚卸しにも反映されます。"
+    return text
 
 
 def _message(candidate, group, token):
@@ -253,7 +254,7 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
         cards.update(group)
         threadstate.update(KEY, **{card_key: cards})
     if not automatic:
-        return f"管理チャンネルで変更を提案しました。承認後、新しいスレッドから適用されます。\n\n{_description(details)}"
+        return f"管理チャンネルで確認待ちです。承認後、新しいスレッドに適用されます。{_effect(targets)}\n\n{_description(details)}"
 
 
 def request(client, channel, model=None, effort=None):

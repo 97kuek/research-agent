@@ -810,7 +810,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     log.warning("memory suggestion unavailable (%s)", type(exc).__name__)
         if not feedback_mode and not approval and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts, target,
-                                        memories=memories,
+                                        memories=memories, defaults=defaults,
                                         mentions_only=current.get("mentions_only", False),
                                         research=profile.research, experiments=profile.experiments,
                                         notion_access=bool(linked) if use_notion else None, external=profile.external,

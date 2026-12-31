@@ -43,6 +43,22 @@ class ScheduleTest(unittest.TestCase):
         store.finish(run["run_id"], "access_changed")
         self.assertEqual(store.claim(midnight + 86400)["channel"], "C2")
 
+    def test_only_unedited_weekly_defaults_migrate_without_changing_next_delivery(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
+        store = Store(path)
+        params = dict(owner="U1", task="研究の週報", timezone="Asia/Tokyo", model="sonnet",
+                      effort="medium", scope="study", now=0)
+        for channel in ("C1", "C2"):
+            store.ensure_weekly(channel=channel, **params)
+        weekly, = store.list("U1", "C1", "any")
+        store.save(**dict(params, channel="C2", thread="1.2", job_id=weekly_id("C2"), revision=1,
+                          cron="0 19 * * 5", model="haiku"))
+        store = Store(path)
+        current, = store.list("U1", "C1", "any")
+        edited, = store.list("U1", "C2", "any")
+        self.assertEqual((current["model"], current["effort"], current["next_at"]), (None, None, weekly["next_at"]))
+        self.assertEqual((edited["model"], edited["effort"]), ("haiku", "medium"))
+
     def test_weekly_is_seeded_once_and_keeps_edits_pause_and_deletion_across_restarts(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
         store = Store(path)

@@ -49,6 +49,12 @@ def _job(row):
     return job
 
 
+def selection(job, defaults):
+    """NULL の項目だけ、表示時・実行時のチャンネル設定に従う。"""
+    model, effort = defaults
+    return job["model"] or model, job["effort"] or effort
+
+
 def same_schedule(job, values):
     """本人・対象・版の照合後に、実行条件と外部連携を比較する。"""
     # 更新前に出した確認カードも、旧書式との差だけで配信を取り消さない。
@@ -146,6 +152,16 @@ class Store:
                 db.execute("BEGIN IMMEDIATE")
                 if not db.execute("SELECT 1 FROM pragma_table_info('jobs') WHERE name='notion'").fetchone():
                     db.execute("ALTER TABLE jobs ADD COLUMN notion TEXT NOT NULL DEFAULT ''")
+            # 旧版で初回に作ったままの週報だけ、CLI 固有の初期値を解除する。
+            # 確認待ちの旧カードは版で失効させ、配信中の回がある場合は次回の照合に回す。
+            legacy = db.execute("""SELECT channel, id FROM jobs JOIN weekly_defaults USING(channel)
+                                WHERE thread='' AND revision=1 AND (model IS NOT NULL OR effort IS NOT NULL)""")
+            for row in legacy.fetchall():
+                if row["id"] == weekly_id(row["channel"]):
+                    db.execute("""UPDATE jobs SET model=NULL, effort=NULL, revision=revision+1
+                                  WHERE id=? AND revision=1 AND NOT EXISTS (
+                                    SELECT 1 FROM runs WHERE job_id=jobs.id
+                                      AND status IN ('waiting','running','ready','sending'))""", (row["id"],))
 
     @contextmanager
     def _db(self, *, write=False):
@@ -177,7 +193,7 @@ class Store:
         with self._db() as db:
             return {row["channel"] for row in db.execute("SELECT channel FROM weekly_defaults")}
 
-    def ensure_weekly(self, *, owner, channel, task, timezone, model, effort, scope, now):
+    def ensure_weekly(self, *, owner, channel, task, timezone, model=None, effort=None, scope, now):
         """チャンネルに週報を一度だけ登録する。以降の変更・停止・削除は本人の設定を保つ。"""
         if not all(isinstance(v, str) and v.strip() for v in (owner, channel, task, scope)):
             raise ValueError("週報の内容、依頼者、チャンネル、作業場を確認してください。")

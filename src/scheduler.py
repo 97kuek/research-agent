@@ -108,17 +108,18 @@ def execute(client, store, run, run_turn):
     if profile is None:
         store.finish(rid, "access_changed")
         return
+    model, effort = jobs.selection(run, model_updates.defaults_for(run["channel"], profile))
     profile = controls.improved(profile, run["channel"])
     outbox = _outbox(profile, run)
     profile = profiles.with_outbox(profile, outbox)
     settings = json.loads(profile.settings)
     settings["autoMemoryEnabled"] = False
-    profile = replace(profile, settings=json.dumps(settings), effort=run["effort"])
+    profile = replace(profile, settings=json.dumps(settings), effort=effort)
     due = datetime.fromtimestamp(run["due_at"], ZoneInfo(run["timezone"]))
     prompt = render("scheduled", due=due, timezone=run["timezone"], task=run["task"])
     key = f"scheduled:{rid}"
     weekly = run["id"] == jobs.weekly_id(run["channel"])
-    usage = Usage(key, run["model"], run["effort"], None, False, scheduled=True,
+    usage = Usage(key, model, effort, None, False, scheduled=True,
                   channel=run["channel"], weekly=weekly)
     memories = memory.prepare(client, run["owner"], run["channel"], run["scope"])
     try:
@@ -126,7 +127,7 @@ def execute(client, store, run, run_turn):
             prompt += "\n\n" + weekly_report.materials(run)
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
         with _scheduled_tools(client, store, run, memories.profile(profile), env, memories) as prepared:
-            result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, run["model"],
+            result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, model,
                                         prepared, usage, env, 0)
     except Exception as exc:
         usage.failed(exc)

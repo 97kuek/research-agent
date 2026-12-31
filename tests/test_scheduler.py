@@ -73,6 +73,9 @@ class SchedulerTest(SchedulerCase):
         with mock.patch.object(weekly_report.time, "time", return_value=self.start):
             weekly_report.sync(self.client, self.store)
         job, = self.store.list("U1", "C1", "100.2")
+        self.assertEqual((job["model"], job["effort"]), (None, None))
+        threadstate.update(scheduler.model_updates.KEY, channels={
+            "C1": dict(id="astra", base="opus", effort="high", base_effort="low")})
         due = job["next_at"]
         for i, (channel, when, scope_id, code) in enumerate([
             ("C1", due - 7 * 86400, scope, 0), ("C1", due - 5, scope, 1),
@@ -106,6 +109,7 @@ class SchedulerTest(SchedulerCase):
                                                                external=True, research=True)[0])
             scheduler.execute(self.client, self.store, self.store.claim(due), self.turn)
         prompt = self.turn.call_args.args[3]
+        self.assertEqual((self.turn.call_args.args[5], self.turn.call_args.args[6].effort), ("astra", "high"))
         reply = manual["content"][0]["text"]
         self.assertNotIn("Tips", job["task"])
         self.assertIn(render("weekly_format").strip(), reply)

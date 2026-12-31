@@ -285,7 +285,8 @@ def _tools(context, *, topics=None):
             "schedule_task",
             f"定期実行を提案する。新規は task と cron を指定。{edit_existing}{edit}"
             "変更しない設定は省略。model と effort は定期実行用に依頼された項目だけ指定。"
-            "新規は今回のメンションでの指定を優先し、未指定なら Opus（Claude Code がなければ Sol）medium。"
+            "新規は今回のメンションでの指定を優先し、省略した項目はチャンネルの既定に従う。"
+            "model・effort に channel を指定すると、その項目はチャンネルの既定に戻る。"
             f"cron は分・時・日・月・曜日の数値5項目。新規の既定は {context['timezone']}、"
             "lead_minutes は開始時刻なら0、配信時刻なら10程度。",
             {

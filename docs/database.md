@@ -47,6 +47,8 @@ Slack の投稿時刻は識別子として文字列のまま扱う。実験と�
 | `weekly_defaults` | `channel` | 初回登録済みのチャンネルだけを記録 |
 | `deleted_weekly` | `channel` | `owner`、`scope`、`revision` |
 
+`jobs.model` と `jobs.effort` の `NULL` は、それぞれ実行時のチャンネルの既定を使う指定。確認カードには現在の値と、どの項目が既定に従うかを表示する。旧版で自動登録したままの週報は、配信中の回がなければ初期化時に両方を `NULL` に戻す。編集した予定は明示指定と区別できないため保存値を保つ。
+
 `next_at` は次の配信予定、`due_at` は各回の配信予定。準備は `lead_minutes` 分前から始める。`scope` で作業場と権限の一致を確かめる。通常の配信先は `thread`。週報は空文字で新しい親投稿を指定する。夜間の棚卸しは固定 ID `rating-review` で、分析時にモデルを選ぶ。
 
 同じ `job_id`、`revision`、`due_at` の組は一意。部分一意索引 `one_pending_run` は、次の4状態にある回を版をまたいで予定ごとに最大1件に制限する。

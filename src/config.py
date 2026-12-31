@@ -124,11 +124,6 @@ def _initial_models():
     return "sol", "astra"
 
 
-def schedule_defaults(model=None, effort=None):
-    """新しい予定では今回の指定を優先し、未指定なら Claude Code がある環境で Opus を選ぶ。"""
-    return model or ("opus" if shutil.which(CLAUDE_BIN) else "sol"), effort or DEFAULT_EFFORT
-
-
 DEFAULT_MODEL, ADMIN_MODEL = _initial_models()
 DEFAULT_EFFORT = "medium"
 # 単語として置いた "--max" などでエフォートを選ぶ（"--maxで" も拾う）。iPhone は -- を — に変えるので、ダッシュも受ける
