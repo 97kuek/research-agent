@@ -259,13 +259,13 @@ def _cards(key, kind):
 
 
 def show_card(client, key, owner, kind, *, title, body, choices, values, action=None, before_card=None,
-              replace_ts=None, destination=None):
+              replace_ts=None, destination=None, body_blocks=None):
     """呼び出し側で同じ種類の提案とボタン操作を直列化する。"""
     channel, thread = key.split(":", 1)
     cards = _cards(key, kind)
     ts = replace_ts or cards.get(owner, {}).get("ts")
     token = secrets.token_hex(16)
-    blocks = [plain(body)]
+    blocks = list(body_blocks) if body_blocks is not None else [plain(body)]
     if destination:
         blocks.append(destination)
     blocks.append(actions(kind, token, choices))

@@ -51,13 +51,12 @@ def prepare_preview(client, key, owner, model, effort, target, args):
     run["uuid"] = None
     if args["gpu_index"] >= 0:
         try:
-            device = gpu.idle_gpu(args["gpu_index"])
-            run.update(uuid=device.uuid, gpu_preview=device.summary)
+            run["uuid"] = gpu.idle_gpu(args["gpu_index"]).uuid
         except gpu.Busy as exc:
             # 機器を特定できたときだけ、空き次第本人が開始できる案を残す。
             if not exc.uuid:
                 raise
-            run.update(uuid=exc.uuid, gpu_preview=str(exc))
+            run["uuid"] = exc.uuid
             notice = _GPU_WAIT
     try:
         argv, run["digest"] = experiment_command.prepare(profile, model, args["command"], args["gpu_index"])

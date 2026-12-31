@@ -59,7 +59,7 @@ from .config import (
     WORK_DIR,
 )
 from .prompts import render
-from .slack_blocks import actions, labeled, plain, posted_ts, publish_card, usage_context
+from .slack_blocks import actions, labeled, plain, posted_ts, publish_card, context_line
 from .status import StatusReporter
 from .startup import slack_configuration_error
 from .turn import Turn, thread_settings
@@ -151,7 +151,7 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=No
         if last:
             blocks.extend(last_blocks)
             if footer:
-                blocks.append(usage_context(footer))
+                blocks.append(context_line(footer))
         try:
             res = client.chat_postMessage(**destination, text=chunk, blocks=blocks)
         except SlackApiError as exc:
@@ -1038,7 +1038,7 @@ def on_approval(ack, body, client):
     threading.Thread(target=finish_approval, args=args, daemon=True).start()
 
 
-@app.action(re.compile(r"^(model_targets|setup_guide|rate_reply(?:_up|_down)?)$"))
+@app.action(re.compile(r"^(model_targets|setup_guide|experiment_details|rate_reply(?:_up|_down)?)$"))
 def acknowledge_only(ack):
     """適用前のチャンネル選択と廃止したボタンには、受信確認だけ返す。"""
     ack()
@@ -1076,7 +1076,7 @@ def on_improvement(ack, body, client):
             handle_request(client, event, f"【Bot の修正依頼】{request}", None, feedback_mode=True)
 
 
-@app.action(re.compile(r"^(experiment_(start|dismiss|details)|(schedule|notion)_(confirm|dismiss))$"))
+@app.action(re.compile(r"^(experiment_(start|dismiss)|(schedule|notion)_(confirm|dismiss))$"))
 def on_thread_card(ack, body, client):
     """本人用の操作は同じスレッドの提案、変更、ボタン操作と直列化する。"""
     ack()

@@ -13,7 +13,7 @@ from . import config, controls, experiment_command, experiment_records, experime
 from . import experiment_runner, figures, memory, sessions, slack_delivery, slack_reader, threadstate
 from .experiment_report import can_publish, context, research_context
 from .experiment_run import current_profile as _profile, output_folder as _folder
-from .slack_blocks import actions, labeled, plain, posted_ts
+from .slack_blocks import actions, context_line, plain, posted_ts
 
 __all__ = (
     "preview", "withdraw_preview", "respond", "capture_report_settings", "poll",
@@ -22,7 +22,7 @@ __all__ = (
 
 log = logging.getLogger(__name__)
 _lock = threading.RLock()
-_CHOICES = (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))
+_CHOICES = (("start", "開始"), ("dismiss", "取り消す"))
 
 
 def capture_report_settings(thread):
@@ -50,16 +50,21 @@ def _close_parent(client, run):
         _close_message(client, run["channel"], parent, f"▶︎{run['title']}（未開始）")
 
 
-def _preview_text(run, action, notice):
+def _preview(run, action, notice):
     """再試行時にも、何をどの機器で確かめる提案かを残す。"""
     label = "次の実験案" if action == "followup" else "実験案"
     device = "CPUのみ" if run["gpu_index"] < 0 else f"共有GPU {run['gpu_index']}"
-    title = labeled(f"{label}（{device}）", run["title"])
+    # Slack で改行が畳まれても、見出し、実験名、判断基準を別々の行で読めるようにする。
+    lines = [run["title"]]
     question = run.get("question")
-    # 旧カードで本人にだけ伝えた条件と、連絡先などを含む条件は詳細に留める。
-    if question and (not action or slack_reader.contains_private_text(question)):
-        question = "判断基準は依頼者が「詳細」で確認できます。"
-    return "\n\n".join(filter(None, (title, question, notice)))
+    if question:
+        if not action or slack_reader.contains_private_text(question):
+            question = "開始前に、共有できる形で判断基準を確認してください。"
+        lines.append(question)
+    if notice:
+        lines.append(notice)
+    blocks = [dict(plain(label), type="header"), *map(plain, lines), context_line(device)]
+    return "\n".join([label, *lines, device]), blocks
 
 
 def withdraw_preview(client, key, owner):
@@ -89,25 +94,9 @@ def preview(client, key, owner, model, effort, target, args, *, before_card=None
             raise
         run["at"] = time.time()
         action = "followup" if previous else "start"
-        text = _preview_text(run, action, notice)
+        text, blocks = _preview(run, action, notice)
         return controls.show_card(client, key, owner, "experiment", title=text, body=text, choices=_CHOICES,
-                                  values=run, action=action, before_card=before_card)
-
-
-def _show_details(client, run, thread):
-    """確認時の条件は依頼者だけに表示し、開始と取り消しのボタンを残す。"""
-    try:
-        profile = _profile(client, run)
-        device = run.get("gpu_preview", "CPU")
-        text = "\n\n".join(filter(None, (
-            run["title"], run.get("question"), labeled("提案時の状況", device),
-            labeled("実行コマンド", run["execution"]), labeled("作業場", profile.work_dir.name),
-            labeled("実行ファイル", run["digest"][:10]),
-        )))
-    except ValueError as exc:
-        text = str(exc)
-    client.chat_postEphemeral(channel=run["channel"], thread_ts=thread, user=run["owner"],
-                              text=text, blocks=[plain(text)])
+                                  values=run, action=action, before_card=before_card, body_blocks=blocks)
 
 
 def _finish_estimate(run):
@@ -158,19 +147,15 @@ def _started_card(run):
 
 
 def respond(client, key, owner, message_ts, action):
-    channel, thread = key.split(":", 1)
-    if owner not in config.ALLOWED_USER_IDS:
+    channel = key.split(":", 1)[0]
+    if owner not in config.ALLOWED_USER_IDS or action["action_id"] not in ("experiment_start", "experiment_dismiss"):
         return
-    details = action["action_id"] == "experiment_details"
     with _lock:
         card = controls.matching_card(key, owner, "experiment", message_ts, action.get("value"), consume=False)
         if not card:
             return
         run = card["values"]
         if run["owner"] != owner or run["channel"] != channel or run.get("source_thread", key) != key:
-            return
-        if details:
-            _show_details(client, run, thread)
             return
         # クリックの遅延や再配信で、通信や GPU の空きが回復した直後に自動起動しない。
         if card.get("busy_at") and Decimal(action.get("action_ts") or 0) <= Decimal(card["busy_at"]):
@@ -187,9 +172,9 @@ def respond(client, key, owner, message_ts, action):
                 card["busy_at"] = action.get("action_ts")
                 with threadstate.edit(key) as state:
                     state["experiment_cards"][owner] = card
-                text = _preview_text(run, card.get("action"), str(exc))
+                text, blocks = _preview(run, card.get("action"), str(exc))
                 client.chat_update(channel=channel, ts=card["ts"], text=text,
-                                   blocks=[plain(text), actions("experiment", card["token"], _CHOICES)])
+                                   blocks=[*blocks, actions("experiment", card["token"], _CHOICES)])
                 return
             except ValueError as exc:
                 notice = f"開始していません。{exc}"

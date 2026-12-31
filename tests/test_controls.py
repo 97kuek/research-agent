@@ -811,11 +811,11 @@ class ControlsTest(BotTestCase):
                 self.assertEqual(threadstate.review_targets()["C1"]["owner"], self.owner)
                 delivery.assert_called_once()
                 card = delivery.call_args.kwargs
-                self.assertEqual(card["text"], "実験案（CPUのみ）\n" + args["title"])
-                self.assertEqual(card["blocks"][0]["text"]["text"], card["text"])
-                self.assertEqual([b["type"] for b in card["blocks"]], ["section", "actions"])
-                self.assertEqual([b["action_id"] for b in card["blocks"][1]["elements"]],
-                                 ["experiment_start", "experiment_dismiss", "experiment_details"])
+                self.assertEqual(card["text"], "実験案\n" + args["title"] + "\nCPUのみ")
+                self.assertEqual([b["type"] for b in card["blocks"]], ["header", "section", "context", "actions"])
+                self.assertEqual([b["text"]["text"] for b in card["blocks"][:2]], ["実験案", args["title"]])
+                self.assertEqual([b["action_id"] for b in card["blocks"][-1]["elements"]],
+                                 ["experiment_start", "experiment_dismiss"])
                 register.assert_called_once_with("C1", "100.1", "200.1", mock.ANY, updated_card=ts == "100.2")
                 state = threadstate.get(self.KEY)
                 self.assertEqual(state["experiment_cards"][self.owner]["values"]["title"], args["title"])
@@ -853,7 +853,7 @@ class ControlsTest(BotTestCase):
         self.client.chat_postMessage.side_effect = [TimeoutError("private"), {"ts": "200.2"}]
         self.request("propose_experiment", args)
         attempt, notice = [c.kwargs for c in self.client.chat_postMessage.call_args_list]
-        self.assertEqual(attempt["text"], "実験案（CPUのみ）\n" + args["title"])
+        self.assertEqual(attempt["text"], "実験案\n" + args["title"] + "\nCPUのみ")
         self.assertIn("確認できませんでした", notice["text"])
         self.assertNotIn("private", notice["text"])
         self.assertNotIn("experiment_cards", threadstate.get(self.KEY))

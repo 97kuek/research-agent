@@ -71,12 +71,12 @@ class ExperimentTest(unittest.TestCase):
         args = {"title": title, "command": "python sum.py 5", "gpu_index": index, **extra}
         experiments.preview(self.client, key or self.key, owner, "opus", "high", self.scope, args)
 
-    def press(self, *, owner="U1", channel="C1", thread=None, ts=None, nonce=None, dismiss=False, details=False,
+    def press(self, *, owner="U1", channel="C1", thread=None, ts=None, nonce=None, dismiss=False,
               action_ts=None):
         cards = [(i, call.kwargs) for i, call in enumerate(self.client.chat_postMessage.call_args_list, 1)
                  if call.kwargs.get("blocks") and call.kwargs["blocks"][-1]["type"] == "actions"]
         number, card = cards[-1]
-        action = "experiment_details" if details else "experiment_dismiss" if dismiss else "experiment_start"
+        action = "experiment_dismiss" if dismiss else "experiment_start"
         button = next(b for b in card["blocks"][-1]["elements"] if b["action_id"] == action)
         key = sessions.thread_key(channel, thread or card["thread_ts"])
         experiments.respond(self.client, key, owner, ts or f"200.{number}",
@@ -227,7 +227,7 @@ class ExperimentTest(unittest.TestCase):
         self.turn.assert_called_once()
         self.post.assert_called_once()
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
-        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "次の実験案（CPUのみ）\n再測定")
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "次の実験案\n再測定\nCPUのみ")
         self.assertNotIn("followup", self.current_run())
 
     def test_access_revoked_after_report_stops_followup_and_error_notice(self):
@@ -248,9 +248,8 @@ class ExperimentTest(unittest.TestCase):
         python = self.install_venv()
         expected = [str(python), "-E", "-s", "sum.py", "5", "--label", "test 1"]
         self.preview(command="python sum.py 5 --label 'test 1'")
-        self.press(details=True)
-        card = self.client.chat_postEphemeral.call_args.kwargs["blocks"][0]["text"]["text"]
-        self.assertIn("実行コマンド\n" + shlex.join(expected), card)
+        self.assertEqual(self.pending_cards()["U1"]["values"]["execution"], shlex.join(expected))
+        self.assertNotIn("sum.py", str(self.client.chat_postMessage.call_args.kwargs))
         with mock.patch.object(experiment_runner, "launch", wraps=experiment_runner.launch) as launch:
             self.press()
         self.wait_for_exit()
@@ -513,12 +512,12 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_not_called()
         self.assertEqual(self.current_run()["phase"], "unconfirmed")
 
-    def test_only_the_owner_of_the_latest_card_can_see_details_or_start_once(self):
+    def test_only_the_owner_can_start_the_latest_card_once(self):
         self.preview(question="元の条件")
         self.preview(title="▶︎条件を変更", question="新しい条件", command="python sum.py 6")
         card = self.updated_card()
-        self.assertEqual(card["text"], "実験案（CPUのみ）\n条件を変更\n\n新しい条件")
-        self.assertEqual(card["blocks"][0]["text"]["text"], card["text"])
+        self.assertEqual(card["text"], "実験案\n条件を変更\n新しい条件\nCPUのみ")
+        self.assertEqual([b["text"]["text"] for b in card["blocks"][:3]], ["実験案", "条件を変更", "新しい条件"])
         token = card["blocks"][-1]["elements"][0]["value"]
         self.client.chat_update.reset_mock()
         # 元のボタンと、現在のボタンを別人・別の投稿から押した場合を確認する。
@@ -526,16 +525,14 @@ class ExperimentTest(unittest.TestCase):
                          dict(thread="101.1"), dict(channel="C2"), dict(ts="999.1")):
             with self.subTest(**override):
                 click = {"nonce": token, **override}
-                self.press(details=True, **click)
                 self.press(**click)
                 self.press(dismiss=True, **click)
                 self.assert_not_started()
                 self.client.chat_postEphemeral.assert_not_called()
                 self.client.chat_update.assert_not_called()
-        self.press(nonce=token, details=True)
-        details = self.client.chat_postEphemeral.call_args.kwargs["text"]
-        self.assertIn("新しい条件", details)
-        self.assertIn("sum.py 6", details)
+        # 旧投稿の廃止済みボタンが遅れて届いても、開始権は消費しない。
+        experiments.respond(self.client, self.key, "U1", card["ts"], {"action_id": "experiment_details", "value": token})
+        self.client.chat_postEphemeral.assert_not_called()
         self.press(nonce=token)
         self.press(nonce=token)
         self.wait_for_exit()
@@ -544,7 +541,7 @@ class ExperimentTest(unittest.TestCase):
         self.idle.assert_not_called()
         self.assertEqual((self.work / "started.txt").read_text(), "6\n")
 
-    def test_private_and_legacy_criteria_stay_in_details_on_retry(self):
+    def test_private_and_legacy_criteria_stay_private_on_retry(self):
         for question, legacy in (("照合先は <@U123456789> に確認", False), ("以前の条件", True)):
             with self.subTest(legacy=legacy):
                 self.preview(2, question=question)
@@ -556,8 +553,8 @@ class ExperimentTest(unittest.TestCase):
                 self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
                 self.press()
                 self.assertNotIn(question, str(self.updated_card()))
-                self.press(details=True)
-                self.assertIn(question, self.client.chat_postEphemeral.call_args.kwargs["text"])
+                buttons = self.updated_card()["blocks"][-1]["elements"]
+                self.assertEqual([b["text"]["text"] for b in buttons], ["開始", "取り消す"])
                 self.press(dismiss=True)
                 self.idle.side_effect = None
                 self.assert_not_started()
@@ -874,7 +871,7 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_called_once()
         self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.2"))
         self.assertEqual("合計は10です。", self.post.call_args.args[3])
-        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "次の実験案（CPUのみ）\n範囲を変更\n\n" + question)
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "次の実験案\n範囲を変更\n" + question + "\nCPUのみ")
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
         self.turn.side_effect = None
         self.press()

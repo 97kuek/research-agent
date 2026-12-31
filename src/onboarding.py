@@ -9,7 +9,7 @@ from pathlib import Path
 from . import config, controls, model_updates, profiles, registry, reply_records, scheduler, sessions
 from . import research_review, slack_delivery, slack_reader, threadstate, weekly_report
 from .prompts import render
-from .slack_blocks import actions, plain, posted_ts, usage_context
+from .slack_blocks import actions, plain, posted_ts, context_line
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -113,7 +113,7 @@ def _greet(client, info, ts, inviter, admin, run_turn):
     hello = f"こんにちは、<@{inviter}> さん！" if usage else f"<@{inviter}> さん、Slack に接続しました。"
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": hello, "verbatim": True}}, plain(message)]
     if usage:
-        blocks.append(usage_context(usage.footer))
+        blocks.append(context_line(usage.footer))
     client = slack_delivery.without_retries(client)
     response = client.chat_postMessage(channel=channel, thread_ts=ts, text=hello + "\n" + message, mrkdwn=False,
                                        unfurl_links=False, unfurl_media=False, blocks=blocks)
