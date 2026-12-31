@@ -55,20 +55,6 @@ class OnboardingTest(unittest.TestCase):
             event.update(type="message", subtype=subtype, ts=ts)
         onboarding.joined(self.client, event, "UBOT")
 
-    def guide(self, channel, owner):
-        self.assertTrue(onboarding.help_menu(self.client, channel, owner))
-        menu = self.client.chat_postEphemeral.call_args.kwargs
-        self.assertEqual((menu["user"], menu["channel"]), (owner, channel))
-        self.assertEqual(menu["text"].count("@Research Agent"), 1)
-        self.assertFalse(any(b.get("elements") for b in menu["blocks"]))
-        root = self.client.chat_postMessage.call_args_list[0].kwargs
-        self.client.chat_postEphemeral.reset_mock()
-        onboarding.respond(self.client, {"user": {"id": owner}, "channel": {"id": channel},
-                                         "actions": root["blocks"][-1]["elements"],
-                                         "message": {"text": root["text"], "ts": "100.1"}})
-        self.client.chat_postEphemeral.assert_called_once_with(**menu)
-        return menu["text"]
-
     def test_first_admin_invite_survives_restart_but_explicit_setting_wins(self):
         self.join("C1", inviter="U2")
         self.assertEqual(config.ADMIN_CHANNEL_ID, "")
@@ -84,11 +70,9 @@ class OnboardingTest(unittest.TestCase):
         self.assertTrue(sessions.is_registered("C1:100.1"))
         self.assertTrue(threadstate.get("C1:100.1")["admin_intro"])
         root = self.client.chat_postMessage.call_args_list[0].kwargs
-        self.assertEqual([b["action_id"] for b in root["blocks"][-1]["elements"]], ["setup_guide"])
+        self.assertNotIn("actions", [b["type"] for b in root["blocks"]])
         self.assertIn("毎晩0時", str(root["blocks"]))
         self.assertNotIn("週報", str(root["blocks"]))
-        text = self.guide("C1", "U1")
-        self.assertIn("改善案", text)
         review, = controls.store().list("U1", "C1", jobs.REVIEW_JOB)
         self.assertEqual((review["active"], review["cron"]), (1, "0 0 * * *"))
         config.ADMIN_CHANNEL_ID = ""
@@ -104,12 +88,12 @@ class OnboardingTest(unittest.TestCase):
         self.join("C2", inviter="U2", subtype="channel_join")
         hint = self.client.chat_postEphemeral
         hint.assert_called_once_with(user="U2", channel="C2", text=onboarding.WAIT_FOR_ADMIN)
-        self.assertTrue(onboarding.help_menu(self.client, "C2", "U2"))
+        onboarding.offer_setup(self.client, "C2", "U2")
         self.assertEqual(hint.call_args.kwargs["text"], onboarding.WAIT_FOR_ADMIN)
         self.client.chat_postMessage.assert_not_called()
         self.assertIsNone(registry.lookup("C2"))
         self.join("C1")
-        self.assertTrue(onboarding.help_menu(self.client, "C2", "U2"))
+        onboarding.offer_setup(self.client, "C2", "U2")
         button, = hint.call_args.kwargs["blocks"][-1]["elements"]
         onboarding.respond(self.client, {"user": {"id": "U2"}, "channel": {"id": "C2"}, "actions": [button]})
         self.assertEqual(registry.lookup("C2"), self.research / "paper-comparison")
@@ -141,6 +125,7 @@ class OnboardingTest(unittest.TestCase):
                 invite.result()
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         root = self.client.chat_postMessage.call_args_list[0].kwargs
+        self.assertNotIn("actions", [b["type"] for b in root["blocks"]])
         for part in ("参加者に見えます", "Europe/London", "毎晩0時", "週報を止めて", "料金"):
             self.assertIn(part, str(root["blocks"]))
         self.assertTrue(sessions.is_registered(sessions.thread_key("C2", "100.1")))
@@ -149,25 +134,15 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual((weekly["id"], weekly["cron"], weekly["timezone"]),
                          (jobs.weekly_id("C2"), "0 19 * * 5", "Europe/London"))
 
-    def test_private_help_and_folder_details_verify_user_and_channel(self):
+    def test_setup_is_only_offered_to_an_allowed_member_in_an_unconfigured_internal_channel(self):
         config.ADMIN_CHANNEL_ID = "C1"
-        self.join("C2")
-        self.assertFalse(onboarding.help_menu(self.client, "C2", "U3"))
-        self.client.chat_postEphemeral.assert_not_called()
+        onboarding.offer_setup(self.client, "C2", "U3")
         with patch.dict(self.channels["C2"], is_ext_shared=True):
-            self.assertFalse(onboarding.help_menu(self.client, "C2", "U2"))
-        self.client.chat_postEphemeral.assert_not_called()
-        text = self.guide("C2", "U2")
-        self.assertIn(f"研究フォルダ\n{registry.lookup('C2')}", text)
-        self.assertIn("AGENTS.md", text)
-        self.assertIn("実験ノートに自動記録", text)
-        profiles.CHANNELS_FILE.with_suffix(".local.toml").write_text('C2 = { experiments = false }\n')
+            onboarding.offer_setup(self.client, "C2", "U2")
+        self.join("C2")
         with patch.dict(self.channels["C2"], name="renamed"):
-            text = self.guide("C2", "U2")
-            self.assertIn("論文", text)
-            self.assertIn(str(registry.lookup("C2")), text)
-            self.assertNotIn("自動記録", text)
-        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+            onboarding.offer_setup(self.client, "C2", "U2")
+        self.client.chat_postEphemeral.assert_not_called()
 
     def test_ambiguous_welcome_timeout_does_not_repost_or_register_a_guess(self):
         config.ADMIN_CHANNEL_ID = "C1"
@@ -180,16 +155,9 @@ class OnboardingTest(unittest.TestCase):
         store = controls.store()
         weekly, = store.list("U1", "C2", "any")
         self.assertEqual(weekly["id"], jobs.weekly_id("C2"))
-        self.assertTrue(onboarding.help_menu(self.client, "C2", "U1"))
-        # Slack からの応答だけが欠けていた場合、実物のボタンを押せば会話を始められる。
-        post = self.client.chat_postMessage.call_args.kwargs
-        body = {"user": {"id": "U2"}, "channel": {"id": "C2"}, "actions": [post["blocks"][-1]["elements"][0]],
-                "message": {"text": post["text"], "ts": "101.2"}}
-        onboarding.respond(self.client, body)
-        body["message"]["ts"] = "102.3"
-        onboarding.respond(self.client, body)
-        self.assertEqual(sessions.load(), {"C2:101.2": None})
-        self.assertTrue(threadstate.get("C2:101.2")["research_intro"])
+        onboarding.offer_setup(self.client, "C2", "U2")
+        self.client.chat_postEphemeral.assert_not_called()
+        self.assertFalse(sessions.load())
         self.assertEqual(threadstate.review_targets()["C2"]["owner"], "U1")
         onboarding.weekly_report.sync(self.client, store)
         self.assertEqual(store.list("U1", "C2", "any"), [weekly])
@@ -243,7 +211,7 @@ class OnboardingTest(unittest.TestCase):
 
     def test_missing_invite_event_can_be_recovered_without_applying_a_stale_role(self):
         def show(channel):
-            self.assertTrue(onboarding.help_menu(self.client, channel, "U1"))
+            onboarding.offer_setup(self.client, channel, "U1")
             button = self.client.chat_postEphemeral.call_args.kwargs["blocks"][-1]["elements"][0]
             return {"user": {"id": "U1"}, "channel": {"id": channel}, "actions": [button]}
 
@@ -321,6 +289,25 @@ class InvitationTest(BotTestCase):
         self.assertEqual(greeting["thread_ts"], "100.1")
         self.assertEqual([b["type"] for b in greeting["blocks"]], ["section", "section"])
         self.assertTrue(threadstate.get(self.KEY)["research_intro"])
+
+    def test_configured_channels_skip_empty_mentions_and_reply_to_questions_normally(self):
+        self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
+        self.client.reset_mock()
+        self.generation.reset_mock()
+        for channel in ("C1", "C9"):
+            self.bot.on_mention({"channel": channel, "ts": "110.1", "user": "U1", "text": "<@UBOT>"},
+                                self.client, self.context)
+            self.assertFalse(sessions.is_registered(f"{channel}:110.1"))
+        self.client.chat_postMessage.assert_not_called()
+        self.client.chat_postEphemeral.assert_not_called()
+        self.generation.assert_not_called()
+        with patch.object(self.bot, "post_reply", return_value="110.3") as reply:
+            self.bot.on_mention({"channel": "C1", "ts": "110.2", "user": "U1", "text": "<@UBOT> 何ができる？"},
+                                self.client, self.context)
+        self.assertIn("何ができる？", self.generation.call_args.args[0])
+        self.assertTrue(sessions.is_registered("C1:110.2"))
+        reply.assert_called_once()
+        self.client.chat_postEphemeral.assert_not_called()
 
     def test_research_reply_continues_across_models_without_mention(self):
         self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)

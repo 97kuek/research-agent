@@ -1035,9 +1035,9 @@ def on_approval(ack, body, client):
     threading.Thread(target=finish_approval, args=args, daemon=True).start()
 
 
-@app.action(re.compile(r"^(model_targets|rate_reply(?:_up|_down)?)$"))
+@app.action(re.compile(r"^(model_targets|setup_guide|rate_reply(?:_up|_down)?)$"))
 def acknowledge_only(ack):
-    """適用前のチャンネル選択と受付終了した評価ボタンは、受信確認だけ返す。"""
+    """適用前のチャンネル選択と廃止したボタンには、受信確認だけ返す。"""
     ack()
 
 
@@ -1101,7 +1101,7 @@ def on_join(event, client, context):
     onboarding.joined(client, event, context.bot_user_id, run_turn=run_turn)
 
 
-@app.action(re.compile(r"^setup_(guide|admin|research)$"))
+@app.action(re.compile(r"^setup_(admin|research)$"))
 def on_setup(ack, body, client):
     ack()
     onboarding.respond(client, body, run_turn=run_turn)
@@ -1161,15 +1161,12 @@ def on_mention(event, client, context=None):
                 experiments.capture_report_settings(thread)
                 thread.update(model=model or current_model, effort=effort or current_effort)
     if not prompt and not event.get("files"):
-        if model or effort:
-            sessions.register(key)
-            selected = threadstate.get(key)
-            label = MODELS[selected["model"]]["label"]
-            text = f"このスレッドでは {label} ({selected['effort']}) を使います。"
-        elif onboarding.help_menu(client, channel, event["user"]):
-            return
-        else:
-            text = "何をしましょう？"
+        if not (model or effort):
+            return onboarding.offer_setup(client, channel, event["user"])
+        sessions.register(key)
+        selected = threadstate.get(key)
+        label = MODELS[selected["model"]]["label"]
+        text = f"このスレッドでは {label} ({selected['effort']}) を使います。"
         client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text)
         return
     sessions.register(key)

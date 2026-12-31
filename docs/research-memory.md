@@ -10,7 +10,7 @@ AI の説明が積み重なると、以前の推測を次の実験で事実と�
 
 1. **最初は管理用。** `ADMIN_CHANNEL_ID` が空なら、利用を許可した管理者が最初に招待したチャンネルを管理先にする。承認者が未設定なら許可利用者の招待で管理先だけを決める。承認する人は [ADMIN_USER_IDS](operations.md#改善案を管理する) で別途指定する。管理先の ID は [`runtime/threads.sqlite3`](database.md#スレッドと管理設定) に保存し、再起動後も引き継ぐ。
 2. **次の招待先は研究用。** 許可利用者が `#paper-review` に招待すると、`~/research/paper-review` に [AGENTS.md](../.agents/templates/research/AGENTS.md) と [CLAUDE.md](../.agents/templates/research/CLAUDE.md) を用意する。場所を変える場合は導入時に `RESEARCH_ROOT` を指定する。社外と共有中のチャンネルや DM は対象外。
-3. **最初の質問に返信する。** 管理用も研究用も、招待時に「▶︎オンボーディング」のスレッドを一つ作る。「使い方を見る」を押すと、本人だけに具体的な依頼例が出る。返信にメンションは不要。
+3. **最初の質問に返信する。** 管理用も研究用も、招待時に「▶︎オンボーディング」のスレッドを一つ作る。そのままスレッドに返信する。
 
 初回の質問はチャンネルの用途、名前、既存フォルダの設定の有無、許可利用者が書いたチャンネルの目的から作る。研究資料や外部サービスを初回の挨拶で開くことはない。この質問の生成をモデルの応答確認にも使う。応答がない場合は、Slack への接続状況と確認する CLI を案内する。[初期モデルと動作確認](../README.md#初回セットアップ)
 
@@ -20,7 +20,7 @@ AI の説明が積み重なると、以前の推測を次の実験で事実と�
 
 本人が決めた問いと方針を研究フォルダの `AGENTS.md` に記録する。`CLAUDE.md` は `@AGENTS.md` の1行で、Claude Code と Codex が同じ記録を参照する。本人が最初の実験を始めると、[実験ノート](#実験ノートの使い方)ができる。
 
-既存アプリでは [member_joined_channel](https://docs.slack.dev/reference/events/member_joined_channel/) を Bot Events に追加する。[参加メッセージ](https://docs.slack.dev/reference/events/message/channel_join/) も受け付けるが、Slack が送らない場合もある。案内が来ない場合や以前から参加している場合は、`@Research Agent` だけ送る。本人だけに初期設定や操作の案内が出る。
+既存アプリでは [member_joined_channel](https://docs.slack.dev/reference/events/member_joined_channel/) を Bot Events に追加する。[参加メッセージ](https://docs.slack.dev/reference/events/message/channel_join/) も受け付けるが、Slack が送らない場合もある。案内が届かず、初期設定が済んでいない場合は、`@Research Agent` だけ送ると設定を始められる。設定済みのチャンネルでは、質問や依頼を添えて送る。
 
 ## 既存フォルダを使うときと、チャンネル名を変えるとき
 
