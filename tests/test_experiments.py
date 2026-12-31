@@ -219,7 +219,7 @@ class ExperimentTest(unittest.TestCase):
         self.turn.assert_called_once()
         self.post.assert_called_once()
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
-        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "再測定")
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "次の実験案（CPUのみ）\n再測定")
         self.assertNotIn("followup", threadstate.get(self.run_key)["experiment"])
 
     def test_access_revoked_after_report_stops_followup_and_error_notice(self):
@@ -522,7 +522,10 @@ class ExperimentTest(unittest.TestCase):
     def test_revised_card_uses_new_details_and_only_launches_the_new_command_once(self):
         self.preview(question="元の条件")
         self.preview(title="条件を変更", question="新しい条件", command="python sum.py 6")
-        token = self.client.chat_update.call_args.kwargs["blocks"][-1]["elements"][0]["value"]
+        card = self.client.chat_update.call_args.kwargs
+        self.assertEqual(card["text"], "実験案（CPUのみ）\n条件を変更\n\n新しい条件")
+        self.assertEqual(card["blocks"][0]["text"]["text"], card["text"])
+        token = card["blocks"][-1]["elements"][0]["value"]
         self.press()
         self.press(dismiss=True)
         self.press(details=True)
@@ -538,6 +541,24 @@ class ExperimentTest(unittest.TestCase):
         self.assert_parent(2, "▶︎条件を変更")
         self.assertEqual((self.work / "started.txt").read_text(), "6\n")
 
+    def test_private_and_legacy_criteria_stay_in_details_on_retry(self):
+        for question, legacy in (("照合先は <@U123456789> に確認", False), ("以前の条件", True)):
+            with self.subTest(legacy=legacy):
+                self.preview(2, question=question)
+                if legacy:
+                    with threadstate.edit(self.key) as state:
+                        state["experiment_cards"]["U1"].pop("action")
+                else:
+                    self.assertNotIn(question, str(self.client.chat_postMessage.call_args.kwargs))
+                self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+                self.press()
+                self.assertNotIn(question, str(self.client.chat_update.call_args.kwargs))
+                self.press(details=True)
+                self.assertIn(question, self.client.chat_postEphemeral.call_args.kwargs["text"])
+                self.press(dismiss=True)
+                self.idle.side_effect = None
+                self.assert_not_started()
+
     def test_unconfirmed_update_disables_both_versions(self):
         self.preview()
         self.client.chat_update.side_effect = TimeoutError()
@@ -551,14 +572,17 @@ class ExperimentTest(unittest.TestCase):
     def test_busy_gpu_in_revised_proposal_keeps_only_the_new_start(self):
         self.preview()
         self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
-        self.preview(2, command="python sum.py 6")
+        self.preview(2, command="python sum.py 6", question="合計が12を超えれば採用します。")
         card = self.client.chat_update.call_args.kwargs
         self.assertEqual(card["ts"], "200.1")
+        self.assertIn("共有GPU 2", card["text"])
+        self.assertIn("合計が12を超えれば採用します。", card["text"])
         self.assertIn("使用中", card["text"])
         self.assertNotIn(self.idle.return_value.uuid, card["text"])
         token = card["blocks"][-1]["elements"][0]["value"]
         self.press()  # 変更前の CPU のボタン
         self.press(nonce=token, action_ts="201.1")
+        self.assertEqual(self.client.chat_update.call_args.kwargs["text"], card["text"])
         self.idle.side_effect = None
         self.poll(recover=True)
         self.press(nonce=token, action_ts="201.1")
@@ -853,6 +877,7 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_called_once()
         self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.2"))
         self.assertEqual("合計は10です。", self.post.call_args.args[3])
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "次の実験案（CPUのみ）\n範囲を変更\n\n" + question)
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
         self.turn.side_effect = None
         self.press()

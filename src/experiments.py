@@ -83,7 +83,7 @@ def _prepare_preview(client, key, owner, model, effort, target, args):
                model=model, effort=effort, scope=target)
     run["title"] = _title(run["title"])
     profile = _profile(client, run, starting=True)
-    text = run["title"]
+    notice = ""
     run["uuid"] = None
     if args["gpu_index"] >= 0:
         try:
@@ -94,10 +94,27 @@ def _prepare_preview(client, key, owner, model, effort, target, args):
             if not exc.uuid:
                 raise
             run.update(uuid=exc.uuid, gpu_preview=str(exc))
-            text += "\n" + _GPU_WAIT
-    argv, run["digest"] = experiment_command.prepare(profile, model, args["command"], args["gpu_index"])
+            notice = _GPU_WAIT
+    try:
+        argv, run["digest"] = experiment_command.prepare(profile, model, args["command"], args["gpu_index"])
+    except ValueError as exc:
+        log.warning("experiment preparation rejected (%s)", exc)
+        raise ValueError("実行方法を確認できず、開始カードを作れませんでした。実験は始まっていません。"
+                         "このスレッドで「実行方法を直して再提案して」と依頼できます。") from None
     run["execution"] = shlex.join(argv)
-    return run, text
+    return run, notice
+
+
+def _preview_text(run, action, notice):
+    """再試行時にも、何をどの機器で確かめる提案かを残す。"""
+    label = "次の実験案" if action == "followup" else "実験案"
+    device = "CPUのみ" if run["gpu_index"] < 0 else f"共有GPU {run['gpu_index']}"
+    title = labeled(f"{label}（{device}）", run["title"])
+    question = run.get("question")
+    # 旧カードで本人にだけ伝えた条件と、連絡先などを含む条件は詳細に留める。
+    if question and (not action or slack_reader.contains_private_text(question)):
+        question = "判断基準は依頼者が「詳細」で確認できます。"
+    return "\n\n".join(filter(None, (title, question, notice)))
 
 
 def withdraw_preview(client, key, owner):
@@ -120,14 +137,16 @@ def preview(client, key, owner, model, effort, target, args, *, before_card=None
         if previous and previous["phase"] in ("starting", "running", "recording", "retry", "reporting", "sending"):
             raise ValueError("このスレッドの実験が進行中です。別の実験は新しいスレッドから依頼してください。")
         try:
-            run, text = _prepare_preview(client, key, owner, model, effort, target, args)
+            run, notice = _prepare_preview(client, key, owner, model, effort, target, args)
         except Exception:
             if previous_ts:
                 _close_message(client, key.split(":", 1)[0], previous_ts, "条件が変わったため、前の案を取り下げました。")
             raise
         run["at"] = time.time()
+        action = "followup" if previous else "start"
+        text = _preview_text(run, action, notice)
         return controls.show_card(client, key, owner, "experiment", title=text, body=text, choices=_CHOICES,
-                                  values=run, before_card=before_card)
+                                  values=run, action=action, before_card=before_card)
 
 
 def _show_details(client, run, thread):
@@ -225,7 +244,7 @@ def respond(client, body):
                 card["busy_at"] = action.get("action_ts")
                 with threadstate.edit(key) as state:
                     state["experiment_cards"][owner] = card
-                text = run["title"] + "\n" + str(exc)
+                text = _preview_text(run, card.get("action"), str(exc))
                 client.chat_update(channel=channel, ts=card["ts"], text=text,
                                    blocks=[plain(text), actions("experiment", card["token"], _CHOICES)])
                 return

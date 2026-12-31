@@ -173,7 +173,8 @@ def _tools(context, *, topics=None):
                       "gpu_index": {"type": "integer", "minimum": -1, "maximum": 999}}
         tools.append(_tool(
             "propose_experiment",
-            "実験の開始カードを作る。title は短い実験名、question は問いと次の判断。",
+            "実験の開始カードを作る。title は短い実験名。question はチャンネルに示す一文。"
+            "何を比べ、どの条件で何を選ぶかを平易に書く。過去の結果と今回確かめることを区別する。",
             experiment, ["title", "command", "gpu_index"], report=context.get("report"),
         ))
     if context.get("report"):

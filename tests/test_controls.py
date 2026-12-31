@@ -664,7 +664,8 @@ class ControlsTest(BotTestCase):
                 self.assertEqual(threadstate.review_targets()["C1"]["owner"], self.owner)
                 delivery.assert_called_once()
                 card = delivery.call_args.kwargs
-                self.assertEqual(card["text"], args["title"])
+                self.assertEqual(card["text"], "実験案（CPUのみ）\n" + args["title"])
+                self.assertEqual(card["blocks"][0]["text"]["text"], card["text"])
                 self.assertEqual([b["type"] for b in card["blocks"]], ["section", "actions"])
                 self.assertEqual([b["action_id"] for b in card["blocks"][1]["elements"]],
                                  ["experiment_start", "experiment_dismiss", "experiment_details"])
@@ -705,7 +706,7 @@ class ControlsTest(BotTestCase):
         self.client.chat_postMessage.side_effect = [TimeoutError("private"), {"ts": "200.2"}]
         self.request("propose_experiment", args)
         attempt, notice = [c.kwargs for c in self.client.chat_postMessage.call_args_list]
-        self.assertEqual(attempt["text"], args["title"])
+        self.assertEqual(attempt["text"], "実験案（CPUのみ）\n" + args["title"])
         self.assertIn("確認できませんでした", notice["text"])
         self.assertNotIn("private", notice["text"])
         self.assertNotIn("experiment_cards", threadstate.get(self.KEY))
