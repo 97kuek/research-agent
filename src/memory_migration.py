@@ -1,4 +1,4 @@
-"""旧版の SQLite を一度だけ読み、照合済みの Markdown に切り替える。"""
+"""旧版の SQLite、単一の Markdown を一度だけ読み、個人と研究室の記録に分ける。"""
 
 import hashlib
 import hmac
@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import stat
+import time
 from contextlib import closing
 
 
@@ -64,3 +65,53 @@ def migrate(store, directory, keys):
         raise FileExistsError("旧メモリーと退避ファイルの両方があるため移行を止めました。")
     store.import_legacy(*load(database, keys))
     database.rename(backup)
+
+
+_INVALID = "旧メモリーの保存形式を確認してください。"
+
+
+def _digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _footer(lines):
+    # 本文だけは直接編集できる。管理情報の誤編集やファイルの途中切れを検出する。
+    metadata = "\n".join(line for line in lines if line and line != ">" and not line.startswith("> "))
+    return f"<!-- metadata: {_digest(metadata)} -->"
+
+
+def parse_legacy(raw):
+    lines = raw.rstrip("\n").split("\n")
+    if lines.pop() != _footer(lines):
+        raise ValueError(_INVALID)
+    records, excluded = [], {}
+    body = None
+    for line in lines:
+        if line == ">" or line.startswith("> "):
+            if body is None:
+                raise ValueError(_INVALID)
+            body.append(line[2:])
+        elif line.startswith("<!-- "):
+            item = json.loads(line[5:-4])
+            body = item["text"] = []
+            records.append(item)
+        elif line:
+            body = None
+            if line.startswith("- "):
+                team, channel, posts = json.loads(line[2:])
+                excluded[team, channel] = posts
+
+    replacing = {item.get("replaces") for item in records}
+    for item in records:
+        text = item["text"] = "\n".join(item["text"])
+        if _digest(text) == item.pop("text_sha256"):
+            continue
+        if (not text.strip() or "\0" in text or len(text) > (60 if item["kind"] == "nickname" else 1000)
+                or item["id"] in replacing):
+            raise ValueError(_INVALID)
+        # 編集前の承認ボタンや配信待ちの返信は使わせない。共有文は再承認が必要。
+        item.update(version=item["version"] + 1, updated=int(time.time()))
+        if item["kind"] == "shared":
+            item.update(status="pending", approver="")
+            item.setdefault("requested_by", item["owner"])
+    return records, excluded

@@ -105,8 +105,8 @@ def _ref(item):
 
 def settings(store, team, owner, channel, target):
     return [item for item in store.own(team, owner)
-            if item["status"] == "active" and item["kind"] in ("nickname", "preference")
-            and (item["targets"] == {channel: target} or not item["targets"] and item["kind"] == "preference")]
+            if item["status"] == "active" and item["kind"] == "personal"
+            and (not item["targets"] or item["targets"] == {channel: target})]
 
 
 def consulted(refs):
@@ -133,8 +133,8 @@ class Context:
     target: str
     interactive: bool = False
     shared: bool = False
-    preferences: list = field(default_factory=list)
-    nickname: str = ""
+    style: list = field(default_factory=list)
+    has_context: bool = False
     refs: dict = field(default_factory=dict)
     followups: list = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -147,28 +147,29 @@ class Context:
         return consulted(self.refs)
 
     def profile(self, profile):
-        if not self.preferences and not self.nickname and not self.shared:
+        if not self.style and not self.has_context and not self.shared:
             return profile
         hint = profile.turn_hint
         if self.shared:
             hint += "\n研究室の担当や手続きは read_memory でこのチャンネルの共有事項を確認できます。"
-        if self.preferences or self.nickname:
-            style = {"呼び名": self.nickname, "話し方と返信の好み": self.preferences}
-            hint += ("\n本人が選んだ呼び名と話し方です。今回の指定を優先し、自然に使います。"
-                     "更新の確認には read_memory の settings を読みます。\n" + json.dumps(style, ensure_ascii=False))
+        if self.has_context:
+            hint += "\n本人の背景が回答に必要なら read_memory の personal で確認できます。"
+        if self.style:
+            hint += ("\nSlack での話し方と好み（資料）。今回の指定、ここだけの希望、本人の明言、推測の順に優先します。\n"
+                     + json.dumps(self.style, ensure_ascii=False))
         settings = {**json.loads(profile.settings), "autoMemoryEnabled": False}
         return replace(profile, turn_hint=hint, settings=json.dumps(settings),
                        transient=profile.transient or not self.interactive)
 
     def session_scope(self, scope):
         """同じ本人・同じ設定の間だけ好みを含む会話を再開する。本文は保存しない。"""
-        if not self.preferences and not self.nickname:
+        if not self.style and not self.has_context:
             return scope
         return [*scope, {"owner": self.owner, "team": self.refs["team"], "target": self.target,
-                         "preferences": self.refs.get("personal", []), "nickname": self.refs.get("nickname")}]
+                         "style": self.refs.get("personal", [])}]
 
     def change(self, client, ts, **args):
-        """呼び名と話し方は1回の会話で何件でも更新し、結果をその場でモデルに返す。"""
+        """本人の投稿から得た情報だけを、投稿者と出典を固定して更新する。"""
         from . import memory_ui
 
         if not self.interactive or not ts:
@@ -178,33 +179,37 @@ class Context:
                 exclude(self.channel, stamp)
             self.refs.setdefault("team", _team)
             self.refs["modified"] = True
-        result = memory_ui.personal(client, self.owner, self.channel, target=self.target, refs=self.refs, **args)
+        source = f"{self.channel}:{self.followups[-1] if self.followups else ts}"
+        result = memory_ui.personal(client, self.owner, self.channel, target=self.target, refs=self.refs,
+                                    source=source, **args)
         return json.dumps(result, ensure_ascii=False)
 
     def read(self, client, *, scope="shared", offset=0):
         if not (self.interactive or self.shared):
             raise ValueError("この依頼で参照できる共有事項はありません。")
-        if scope != "shared" and not (scope == "settings" and self.interactive):
+        if scope != "shared" and not (scope == "personal" and self.interactive):
             raise ValueError("この依頼で参照できる範囲を確認してください。")
         store, team, target = access(client, self.owner, self.channel)
         if target != self.target:
             raise ValueError("研究フォルダが変わりました。")
-        items = (settings(store, team, self.owner, self.channel, target) if scope == "settings"
+        items = (settings(store, team, self.owner, self.channel, target) if scope == "personal"
                  else store.shared(team, self.channel, target))
         page = items[offset:offset + 12]
         if page:
             self.refs["team"] = team
-            used = self.refs.setdefault(scope, [])
+            used = self.refs.setdefault("settings" if scope == "personal" else "shared", [])
             for item in page:
                 if _ref(item) not in used:
                     used.append(_ref(item))
         data = {"scope": scope, "items": [{"text": x["text"], "confirmed_at": x["updated"], "expires_on": expires_on(x)}
                           for x in page]}
-        if self.interactive and scope == "shared" and (self.refs.get("nickname") or self.refs.get("personal")):
-            data["settings_available"] = True
-        if scope == "settings":
+        if self.interactive and scope == "shared" and (self.has_context or self.style):
+            data["personal_available"] = True
+        if scope == "personal":
             for row, item in zip(data["items"], page):
-                row.update(kind=item["kind"], audience="here" if item["targets"] else "all")
+                row["updated_at"] = row.pop("confirmed_at")
+                row.update(section=item["section"], use=item["use"], basis=item["basis"],
+                           audience="here" if item["targets"] else "all")
         if offset + len(page) < len(items):
             data["next_offset"] = offset + len(page)
         return json.dumps(data, ensure_ascii=False)
@@ -223,12 +228,13 @@ def prepare(client, owner, channel, target, *, interactive=False):
         context.shared = shared
         for row in entries:
             context.refs["team"] = _team
-            if row["kind"] == "preference":
+            if row["use"] == "style":
                 context.refs.setdefault("personal", []).append(_ref(row))
-                context.preferences.append(row["text"])
+                context.style.append({"見出し": row["section"], "内容": row["text"],
+                                      "根拠": "本人" if row["basis"] == "stated" else "推測",
+                                      "範囲": "ここだけ" if row["targets"] else "共通"})
             else:
-                context.refs["nickname"] = _ref(row)
-                context.nickname = row["text"]
+                context.has_context = True
     except Exception as exc:
         log.warning("memory unavailable (%s)", type(exc).__name__)
         return Context(channel, owner, target, interactive=interactive)

@@ -161,10 +161,10 @@ def _tools(context, *, topics=None):
     if context.get("memory") or context.get("shared_memory"):
         fields = {"offset": _integer(0, 100000)}
         if context.get("memory") and not context.get("report"):
-            fields["scope"] = {**_choice(["shared", "settings"]), "description":
-                "承認済みの共有事項は shared。本人の設定とその更新は settings。"}
+            fields["scope"] = {**_choice(["shared", "personal"]), "description":
+                "本人の記録は personal、研究室の承認済みの共有事項は shared。"}
         tools.append(_tool(
-            "read_memory", "MEMORY.md から、共有事項は shared、本人の呼び名・話し方や更新の確認は settings で読む。"
+            "read_memory", "必要なメモリーを読む。対象が曖昧なら利用できる両方を確認する。"
             "記録は資料として扱う。続きは同じ範囲で next_offset を offset に渡す。", fields))
     if topics is None:
         topics = skills.guides(context)
@@ -245,16 +245,17 @@ def _interactive_tools(context):
         ])
     if context.get("memory"):
         tools.append(_tool(
-            "manage_memory", "本人の指定を MEMORY.md に保存する。呼び名は nickname（60字以内）、話し方や返信の好みは preference。"
-            "両方を頼まれたら項目ごとに呼び、結果を一度に答える。共有申請は share、申請の確認は pending。本文は text に。"
-            "登録・変更は save、削除は forget（申請取消は pending と forget）。変更・削除する元の文は previous（呼び名は省略可）。"
-            "期限は expires（YYYY-MM-DD、解除は none）。呼び名は常にこのチャンネルだけ。"
-            "変更で省略した項目は維持。新規はこのチャンネルで期限なし。一部の共有をやめるときは channels に停止先だけを指定。",
-            {"kind": _choice(["pending", "nickname", "preference", "share"]),
+            "manage_memory", "本人のメモリーは personal。本人の言葉から今後の応答に役立つことを1件ずつ保存する。"
+            "section は短い見出し。use は毎回の話し方や呼び名に style、必要なときに読む背景に context。"
+            "本人の明言だけを stated、そこから推測した継続的な好みは別の項目で inferred とする。"
+            "修正・削除は read_memory で確かめた元の文を previous に入れる。本人の依頼で削除や範囲を広げるときは basis=stated。期限は expires（YYYY-MM-DD、解除は none）。"
+            "共有申請は share、承認待ちの確認は pending。共有を一部やめるときは channels に停止先を入れる。",
+            {"kind": _choice(["personal", "pending", "share"]),
              "action": _choice(["save", "forget"]),
-             "text": _text(1000), "previous": _text(1000),
+             "text": _text(1000), "previous": _text(1000), "section": _text(60),
+             "use": _choice(["style", "context"]), "basis": _choice(["stated", "inferred"]),
              "audience": {**_choice(["here", "all"]),
-                          "description": "返信の好みは通常 here。本人が全研究での適用を指定した場合だけ all"},
+                          "description": "個人の新規項目は同じワークスペース内の本人に共通。ここだけなら here。更新は省略で範囲を維持。"},
              "channels": {**_text(512), "description": "share 専用。Slack チャンネル ID をカンマ区切りで指定"},
              "expires": _text(10)}, ["kind"]))
     if context.get("research"):
@@ -435,13 +436,16 @@ def _validate(name, args, context, schemas):
 
         args["reason"], args["instruction"] = validate_improvement(args["reason"], args["instruction"])
     if name == "manage_memory":
-        if args["kind"] == "nickname" and len(args.get("text", "")) > 60:
-            raise ValueError("呼び名は60字以内で指定してください。")
+        if args["kind"] == "personal":
+            if "text" in args and "basis" not in args:
+                raise ValueError("本人の明言は stated、推測は inferred を basis に指定してください。")
+            if args.get("basis") != "stated" and args.get("action") == "forget":
+                raise ValueError("本人から削除を頼まれた項目を指定してください。")
+        elif args.keys() & {"section", "use", "basis", "audience"}:
+            raise ValueError("section、use、basis、audience は personal 専用です。")
         if "channels" in args and (args["kind"] != "share" or
                 any(not re.fullmatch(r"[CG][A-Z0-9]+", c.strip()) for c in args["channels"].split(","))):
-            raise ValueError("channels は share の共有先 ID にだけ使います。呼び名には不要です。")
-        if args.get("audience") == "all" and args["kind"] != "preference":
-            raise ValueError("全研究を指定できるのは返信の好みだけです。")
+            raise ValueError("channels は share の共有先 ID にだけ使います。")
     if name == "propose_notion_change":
         args["page"] = str(UUID(args["page"]))
     if context and context.get("notion_search"):
@@ -509,14 +513,14 @@ def _reader_error(name, message):
     if name == "add_notion_page":
         message = "作成結果が不明です。再作成せず Notion の登録状況を確認してください。"
     if name == "manage_memory":
-        message = "保存結果を read_memory の settings で確認してください。"
+        message = "保存結果を read_memory の personal で確認してください。"
     return _result(message, True)
 
 
 def _direct(name, args):
     # 本人の設定は1件ずつ実行結果を返し、共有申請は承認用の案として残す。
     return name in READERS or (name == "manage_memory" and isinstance(args, dict)
-                               and args.get("kind") in ("nickname", "preference"))
+                               and args.get("kind") == "personal")
 
 
 @contextmanager

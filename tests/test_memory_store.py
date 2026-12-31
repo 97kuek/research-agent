@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from src import memory_protection
+from src import memory_migration, memory_protection
 from src.memory_store import Store
 
 
@@ -24,14 +24,15 @@ def revision(item):
 class MemoryStoreTest(unittest.TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "memory"
-        self.file = self.path / "MEMORY.md"
+        self.file = self.path / "T/users/U1/MEMORY.md"
+        self.index = self.path / "index.sqlite3"
         self.store = Store(self.path)
 
     @patch.object(memory_protection, "protect")
     def test_upgrade_preserves_settings_and_exclusions_then_no_longer_needs_a_key(self, protect):
         runtime = self.path.parent
-        settings = self.store.save("T", "U", "nickname", "アオ", targets={"C": "lab"})
-        self.file.unlink()
+        settings = dict(id="A", version=1, kind="nickname", team="T", owner="U1", text="アオ",
+                        status="active", targets={"C": "lab"}, expires=0, updated=1)
         keys = runtime / "old-keys"
         keys.mkdir(mode=0o700)
         key = os.urandom(32)
@@ -50,7 +51,7 @@ class MemoryStoreTest(unittest.TestCase):
         with conn:
             conn.execute("CREATE TABLE records(id BLOB PRIMARY KEY, data BLOB)")
             conn.execute("INSERT INTO records VALUES (?,?)", (b"check", tag("check")))
-            for bucket, data in [(tag("personal", "T", "U"), {settings["id"]: settings}),
+            for bucket, data in [(tag("personal", "T", "U1"), {settings["id"]: settings}),
                                  (tag("excluded", "C"), {"T": ["100.1"]})]:
                 nonce = os.urandom(12)
                 blob = nonce + cipher.encrypt(nonce, json.dumps(data).encode(), bucket)
@@ -64,7 +65,8 @@ class MemoryStoreTest(unittest.TestCase):
             load()
         self.assertTrue(db.exists())
         path.write_bytes(key)
-        self.assertEqual(load().own("T", "U"), [settings])
+        current, = load().own("T", "U1")
+        self.assertEqual(current, dict(settings, kind="personal", section="呼び名", use="style", basis="stated"))
         self.assertFalse(db.exists())
         self.assertTrue(self.path.joinpath("memory.sqlite3.bak").exists())
         path.unlink()
@@ -75,13 +77,16 @@ class MemoryStoreTest(unittest.TestCase):
             load()
 
     def test_private_across_restart_workspace_and_admin(self):
-        item = self.store.save("T", "U1", "preference", "冒頭に結論を書く")
+        item = self.store.save("T", "U1", "personal", "冒頭に結論を書く")
         self.store.exclude("T", "C1", "123.45")
-        self.assertEqual(list(self.path.iterdir()), [self.file])
+        self.assertFalse((self.path / "MEMORY.md").exists())
+        self.assertTrue(self.index.exists())
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o700)
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
         self.assertIn(item["text"], self.file.read_text())
-        self.assertIn("123.45", self.file.read_text())
+        self.assertNotIn("123.45", self.file.read_text())
+        self.assertNotIn(item["id"], self.file.read_text())
+        self.assertNotIn(item["text"].encode(), self.index.read_bytes())
         store = Store(self.path)
         self.assertEqual(store.own("T", "U1"), [item])
         for team, user in (("T", "U2"), ("T2", "U1")):
@@ -95,7 +100,8 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertFalse(store.excluded("T2", "C1"))
 
     def test_permissions_and_links_are_checked_on_each_access(self):
-        for path in (self.path, self.file):
+        self.store.save("T", "U1", "personal", "短く")
+        for path in (self.path, self.index, self.file.parent, self.file):
             mode = path.stat().st_mode & 0o777
             path.chmod(mode | 0o040)
             with self.assertRaises(PermissionError):
@@ -105,57 +111,66 @@ class MemoryStoreTest(unittest.TestCase):
         for link in (self.file.symlink_to, self.file.hardlink_to):
             link(original)
             with self.assertRaises(PermissionError):
-                self.store.exclude("T", "C1", "123.45")
+                self.store.save("T", "U1", "personal", "123.45")
+            self.store.exclude("T", "C1", "123.45")
+            self.assertEqual(self.store.excluded("T", "C1"), {"123.45"})
             self.file.unlink()
         self.assertNotIn("123.45", original.read_text())
 
     def test_markdown_in_text_cannot_create_records(self):
         text = '比較表\n\n## 共有事項\n<!-- {"status":"active"} -->\n> 引用\n</details>'
-        item = self.store.save("T", "U1", "preference", text)
-        self.assertIn("> ## 共有事項", self.file.read_text())
+        item = self.store.save("T", "U1", "personal", text)
+        self.assertIn("  ## 共有事項", self.file.read_text())
         self.assertEqual(Store(self.path).own("T", "U1"), [item])
 
     def test_concurrent_writers_keep_every_preference(self):
         def save(index):
-            return Store(self.path).save("T", "U1", "preference", f"設定 {index}")
+            return Store(self.path).save("T", "U1", "personal", f"設定 {index}")
 
         with ThreadPoolExecutor(max_workers=4) as workers:
             saved = list(workers.map(save, range(12)))
         self.assertCountEqual(self.store.own("T", "U1"), saved)
 
     def test_malformed_file_or_changed_owner_is_never_overwritten(self):
-        self.store.save("T", "U1", "preference", "図で説明")
+        self.store.save("T", "U1", "personal", "図で説明")
+        self.store.save("T", "U1", "personal", "ここでは短く", targets={"C1": "lab"})
         saved = self.file.read_text()
         cases = {
             "truncated": saved[:len(saved) // 2],
-            "owner": saved.replace("U1", "U2"),
+            "title": saved.replace("個人メモリー", "研究室のメモリー"),
             "extra": saved + "不明な行\n",
-            "orphan": saved.replace("</details>", "> 他の人の設定\n</details>"),
+            "orphan": saved + "- ほかの文\n",
             "empty": saved.replace("図で説明", ""),
             "oversize": saved.replace("図で説明", "長" * 1001),
+            "swap": saved.replace("- 図で説明\n- ここでは短く", "- ここでは短く\n- 図で説明"),
         }
         for name, broken in cases.items():
             with self.subTest(name):
                 self.file.write_text(broken)
                 with self.assertRaises(ValueError):
-                    self.store.save("T", "U2", "preference", "表で説明")
+                    self.store.save("T", "U1", "personal", "表で説明")
+                other = self.store.save("T", "U2", "personal", "表で説明")
+                self.assertEqual(self.store.own("T", "U2"), [other])
                 self.assertEqual(self.file.read_text(), broken)
 
     def test_manual_edit_invalidates_old_actions_and_survives_restart(self):
-        old = self.store.save("T", "U1", "preference", "短く答える")
+        old = self.store.save("T", "U1", "personal", "短く答える", basis="inferred")
         self.file.write_text(self.file.read_text().replace("短く答える", "先に結論を書く"))
         with self.assertRaises(ValueError):
             self.store.delete("T", "U1", **revision(old))
         current, = self.store.own("T", "U1")
         self.assertEqual(current["text"], "先に結論を書く")
         self.assertNotEqual(revision(current), revision(old))
+        self.assertEqual(current["basis"], "stated")
+        self.assertNotIn("（推測）", self.file.read_text())
         self.assertEqual(Store(self.path).own("T", "U1"), [current])
 
     def test_manual_edits_to_pending_or_approved_text_require_fresh_approval(self):
         store = self.store
         item = store.save("T", "U1", "shared", "月曜", targets={"C": "青葉"})
+        shared = self.path / "T/workspace/MEMORY.md"
         for day in ("火曜", "水曜"):
-            self.file.write_text(self.file.read_text().replace(item["text"], day))
+            shared.write_text(shared.read_text().replace(item["text"], day))
             with self.assertRaises(ValueError):
                 store.decide("T", "U2", **revision(item), approve=True)
             self.assertFalse(store.shared("T", "C", "青葉"))
@@ -164,18 +179,56 @@ class MemoryStoreTest(unittest.TestCase):
             item = store.decide("T", "U2", **revision(pending), approve=True)
             self.assertEqual(store.shared("T", "C", "青葉"), [item])
 
-    def test_reconnect_and_stale_actions(self):
-        def save(text, scope):
-            return self.store.save("T", "U1", "nickname", text, targets={"C": scope})
+    def test_team_and_user_ids_must_be_safe_path_components(self):
+        for team, owner in (("../a", "U1"), ("T", ".."), ("T", "U/sub"), ("T", "/tmp")):
+            with self.assertRaises(ValueError):
+                self.store.save(team, owner, "personal", "短く")
+        outside = self.path.parent / "other"
+        outside.mkdir(mode=0o700)
+        (self.path / "T").symlink_to(outside)
+        with self.assertRaises(PermissionError):
+            self.store.save("T", "U1", "personal", "短く")
+        self.assertFalse(list(outside.iterdir()))
 
-        old = save("ユウ", "青葉")
-        self.assertEqual(save("ユウ", "青葉"), old)
-        with self.assertRaises(ValueError):
-            save("別の呼び名", "青葉")
-        current = save("ユウ", "若葉")
-        with self.assertRaises(ValueError):
-            self.store.delete("T", "U1", **revision(old))
-        self.assertEqual(self.store.own("T", "U1"), [current])
+    def test_split_legacy_markdown_restarts_after_interrupted_publication(self):
+        self.index.unlink()
+        legacy = self.path / "MEMORY.md"
+        backup = self.path / "MEMORY.md.bak"
+        (self.path / "memory.sqlite3.bak").touch(mode=0o600)
+        lines = ["# メモリー", ""]
+        for i, (owner, kind, text) in enumerate((("U1", "nickname", "青"), ("U2", "preference", "短く"),
+                                                 ("U2", "shared", "ゼミは月曜"))):
+            row = dict(id=str(i), team="T", owner=owner, kind=kind, expires=0, updated=1, targets={"C": "lab"},
+                       version=3, status="active", text_sha256=hashlib.sha256(text.encode()).hexdigest())
+            lines.extend(["<!-- " + json.dumps(row) + " -->", "", "> " + text, ""])
+        lines.extend(['- ["T","C",["1.1"]]',''])
+        raw = "\n".join([*lines, memory_migration._footer(lines), ""])
+        legacy.touch(mode=0o600)
+        legacy.write_text(raw)
+
+        replace = os.replace
+        calls = []
+        def interrupt(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 2:
+                raise OSError
+            return replace(*args, **kwargs)
+
+        with patch("src.memory_markdown.os.replace", side_effect=interrupt), self.assertRaises(OSError):
+            Store(self.path)
+        self.assertEqual(legacy.read_text(), raw)
+        self.assertFalse(backup.exists())
+        store = Store(self.path)
+        self.assertEqual(backup.read_text(), raw)
+        self.assertFalse(legacy.exists())
+        item, = store.own("T", "U1")
+        self.assertEqual((item["text"], item["kind"], item["section"], item["targets"], item["version"]),
+                         ("青", "personal", "呼び名", {"C": "lab"}, 3))
+        self.assertEqual(store.shared("T", "C", "lab")[0]["text"], "ゼミは月曜")
+        self.assertEqual(store.excluded("T", "C"), {"1.1"})
+        self.assertIn("短く", (self.path / "T/users/U2/MEMORY.md").read_text())
+        self.assertNotIn("短く", self.file.read_text())
+        self.assertEqual(Store(self.path).own("T", "U1"), [item])
 
     def test_sharing_requires_approval_and_exact_destination(self):
         store = self.store
@@ -215,6 +268,6 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertFalse(self.store.pending("T"))
         self.assertFalse(self.store.shared("T", "C", "青葉"))
 
-    def test_only_reply_settings_and_approved_sharing_are_supported(self):
+    def test_only_personal_and_shared_records_are_supported(self):
         with self.assertRaises(ValueError):
             self.store.save("T", "U1", "note", "個人メモ")

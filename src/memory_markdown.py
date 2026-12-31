@@ -1,27 +1,27 @@
-"""MEMORY.md の本文と管理情報を、同じロックの下で読み書きする。"""
+"""人物・研究室ごとに本文を Markdown に、適用範囲・版・承認は非公開の索引に保存する。"""
 
 import fcntl
 import hashlib
-import html
 import json
 import os
-import secrets
+import re
+import sqlite3
 import stat
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager
 
-_SECTIONS = {
-    "nickname": "呼び名",
-    "preference": "返信の好み",
-    "shared": "共有事項",
-    "pending": "承認待ちの共有案",
-}
 _INVALID = "メモリーの保存形式を確認してください。"
+_FILE = "MEMORY.md"
+_STAGE = ".MEMORY.next"
+_INDEX = "index.sqlite3"
 
 
 def group(records):
     buckets = {}
     for item in records:
+        if item["kind"] in ("nickname", "preference"):
+            section = "呼び名" if item["kind"] == "nickname" else "返信の好み"
+            item = dict(item, kind="personal", section=section, use="style", basis="stated")
         key = item["team"], None if item["kind"] == "shared" else item["owner"]
         entries = buckets.setdefault(key, {})
         if item["id"] in entries:
@@ -34,80 +34,59 @@ def _digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _footer(lines):
-    # 本文だけは直接編集できる。管理情報の誤編集やファイルの途中切れを検出する。
-    metadata = "\n".join(line for line in lines if line and line != ">" and not line.startswith("> "))
-    return f"<!-- metadata: {_digest(metadata)} -->"
-
-
-def _json(value):
-    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    return text.replace("<", r"\u003c").replace(">", r"\u003e")
-
-
-def _render(buckets, excluded):
-    sections = {key: [] for key in _SECTIONS}
-    for entries in buckets.values():
-        for item in entries.values():
-            key = "pending" if item["status"] == "pending" else item["kind"]
-            sections[key].append(item)
-    lines = ["# メモリー", "", "本文を直接直すときは引用行だけを編集してください。共有事項は再承認が必要です。", ""]
-    for key, title in _SECTIONS.items():
-        lines.extend([f"## {title}", ""])
-        for item in sections[key]:
-            meta = item.copy()
-            text = meta.pop("text")
-            meta["text_sha256"] = _digest(text)
-            channels = "、".join(item["targets"]) or "すべての研究"
-            label = f'{item["team"]} / {item["owner"]} / {channels}'
-            lines.extend(["### " + html.escape(" ".join(label.splitlines())), "", f"<!-- {_json(meta)} -->", ""])
-            lines.extend("> " + line if line else ">" for line in text.split("\n"))
-            lines.append("")
-    lines.extend(["## 再検索から除外する投稿", "", "<details>", "<summary>投稿 ID</summary>", ""])
-    for (team, channel), posts in excluded.items():
-        lines.append("- " + _json([team, channel, posts]))
-    lines.extend(["", "</details>", ""])
-    lines.extend([_footer(lines), ""])
-    return "\n".join(lines)
-
-
-def _parse(raw):
-    lines = raw.rstrip("\n").split("\n")
-    if lines.pop() != _footer(lines):
+def _heading(item):
+    if item["kind"] == "shared":
+        return "承認待ち" if item["status"] == "pending" else "共有事項"
+    section = item["section"]
+    if not section.strip() or section.splitlines() != [section] or "\0" in section:
         raise ValueError(_INVALID)
-    records, excluded = [], {}
-    body = None
-    for line in lines:
-        if line == ">" or line.startswith("> "):
-            if body is None:
-                raise ValueError(_INVALID)
-            body.append(line[2:])
-        elif line.startswith("<!-- "):
-            item = json.loads(line[5:-4])
-            body = item["text"] = []
-            records.append(item)
-        elif line:
-            body = None
-            if line.startswith("- "):
-                team, channel, posts = json.loads(line[2:])
-                excluded[team, channel] = posts
+    return section + ("（推測）" if item["basis"] == "inferred" else "")
 
-    changed = False
-    replacing = {item.get("replaces") for item in records}
+
+def _render(owner, records):
+    lines = ["# 個人メモリー" if owner else "# 研究室のメモリー"]
+    previous = None
     for item in records:
-        text = item["text"] = "\n".join(item["text"])
-        if _digest(text) == item.pop("text_sha256"):
-            continue
-        if (not text.strip() or "\0" in text or len(text) > (60 if item["kind"] == "nickname" else 1000)
-                or item["id"] in replacing):
+        heading = _heading(item)
+        if heading != previous:
+            lines.extend(["", "## " + heading, ""])
+            previous = heading
+        lines.append("- " + item["text"].replace("\n", "\n  "))
+    return "\n".join(lines) + "\n"
+
+
+def _parse(key, raw, metadata):
+    # 項目の対応は非公開の索引で持つ。本文の編集だけを受け入れる。
+    bodies = []
+    for line in raw.split("\n"):
+        if line.startswith("- "):
+            bodies.append([line[2:]])
+        elif line.startswith("  ") and bodies:
+            bodies[-1].append(line[2:])
+    records = [dict(meta, text="\n".join(body)) for meta, body in zip(metadata, bodies, strict=True)]
+    if _render(key[1], records) != raw:
+        raise ValueError(_INVALID)
+    replacing = {item.get("replaces") for item in records}
+    existing = {item["digest"] for item in records}
+    edited = False
+    for item in records:
+        if (item["team"], None if item["kind"] == "shared" else item["owner"]) != key:
             raise ValueError(_INVALID)
-        # 編集前の承認ボタンや配信待ちの返信は使わせない。共有文は再承認が必要。
-        changed = True
+        text = item["text"]
+        digest = _digest(text)
+        if digest == item.pop("digest"):
+            continue
+        # 行の入れ替えによって、別の項目の共有範囲を引き継がせない。
+        if digest in existing or not text.strip() or "\0" in text or len(text) > 1000 or item["id"] in replacing:
+            raise ValueError(_INVALID)
+        edited = True
         item.update(version=item["version"] + 1, updated=int(time.time()))
         if item["kind"] == "shared":
             item.update(status="pending", approver="")
             item.setdefault("requested_by", item["owner"])
-    return group(records), excluded, changed
+        else:
+            item["basis"] = "stated"
+    return records, edited
 
 
 def _private(info, expected_type):
@@ -116,60 +95,204 @@ def _private(info, expected_type):
         raise PermissionError("メモリーの保存先を本人だけが読めるよう設定してください。")
 
 
-def _read(directory):
-    info = os.stat("MEMORY.md", dir_fd=directory, follow_symlinks=False)
-    _private(info, stat.S_ISREG)
-    fd = os.open("MEMORY.md", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+@contextmanager
+def _folder(root, key, *, create=False):
+    team, owner = key
+    components = (team, "workspace") if owner is None else (team, "users", owner)
+    if not all(isinstance(part, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", part) for part in components):
+        raise ValueError(_INVALID)
+    with ExitStack() as stack:
+        parent = root
+        for part in components:
+            if create:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=parent)
+                    os.fsync(parent)
+                except FileExistsError:
+                    pass
+            _private(os.stat(part, dir_fd=parent, follow_symlinks=False), stat.S_ISDIR)
+            parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            stack.callback(os.close, parent)
+            _private(os.fstat(parent), stat.S_ISDIR)
+        yield parent
+
+
+def _check_file(directory, name):
+    _private(os.stat(name, dir_fd=directory, follow_symlinks=False), stat.S_ISREG)
+
+
+def _read(directory, name=_FILE):
+    _check_file(directory, name)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     with os.fdopen(fd, encoding="utf-8", newline="\n") as file:
         _private(os.fstat(fd), stat.S_ISREG)
         return file.read()
 
 
-def _replace(directory, previous, raw):
-    name = f".MEMORY.{secrets.token_hex(12)}"
-    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+def _stage(directory, raw):
+    # 索引の確定前に停止した場合、前回の一時ファイルだけが残る。
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            file.write(raw)
-            file.flush()
-            os.fsync(fd)
-        # 手動編集と競合したら、読み出し時の内容で上書きしない。
-        if previous is not None and _read(directory) != previous:
-            raise ValueError("メモリーが変わりました。今の設定をもう一度確認してください。")
-        os.replace(name, "MEMORY.md", src_dir_fd=directory, dst_dir_fd=directory)
-        os.fsync(directory)
-    finally:
-        try:
-            os.unlink(name, dir_fd=directory)
-        except FileNotFoundError:
-            pass
+        _check_file(directory, _STAGE)
+        os.unlink(_STAGE, dir_fd=directory)
+    except FileNotFoundError:
+        pass
+    fd = os.open(_STAGE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    with os.fdopen(fd, "w", encoding="utf-8") as file:
+        file.write(raw)
+        file.flush()
+        os.fsync(fd)
+    os.fsync(directory)
+
+
+def _finish(root, db):
+    """索引確定後に停止しても、読み出す前に未反映のファイルだけを切り替える。"""
+    pending = db.execute("SELECT team,owner,previous,staged FROM documents WHERE staged IS NOT NULL").fetchall()
+    for team, owner, previous, staged in pending:
+        with _folder(root, (team, owner or None)) as directory:
+            try:
+                actual = _digest(_read(directory))
+            except FileNotFoundError:
+                actual = None
+            if actual == staged:
+                continue
+            if actual != previous or _digest(_read(directory, _STAGE)) != staged:
+                raise ValueError("移行中にメモリーが変わりました。本文を確認してください。")
+            os.replace(_STAGE, _FILE, src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+    if pending:
+        with db:
+            db.execute("UPDATE documents SET previous=NULL, staged=NULL WHERE staged IS NOT NULL")
 
 
 @contextmanager
-def open_memory(path, *, create=False, write=False):
-    # 置き換え前後で同じディレクトリをロックし、プロセス間でも更新を直列化する。
-    _private(path.lstat(), stat.S_ISDIR)
-    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def _index(root, create):
+    # 既に分割したファイルがあれば、索引の消失を新規作成と取り違えない。
+    initial = create and not (set(os.listdir(root)) - {_FILE, _INDEX, "memory.sqlite3", "memory.sqlite3.bak"})
     try:
-        fcntl.flock(directory, fcntl.LOCK_EX)
-        _private(os.fstat(directory), stat.S_ISDIR)
+        _check_file(root, _INDEX)
+    except FileNotFoundError:
+        if not initial:
+            raise
+        os.close(os.open(_INDEX, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=root))
+    for ext in ("-journal", "-shm", "-wal"):
         try:
-            raw = _read(directory)
+            _check_file(root, _INDEX + ext)
         except FileNotFoundError:
-            if not create:
-                raise
-            raw = _render({}, {})
-            _replace(directory, None, raw)
-        try:
-            buckets, excluded, changed = _parse(raw)
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise ValueError(_INVALID) from exc
-        if changed:
-            corrected = _render(buckets, excluded)
-            _replace(directory, raw, corrected)
-            raw = corrected
-        yield buckets, excluded
-        if write and (updated := _render(buckets, excluded)) != raw:
-            _replace(directory, raw, updated)
+            pass
+    with closing(sqlite3.connect(f"/proc/self/fd/{root}/{_INDEX}")) as db:
+        if initial:
+            db.execute("CREATE TABLE IF NOT EXISTS documents (team TEXT, owner TEXT, items TEXT, previous TEXT, "
+                       "staged TEXT, PRIMARY KEY(team,owner))")
+            db.execute("CREATE TABLE IF NOT EXISTS exclusions (team TEXT, channel TEXT, posts TEXT, "
+                       "PRIMARY KEY(team,channel))")
+        yield db
+
+
+def _load(root, db, team=None, owner=None, channel=None):
+    # 全件の照合は起動・移行時だけ。発言の検索除外には個人のファイルを開かない。
+    docs = "SELECT team,owner,items FROM documents"
+    posts = "SELECT team,channel,posts FROM exclusions"
+    if team is None:
+        documents = db.execute(docs)
+        hidden = db.execute(posts)
+    elif channel is None:
+        documents = db.execute(docs + " WHERE team=? AND owner IN ('',?)", (team, owner))
+        hidden = ()
+    else:
+        documents = ()
+        hidden = db.execute(posts + " WHERE team=? AND channel IN ('*',?)", (team, channel))
+    originals = {}
+    records = []
+    edited = False
+    for team, owner, metadata in documents:
+        key = team, owner or None
+        with _folder(root, key) as directory:
+            raw = _read(directory)
+        items = json.loads(metadata)
+        originals[key] = raw, items
+        rows, changed = _parse(key, raw, items)
+        records.extend(rows)
+        edited |= changed
+    buckets = group(records)
+    excluded = {(team, channel): json.loads(posts) for team, channel, posts in hidden}
+    return buckets, excluded, originals, edited
+
+
+def _save(root, db, buckets, excluded, originals):
+    with db:
+        for key in buckets.keys() | originals.keys():
+            team, owner = key
+            sections = {}
+            for item in buckets.get(key, {}).values():
+                sections.setdefault(_heading(item), []).append(item)
+            records = [row for section in sections.values() for row in section]
+            raw = _render(owner, records)
+            items = []
+            for row in records:
+                meta = row.copy()
+                meta["digest"] = _digest(meta.pop("text"))
+                items.append(meta)
+            before, previous_items = originals.get(key, (None, None))
+            if raw == before and items == previous_items:
+                continue
+            previous = staged = None
+            with _folder(root, key, create=True) as directory:
+                try:
+                    current = _read(directory)
+                except FileNotFoundError:
+                    current = None
+                if current != before:
+                    raise ValueError("メモリーが変更されました。最新の内容を確認してください。")
+                if raw != before:
+                    _stage(directory, raw)
+                    previous = _digest(before) if before is not None else None
+                    staged = _digest(raw)
+            db.execute("INSERT OR REPLACE INTO documents VALUES(?,?,?,?,?)",
+                       (team, owner or "", json.dumps(items, ensure_ascii=False), previous, staged))
+            originals[key] = raw, items
+        for (team, channel), posts in excluded.items():
+            db.execute("INSERT INTO exclusions VALUES(?,?,?) ON CONFLICT(team,channel) DO UPDATE SET posts=excluded.posts "
+                       "WHERE exclusions.posts != excluded.posts", (team, channel, json.dumps(posts)))
+    _finish(root, db)
+
+
+def _split(root, db, buckets, excluded, originals):
+    from .memory_migration import parse_legacy
+
+    backup = _FILE + ".bak"
+    if backup in os.listdir(root):
+        raise FileExistsError("移行元と退避済みのメモリーが両方あります。")
+    raw = _read(root)
+    records, posts = parse_legacy(raw)
+    expected = group(records)
+    if (buckets or excluded) and (buckets != expected or excluded != posts):
+        raise ValueError("移行先に別の記録があります。")
+    _save(root, db, expected, posts, originals)
+    restored, restored_posts, _, changed = _load(root, db)
+    if changed or restored != expected or restored_posts != posts or _read(root) != raw:
+        raise ValueError("旧メモリーと移行後の記録が一致しません。")
+    os.rename(_FILE, backup, src_dir_fd=root, dst_dir_fd=root)
+    os.fsync(root)
+    return restored, restored_posts
+
+
+@contextmanager
+def open_memory(path, *, create=False, write=False, team=None, owner=None, channel=None):
+    _private(path.lstat(), stat.S_ISDIR)
+    root = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(root, fcntl.LOCK_EX)
+        _private(os.fstat(root), stat.S_ISDIR)
+        with _index(root, create) as db:
+            _finish(root, db)
+            buckets, excluded, originals, edited = _load(root, db, team, owner, channel)
+            if create and _FILE in os.listdir(root):
+                buckets, excluded = _split(root, db, buckets, excluded, originals)
+            # 直接編集した版を、古い承認ボタンの照合より先に確定する。
+            elif edited:
+                _save(root, db, buckets, excluded, originals)
+            yield buckets, excluded
+            if write:
+                _save(root, db, buckets, excluded, originals)
     finally:
-        os.close(directory)
+        os.close(root)

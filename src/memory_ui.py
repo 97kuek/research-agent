@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config, memory, slack_delivery
+from . import config, memory, slack_delivery, slack_reader
 from .slack_blocks import actions, plain
 
 log = logging.getLogger(__name__)
@@ -197,7 +197,7 @@ def _destinations(client, view, item, channels):
 def _match(view, store, kind, previous, *, forget, audience="", remove=None, pending=False, shared=None):
     """モデルが指定した文と範囲を、本人が操作できる最新の項目と照合する。"""
     previous = previous.strip()
-    if not previous and kind != "nickname":
+    if not previous:
         if forget:
             raise memory.RequestError("どの文を削除しますか？ 今の文をそのまま教えてください。")
         return {}
@@ -221,7 +221,7 @@ def _match(view, store, kind, previous, *, forget, audience="", remove=None, pen
     return matches[0] if matches else {}
 
 
-def _save(view, store, item, kind, text, targets, expires):
+def _save(view, store, item, kind, text, targets, expires, **details):
     text = text.strip() or item.get("text", "")
     if not text:
         raise memory.RequestError("どんな内容を覚えておきますか？")
@@ -229,17 +229,20 @@ def _save(view, store, item, kind, text, targets, expires):
         expiry = _expiry(expires, item.get("expires", 0))
     except (ValueError, OverflowError):
         raise memory.RequestError("期限には今日以降の日付を指定してください。") from None
+    if kind == "shared":
+        details["source"] = item.get("source", view.source)
     return store.save(view.team, view.owner, kind, text, targets=targets, expires=expiry,
-                      source=item.get("source", view.source) if kind == "shared" else "",
-                      id=item.get("id"), version=item.get("version"), admin=view.admin)
+                      id=item.get("id"), version=item.get("version"), admin=view.admin, **details)
 
 
 def personal(client, owner, channel, *, kind, target, refs, text="", previous="", action="save",
-             audience="", channels="", expires=""):
-    """本人の依頼を一件ずつ反映し、同じ会話でまとめて回答できるよう結果だけを返す。"""
-    if (not target or refs is None or kind not in ("nickname", "preference") or action not in ("save", "forget")
-            or channels or audience not in ("", "here", "all") or kind == "nickname" and audience == "all"):
-        raise memory.RequestError("本人の設定の種類と適用範囲を確認してください。")
+             audience="", expires="", section=None, use=None, basis=None, source=""):
+    """本人に共通の情報と、本人がこのチャンネルに限定した内容を区別する。"""
+    if (not target or refs is None or kind != "personal" or action not in ("save", "forget")
+            or audience not in ("", "here", "all") or (text and basis not in ("stated", "inferred"))):
+        raise memory.RequestError("本人の発言か推測か、適用範囲と一緒に確認してください。")
+    if slack_reader.contains_credential(text) or (section and slack_reader.contains_credential(section)):
+        raise memory.RequestError("認証情報を除いて、覚える内容だけを指定してください。")
     view, store = _open(client, owner, channel, target=target, refs=refs)
     if refs.get("shared"):
         raise memory.RequestError("共有事項を読んだ後は、その文だけを変更できます。")
@@ -247,35 +250,33 @@ def personal(client, owner, channel, *, kind, target, refs, text="", previous=""
     forget = action == "forget"
     item = _match(view, store, kind, previous, forget=forget, audience=audience)
     old = [item["id"], item["version"]] if item else None
-    if kind == "nickname" and old != refs.get("nickname"):
-        raise memory.RequestError("呼び名が変わりました。今の設定をもう一度確認してください。")
-    if kind == "preference" and old and old not in refs.get("personal", []):
-        raise memory.RequestError("返信の好みが変わりました。今の設定をもう一度確認してください。")
+    if old and old not in refs.get("personal", []) + refs.get("settings", []):
+        raise memory.RequestError("本人の記録が変わりました。read_memory で現在の文を確認してください。")
+    if ((forget or item.get("targets") and audience == "all") and basis != "stated"
+            or basis == "inferred" and item.get("basis") == "stated"):
+        raise memory.RequestError("本人が伝えた内容と公開範囲を優先してください。")
 
     if forget:
         store.delete(view.team, owner, item["id"], item["version"])
     else:
-        targets = item.get("targets", {channel: view.scope})
+        targets = item.get("targets", {})
         if audience:
             targets = {} if audience == "all" else {channel: view.scope}
-        item = _save(view, store, item, kind, text, targets, expires)
+        item = _save(view, store, item, kind, text, targets, expires, section=section,
+                     use=use, basis=basis, source=source or item.get("source", ""))
 
     # 今回更新した版だけを差し替え、別の操作による変更は配信直前にも検出する。
     refs["team"] = view.team
     for key in ("settings", "personal"):
-        if old in refs.get(key, []):
-            refs[key] = [ref for ref in refs[key] if ref != old]
-    if kind == "nickname":
-        refs.pop("nickname", None)
+        if key in refs:
+            refs[key] = [ref for ref in refs[key] if ref[0] != item["id"]]
     result = dict(kind=kind, action=action, audience="here" if item["targets"] else "all",
                   expires_on=memory.expires_on(item))
     if not forget:
         current = [item["id"], item["version"]]
-        if kind == "nickname":
-            refs["nickname"] = current
-        elif current not in refs.get("personal", []):
+        if current not in refs.get("personal", []):
             refs["personal"] = [*refs.get("personal", []), current]
-        result["text"] = item["text"]
+        result.update(text=item["text"], section=item["section"], use=item["use"], basis=item["basis"])
     return result
 
 

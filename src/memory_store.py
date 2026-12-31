@@ -1,4 +1,4 @@
-"""本人の返信設定、研究室の共有事項、再検索から外す投稿 ID を Bot だけで扱う。"""
+"""本人のメモリー、研究室の共有事項、再検索から外す投稿 ID を扱う。"""
 
 import secrets
 import time
@@ -43,25 +43,25 @@ class Store:
         bucket = _check(team), owner
         now = time.time()
         values = {k: v for k, v in buckets.get(bucket, {}).items()
-                  if v["kind"] in ("nickname", "preference", "shared")
+                  if v["kind"] in ("personal", "shared")
                   and v["status"] in ("active", "pending") and (not v["expires"] or v["expires"] > now)}
         # 変更元が失効した共有案も一覧と承認の対象から外す。
         return bucket, {k: v for k, v in values.items() if "replaces" not in v or v["replaces"] in values}
 
     def own(self, team, owner):
-        with open_memory(self._directory) as (buckets, _):
+        with open_memory(self._directory, team=team, owner=owner) as (buckets, _):
             _, personal = self._items(buckets, team, _check(owner))
             _, shared = self._items(buckets, team)
             return list(personal.values()) + [v for v in shared.values() if v["owner"] == owner]
 
     def shared(self, team, channel, scope):
         _check(scope)
-        with open_memory(self._directory) as (buckets, _):
+        with open_memory(self._directory, team=team) as (buckets, _):
             _, items = self._items(buckets, team)
             return [v for v in items.values() if v["status"] == "active" and v["targets"].get(channel) == scope]
 
     def pending(self, team):
-        with open_memory(self._directory) as (buckets, _):
+        with open_memory(self._directory, team=team) as (buckets, _):
             _, items = self._items(buckets, team)
             return [v for v in items.values() if v["status"] == "pending"]
 
@@ -78,7 +78,7 @@ class Store:
         return private if id in private[1] else self._items(buckets, team)
 
     def get(self, team, owner, id, *, admin=False):
-        with open_memory(self._directory) as (buckets, _):
+        with open_memory(self._directory, team=team, owner=owner) as (buckets, _):
             _, items = self._find(buckets, team, owner, id)
             item = items.get(id)
             if item and (item["owner"] == owner or (admin and item["kind"] == "shared")):
@@ -97,25 +97,34 @@ class Store:
         item.update(status="active", approver=actor)
 
     def save(self, team, owner, kind, text, *, targets=None, source="", expires=0, id=None,
-             version=None, admin=False):
+             version=None, admin=False, section=None, use=None, basis=None):
         _check(owner)
-        text = _check(text, 60 if kind == "nickname" else 1000).strip()
+        text = _check(text, 1000).strip()
         if source != "":
             _check(source)
         if targets is None:
             targets = {}
-        if (not isinstance(targets, dict) or kind not in ("nickname", "preference", "shared")
-                or (kind == "nickname" and len(targets) != 1)
+        if (not isinstance(targets, dict) or kind not in ("personal", "shared")
+                or (kind == "personal" and len(targets) > 1)
                 or (kind == "shared" and not targets)
                 or (id is None) != (version is None) or type(expires) is not int or (expires and expires <= time.time())):
             raise ValueError("メモリーの種類、共有先、期限を確認してください。")
         targets = {_check(k): _check(v) for k, v in targets.items()}
-        with open_memory(self._directory, write=True) as (buckets, _):
+        with open_memory(self._directory, write=True, team=team, owner=owner if kind == "personal" else None) as (buckets, _):
             bucket, items = self._items(buckets, team, None if kind == "shared" else owner)
             # 管理者も他の人の共有事項を編集できる。公開には別途承認を要する。
             old = self._current(items, owner, id, version, admin) if id is not None else None
             if old and old["kind"] != kind:
                 raise ValueError(_STALE)
+            if kind == "personal":
+                prior = old or {}
+                section = _check(section or prior.get("section", "プロフィール"), 60).strip()
+                use = use or prior.get("use", "context")
+                basis = basis or prior.get("basis", "stated")
+                if (not section.isprintable() or use not in ("style", "context")
+                        or basis not in ("stated", "inferred")
+                        or basis == "inferred" and prior.get("basis") == "stated"):
+                    raise ValueError("個人メモリーの見出し、使い方、根拠を確認してください。")
             # 共有先を減らすだけなら、管理者が確認した本文と期限をそのまま使える。
             reducing = (old and kind == "shared" and old["status"] == "active" and old["text"] == text
                         and old["source"] == source and old["expires"] == expires
@@ -124,14 +133,14 @@ class Store:
                 if row["kind"] != kind or row["id"] == id:
                     continue
                 if row["owner"] == owner and row["text"] == text:
-                    if (not old and row["targets"] == targets and row["expires"] == expires
-                            and (kind != "shared" or row["source"] == source)):
-                        return row
-                if kind == "nickname" and row["targets"].keys() == targets.keys():
-                    if row["targets"] == targets:
-                        raise ValueError("呼び名が変更されました。もう一度指定してください。")
-                    # 研究フォルダを接続し直す前の呼び名は、この登録で失効する。
-                    del items[row["id"]]
+                    if not old and row["targets"] == targets and row["expires"] == expires:
+                        if kind == "shared" and row["source"] == source:
+                            return row
+                        if kind == "personal" and row["use"] == use:
+                            if row["basis"] == "inferred" and basis == "stated":
+                                row.update(basis=basis, section=section, source=source, updated=int(time.time()),
+                                           version=row["version"] + 1)
+                            return row
                 if old and row.get("replaces") == id and not reducing:
                     raise ValueError("すでに変更案があるため、その案を確認してください。")
             item = dict(old or {})
@@ -146,12 +155,25 @@ class Store:
                     self._approve(items, item, old["approver"])
                 else:
                     item.update(status="pending", requested_by=owner)
+            else:
+                item.update(section=section, use=use, basis=basis)
             items[item["id"]] = item
             buckets[bucket] = items
             return item
 
+    def review(self, team, owner, expected, drop):
+        """確認中に本人が訂正したら、その人の棚卸しを丸ごと見送る。"""
+        with open_memory(self._directory, write=True, team=team, owner=owner) as (buckets, _):
+            bucket, items = self._items(buckets, team, _check(owner))
+            if ({k: v["version"] for k, v in items.items()} != expected
+                    or not set(drop) <= items.keys()):
+                return False
+            if drop:
+                buckets[bucket] = {k: v for k, v in items.items() if k not in drop}
+            return True
+
     def decide(self, team, admin, id, version, approve):
-        with open_memory(self._directory, write=True) as (buckets, _):
+        with open_memory(self._directory, write=True, team=team) as (buckets, _):
             bucket, items = self._items(buckets, team)
             item = self._current(items, _check(admin), id, version, True)
             if item["status"] != "pending" or type(approve) is not bool:
@@ -165,19 +187,19 @@ class Store:
             return item if approve else None
 
     def delete(self, team, owner, id, version, *, admin=False):
-        with open_memory(self._directory, write=True) as (buckets, _):
+        with open_memory(self._directory, write=True, team=team, owner=owner) as (buckets, _):
             bucket, items = self._find(buckets, team, owner, id)
             self._current(items, owner, id, version, admin)
             buckets[bucket] = {k: v for k, v in items.items() if k != id and v.get("replaces") != id}
 
     def exclude(self, team, channel, ts):
         """設定時の投稿を、設定の削除後も会話の引き継ぎや検索から外す。"""
-        with open_memory(self._directory, write=True) as (_, excluded):
+        with open_memory(self._directory, write=True, team=team, channel=channel) as (_, excluded):
             ids = excluded.setdefault((_check(team), _check(channel)), [])
             if _check(ts) not in ids:
                 ids.append(ts)
 
     def excluded(self, team, channel):
-        with open_memory(self._directory) as (_, excluded):
+        with open_memory(self._directory, team=team, channel=channel) as (_, excluded):
             # 移行元でチャンネルを特定できなかった投稿はワークスペース全体で除外する。
             return set(excluded.get((team, channel), [])).union(excluded.get((team, "*"), []))

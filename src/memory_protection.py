@@ -80,8 +80,9 @@ def open_store(runtime, env_file, *, keys=None):
     keys = keys or Path.home() / ".local/share/research-agent/memory-keys"
     protect(directory, keys, env_file)
     database = directory / "memory.sqlite3"
-    if (directory / "memory.sqlite3.bak").exists() and not (directory / "MEMORY.md").exists():
-        raise FileNotFoundError("移行後の MEMORY.md が見つかりません。退避時点以降の記録を確認してください。")
+    if (directory / "memory.sqlite3.bak").exists() and not any(
+            (directory / name).exists() for name in ("MEMORY.md", "index.sqlite3")):
+        raise FileNotFoundError("移行後のメモリーが見つかりません。退避時点以降の記録を確認してください。")
     store = Store(directory)
     if database.exists() or database.is_symlink():
         from .memory_migration import migrate

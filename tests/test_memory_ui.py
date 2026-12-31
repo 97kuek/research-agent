@@ -50,93 +50,85 @@ class MemoryUITest(unittest.TestCase):
 
     def settings(self, user="U1", channel="C1", offset=0):
         context = ui.memory.Context(channel, user, "folder-" + channel, interactive=True)
-        return json.loads(context.read(self.client, scope="settings", offset=offset))
+        return json.loads(context.read(self.client, scope="personal", offset=offset))
 
-    def test_two_personal_settings_return_facts_without_sending_slack_messages(self):
-        nickname = self.personal("nickname", text="アオちゃん", audience="here")
-        preference = self.personal("preference", text="親しげに話す")
-        self.assertEqual(nickname, dict(kind="nickname", action="save", text="アオちゃん",
-                                        audience="here", expires_on=None))
-        self.assertEqual(preference, dict(kind="preference", action="save", text="親しげに話す",
-                                          audience="here", expires_on=None))
-        ui.memory.check(self.client, "U1", "C1", "folder-C1", self.refs)
-        self.assertFalse(self.client.method_calls)
-        self.assertNotIn("アオちゃん", str(self.refs))
-        self.assertNotIn("親しげに話す", str(self.refs))
-
-    def test_only_the_current_owners_active_settings_can_be_read_and_updated(self):
-        self.personal("nickname", text="アオさん")
-        self.personal("nickname", text="ユウさん", expires="2100-03-31")
-        self.personal("preference", text="比較は表", audience="all", expires="2100-03-31")
-        self.personal("preference", previous="比較は表", text="比較は箇条書き")
+    def test_personal_notes_follow_owner_and_preserve_channel_exceptions(self):
+        note = self.personal("personal", text="短く話して", section="話し方", use="style", basis="stated")
+        self.assertEqual((note["audience"], note["use"]), ("all", "style"))
+        self.personal("personal", text="この研究では丁寧に", audience="here", use="style",
+                      section="話し方", basis="stated", expires="2100-03-31")
+        self.personal("personal", previous="短く話して", text="一文で答えて", basis="stated")
         items = self.settings()["items"]
-        self.assertEqual([(x["text"], x["audience"]) for x in items], [("ユウさん", "here"), ("比較は箇条書き", "all")])
-        self.assertEqual([x["expires_on"] for x in items], ["2100-03-31"] * 2)
+        self.assertEqual([(i["text"], i["audience"]) for i in items],
+                         [("一文で答えて", "all"), ("この研究では丁寧に", "here")])
+        self.assertEqual(self.settings(channel="C2")["items"], [items[0]])
         self.assertFalse(self.settings(user="U9")["items"])
-        self.assertEqual(self.settings(channel="C2")["items"], [items[1]])
-        self.personal("preference", previous="比較は箇条書き", audience="here", expires="none")
+        self.assertEqual(items[1]["expires_on"], "2100-03-31")
+        self.personal("personal", previous="この研究では丁寧に", expires="none")
+        self.assertFalse(self.settings()["items"][1]["expires_on"])
+        self.personal("personal", previous="一文で答えて", action="forget", basis="stated")
         self.assertFalse(self.settings(channel="C2")["items"])
-        self.assertEqual(self.store.own("T1", "U1")[-1]["expires"], 0)
         ui.memory.check(self.client, "U1", "C1", "folder-C1", self.refs)
-        deleted = self.personal("preference", previous="比較は箇条書き", action="forget")
-        self.assertEqual(deleted, dict(kind="preference", action="forget", audience="here", expires_on=None))
-        self.personal("nickname", action="forget")
-        self.assertEqual(self.store.own("T1", "U1"), [])
-        ui.memory.check(self.client, "U1", "C1", "folder-C1", self.refs)
+        self.assertNotIn("一文で答えて", str(self.refs))
         self.assertFalse(self.client.method_calls)
 
     def test_ambiguous_or_stale_requests_leave_settings_unchanged(self):
-        self.personal("preference", text="表で比較", audience="all")
-        self.personal("preference", text="表で比較")
+        self.personal("personal", text="表で比較", basis="stated")
+        self.personal("personal", text="表で比較", audience="here", basis="stated")
         original = self.store.own("T1", "U1")
         self.assertEqual(len(original), 2)
-        for kind, options in [
-                ("preference", dict(previous="表で比較", action="forget")),
-                ("preference", dict(previous="表で", text="文章で")),
-                ("nickname", dict(target="old-folder", text="ユウ")),
-                ("nickname", dict(refs={"team": "T2"}, text="ユウ")),
-                ("nickname", dict(text="ユウ", expires="2000-01-01")),
-                ("nickname", dict(text="ユウ", audience="all")),
-                ("preference", dict(text="文章で", channels="C1")),
-                ("preference", dict(text="文章で", refs={"team": "T1", "shared": [["id", 1]]})),
-                ("share", dict(text="共有する文"))]:
-            with self.subTest(kind=kind, options=options), self.assertRaisesRegex(ValueError, ".+"):
-                self.personal(kind, **options)
+        for options in [dict(previous="表で比較", action="forget"),
+                        dict(previous="表で", text="文章で"),
+                        dict(target="old-folder", text="ユウ"),
+                        dict(refs={"team": "T2"}, text="ユウ"),
+                        dict(text="ユウ", expires="2000-01-01"),
+                        dict(text="文章で", refs={"team": "T1", "shared": [["id", 1]]})]:
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.personal("personal", basis="stated", **options)
         self.assertEqual(self.store.own("T1", "U1"), original)
-        self.personal("preference", previous="表で比較", action="forget", audience="here")
+        self.personal("personal", previous="表で比較", action="forget", audience="here", basis="stated")
         with self.assertRaises(ValueError):
-            self.personal("preference", previous="表で比較", action="forget", audience="here")
+            self.personal("personal", previous="表で比較", action="forget", audience="here", basis="stated")
         remaining, = self.store.own("T1", "U1")
         self.assertEqual(remaining["targets"], {})
 
-    def test_only_versions_written_in_this_turn_are_refreshed_for_delivery(self):
-        self.personal("nickname", text="アオさん")
-        self.personal("preference", text="表で比較")
+    def test_stated_correction_wins_over_inference_and_stale_updates(self):
+        self.personal("personal", text="比較は表を好む", section="説明の好み", use="style", basis="inferred")
         context = ui.memory.Context("C1", "U1", "folder-C1", interactive=True, refs=self.refs)
-        context.read(self.client, scope="settings")
+        context.read(self.client, scope="personal")
         stale = deepcopy(self.refs)
-        self.personal("nickname", text="ユウさん")
-        self.personal("preference", previous="表で比較", expires="2100-03-31")
-        with self.assertRaisesRegex(ValueError, "呼び名が変わりました"):
-            self.personal("nickname", text="ケイさん", refs=stale)
-        with self.assertRaisesRegex(ValueError, "返信の好みが変わりました"):
-            self.personal("preference", previous="表で比較", action="forget", refs=stale)
-        self.personal("preference", text="結論を先に", refs=stale)
+        self.personal("personal", previous="比較は表を好む", text="表は実験の比較だけ", basis="stated")
+        with self.assertRaises(ValueError):
+            self.personal("personal", previous="表は実験の比較だけ", text="いつでも表", basis="inferred")
+        with self.assertRaises(ValueError):
+            self.personal("personal", previous="表は実験の比較だけ", action="forget", basis="stated", refs=stale)
+        self.personal("personal", text="結論を先に", basis="inferred", refs=stale)
         with self.assertRaises(PermissionError):
             ui.memory.check(self.client, "U1", "C1", "folder-C1", stale)
+        ui.memory.check(self.client, "U1", "C1", "folder-C1", self.refs)
+
+    def test_confirming_an_inference_keeps_one_current_version(self):
+        for basis in ("inferred", "stated", "inferred"):
+            self.personal("personal", section="説明", use="style", basis=basis, text="先に結論を書く")
+        item, = self.settings()["items"]
+        self.assertEqual(item["basis"], "stated")
+        with self.assertRaises(ValueError):
+            self.personal("personal", previous=item["text"], action="forget", basis="inferred")
+        with self.assertRaises(ValueError):
+            self.personal("personal", basis="inferred", text="password: dummy")
         ui.memory.check(self.client, "U1", "C1", "folder-C1", self.refs)
 
     def test_read_settings_keeps_text_intact_across_pages_and_only_returns_public_fields(self):
         entries = [f"{i}. <@U9> " + "例" * 980 for i in range(13)]
         for text in entries:
-            self.personal("preference", text=text, audience="all")
+            self.personal("personal", text=text, basis="stated")
         first = self.settings()
         last = self.settings(offset=first["next_offset"])
         self.assertNotIn("next_offset", last)
         items = first["items"] + last["items"]
         self.assertEqual([item["text"] for item in items], entries)
         for item in items:
-            self.assertEqual(set(item), {"text", "kind", "confirmed_at", "expires_on", "audience"})
+            self.assertEqual(set(item), {"text", "section", "use", "updated_at", "expires_on", "audience", "basis"})
 
     def test_shared_destinations_and_source_are_checked_again_before_approval(self):
         card = self.show("share", text="予約は佐藤さん", channels="C2,C3", thread="1.2", ts="1.2")
@@ -183,7 +175,7 @@ class MemoryUITest(unittest.TestCase):
         self.click(self.button())
         item, = self.store.shared("T1", "C1", "folder-C1")
         read = {"team": "T1", "shared": [[item["id"], item["version"]]]}
-        self.personal("preference", text="結論を先に")
+        self.personal("personal", text="結論を先に", basis="stated")
         self.client.reset_mock()
         for refs, options in [
                 (self.refs, dict(text="結論を先に")),
