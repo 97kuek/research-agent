@@ -26,6 +26,18 @@
 
 [`.agents/`](../.agents/README.md) に指示、権限、補助コマンド、スキルをまとめる。研究内容は各チャンネルの作業場に置く。Bot の開発文書を自動で読ませないよう、Claude Code は `claudeMdExcludes`、Codex は [作業場をルートとする設定](https://learn.chatgpt.com/docs/config-file/config-advanced#project-root-detection) を使う。
 
+## Python を使い続ける理由
+
+Slack との通信は [Bolt for Python の Socket Mode](https://docs.slack.dev/tools/bolt-python/concepts/socket-mode/) を使う。Bot は主に通信と子プロセスの応答を待つ。モデルの推論は外部の CLI に、実験と図の描画は別プロセスに任せる。この分担では [Python のスレッド](https://docs.python.org/3.12/library/threading.html)で複数の依頼を待てる。
+
+[架空の会話で測った結果](validation.md#bot-の処理時間)から、当面は Python のまま運用する。[JavaScript 版の Bolt](https://docs.slack.dev/tools/bolt-js/concepts/socket-mode/) でも Slack を受け付けられるが、現状は描画や実験に Python を使う。受付を TypeScript に移すと、導入先で二つの実行環境を管理する手間が増える。今回、他言語への移植や実測比較は行っていない。
+
+見直す順番は次のとおり。
+
+1. 履歴が多い研究で遅くなる場合は、全スレッドをまとめて保存する `threads.json` の読み書きを測る。ここが大きければ、スレッド単位で更新できる SQLite を先に比較する。
+2. 多人数の同時利用でボタンの応答が遅れる場合は、Slack の受け付けと長時間の作業を分ける。通信待ち、実行待ち、CPU 時間を別々に測る。
+3. それでも起動時間や使用メモリが運用を制限する場合は、依頼ごとに起動するツール部分だけを Go などで試す。起動時間、メモリ、導入手順と、既存の権限・再開テストで比較する。
+
 ## どこを変更するか
 
 **カードの操作**　[bot.py](../src/bot.py) の `on_thread_card` が実験・定期実行・Notion のボタンを受け付け、同じスレッドの操作を順に処理する。[controls.py](../src/controls.py) の `matching_card` が依頼者、投稿 ID、提案の版を照合する。コマンドの承認・却下は `on_approval` で掲示したコマンドの ID を照合する。
@@ -87,6 +99,8 @@ Codex の MCP サーバー（`research`、`requests`）を隔離するときは�
 | `feedback/` | 管理先ごとの `state-<チャンネルID>.json` と `worktree-<チャンネルID>/` に修正案と作業コピーを保存。旧版で確認中の案は元の管理先に限り `state.json` と `worktree/` で続行。保存済みのブランチは `repository.git/` に残す |
 | `usage.jsonl` | モデル実行の種類・時間・トークン・失敗区分。回答 ID で [Slack の返信記録](database.md#返信と実行記録) と照合 |
 | `bot.log`、`guard.log` | 接続・復旧などの運用記録、承認が必要なコマンドの記録 |
+
+監視では、`threads.json` が更新されたときに、未処理の実験やカードと返信の再送時刻を取り出す。同じ版ではその情報を使い、現在時刻との比較は毎回行う。承認や配信では最新の記録と権限を確認する。過去の実験を含む週報と実験ノートの照合は全履歴を使う。
 
 ## 実行と配信の境界
 

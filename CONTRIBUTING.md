@@ -35,7 +35,7 @@ uv run python -c 'import json, yaml, urllib.parse as u; print(u.quote(json.dumps
 
 ## 動作確認と更新
 
-- 普段は変更した機能だけを試す。例えば招待から最初の会話までは `uv run python -m unittest discover -s tests -k test_onboarding -k test_invite_events`、定期実行は `-k test_jobs -k test_scheduler -k test_notion_schedule` で絞れる。
+- 普段は[機能ごとの確認範囲](docs/validation.md#テストを整理した記録)から変更に関わるものを選ぶ。招待から研究フォルダの準備までは `uv run python -m unittest discover -s tests -k test_onboarding -k test_registry`、定期実行は `-k test_jobs -k test_scheduler` で絞れる。
 - 反映前は `uv run python -m unittest discover -s tests --durations 5` で全件を確認する。Slack とモデル API は呼ばない。ローカルソケットが使えない環境では連携の一部がスキップされる。CLI の更新時は再開、権限、利用量の形式も確認する。
 - 同じ操作で入力だけが異なる場合は `subTest` で失敗した条件を示す。実際のファイル生成や通信はその動作を確かめるテストに絞り、権限、二重実行、中断後の復旧はそれぞれ失敗を再現できる形で残す。
 - 本番への反映前に[更新時の注意](docs/operations.md#更新時の注意)で再起動の要否と移行手順を確認する。中断後は[実行記録と配信状況](docs/operations.md#終了報告が届かないとき)を照合する。
@@ -44,7 +44,7 @@ uv run python -c 'import json, yaml, urllib.parse as u; print(u.quote(json.dumps
 
 **消すとどんな失敗を見逃すか**で残すテストを決める。同じ不具合を複数の場所で再現していたら、利用者の操作から結果まで追えるものを優先する。権限の取り違え、二重実行、記録の消失は、発生するタイミングが異なれば別々に確かめる。
 
-自動テストは Slack、Notion、モデルの応答と GPU の状態を模擬する。実際の権限や表示、図の読みやすさは人が確認する。[過去の整理で減らした確認](docs/validation.md#テストを整理した記録)で不具合が起きたら、その事例を再現してから直す。
+自動テストは Slack、Notion、モデルの応答と GPU の状態を模擬する。実際の権限や表示、図の読みやすさは人が確認する。整理した箇所で不具合が起きたら、その事例を再現してから直す。
 
 ## 設計を見直すとき
 
