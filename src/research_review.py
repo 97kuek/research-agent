@@ -320,7 +320,7 @@ def _channel(client, store, run, run_turn, channel, state):
         materials, facts = _materials(written, evidence)
         materials.update(教訓=research_memory.lessons(docs), 会話=chats, 管理者に提案可能=can_share)
         active = manager.active(channel)
-        if can_share and (pending := manager.pending_for(channel)):
+        if can_share and (pending := manager.pending_for(channel, client=client)):
             materials["管理者の確認待ち"] = pending
         selected, result, admin = _analyze(
             client, run, run_turn, channel, profile, materials, active, evidence, facts)

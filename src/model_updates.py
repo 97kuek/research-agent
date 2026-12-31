@@ -156,22 +156,6 @@ def _message(candidate, group, token):
                                      *blocks, buttons]}
 
 
-def _card_exists(client, admin, ts):
-    """削除を確認できたときだけ False。空の履歴や権限不足では判断を保留する。"""
-    if not slack_reader.internal_channel(client, admin):
-        return None
-    try:
-        page = client.conversations_replies(channel=admin, ts=ts, limit=1)
-    except SlackApiError as exc:
-        return False if exc.response.get("error") in ("thread_not_found", "message_not_found") else None
-    except OSError:
-        return None
-    for message in page.get("messages", []):
-        if message.get("ts") == ts and message.get("channel", admin) == admin:
-            return message.get("subtype") != "tombstone"
-    return None
-
-
 def _publish(client, admin, candidate, group, ts):
     """表示と投稿先を確かめたカードにだけ、新しいボタンを紐付ける。"""
     token = secrets.token_hex(16)
@@ -238,7 +222,9 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
             if same:
                 ts = previous["ts"]
                 if ts not in existing:
-                    existing[ts] = _card_exists(client, admin, ts)
+                    if not existing and not slack_reader.internal_channel(client, admin):
+                        return "管理チャンネルの提案を確認できませんでした。既定は変えていません。"
+                    existing[ts] = slack_reader.card_exists(client, admin, ts)
                 if existing[ts] is not False:
                     if automatic:
                         continue

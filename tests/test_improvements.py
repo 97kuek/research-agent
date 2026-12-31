@@ -9,6 +9,8 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from slack_sdk.errors import SlackApiError
+
 from src.improvements import Improvements
 
 RULE = "比較するときは条件の違いを先に書く。"
@@ -152,6 +154,37 @@ class ImprovementTest(unittest.TestCase):
             self.assertEqual(self.manager.instructions(channel), RULE)
         self.click("undo")
         self.assertEqual(self.manager.instructions("C4"), "")
+
+    def test_only_confirmed_deletion_frees_a_pending_card(self):
+        self.propose()
+        history = self.client.conversations_replies
+        history.side_effect = [TimeoutError(), {"messages": []}, {"messages": [{"ts": "1"}]},
+                               SlackApiError("deleted", {"error": "thread_not_found"})]
+        for _ in range(3):
+            self.assertIn("確認待ち", self.propose())
+        self.propose()
+        history.assert_called_with(channel="C9", ts="1", limit=1)
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.click("all", index=1)
+        self.assertFalse(self.manager.active("C3"))
+        self.click("source", index=2)
+        self.assertEqual(self.manager.instructions("C3"), RULE)
+
+        self.propose(kind="code")
+        history.side_effect = None
+        history.return_value = {"messages": [{"ts": "3", "subtype": "tombstone"}]}
+        self.assertEqual(self.manager.pending_for("C3", client=self.client), [])
+        self.assertEqual(self.manager.instructions("C3"), RULE)
+        self.propose(kind="code")
+        self.assertEqual(self.client.chat_postMessage.call_count, 4)
+
+        def make_source_private(**kwargs):
+            self.info["C3"]["is_private"] = True
+            raise SlackApiError("deleted", {"error": "message_not_found"})
+
+        history.side_effect = make_source_private
+        self.assertIn("共有範囲", self.propose(kind="code"))
+        self.assertEqual(self.client.chat_postMessage.call_count, 4)
 
     def test_first_admin_decision_is_final_even_when_buttons_race(self):
         self.propose()

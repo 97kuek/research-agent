@@ -43,6 +43,23 @@ def internal_channel(client, channel):
     return info if info and info.get("is_ext_shared") is False else None
 
 
+def card_exists(client, admin, ts):
+    """確認済みの管理先で、削除が確実なときだけ False。空の履歴や権限不足なら保留する。"""
+    try:
+        page = client.conversations_replies(channel=admin, ts=ts, limit=1)
+    except SlackApiError as exc:
+        return False if exc.response.get("error") in ("thread_not_found", "message_not_found") else None
+    except OSError:
+        return None
+    messages = page.get("messages")
+    if page.get("ok", True) is not True or not isinstance(messages, list):
+        return None
+    for message in messages:
+        if message.get("ts") == ts and message.get("channel", admin) == admin:
+            return message.get("subtype") != "tombstone"
+    return None
+
+
 def _identity(client, channel):
     if member_channel(client, channel) is None:
         raise ValueError("研究チャンネルへの参加を確認できません。")

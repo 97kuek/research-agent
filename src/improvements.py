@@ -217,6 +217,17 @@ class Improvements:
                                      instruction=instruction, kind=kind, direct=True)
         return confirmation(instruction.strip()) if status == "sent" else notice
 
+    def _retire_deleted(self, client, rows):
+        """proposal_source で共有先を確認した後に呼ぶ。照会中に承認された提案は残す。"""
+        deleted = [row for row in rows
+                   if slack_reader.card_exists(client, self.admin_channel, row["message_ts"]) is False]
+        if deleted:
+            with self._db(write=True) as db:
+                db.executemany("""UPDATE improvements SET state='stale'
+                    WHERE id=:id AND admin=:admin AND state=:state AND message_ts=:message_ts""",
+                    [dict(row) for row in deleted])
+        return deleted
+
     def submit(self, client, *, channel, reason, instruction, kind, thread=None, owner=None, before_submit=None,
                target_id=None, action="add", direct=False):
         """対話と夜間の棚卸しで同じ検査・承認を行い、処理結果と対話用の案内を返す。"""
@@ -250,6 +261,21 @@ class Improvements:
                         reason=reason, instruction=instruction, state="proposed" if kind == "code" else "pending",
                         target_id=target_id, target_scope=None, previous=None)
         try:
+            # Slack の照会は書き込みロックの外で行い、予約時に重複を再確認する。
+            if self.path.exists():
+                with self._db() as db:
+                    rows = db.execute("""SELECT * FROM improvements WHERE admin=:admin AND state=:state
+                        AND instruction=:instruction AND message_ts IS NOT NULL
+                        AND (source=:source OR :target_id IS NOT NULL)""", proposal).fetchall()
+                matches = [r for r in rows if dict(r).get("target_id") == target_id]
+                if self._retire_deleted(client, matches):
+                    # 削除の照会中に提案元が非公開に変わった場合も、再掲前に止める。
+                    try:
+                        source = self.proposal_source(client, channel)
+                    except Exception:
+                        return "failed", "公開範囲を確認できず、改善案を送りませんでした。"
+                    if not source:
+                        return "access_changed", "共有範囲が変わったため、改善案の再掲を止めました。"
             with self._db(write=True) as db:
                 # 投稿中に停止した場合、メッセージと照合できない予約は次回の再提案を妨げない。
                 db.execute("DELETE FROM improvements WHERE message_ts IS NULL AND created < unixepoch() - 300")
@@ -316,7 +342,7 @@ class Improvements:
                 ORDER BY state, rowid""", (self.admin_channel, channel))
             return {row["id"]: dict(scope=row["state"], instruction=row["instruction"]) for row in rows}
 
-    def pending_for(self, channel):
+    def pending_for(self, channel, *, client):
         """同じ研究から管理先に届いた未承認の案だけを、依頼者や投稿情報を除いて渡す。"""
         if not self.admin_channel or not self.admins or not self.path.exists():
             return []
@@ -324,16 +350,19 @@ class Improvements:
         with self._db() as db:
             rows = db.execute("""SELECT * FROM improvements WHERE admin=? AND source=?
                 AND state IN ('pending', 'proposed') AND message_ts IS NOT NULL ORDER BY rowid DESC LIMIT 12""",
-                (self.admin_channel, channel))
-            for row in rows:
-                previous = dict(row).get("previous")
-                action = "削除" if not row["instruction"] else "変更" if previous else "追加"
-                try:
-                    reason, change = validate_improvement(row["reason"], row["instruction"] or previous)
-                except ValueError:
-                    continue
-                pending.append(dict(種類="コード・スキル" if row["state"] == "proposed" else "指示",
-                                    操作=action, 内容=change, 理由=reason))
+                (self.admin_channel, channel)).fetchall()
+        deleted = self._retire_deleted(client, rows)
+        for row in rows:
+            if row in deleted:
+                continue
+            previous = dict(row).get("previous")
+            action = "削除" if not row["instruction"] else "変更" if previous else "追加"
+            try:
+                reason, change = validate_improvement(row["reason"], row["instruction"] or previous)
+            except ValueError:
+                continue
+            pending.append(dict(種類="コード・スキル" if row["state"] == "proposed" else "指示",
+                                操作=action, 内容=change, 理由=reason))
         return pending
 
     def instructions(self, channel) -> str:
