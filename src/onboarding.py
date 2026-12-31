@@ -43,7 +43,9 @@ def _research(info):
 
 def _connection_help(admin, model=None, failure=None):
     """CLI の出力や例外には機密情報が含まれ得るため、確認できた状態だけ伝える。"""
-    role = "管理" if admin else "研究"
+    if not admin:
+        return ("ここが研究チャンネルです。初回の応答を確認できませんでした。"
+                "このスレッドで質問してみてください。返信が届かなければ、管理者にこの投稿を共有してください。")
     spec = config.MODELS.get(model, {})
     cli = {"claude": "Claude Code", "codex": "Codex CLI"}.get(spec.get("provider"), "CLI")
     label = spec.get("label", "モデル")
@@ -53,7 +55,7 @@ def _connection_help(admin, model=None, failure=None):
         reason = f"{label} の応答が時間内に届きませんでした。"
     else:
         reason = f"{label} の応答を確認できませんでした。"
-    return (f"ここが{role}チャンネルです。{reason}\n"
+    return (f"ここが管理チャンネルです。{reason}\n"
             f"サーバーで {cli} のインストールとログインを確認し、このスレッドに質問を送ってください。")
 
 

@@ -122,8 +122,12 @@ class InvitationTest(BotTestCase):
         self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         greeting = self.client.chat_postMessage.call_args.kwargs
-        for part in ("Slack に接続", "Codex CLI が見つかりません", "ログイン", "このスレッド"):
+        for part in ("Slack に接続", "管理者にこの投稿を共有", "このスレッド"):
             self.assertIn(part, greeting["text"])
+        self.assertNotIn("CLI", greeting["text"])
+        help_text = onboarding._connection_help(True, "astra", "unavailable")
+        self.assertIn("Codex CLI が見つかりません", help_text)
+        self.assertIn("ログイン", help_text)
         self.assertNotIn(secret, str(greeting))
         self.assertNotIn(secret, threadstate.get(self.KEY)["opening"])
         self.assertFalse(json.loads((self.folder / "usage.jsonl").read_text())["success"])
@@ -138,7 +142,7 @@ class InvitationTest(BotTestCase):
         info = self.client.conversations_info.return_value["channel"]
         secret = "ntn_" + "x" * 32
         with patch.object(onboarding.model_updates, "defaults_for", return_value=("opus", "medium")):
-            for text, failed, expected in [(secret, True, "Claude Code のインストール"),
+            for text, failed, expected in [(secret, True, "管理者にこの投稿を共有"),
                                            ("(返答なし)", False, "応答を確認できません"),
                                            (secret, False, "応答がありました"),
                                            ("長" * 241, False, "応答がありました")]:

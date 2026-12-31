@@ -255,7 +255,7 @@ def show_card(client, key, owner, kind, *, title, body, choices, values, action=
         ts = publish_card(client, channel, thread, ts, text=title, blocks=blocks)
     except Exception as exc:
         log.warning("%s card unconfirmed (%s)", kind, type(exc).__name__)
-        raise CardDeliveryError("カードの表示を確認できませんでした。もう一度提案を依頼してください。") from None
+        raise CardDeliveryError("カードの表示を確認できませんでした。このスレッドで、もう一度提案を依頼してください。") from None
     cards[owner] = dict(token=token, ts=ts, values=values, action=action)
     threadstate.update(key, **{f"{kind}_cards": cards})
     return body

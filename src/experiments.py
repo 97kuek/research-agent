@@ -25,6 +25,7 @@ _lock = threading.RLock()
 CARD_TTL = 3600
 _GPU_WAIT = "GPU は使用中です。空いたら「開始」を押してください。"
 _SLACK_WAIT = "Slack との通信に失敗しました。時間をおいてもう一度「開始」を押してください。"
+_ANALYSIS_FAILED = "結果の分析が途中で止まりました。このスレッドで「記録からもう一度分析して」と依頼できます。"
 _CHOICES = (("start", "開始"), ("dismiss", "取り消す"), ("details", "詳細"))
 
 
@@ -493,7 +494,9 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
         except Exception as exc:
             usage.failed(exc)
             log.error("experiment analysis failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)
-            result, failed = "自動分析に失敗しました。", True
+            failed = True
+        if failed:
+            result = _ANALYSIS_FAILED
         footer = usage.finish(failed)
         try:
             requests = [] if failed else request_tools.read_requests(root, ctx)
@@ -798,10 +801,10 @@ def _finish(client, key, run, code, run_turn, post_reply):
                 del points
                 result, footer, reply_id, proposals = _analyze(client, key, run, profile, code, tail, run_turn,
                                                                groups, candidates)
-                parts.append(result or "分析結果を取得できませんでした。")
+                parts.append(result or _ANALYSIS_FAILED)
             except Exception:
                 log.exception("experiment analysis failed")
-                parts.append("自動分析に失敗しました。")
+                parts.append(_ANALYSIS_FAILED)
         if tail is None:
             parts.append("実験ノートまたはログを確認できず、自動分析を保留しました。")
         report = dict(text="\n".join(parts), footer=footer, reply_id=reply_id, followup=proposals.get("propose_experiment"))

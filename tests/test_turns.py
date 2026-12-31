@@ -11,6 +11,17 @@ from src import approvals, profiles, threadstate
 
 
 class TurnsInAThreadTest(BotTestCase):
+    def test_public_error_has_a_next_step_without_provider_output(self):
+        profile = profiles.load(profiles.DEFAULT_PROFILE, {"work_dir": str(self.folder)})
+        with (mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"test"}),
+              mock.patch.object(self.bot, "run_claude", return_value=("CLI error: /private", None, True)),
+              mock.patch.object(self.bot, "post_reply", return_value="300.1") as post,
+              mock.patch.object(profiles, "for_channel", return_value=profile)):
+            self.bot.handle_request(mock.MagicMock(), {"channel": "C1", "ts": "100.1", "user": "test"}, "調査", "sonnet")
+        self.assertNotIn("private", post.call_args.args[3])
+        self.assertIn("このスレッド", post.call_args.args[3])
+        self.assertEqual(json.loads((self.folder / "usage.jsonl").read_text())["failure"], "cli")
+
     def test_a_timeout_continues_once_in_the_same_session(self):
         calls = []
 

@@ -914,9 +914,18 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         except Exception as e:
             usage.failed(e)
             log.error("execution failed reply_id=%s (%s)", usage.reply_id, type(e).__name__)
-            result, session_id, is_error = f"実行エラー（{MODELS[model]['label']}）。CLI と作業場の設定を確認してください。", None, True
+            session_id, is_error = None, True
         finally:
             status.stop()
+        if is_error:
+            # CLI のエラーには実行引数や接続先が含まれ得る。実行済みの操作も一律に再試行させない。
+            if approval:
+                result = "承認した操作の完了を確認できません。もう一度実行する前に、このスレッドで進み具合を確認してください。"
+            elif usage.failure == "unavailable":
+                result = "回答を作るサービスを起動できませんでした。管理者にこの投稿を共有してください。"
+            else:
+                reason = "時間内に回答を作れませんでした。" if usage.failure == "timeout" else "回答を最後まで作れませんでした。"
+                result = reason + "このスレッドで「どこまで進んだ？」と聞くと、続きから確認できます。"
         if prepared and prepared[0].get("weekly_read"):
             usage.weekly = True
         footer = usage.finish(is_error)

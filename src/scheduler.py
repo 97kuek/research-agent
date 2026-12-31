@@ -134,8 +134,13 @@ def execute(client, store, run, run_turn):
     except Exception as exc:
         usage.failed(exc)
         log.error("scheduled CLI failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)
-        result, error = "今回の定期実行でエラーが起きました。モデルと作業場の設定を確認してください。", True
+        error = True
     if error:
+        result = "今回の定期実行の結果をまとめられませんでした。"
+        if run.get("notion", "").startswith("add:"):
+            result += "重複を防ぐため、やり直す前に Notion の登録状況を確認してください。"
+        else:
+            result += "今回分が必要なら、このスレッドで「今回の分を確認して」と依頼してください。"
         workspace.hold(outbox)
     payload = {"text": result, "footer": usage.finish(error), "error": error, "reply_id": usage.reply_id}
     if memories.refs:
