@@ -46,7 +46,7 @@ class ScheduleTest(unittest.TestCase):
     def test_only_unedited_weekly_defaults_migrate_without_changing_next_delivery(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
         store = Store(path)
-        params = dict(owner="U1", scope="study", now=0)
+        params = dict(owner="U1", scope="study", timezone="Asia/Tokyo", now=0)
         for channel in ("C1", "C2"):
             store.ensure_weekly(channel=channel, **params)
         with store._db(write=True) as db:
@@ -65,7 +65,7 @@ class ScheduleTest(unittest.TestCase):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
         store = Store(path)
         friday = at("2026-01-09T19:00:00+09:00")
-        params = dict(owner="U1", channel="C1", scope="study", now=friday - 60)
+        params = dict(owner="U1", channel="C1", scope="study", timezone="Asia/Tokyo", now=friday - 60)
         with ThreadPoolExecutor(max_workers=2) as pool:
             self.assertEqual(sum(pool.map(lambda _: store.ensure_weekly(**params), range(2))), 1)
         self.assertIsNone(store.claim(friday - 1))
@@ -124,7 +124,7 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(self.store.claim(self.due))
 
     def test_only_the_owners_weekly_job_is_visible_across_threads(self):
-        defaults = {k: self.params[k] for k in ("owner", "channel", "scope", "now")}
+        defaults = {k: self.params[k] for k in ("owner", "channel", "scope", "timezone", "now")}
         self.store.ensure_weekly(**defaults)
         self.assertFalse(self.store.ensure_weekly(**dict(defaults, owner="U2")))
         self.store.sync_review(owner="U1", channel="C1", timezone="UTC", now=self.start)

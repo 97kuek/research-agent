@@ -85,6 +85,8 @@ class OnboardingTest(unittest.TestCase):
         self.assertTrue(threadstate.get("C1:100.1")["admin_intro"])
         root = self.client.chat_postMessage.call_args_list[0].kwargs
         self.assertEqual([b["action_id"] for b in root["blocks"][-1]["elements"]], ["setup_guide"])
+        self.assertIn("毎晩0時", str(root["blocks"]))
+        self.assertNotIn("週報", str(root["blocks"]))
         text = self.guide("C1", "U1")
         self.assertIn("改善案", text)
         review, = controls.store().list("U1", "C1", jobs.REVIEW_JOB)
@@ -96,6 +98,23 @@ class OnboardingTest(unittest.TestCase):
         onboarding.restore()
         self.assertEqual(config.ADMIN_CHANNEL_ID, "C2")
         self.assertEqual(config.ADMIN_USER_IDS, {"U1"})
+
+    def test_researcher_invited_before_admin_gets_one_private_hint_and_can_resume(self):
+        self.join("C2", inviter="U2")
+        self.join("C2", inviter="U2", subtype="channel_join")
+        hint = self.client.chat_postEphemeral
+        hint.assert_called_once_with(user="U2", channel="C2", text=onboarding.WAIT_FOR_ADMIN)
+        self.assertTrue(onboarding.help_menu(self.client, "C2", "U2"))
+        self.assertEqual(hint.call_args.kwargs["text"], onboarding.WAIT_FOR_ADMIN)
+        self.client.chat_postMessage.assert_not_called()
+        self.assertIsNone(registry.lookup("C2"))
+        self.join("C1")
+        self.assertTrue(onboarding.help_menu(self.client, "C2", "U2"))
+        button, = hint.call_args.kwargs["blocks"][-1]["elements"]
+        onboarding.respond(self.client, {"user": {"id": "U2"}, "channel": {"id": "C2"}, "actions": [button]})
+        self.assertEqual(registry.lookup("C2"), self.research / "paper-comparison")
+        self.assertEqual(config.ADMIN_CHANNEL_ID, "C1")
+        self.assertEqual(len(controls.store().list("U2", "C2")), 1)
 
     def test_unverified_invites_cannot_select_an_admin_or_create_research(self):
         for admin in ("", "C1"):
@@ -112,19 +131,23 @@ class OnboardingTest(unittest.TestCase):
                     self.assertEqual(config.ADMIN_CHANNEL_ID, admin)
                     self.assertIsNone(registry.lookup("C2"))
         self.client.chat_postMessage.assert_not_called()
+        self.client.chat_postEphemeral.assert_not_called()
 
     def test_concurrent_invitation_events_share_one_welcome(self):
         config.ADMIN_CHANNEL_ID = "C1"
-        with ThreadPoolExecutor(max_workers=2) as workers:
+        with patch.object(config, "SCHEDULE_TIMEZONE", "Europe/London"), ThreadPoolExecutor(max_workers=2) as workers:
             invites = [workers.submit(self.join, "C2", subtype=subtype) for subtype in (None, "channel_join")]
             for invite in invites:
                 invite.result()
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        root = self.client.chat_postMessage.call_args_list[0].kwargs
+        for part in ("参加者に見えます", "Europe/London", "毎晩0時", "週報を止めて", "料金"):
+            self.assertIn(part, str(root["blocks"]))
         self.assertTrue(sessions.is_registered(sessions.thread_key("C2", "100.1")))
         weekly, = controls.store().list("U1", "C2", "any")
         self.assertEqual((weekly["model"], weekly["effort"]), (None, None))
         self.assertEqual((weekly["id"], weekly["cron"], weekly["timezone"]),
-                         (jobs.weekly_id("C2"), "0 19 * * 5", "Asia/Tokyo"))
+                         (jobs.weekly_id("C2"), "0 19 * * 5", "Europe/London"))
 
     def test_private_help_and_folder_details_verify_user_and_channel(self):
         config.ADMIN_CHANNEL_ID = "C1"

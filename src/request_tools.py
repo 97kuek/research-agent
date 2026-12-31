@@ -334,7 +334,7 @@ def _schedule_tools(context):
                             "add:保存先キー は閲覧と新規追加。キーは database の値。none は解除。"}
     if restore:
         fields["restore_weekly"] = {"type": "boolean", "description":
-            "削除した週報を再登録する依頼だけ true。省略した項目は標準の週報、金曜19時（日本時間）に戻る。"}
+            f"削除した週報を再登録する依頼だけ true。省略した項目は標準の週報、金曜19時（{context['timezone']}）に戻る。"}
     if pending:
         fields["revise_pending"] = {"type": "boolean"}
         description += ("確認待ちの案は変更する項目だけ指定。別の予定を新規登録するときは "
@@ -373,7 +373,7 @@ def _schedule_args(args, context):
 
         if "job_id" in args:
             raise ValueError("週報の再登録は、登録済みの予定と分けて依頼してください。")
-        defaults.update(weekly_settings())
+        defaults.update(weekly_settings(context["timezone"]))
     for key in ("task", "cron", "timezone", "lead_minutes"):
         if key in previous:
             defaults[key] = previous[key]

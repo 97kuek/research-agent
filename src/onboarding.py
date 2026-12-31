@@ -18,6 +18,8 @@ _KEY = "_onboarding"
 JOINS = ("channel_join", "group_join")
 TITLE = "▶︎オンボーディング"
 GUIDE = ("guide", "使い方を見る")
+WAIT_FOR_ADMIN = ("まず管理者に、管理用チャンネルへ Research Agent を招待してもらってください。\n"
+                  "設定が済んだら、ここで @Research Agent だけ送ると研究を始められます。")
 
 
 def restore():
@@ -154,6 +156,19 @@ def _register(channel, ts, sent):
         sessions.register(key)
 
 
+def _notice(admin):
+    """モデルの応答が届かなくても、投稿の公開範囲と自動処理は最初のカードで知らせる。"""
+    lines = ["依頼、添付、返信はこのチャンネルの参加者に見えます。"]
+    if config.ADMIN_USER_IDS:
+        lines.append("・毎晩0時に、新しい研究記録や会話を振り返ります。")
+    if not admin:
+        lines.append("・週報は毎週金曜19時が初期設定です。招待した人が「週報を止めて」と頼めます。")
+    if len(lines) > 1:
+        lines.insert(1, f"自動処理（{config.SCHEDULE_TIMEZONE}）")
+        lines.append("自動処理にもモデルの利用枠を使い、契約によっては料金がかかります。")
+    return "\n".join(lines)
+
+
 def _start(client, channel, inviter, *, expected=None, run_turn=None):
     # 同じ招待の参加イベントと参加メッセージが別々のスレッドで届くことがある。
     with _lock:
@@ -162,19 +177,25 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
         if channel in sent:
             return
         if expected and expected != ("research" if config.ADMIN_CHANNEL_ID else "admin"):
-            return
+            # 表示後に管理先が変わった。古いボタンでは進めず、現在の選択肢を出し直す。
+            return help_menu(client, channel, inviter)
         info = slack_reader.internal_channel(client, channel)
         if not info or not info.get("name"):
             return
+        admin = not config.ADMIN_CHANNEL_ID or channel == config.ADMIN_CHANNEL_ID
+        if admin and config.ADMIN_USER_IDS and inviter not in config.ADMIN_USER_IDS:
+            # 招待イベントが二重に届く場合も、案内は本人に一度だけ。
+            key = channel + ":setup"
+            if threadstate.get(key).get("notified") != inviter:
+                text = ("管理チャンネルです。使い方は @Research Agent だけ送ると確認できます。"
+                        if config.ADMIN_CHANNEL_ID else WAIT_FOR_ADMIN)
+                client.chat_postEphemeral(user=inviter, channel=channel, text=text)
+                threadstate.update(key, notified=inviter)
+            return
         if not config.ADMIN_CHANNEL_ID:
-            if config.ADMIN_USER_IDS and inviter not in config.ADMIN_USER_IDS:
-                return
             threadstate.update(_KEY, admin=channel)
             config.ADMIN_CHANNEL_ID = channel
             scheduler.sync_review(controls.store())
-        admin = channel == config.ADMIN_CHANNEL_ID
-        if admin and config.ADMIN_USER_IDS and inviter not in config.ADMIN_USER_IDS:
-            return
         try:
             if not admin and _research(info) is None:
                 return
@@ -200,7 +221,7 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
         try:
             response = slack_delivery.without_retries(client).chat_postMessage(
                 channel=channel, text=TITLE, mrkdwn=False,
-                blocks=[plain(TITLE), actions("setup", channel, (GUIDE,))])
+                blocks=[plain(TITLE), plain(_notice(admin)), actions("setup", channel, (GUIDE,))])
             ts = posted_ts(response, channel)
         except Exception as exc:
             if slack_delivery.not_sent(exc):
@@ -220,7 +241,7 @@ def _guide(admin, profile):
     if not admin:
         if not profile.experiments:
             return labeled("例", "@Research Agent この研究で最初に読むとよい論文を教えて")
-        return (labeled("例", "@Research Agent 検索精度を比べたい。最初に何を試せばいい？")
+        return (labeled("例", "@Research Agent この結果から何が分かる？ 次に何を確かめたらいい？")
                 + "\n\n実験案の「開始」を押すと、専用スレッドに結果が届きます。")
     if not config.ADMIN_USER_IDS:
         return ("ここが管理チャンネルです。承認する人は未設定です。\n"
@@ -256,6 +277,7 @@ def help_menu(client, channel, owner, *, welcome=None):
         if welcome:
             _recover_welcome(channel, welcome)
         text = _guide(admin, profile) + "\n\n初回案内のスレッドではメンションを省けます。"
+        text += "\n\n" + _notice(admin)
         if research:
             note = "実験条件と測定値は実験ノートに自動記録します。" if profile.experiments else "過去の実験ノートを参照できます。"
             text += "\n\n" + labeled("研究フォルダ", profile.work_dir) + "\n問いと方針は AGENTS.md に残します。\n" + note
@@ -268,7 +290,7 @@ def help_menu(client, channel, owner, *, welcome=None):
         text = "最初のチャンネルで、改善案や既定モデルの変更を確認できます。"
         choices.append(("admin", "管理チャンネルにする"))
     else:
-        return False
+        text = WAIT_FOR_ADMIN
     blocks = [plain(text)]
     if choices:
         blocks.append(actions("setup", channel, choices))

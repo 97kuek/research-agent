@@ -571,7 +571,8 @@ class ControlsTest(BotTestCase):
         for owner, target in (("U2", scope), ("U1", "other")):
             with self.assertRaises(ValueError):
                 weekly_report.on_demand(store, owner, "C1", target)
-        self.request("schedule_task", {"restore_weekly": True})
+        with mock.patch.object(config, "SCHEDULE_TIMEZONE", "America/New_York"):
+            self.request("schedule_task", {"restore_weekly": True})
         self.assertTrue(self.runs[-1][2]["weekly_report"])
         self.assertIn("チャンネルの新しい親投稿", str(self.posted_card()["blocks"]))
         self.assertFalse(self.tasks())
@@ -579,6 +580,7 @@ class ControlsTest(BotTestCase):
         self.press(self.client.chat_update.call_args.kwargs)
         job, = self.tasks()
         self.assertEqual((job["id"], job["thread"], job["cron"]), (weekly, "", "0 18 * * 5"))
+        self.assertEqual(job["timezone"], "America/New_York")
         self.assertGreater(job["revision"], 1)
         self.assertIsNone(store.deleted_weekly("U1", "C1", scope))
 
@@ -590,7 +592,7 @@ class ControlsTest(BotTestCase):
 - 使用したモデル　モデル名と回数を利用の多い順に示す。件数と詳しさは今週の利用状況に合わせる。
 - 今週改善したこと　この研究で変わったことを、次の依頼で何が楽になるかが伝わる一文で示す。
 - Tips　来週この Bot に頼めることを、Slack にそのまま書ける一文で。利用回数だけでモデルの得意分野を決めない。"""
-        store.ensure_weekly(owner="U1", channel="C1", scope=scope, now=0)
+        store.ensure_weekly(owner="U1", channel="C1", scope=scope, timezone=config.SCHEDULE_TIMEZONE, now=0)
         weekly = jobs.weekly_id("C1")
         with store._db(write=True) as db:
             db.execute("UPDATE jobs SET task=?, model='opus', effort='medium' WHERE id=?", (old, weekly))

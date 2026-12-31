@@ -26,7 +26,8 @@ def remember_inviter(channel, owner, scope):
 def register(store, channel, owner, profile):
     if owner not in config.ALLOWED_USER_IDS or not profile or not profile.research:
         return False
-    return store.ensure_weekly(owner=owner, channel=channel, scope=controls.scope(profile), now=time.time())
+    return store.ensure_weekly(owner=owner, channel=channel, scope=controls.scope(profile),
+                               timezone=config.SCHEDULE_TIMEZONE, now=time.time())
 
 
 def sync(client, store):
@@ -52,7 +53,7 @@ def on_demand(store, owner, channel, scope):
     else:
         if store.deleted_weekly(owner, channel, scope) is None:
             raise ValueError("この研究の週報を確認できません。")
-        job = dict(channel=channel, scope=scope, **jobs.weekly_settings())
+        job = dict(channel=channel, scope=scope, **jobs.weekly_settings(config.SCHEDULE_TIMEZONE))
     return render("weekly_now", task=job["task"]) + "\n\n" + materials({**job, "due_at": time.time()})
 
 
@@ -73,7 +74,7 @@ def materials(run, *, scheduled=False):
     succeeded = sum(item["成功"] for item in experiments.values())
     models = usage_report.weekly_models(threadstate.THREADS_FILE.parent, channel, start, end)
     changes = controls.improvements().applied_since(channel, start, end)
-    defaults = jobs.weekly_settings()
+    defaults = jobs.weekly_settings(config.SCHEDULE_TIMEZONE)
     if (scheduled and not experiments and models == [] and not changes
             and jobs.same_schedule(run, dict(defaults, model=None, effort=None))):
         return None

@@ -39,9 +39,9 @@ def is_weekly(job):
     return job["thread"] == "" and job["id"] == weekly_id(job["channel"])
 
 
-def weekly_settings():
+def weekly_settings(timezone):
     """初回登録・再登録・手動集計で同じ標準の依頼と配信時刻を使う。"""
-    return dict(task=render("weekly_task").strip(), cron="0 19 * * 5", timezone="Asia/Tokyo", lead_minutes=0)
+    return dict(task=render("weekly_task").strip(), cron="0 19 * * 5", timezone=timezone, lead_minutes=0)
 
 
 def _weekly_task(task):
@@ -50,7 +50,7 @@ def _weekly_task(task):
         "d4155bad496eb844b907234815140a20dd160d38ff81bc005319866b5ea915e3",
         "0eac78ab2bc52e11f88ce385167ac0ba01bb86ad81460bee4531a4c89c214d83",
     }:
-        return weekly_settings()["task"]
+        return render("weekly_task").strip()
     return task
 
 
@@ -203,9 +203,9 @@ class Store:
         with self._db() as db:
             return {row["channel"] for row in db.execute("SELECT channel FROM weekly_defaults")}
 
-    def ensure_weekly(self, *, owner, channel, scope, now):
+    def ensure_weekly(self, *, owner, channel, scope, timezone, now):
         """チャンネルに週報を一度だけ登録する。以降の変更・停止・削除は本人の設定を保つ。"""
-        settings = weekly_settings()
+        settings = weekly_settings(timezone)
         if not all(isinstance(v, str) and v.strip() for v in (owner, channel, settings["task"], scope)):
             raise ValueError("週報の内容、依頼者、チャンネル、作業場を確認してください。")
         with self._db(write=True) as db:
