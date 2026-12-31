@@ -1,92 +1,78 @@
 # データベース設計
 
-[ドキュメント一覧](README.md) · [SQLite 以外の保存先](architecture.md#sqlite-以外の保存先)
+**実験の測定値は各研究フォルダに、Bot の処理状況は `runtime/` に保存する。** メモリーの本文は Markdown、版と適用範囲は SQLite で管理する。
 
-実験ノートは研究フォルダごとに置く。Bot 全体で使う記録は `runtime/` に分けて保存する。メモリーの本文は Markdown で管理し、適用範囲や承認などの管理情報に SQLite を使う。
+| 調べたいこと | ファイル | 照合に使う情報 |
+| --- | --- | --- |
+| [実験の条件と測定値](#実験ノート) | 研究フォルダの `EXPERIMENTS.sqlite3` | 親投稿、ログ行番号 |
+| [会話・実験の進み具合](#スレッドと管理設定) | `runtime/threads.sqlite3` | スレッド、処理待ちの有無 |
+| [届いた回答と利用量](#返信と実行記録) | `runtime/ratings.sqlite3` | 投稿時刻、回答 ID |
+| [予定と配信履歴](#定期実行と週報) | `runtime/jobs.sqlite3` | 予定 ID、版、配信予定時刻 |
+| [適用中の指示と承認者](#改善案と承認履歴) | `runtime/improvements.sqlite3` | 提案 ID、管理先の投稿 |
+| [個人の記録と共有事項](#メモリー) | `runtime/memory/index.sqlite3` | ワークスペース、本人、項目の版 |
+| [Notion の権限](#notion-の接続先) | `runtime/notion/bindings.sqlite3` | 本人、チャンネル、保存先 |
 
-| 調べたいこと | 保存先 | テーブル・形式 |
-|---|---|---|
-| どの条件で何を測ったか | 各研究フォルダの `EXPERIMENTS.sqlite3` | `experiments`、`metrics` |
-| どこまで会話・実行・配信が進んだか、どの設定を引き継ぐか | `runtime/threads.sqlite3` | [`threads`](#スレッドと管理設定) |
-| 予定のどの回が実行・配信されたか | `runtime/jobs.sqlite3` | `jobs`、`runs`、`weekly_defaults`、`deleted_weekly` |
-| どの指示が有効で、誰が承認したか | `runtime/improvements.sqlite3` | `improvements` |
-| どの実行の回答が届いたか | `runtime/ratings.sqlite3` | `replies` |
-| 個人の記録と研究室の共有事項を誰がどこで使えるか | `runtime/memory/index.sqlite3` | [`documents`、`exclusions`](#メモリー) |
-| 誰がどのチャンネルでどの保存先を使えるか | `runtime/notion/bindings.sqlite3` | `accounts`、`bindings`、`used_targets`、`read_only` |
-
-Slack の投稿時刻は識別子として文字列のまま扱う。実験と予定の時刻は Unix 秒の実数、改善案の時刻は Unix 秒の整数で保存する。主キー以外で `NULL` を許す列に `?` を付けた。各ファイルの `run_id` は独立しており、実験と定期実行を結合するキーには使えない。
-
-## スレッドと管理設定
-
-[`threads` テーブル](../src/thread_store.py)はキーごとに1行を持つ。主キー `key` は文字列、`data` は JSON オブジェクトを格納した文字列、`pending` は監視や復旧の対象を示す整数（0 または 1）。DB の版は `PRAGMA user_version = 1`。
-
-| キー | 主な内容 |
-| --- | --- |
-| `チャンネルID:親投稿のts` | 会話の引き継ぎ、返信設定、承認カード、未完了の依頼、配信待ち、実験の進み具合 |
-| `チャンネルID:setup`、`_onboarding` | 研究フォルダの準備状況、招待時に決めた管理先と案内の記録 |
-| `_channel_models`、`_weekly_inviters` | チャンネル別の既定モデル、変更案、確認待ちの間だけ保持する依頼元と通知文、週報の登録者と作業場の照合情報 |
-| `_research_review:チャンネルID` | 棚卸しで確認した範囲と相談中の内容 |
-| `_memory_review:対象のハッシュ` | 本人と適用範囲ごとに前回確認した項目 ID と版のハッシュ。個人の本文は含まない |
-
-常駐中は一つの接続を順番に使い、別プロセスでは接続を分ける。[`threadstate.edit`](../src/threadstate.py) は読み出し前に `BEGIN IMMEDIATE` で書き込み権を確保し、対象の行と監視の要否を一緒に更新する。起動時は中断した依頼の取り出しと削除を一度に確定する。[旧 JSON の移行と復旧](operations.md#スレッドの移行と復旧)
-
-二つの部分索引で読み出す範囲を分ける。`pending_threads` は処理中の依頼、配信待ち、実験カード、監視が必要な実験のある行（`pending = 1`）が対象。`experiments` は `data` に実験記録を持つ行が対象で、週報や実験ノートとの照合に使う配信済みの実験も含む。
+- Slack の投稿時刻は **文字列** のまま照合する。実験・予定の時刻は Unix 秒の実数、改善案は整数。
+- 列名の `?` は空欄（`NULL`）になり得る列。実験と定期実行の `run_id` はそれぞれの DB 内で使う。
+- [SQLite 以外の保存先](architecture.md#sqlite-以外の保存先) · [復旧手順](operations.md#終了報告が届かないとき)
 
 ## 実験ノート
 
-**Slack の親投稿から実験を特定し、測定値から元ログの行まで戻れる。** 1スレッドに1実験、1実験に複数の測定値を記録する。考察や次の実験案は Slack に残す。
+**親投稿 → 実験 → 測定値 → 元ログ** の順でたどる。
 
-| テーブル | 主キー | ほかの列 |
-|---|---|---|
-| `experiments` | `thread_key` | `run_id`、`permalink`?、`title`、`command`、`script_sha256`、`gpu_index`、`gpu_uuid`?、`started_at`、`ended_at`?、`status`、`exit_code`?、`output_log`、`returncode_path`、`output_sha256`?、`invalid_metrics`? |
-| `metrics` | `thread_key`、`line_no` | `name`、`value`、`unit`、`raw_line` |
+1. `チャンネルID:親投稿のts` を `experiments.thread_key` で検索する。成功例の比較には `status = 'succeeded'` を使う。失敗時も途中の値が残る。
+2. 同じ `thread_key` で `metrics` を引く。各行に名前 `name`、数値 `value`、単位 `unit`、原文 `raw_line` がある。
+3. `runtime/experiments/<run_id>/output.log` の `line_no` 行目で `METRIC` の原文を確認する。
 
-- `thread_key` はチャンネル ID と親投稿の時刻を `:` で結んだ値。`metrics.thread_key` は `experiments.thread_key` を参照する外部キー。`run_id` は一意で、実験の出力フォルダ名と一致する。
-- `gpu_index` が負なら CPU 実験。GPU を使った場合は機器を識別する `gpu_uuid` も記録する。
-- 起動前に `running` を仮記録する。起動を取り消すと `not_started` に変わる。同じカードから再確認できる場合は仮記録を削除する。
-- 終了コードが 0 なら `succeeded`、それ以外なら `failed`、取得できなければ `unknown`。失敗した実験にも途中の測定値が入るため、比較時は `status` を確認する。
-- `value` は数値、`line_no` は出力ログの行番号。`METRIC` 行の原文を `raw_line` に、読み取れなかった件数を `invalid_metrics` に残す。終了記録と測定値はまとめて確定する。
+[測定値を調べる SQL](research-memory.md#実験ノートの使い方) · [記録と照合](../src/experiment_records.py) · [起動と復旧](../src/experiments.py) · [再設計案](experiment-notebook-design.md)
 
-復旧時には実験ノートと `runtime/experiments/<run_id>/` を一緒に戻す。ログのパス、ハッシュ、測定行を再照合するため、保存場所も保つ。Bot はファイル識別子 `RAEX` とテーブル定義の SQL を検査する。独自の列や索引を追加すると照合に失敗する。
+| テーブルと用途 | 列 |
+| --- | --- |
+| `experiments` の識別 | 主キー `thread_key`、一意の `run_id`、`permalink`?、`title` |
+| 実行条件 | `command`、`script_sha256`、`gpu_index`（負なら CPU）、`gpu_uuid`? |
+| 終了記録 | `started_at`、`ended_at`?、`status`、`exit_code`? |
+| ログの照合 | `output_log`、`returncode_path`、`output_sha256`?、`invalid_metrics`?（読めなかった測定行数） |
+| `metrics` の識別 | 主キーは外部キー `thread_key` と `line_no` の組 |
 
-[記録と照合](../src/experiment_records.py) · [起動と復旧](../src/experiments.py) · [測定値を調べる SQL](research-memory.md#実験ノートの使い方)
+- **開始**　起動前に `running` を仮記録。取消時は `not_started`、同じカードで再確認できる場合は仮記録を削除する。
+- **終了**　終了コードが0なら `succeeded`、ほかは `failed`、不明なら `unknown`。測定値と一緒に確定する。
+- **復旧**　実験ノートと出力フォルダを元の場所に一緒に戻す。Bot はパス・ハッシュ・測定行・ファイル識別子 `RAEX`・テーブル定義を照合する。独自の列や索引は別 DB に置く。
 
-[実験ノートの再設計案](experiment-notebook-design.md)に、記録の重複と保存方法を比較した結果をまとめた。現行の保存形式は上記のとおり。
+## スレッドと管理設定
+
+[`threads`](../src/thread_store.py) は主キー `key`（文字列）ごとに、`data`（JSON 文字列）と `pending`（監視対象なら1、ほかは0）を保存する。`PRAGMA user_version = 1`。
+
+| `key` | `data` の内容 |
+| --- | --- |
+| `チャンネルID:親投稿のts` | 会話、返信設定、承認カード、未完了の依頼、配信待ち、実験の進捗 |
+| `チャンネルID:setup`、`_onboarding` | 研究フォルダの準備、管理先、初回案内 |
+| `_channel_models` | 既定モデルと変更案。確認中だけ依頼元と通知文も保持 |
+| `_weekly_inviters` | 週報の登録者と作業場の照合情報 |
+| `_research_review:チャンネルID` | 棚卸しの対象期間と相談中の内容 |
+| `_memory_review:対象のハッシュ` | 本人・適用範囲ごとに確認した項目 ID と版のハッシュ |
+
+- **監視**　部分索引 `pending_threads` は `pending = 1` の行、`experiments` は配信済みを含む実験のある行を対象にする。
+- **更新**　常駐中は1接続を順に使い、別プロセスは別接続を使う。[`threadstate.edit`](../src/threadstate.py) が読み出し前に `BEGIN IMMEDIATE` で書き込み権を取り、内容と監視の要否を一緒に更新する。
+- **起動**　中断した依頼の取り出しと削除を一括で確定する。[旧 JSON からの移行と復旧](operations.md#スレッドの移行と復旧)
+
+## 返信と実行記録
+
+**Slack の投稿から利用量を引く**　`replies` の主キーは `channel` と `message_ts`。親投稿を `thread_ts`? で、`usage.jsonl` の実行を `reply_id`? でたどる。
+
+- 分割回答は最後の投稿、カードだけなら最初のカードを登録する。カード修正時は最新版に更新し、本文も届いた場合は本文を優先する。
+- 実験の報告見込みには `threads` の測定終了から `replies.message_ts` までの時間を加える。分析に成功して投稿先が一意に分かる記録だけを使う。開始時の予告はモデル利用回数の対象外。
+- 旧版の `ratings` は保存のみ。回答 ID が欠けた行は空欄のまま扱い、登録失敗時も届いた返信の再送を防ぐ。
+
+[投稿の登録](../src/reply_records.py) · [利用量の集計](../src/usage_report.py)
 
 ## 定期実行と週報
 
-**予定は `jobs` に1件、実行履歴は `runs` に1回ごとに残る。** 現行の予定に対応する回は `jobs.id = runs.job_id` と `revision` の一致で判別する。予定を変更すると版が進み、削除しても履歴は残る。登録者、対象、版を照合し、実行条件と Notion の設定が同じなら、版も配信待ちの回も維持する。この関係はコードで照合する。
-
-| テーブル | 主キー | ほかの列 |
-|---|---|---|
-| `jobs` | `id` | `revision`、`active`、`owner`、`channel`、`thread`、`task`、`cron`、`timezone`、`lead_minutes`、`model`?、`effort`?、`scope`、`next_at`、`notion` |
-| `runs` | `run_id` | `job_id`、`revision`、`due_at`、`started_at`、`ready_at`?、`status`、`result`? |
-| `weekly_defaults` | `channel` | 初回登録済みのチャンネルだけを記録 |
-| `deleted_weekly` | `channel` | `owner`、`scope`、`revision` |
-
-`jobs.model` と `jobs.effort` の `NULL` は、それぞれ実行時のチャンネルの既定を使う指定。確認カードには現在の値と、どの項目が既定に従うかを表示する。旧版で自動登録したままの週報は、配信中の回がなければ初期化時に両方を `NULL` に戻す。編集した予定は明示指定と区別できないため保存値を保つ。
-
-`next_at` は次の配信予定、`due_at` は各回の配信予定。準備は `lead_minutes` 分前から始める。`scope` で作業場と権限の一致を確かめる。通常の配信先は `thread`。週報は空文字で新しい親投稿を指定する。夜間の棚卸しは固定 ID `rating-review` で、分析時にモデルを選ぶ。
-
-同じ `job_id`、`revision`、`due_at` の組は一意。部分一意索引 `one_pending_run` は、次の4状態にある回を版をまたいで予定ごとに最大1件に制限する。
-
-| `runs.status` | 意味と復旧方法 |
-|---|---|
-| `running` | 実行の枠を確保した。再起動時は外部への二重書き込みを防ぐため、この回を `interrupted` として終了する。次回以降の予定は残る。 |
-| `waiting` | モデルを呼ぶ前の一時障害。再確認時刻まで待つ。次の配信時刻も過ぎたら古い回を `skipped` にし、直近の回を優先する。 |
-| `ready` | 配信待ち。`result` に本文や再試行時刻を JSON で保存し、予定時刻以降に配信する。 |
-| `sending` | 送信中。再起動時、現行の回で `result.receipt` が JSON の `null` なら未送信、文字列なら Slack の履歴と照合する。どちらも `ready` に戻し、それ以外は `interrupted` にする。 |
-
-通常の配信は `sent`、実行失敗は `failed`、権限変更は `access_changed`、予定変更などによる取り消しは `cancelled`。棚卸しには `reviewed` や `skipped` もある。活動がなく配信を休んだ標準週報も `skipped` で記録する。終了時に `result` を消去する。送信結果が不明な `unconfirmed` のときだけ照合用に保持する。
-
-標準週報の `jobs.task` には集計範囲を短く記録する。手動でも定期でも、実行時に[共通の書式](../.agents/profiles/turns.toml)を読み込む。旧版で保存した長い依頼文は、全文のハッシュが旧標準2版のどちらかと一致するときだけ短い標準文として読み取る。個別に編集した依頼は全文を使う。
-
-週報を削除しても `weekly_defaults` は残り、自動登録を防ぐ。`deleted_weekly` で本人と作業場を照合して手動集計を許し、再登録の承認時に版も照合してこの行を削除する。旧版で削除済みの週報には本人を確認する記録がない。
+**予定は `jobs` に1件、各回は `runs` に1行。** 現行の設定で動いた回は `jobs.id = runs.job_id` と `revision` の一致で判別する。予定を変更すると版が進み、削除しても履歴は残る。登録者・対象・版を照合し、実行条件と Notion 設定が同じなら版と配信待ちの回を保つ。
 
 <details>
-<summary>確認例　有効な予定と、現在の設定で最後に実行を受け付けた回を調べる</summary>
+<summary>SQL で有効な予定と、現行の設定で動いた直近の回を調べる</summary>
 
-`jobs.sqlite3` を読み取り専用で開いて実行する。まだ一度も動いていない予定や、変更後の初回を待っている予定も一覧に残る。その場合は右側の実行情報が空欄になる。
+`jobs.sqlite3` を読み取り専用で開く。初回を待つ予定は `due_utc` と `status` が空欄になる。
 
 ```sql
 SELECT j.id, j.revision, datetime(j.next_at, 'unixepoch') AS next_utc,
@@ -103,79 +89,97 @@ ORDER BY j.next_at, j.id;
 
 </details>
 
-[予定と実行履歴](../src/jobs.py) · [実行と配信](../src/scheduler.py) · [週報](../src/weekly_report.py) · [承認時の照合](../src/controls.py)
+| テーブルと用途 | 列 |
+| --- | --- |
+| `jobs` の識別 | 主キー `id`、`revision`、`active`、`owner`、`scope`（作業場と権限） |
+| 配信先・内容 | `channel`、`thread`（空文字なら週報の親投稿）、`task`、`notion` |
+| 時刻 | `cron`、`timezone`、`next_at`（次回配信）、`lead_minutes`（何分前に準備するか） |
+| モデル | `model`?、`effort`?。空欄なら実行時のチャンネルの既定。棚卸しは固定 ID `rating-review` で分析時に選ぶ |
+| `runs` の識別 | 主キー `run_id`。`job_id`、`revision`、`due_at`（配信予定）の組も一意 |
+| 実行・配信 | `started_at`、`ready_at`?、`status`、`result`?（本文や再試行時刻の JSON） |
+
+### 実行状態
+
+部分一意索引 `one_pending_run` は、版をまたいでも次の4状態の回を予定ごとに1件に絞る。
+
+| `runs.status` | 復旧時の動き |
+| --- | --- |
+| `waiting` | モデルを呼ぶ前の一時障害。再確認時刻まで待ち、次の配信時刻を過ぎたら古い回を `skipped` にする。 |
+| `running` | 実行枠を確保済み。再起動時は二重書き込みを防ぐためその回を `interrupted` で終える。 |
+| `ready` | 本文を保存済み。予定時刻以降に配信する。 |
+| `sending` | 現行の回で `result.receipt` が JSON の `null`（未送信）か文字列（Slack と照合）なら `ready` に戻す。ほかは `interrupted`。 |
+
+終わった回は `result` を消去する。送信結果が不明な `unconfirmed` だけは照合用に残す。
+
+- 配信済み `sent`、実行失敗 `failed`、権限変更 `access_changed`、取消 `cancelled`。
+- 棚卸しの完了は `reviewed`。見送った棚卸しや活動のない週の標準週報は `skipped`。
+
+### 週報の登録と削除
+
+- `weekly_defaults` は登録済みの主キー `channel` を削除後も残し、自動再登録を防ぐ。
+- `deleted_weekly` は主キー `channel`、`owner`、`scope`、`revision` を記録する。本人と作業場の一致で手動集計を許し、再登録の承認時に版も照合して行を削除する。旧版で削除した週報には本人の記録がない。
+- 標準の `task` には集計範囲を保存し、手動・定期とも [共通書式](../.agents/profiles/turns.toml) を使う。旧標準2版のハッシュと一致する依頼だけを短い標準文として読む。
+- 旧版の未編集の自動週報は、処理中の回がないときに初期化でモデルとエフォートを `NULL` に戻す。編集済みの設定は保つ。
+
+[予定・履歴](../src/jobs.py) · [実行と配信](../src/scheduler.py) · [週報](../src/weekly_report.py) · [承認](../src/controls.py)
 
 ## 改善案と承認履歴
 
-`improvements` は1提案につき1行。主キーは `id`。管理チャンネル `admin` と投稿時刻 `message_ts` の組は一意で、ボタンを押したときは提案 ID も照合する。
+`improvements` は提案ごとに1行。ボタン操作時は主キー `id` と、一意な `admin`・`message_ts` の組を照合する。
 
 | 用途 | 主キー以外の列 |
-|---|---|
-| 提案と送信先 | `admin`、`source`、`requester`?、`reason`、`instruction`、`message_ts`?、`created`? |
-| 審査と取り消し | `state`、`reviewer`?、`reviewed`?、`undone_by`?、`undone`? |
-| 変更元の指示 | `target_id`?、`target_scope`?、`previous`? |
+| --- | --- |
+| 提案 | `admin`、`source`、`requester`?、`reason`、`instruction`、`message_ts`?、`created`? |
+| 審査・取消 | `state`、`reviewer`?、`reviewed`?、`undone_by`?、`undone`? |
+| 変更元 | `target_id`?、`target_scope`?、`previous`? |
 
-- 返信への指示は `pending` で始まる。承認後は提案元だけに適用する `source`、または全体に適用する `all` が有効。却下は `reject`、重複は `duplicate`。
-- 変更と削除は別の行を作る。`target_id` で旧行の `id` をたどり、適用範囲と旧文を照合する。承認時に旧行を `superseded`、削除案なら新しい行を `deleted` にする。取り消すと新しい行が `undo` になり、変更元があれば元の指示に戻る。対象を失った未承認案は `stale` になる。
-- コード修正は `proposed` から `code` になると差分作成を依頼済み。作業場の準備に失敗すると `proposed` に戻す。コードの反映状況は Git で確認する。
+- **指示**　`pending` から提案元だけの `source`、全体の `all`、却下 `reject`、重複 `duplicate` に移る。
+- **変更・削除**　新しい行の `target_id` から旧文と範囲を照合する。承認後、旧行を `superseded` にし、削除なら新行を `deleted` にする。`undo` で元の指示を戻す。対象を失った案は `stale`。
+- **コード**　`proposed` は確認待ち、`code` は差分作成を依頼済み。準備に失敗したら `proposed` に戻す。反映は Git で確認する。
+- **投稿**　送信前に行を予約し、成功時に `message_ts` を記録。次の提案時に未確定のまま5分を過ぎた予約を削除する。
+- **重複の確認**　夜間は同じ研究・管理先の投稿済み `pending` と `proposed` の直近12件から種類・操作・内容・理由をモデルに渡す。再依頼時と夜間に、削除を確認できた未承認カードだけを `stale` にする。
 
-夜間に管理者への提案が可能な場合、同じ研究・管理先の `pending` と `proposed` から、投稿済みの直近12件を比較する。同じ案の再依頼時と夜間の照合時には、Slack で削除が確認できた未承認のカードを `stale` にする。照会中に承認された案と、削除を確認できない案は維持する。モデルには提案の種類、操作、内容、理由だけを渡す。
-
-送信前に行を予約し、Slack 投稿を確認して `message_ts` を埋める。次の提案時に、未確定のまま5分を超えた予約を削除する。承認済みの指示や取り消し履歴は保持する。
-
-[提案の登録と状態変更](../src/improvements.py) · [コード修正](../src/feedback.py)
-
-## 返信と実行記録
-
-| テーブル | 主キー | ほかの列 |
-|---|---|---|
-| `replies` | `channel`、`message_ts` | `thread_ts`?、`reply_id`? |
-
-回答の最後の投稿を `replies` に登録する。確認カードだけを投稿した場合は、最初のカードに対応付ける。カードを修正すると対応を最新版に替え、本文も届いた場合は本文を優先する。`reply_id` は実行ログの同名の ID に対応する。旧記録に欠ける ID は空欄のままにする。登録失敗時も、すでに届いた返信を再送しない。
-
-実験の報告見込みには、`threads` の測定終了時刻と `replies.message_ts` の差を使う。`usage.jsonl` と `reply_id` で照合し、分析に成功して投稿先が一意に分かる報告だけを対象にする。開始時の予告はモデルを呼ばず、利用回数にも加えない。
-
-既存の記録をそのまま使えるよう、ファイル名は `ratings.sqlite3` を維持する。作成・参照するのは `replies` だけ。旧版の `ratings` は集計対象から外し、保存内容を維持する。
-
-[返信の登録と照合](../src/reply_records.py) · [利用状況の集計](../src/usage_report.py)
+[登録・状態変更](../src/improvements.py) · [コード修正](../src/feedback.py)
 
 ## メモリー
 
-[`runtime/memory/` の保存処理](../src/memory_markdown.py)は、本文を個人別と研究室用の [Markdown](memory-design.md#保存先と直接編集) に分ける。管理情報は同じ保護範囲にある `index.sqlite3` に保存する。
+[個人・研究室の Markdown](memory-design.md#保存先と直接編集) に本文を、`runtime/memory/index.sqlite3` に管理情報を置く。[保存処理](../src/memory_markdown.py)
 
 | テーブル | 主キー | ほかの列 |
 | --- | --- | --- |
-| `documents` | `team`、`owner` | `items` に並び順どおりの項目情報、`previous`? と `staged`? に更新前後のファイルのハッシュ。研究室用は `owner` が空文字 |
-| `exclusions` | `team`、`channel` | `posts` に再検索から除く投稿 ID の配列。旧版でチャンネルを特定できないときは `channel` が `*` |
+| `documents` | `team`、`owner`（研究室は空文字） | `items` に順序付きの項目情報、`previous`? と `staged`? に更新前後のハッシュ |
+| `exclusions` | `team`、`channel` | `posts` に再検索から除く投稿 ID の配列。旧版のチャンネル不明分は `*` |
 
-- **個人の記録**　項目ごとに ID、版、見出し、本文のハッシュ、適用範囲、出典、更新時刻、期限を持つ。`use` は毎回の返答に使う `style` と必要時に読む `context`、`basis` は本人の発言 `stated` と推測 `inferred` を区別する。`targets` が空なら同じワークスペース内で本人に共通。限定するときはチャンネル ID と作業場・権限の対応を持つ。期限は Unix 秒の整数で、0 は無期限。
-- **共有事項**　依頼元、承認者、共有先のチャンネル ID と作業場・権限の対応も記録する。確認待ちの `pending` には申請者を示す `requested_by` と、変更する場合は元の ID と版を記録する。管理者が変更しても元の所有者は維持する。承認までは元の内容が有効。共有先だけを減らすと直ちに版が進み、変更前の申請は失効する。
-- **配信待ち**　参照した項目の ID と版を通常の返信や実験報告では `threads.data` に、定期実行では `runs.result` に記録する。配信用の回答本文や投稿済みの Slack メッセージはメモリーと別に扱う。
+- **項目**　ID・版・見出し・本文のハッシュ・範囲・出典・更新時刻・期限を保存。期限は Unix 秒の整数、0 は無期限。
+- **個人**　`use` は話し方 `style` と背景 `context`、`basis` は明言 `stated` と推測 `inferred`。`targets` は空なら本人に共通、限定時はチャンネル ID と作業場・権限の対応。
+- **共有**　依頼元・承認者・共有先と権限を記録。`pending` に申請者 `requested_by` と変更元の ID・版を持つ。承認まで旧文が有効で、管理者の変更後も所有者は同じ。共有先だけを減らすと即時に版が進み、旧申請は失効する。
+- **配信待ち**　参照した項目 ID と版を通常・実験報告では `threads.data`、定期実行では `runs.result` に残す。投稿済みのメッセージは別に管理する。
+- **中断**　ロック中に変更分を `.MEMORY.next` に書き、索引を確定して本文を置換。次の読み出し前にハッシュを照合して未反映分を切り替える。手動編集時は次の読み出しで版が進む。
 
-**書き込みの中断**　保存先をロックし、変更のある本文を `.MEMORY.next` に書き、索引を確定してから本文を置き換える。途中で停止したら読み出し前にハッシュを照合し、未反映のファイルだけを切り替える。手作業で本文を変更した場合は、次の読み出し時に版を進める。
+### 移行と復旧
 
-**旧版からの移行**　初回起動時に[旧版を読み取り](../src/memory_migration.py)、呼び名と返信の好みを本人が伝えた `style` として引き継ぐ。適用範囲を保ち、移行先を読み直して項目と除外 ID を照合してから原本を退避する。
+[初回起動時の移行](../src/memory_migration.py) では、呼び名と返信の好みを本人が明言した `style` として範囲を保って引き継ぐ。移行先の項目と除外 ID を照合してから原本を退避する。
 
-| `runtime/memory/` 内の移行元 | 退避先 | 必要なもの |
+| 移行元 | 必要なもの | 退避先 |
 | --- | --- | --- |
-| 単一の `MEMORY.md` | `MEMORY.md.bak` | 元の Markdown と文中の管理情報 |
-| 暗号化した `memory.sqlite3` | `memory.sqlite3.bak` | 元の鍵（`~/.local/share/research-agent/memory-keys/`）。新規導入時は鍵を作らない |
+| 単一の `MEMORY.md` | 文中の管理情報を含む原本 | `MEMORY.md.bak` |
+| 旧 `memory.sqlite3` | 元の鍵（`~/.local/share/research-agent/memory-keys/`） | `memory.sqlite3.bak` |
 
-**サーバー移行と復旧**　Bot を止め、`runtime/memory/` を索引、本文、退避ファイルごと同じ時点の状態でコピーする。ディレクトリは `0700`、ファイルは `0600` で、所有者は Bot の Linux ユーザーにする。旧版の退避ファイルに移行後の更新は含まれない。暗号化 DB が現役なら、元のサーバーで形式を移行してからコピーする。
+サーバー移行時は元のサーバーで旧 DB を移行し、Bot を止める。`runtime/memory/` を本文・索引・退避分ごと同じ時点でコピーする。所有者は Bot の Linux ユーザー、ディレクトリは `0700`、ファイルは `0600`。退避分は移行時点の記録。
 
 ## Notion の接続先
 
 | テーブル | 主キー | ほかの列 |
-|---|---|---|
+| --- | --- | --- |
 | `accounts` | `owner` | `fingerprint`、`version` |
-| `bindings` | `owner`、`channel`、`source_id` | `key`、`name`、`writable`、`kind` |
-| `used_targets` | `key` | 対話でページを閲覧・追加・更新した保存先。対応する `bindings` の削除時に一緒に消える |
-| `read_only` | `owner`、`channel`、`source_id` | 以前から閲覧のみに制限した接続先を記録 |
+| `bindings` | `owner`、`channel`、`source_id` | 一意の `key`、`name`、`writable`、`kind`（`database` または `page`） |
+| `used_targets` | `key` | 対話で閲覧・追加・更新した保存先 |
+| `read_only` | `owner`、`channel`、`source_id` | 閲覧のみに制限した保存先 |
 
-接続の変更は `fingerprint` で検出し、`version` で同じ接続か確認する。トークン本体は設定から読む。`bindings.key` は一意で、`kind` は `database` または `page`。予定の `jobs.notion` は連携なしなら空文字、連携する場合は `read:<key>` または `add:<key>`。Bot が本人、チャンネル、操作権限も照合する。
-
-検索候補は毎回 Notion から取得する。本人とチャンネルに対応するキーが `used_targets` にあれば、候補に `used_before: true` を付ける。導入前の記録では検索と利用を区別できないため、導入後の利用分から印を付ける。
-
-トークン変更・削除時は `accounts` の旧行を削除し、外部キー `bindings.owner` の `ON DELETE CASCADE` で本人の全チャンネルの接続先を消す。閲覧制限だけは `read_only` に移し、次の検索で復元する。旧キーを使う予定は接続先を再設定する。復旧時はディレクトリを `0700`、ファイルを `0600` に保つ。
+- **接続**　トークンは設定から読む。変更を `fingerprint` で検出し、同じ接続かを `version` で確認する。
+- **検索**　候補は毎回 Notion から取得。本人とチャンネルに対応する `used_targets` のキーがあれば `used_before: true`。利用と検索を区別できる記録から印を付ける。
+- **定期実行**　`jobs.notion` は未連携なら空文字、連携時は `read:<key>` または `add:<key>`。本人・チャンネル・権限を照合する。
+- **トークン変更・削除**　`accounts` の旧行を消すと、外部キーで本人の全チャンネルの `bindings` と `used_targets` も消える。閲覧制限だけは `read_only` に移し、次の検索で復元する。旧キーの予定は接続先を再設定する。
+- **復旧**　ディレクトリ `0700`、ファイル `0600` を保つ。
 
 [接続先と権限](../src/notion_auth.py) · [操作の照合](../src/notion.py)
