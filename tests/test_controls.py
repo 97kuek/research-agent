@@ -341,6 +341,7 @@ class ControlsTest(BotTestCase):
         tools = {t["name"] for t in request_tools._tools(context)}
         self.assertTrue({"read_thread", "search_slack", "read_research_guide"} <= tools)
         self.assertNotIn("propose_experiment", tools)
+        self.assertNotIn("read_experiment_timings", tools)
         env = {}
         with controls.reader(self.client, "C1", self.owner, self.bot.ALLOWED_USER_IDS, scope, self.folder, context, env):
             if not (self.folder / "reader.sock").is_socket():
@@ -392,6 +393,16 @@ class ControlsTest(BotTestCase):
                 self.assertTrue(history()["isError"])
         self.assertNotIn(request_tools.READER_KEY, env)
         self.assertTrue(request_tools._call(self.folder, context, "read_thread", {"thread": self.KEY}, key)["isError"])
+        context["experiments"] = True
+        directory = self.folder / "timings"
+        directory.mkdir()
+        with (controls.reader(self.client, "C1", self.owner, self.bot.ALLOWED_USER_IDS, scope, directory, context, env),
+              mock.patch.object(profiles, "current", return_value=research) as current):
+            key = env[request_tools.READER_KEY]
+            timing = request_tools._call(directory, context, "read_experiment_timings", {}, key)
+            self.assertEqual(json.loads(timing["content"][0]["text"]), [])  # 別の作業場の実験は含めない。
+            current.return_value = replace(research, experiments=False)
+            self.assertTrue(request_tools._call(directory, context, "read_experiment_timings", {}, key)["isError"])
 
     def test_only_owner_can_confirm_the_exact_card_once(self):
         task = "新しい論文を3本紹介する。\n・既出の論文は除く。\n・題名と出典を添える。"
@@ -798,7 +809,8 @@ class ControlsTest(BotTestCase):
     def experiment_args(self):
         self.research_profile()
         (self.folder / "compare.py").write_text("print(1)\n")
-        return dict(title="二つの設定の精度を比較", command="python compare.py", gpu_index=-1)
+        return dict(title="二つの設定の精度を比較", command="python compare.py", gpu_index=-1,
+                    start_message="精度の差を集計して、{eta}に報告するね。", report_seconds=180)
 
     def test_dismiss_while_model_is_busy_only_cancels_the_visible_experiment(self):
         args = self.experiment_args()

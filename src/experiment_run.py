@@ -1,10 +1,10 @@
 """承認した条件を起動直前に照合し、実験の開始・取消・終了を実験ノートに残す。"""
 
+import json
 import logging
 import shlex
 import time
 from datetime import datetime
-from statistics import median
 from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
@@ -188,46 +188,51 @@ def start(client, card):
     return key, run
 
 
-def report_estimate(key, run):
-    """測定時間に、測定終了から Slack に報告が届くまでの実績を加える。"""
-    started = run["started"]
-    channel = run["channel"]
-    commands = {run["command"], shlex.join(experiment_command.recorded_argv(shlex.split(run["command"])))}
-    measurements, ends = [], {}
-    for past_key, past in threadstate.experiments(channel).items():
-        if past.get("code") != 0 or any(past.get(k) != run[k] for k in ("owner", "channel", "scope")):
+def recent_timings(channel, owner, target):
+    """同じ研究で本人が実行した実績を、提案を作るモデルが必要なときだけ読む。"""
+    now = time.time()
+    recent = []
+    for key, past in threadstate.experiments(channel).items():
+        if (past.get("code") != 0 or past.get("owner") != owner or past.get("channel") != channel
+                or past.get("scope") != target):
             continue
         start, end = past.get("started"), past.get("ended")
-        if not (isinstance(start, (int, float)) and isinstance(end, (int, float)) and 0 < start < end <= started):
-            continue
-        if past.get("command") in commands and all(past.get(k) == run[k] for k in ("digest", "gpu_index", "uuid")):
-            measurements.append((end, end - start))
-        if past.get("phase") == "sent":
-            ends[past_key.split(":", 1)[1]] = end
-    seconds = median(d for _, d in sorted(measurements)[-3:]) if measurements else run.get("estimated_seconds")
-    if not seconds:
-        return None
+        if isinstance(start, (int, float)) and isinstance(end, (int, float)) and 0 < start < end <= now:
+            recent.append((key.split(":", 1)[1], past))
+    recent = sorted(recent, key=lambda entry: entry[1]["ended"], reverse=True)[:6]
+    sent = {ts for ts, past in recent if past.get("phase") == "sent"}
+    reports = usage_report.experiment_reports(threadstate.THREADS_FILE.parent, channel, sent)
+    rows = []
+    for ts, past in recent:
+        row = dict(title=past["title"], gpu_index=past["gpu_index"], figure=bool(past.get("figure") or past.get("artifact")),
+                   measurement_seconds=round(past["ended"] - past["started"], 3))
+        if report := reports.get(ts):
+            posted, model, effort = report
+            if past["ended"] <= posted <= now:
+                row.update(report_seconds=round(posted - past["started"], 3), model=model, effort=effort)
+        rows.append(row)
+    return json.dumps(rows, ensure_ascii=False)
 
-    # 提案後に既定モデルが変わっていれば、実験スレッドで選ばれた設定を使う。
-    thread = threadstate.get(key)
-    model = thread.get("model") or run["model"]
-    posts = usage_report.experiment_post_times(
-        threadstate.THREADS_FILE.parent, channel, ends, config.MODELS.get(model, {}).get("id", model),
-        thread.get("effort") or run["effort"],
-    )
-    delays = sorted((ts, ts - ends[t]) for t, ts in posts.items() if ends[t] < ts <= started)
-    if not delays:
+
+def report_estimate(run):
+    """提案時にモデルが書いた案内に、実際の開始時刻から求めた報告時刻を入れる。"""
+    message = run.get("start_message")
+    if not message:
+        # 旧カードの estimated_seconds は測定だけの時間。
         return None
-    expected = started + seconds + median(d for _, d in delays[-3:])
+    if "report_seconds" not in run:
+        return message
+    started = run["started"]
+    expected = started + run["report_seconds"]
     remaining = expected - time.time()
     if remaining <= 0:
         return None
     if remaining < 60:
-        return "1分以内"
+        return message.replace("{eta}", "1分以内")
     zone = ZoneInfo(config.SCHEDULE_TIMEZONE)
     finish = datetime.fromtimestamp(expected + 30, zone)  # 表示は最寄りの分に丸める。
     same_day = datetime.fromtimestamp(started, zone).date() == finish.date()
-    return finish.strftime("%H:%Mごろ" if same_day else "%m/%d %H:%Mごろ")
+    return message.replace("{eta}", finish.strftime("%H:%Mごろ" if same_day else "%m/%d %H:%Mごろ"))
 
 
 def register_started(key):

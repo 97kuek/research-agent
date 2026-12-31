@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
 FIGURE_TOOLS = ("render_figure", "view_figure", "attach_figure")
 READERS = ("search_slack", "read_thread", "read_paper_history", "read_metrics", "read_research_note", "read_usage_report",
-           "read_memory", "read_reply_usage",
+           "read_memory", "read_reply_usage", "read_experiment_timings",
            "read_pending_actions", *FIGURE_TOOLS, *NOTION_TOOLS)
 READER_KEY = "AGENT_READER_KEY"
 CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
@@ -185,14 +185,21 @@ def _tools(context, *, topics=None):
     if context.get("scheduled_research") or context.get("notion") or context.get("scheduled_memory"):
         return tools
     if context.get("experiments"):
+        tools.append(_tool(
+            "read_experiment_timings", "この研究で本人が実行した直近の実験の所要時間を読む。"
+            "measurement_seconds は測定時間、report_seconds は測定・分析・作図・Slack への投稿を含む合計。"))
         experiment = {"title": _text(50), "question": _text(180), "command": _text(1000), "gpu_index": _integer(-1, 999),
-                      "estimated_seconds": {**_integer(1, 365 * 86400), "description":
-                          "実測や処理速度から見積もれる場合に、測定だけの秒数を渡す。分析と投稿の時間は Bot が加える。"}}
+                      "report_seconds": {**_integer(1, 365 * 86400), "description":
+                          "実験開始から結果を報告するまでの合計秒数。実績や処理量から見積もれる場合に指定。"},
+                      "start_message": {**_text(160), "description":
+                          "実験開始時の最初の返信。報告見込みを本人の好みに合わせて短く伝える。"
+                          "report_seconds があれば時刻に {eta} を1つ使う（開始後に「15:20ごろ」「1分以内」などに置換）。"
+                          "見積もれない場合は時刻を省き、理由を書く。"}}
         tools.append(_tool(
             "propose_experiment",
             "実験の開始カードを作る。title は短い実験名。question はチャンネルに示す一文。"
             "何を比べ、どの条件で何を選ぶかを平易に書く。過去の結果と今回確かめることを区別する。",
-            experiment, ["title", "command", "gpu_index"], report=context.get("report"),
+            experiment, ["title", "command", "gpu_index", "start_message"], report=context.get("report"),
         ))
     if context.get("report"):
         return tools + _report_tools(context)
@@ -431,6 +438,14 @@ def _validate(name, args, context, schemas):
     if name == "schedule_task":
         args = _schedule_args(args, context)
     _check_fields(args, props)
+    if name == "propose_experiment":
+        from .slack_reader import contains_private_text
+
+        message = args["start_message"]
+        if contains_private_text(message) or any(c in message for c in "<>"):
+            raise ValueError("開始時の案内はメンションやリンク、識別子、認証情報を含まない文にしてください。")
+        if message.count("{eta}") != int("report_seconds" in args):
+            raise ValueError("報告時刻には {eta} を1つ使い、report_seconds に報告までの合計秒数を指定してください。")
     if "job_id" in args and not any(job["id"] == args["job_id"] for job in context["jobs"]):
         raise ValueError("一覧にある定期実行の ID を指定してください。")
     if name == "propose_default_model":

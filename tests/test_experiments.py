@@ -169,40 +169,47 @@ class ExperimentTest(unittest.TestCase):
         self.assertNotIn("thread_ts", parent)
         self.assertEqual(parent["text"], expected)
         self.assertEqual((estimate["channel"], estimate["thread_ts"]), ("C1", f"200.{number}"))
-        self.assertRegex(estimate["text"], r"\A結果の報告見込み　[^\r\n]+\Z")
+        self.assertRegex(estimate["text"], r"\A[^\r\n]+\Z")
+        self.assertNotIn("{eta}", estimate["text"])
         self.assertNotIn("見込み", str(self.updated_card()))
         return estimate["text"]
 
-    def test_report_estimate_uses_the_current_model_and_time_to_slack(self):
+    def test_report_estimate_uses_the_models_total_time_and_message(self):
         self.enterContext(mock.patch.object(config, "SCHEDULE_TIMEZONE", "UTC"))
         now = self.enterContext(mock.patch.object(time, "time", return_value=86340))  # 23:59
-        run = dict(started=now(), owner="U1", channel="C1", scope=self.scope, command="python sum.py 5",
-                   digest="script", gpu_index=-1, uuid=None, estimated_seconds=190, model="sol", effort="medium")
-        past = dict(run, started=100, ended=150, phase="sent", code=0)
-        threadstate.update("C1:99.1", experiment=past)
-        threadstate.update("C1:98.1", experiment=dict(past, owner="U2", ended=390))
-        threadstate.update("C1:97.1", experiment=dict(past, code=1, ended=400))
-        threadstate.update(self.run_key, model="opus", effort="high")
+        estimate = experiments.experiment_run.report_estimate
+        run = dict(started=now(), report_seconds=120, start_message="{eta}に結果を表で送るよ。")
+        self.assertEqual(estimate(run), "01/02 00:01ごろに結果を表で送るよ。")
+        now.return_value += 90
+        self.assertEqual(estimate(run), "1分以内に結果を表で送るよ。")
+        now.return_value += 30
+        self.assertIsNone(estimate(run))
+        self.assertEqual(estimate(dict(run, started=now())), "00:03ごろに結果を表で送るよ。")
+        self.assertIsNone(estimate(dict(started=now(), estimated_seconds=190)))  # 旧カードは測定時間のみ
 
-        def estimate(**changes):
-            return experiments.experiment_run.report_estimate(self.run_key, run | changes)
+    def test_recent_timings_only_include_own_measurements_and_verified_reports(self):
+        past = dict(owner="U1", channel="C1", scope=self.scope, title="合計を確認", command="python sum.py 5",
+                    gpu_index=-1, started=100, ended=150, phase="sent", code=0, model="sol", effort="medium")
+        threadstate.update("C1:99.1", experiment=dict(past, figure={"code": "描画用コード"}))
+        threadstate.update("C1:230.1", experiment=dict(past, title="再測定", started=230, ended=250, gpu_index=2))
+        threadstate.update("C1:98.1", experiment=dict(past, owner="U2"))
+        threadstate.update("C1:97.1", experiment=dict(past, code=1))
+        threadstate.update("C1:96.1", experiment=dict(past, scope="other"))
+        threadstate.update("C2:95.1", experiment=dict(past, channel="C2"))
 
-        self.assertIsNone(estimate())  # 測定だけの時刻は出さない。
         record = dict(provider="claude", model="claude-opus-4-8", effort="high", duration_seconds=40,
                       experiment=True, success=True, channel="C1")
         with (self.root / "usage.jsonl").open("w") as log:
-            for ts, changes in [("220.0", {}), ("500.0", {"experiment": False}), ("600.0", {"success": False})]:
-                reply_records.register("C1", "99.1", ts, ts)
+            for thread, ts, changes in [("99.1", "220.0", {}), ("230.1", "500.0", {"experiment": False}),
+                                        ("230.1", "600.0", {"success": False})]:
+                reply_records.register("C1", thread, ts, ts)
                 print(json.dumps(record | changes | {"reply_id": ts}), file=log)
-        self.assertEqual(estimate(), "01/02 00:01ごろ")  # 測定50秒 + 分析から投稿まで70秒
-        self.assertEqual(estimate(digest="another"), "01/02 00:03ごろ")  # 初条件は提案の190秒 + 70秒
-        now.return_value += 90
-        self.assertEqual(estimate(), "1分以内")
-        now.return_value += 60
-        self.assertIsNone(estimate())
-        now.return_value = run["started"]
-        threadstate.update(self.run_key, effort="low")
-        self.assertIsNone(estimate())
+        timings = experiments.experiment_run.recent_timings("C1", "U1", self.scope)
+        self.assertEqual(json.loads(timings), [
+            dict(title="再測定", measurement_seconds=20, gpu_index=2, figure=False),
+            dict(title="合計を確認", measurement_seconds=50, gpu_index=-1, figure=True,
+                 report_seconds=120, model="claude-opus-4-8", effort="high"),
+        ])
 
     def test_disabling_new_experiments_blocks_pending_cards_and_keeps_the_current_report(self):
         with self.running_experiment():
@@ -434,6 +441,7 @@ class ExperimentTest(unittest.TestCase):
             chat = dict(ctx, report=False, research=True, improvements=False, timezone="UTC")
             responses["other_thread"] = request_tools._call(root, chat, "read_thread", {"thread": self.key}, token)
             responses["thread"] = request_tools._call(root, ctx, "read_thread", {}, token)
+            responses["timings"] = request_tools._call(root, ctx, "read_experiment_timings", {}, token)
             responses["guide"] = request_tools._call(root, ctx, "read_research_guide", {"topic": "literature-review"}, token)
             responses["papers"] = request_tools._call(root, ctx, "read_paper_history", {"scope": "channel"}, token)
             responses["prompt"] = profile.prompt
@@ -447,6 +455,9 @@ class ExperimentTest(unittest.TestCase):
         self.poll()
         self.assertTrue(responses["other_thread"]["isError"])
         self.assertTrue(responses["revoked"]["isError"])
+        timing, = json.loads(responses["timings"]["content"][0]["text"])
+        self.assertEqual(timing["title"], "合計を確認")
+        self.assertNotIn("report_seconds", timing)  # 今回の報告はまだ投稿前。
         self.assertIn("literature-review", responses["prompt"])
         self.assertFalse(responses["guide"]["isError"])
         papers = json.loads(responses["papers"]["content"][0]["text"])
@@ -942,11 +953,13 @@ class ExperimentTest(unittest.TestCase):
 
     def test_completed_run_is_reported_once_and_next_confirmation_creates_a_thread(self):
         question = "合計が12を超える最小の範囲を確かめる"
+        unknown = "この範囲では初めて測るので、報告時刻はまだ分からないよ。"
 
         def analyze(client, channel, thread, prompt, resume, model, profile, on_event, env, continues):
             directory = profile.request_dir
             context = json.loads((directory / "context.json").read_text())
-            proposal = {"title": "範囲を変更", "command": "python sum.py 6", "gpu_index": -1, "question": question}
+            proposal = {"title": "範囲を変更", "command": "python sum.py 6", "gpu_index": -1, "question": question,
+                        "start_message": unknown}
             request_tools._call(directory, context, "propose_experiment", proposal)
             return "合計は10です。", "report-session", False
 
@@ -957,10 +970,12 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(experiments.research_context(self.work), "")
         research.write_text("暫定の基準")
         self.assertIn("暫定の基準", experiments.research_context(self.work))
-        with mock.patch.object(experiments.experiment_run, "report_estimate", return_value="15:20ごろ"):
-            folder = self.run_to_exit(estimated_seconds=120)
+        self.enterContext(mock.patch.object(config, "SCHEDULE_TIMEZONE", "UTC"))
+        folder = self.run_to_exit(report_seconds=300, start_message="合計と次に試す範囲を{eta}に伝えるよ。")
         estimate = self.assert_started(2, "▶︎合計を確認")
-        self.assertEqual(estimate, "結果の報告見込み　15:20ごろ")
+        eta = time.strftime("%H:%M", time.gmtime(self.current_run()["started"] + 300 + 30))
+        self.assertRegex(estimate, rf"^合計と次に試す範囲を(?:\d{{2}}/\d{{2}} )?{eta}ごろに伝えるよ。$")
+        self.assertNotIn("伝えるよ", str(self.updated_card()))
         research.write_text("# 研究の問い\n合計の下限を決める\n" + "詳細\n" * 9000 + "\n# 現在地\n合意した下限は12")
         self.poll(recover=True)
         self.poll()
@@ -987,7 +1002,7 @@ class ExperimentTest(unittest.TestCase):
         new_key = "C1:200.5"
         self.assertTrue(sessions.is_registered(new_key))
         self.assertNotEqual(folder, self.wait_for_exit(new_key))
-        self.assert_started(5, "▶︎範囲を変更")
+        self.assertEqual(self.assert_started(5, "▶︎範囲を変更"), unknown)
         self.poll()
         self.assertEqual(json.loads(self.turn.call_args.args[3].rsplit("\n", 1)[1])["確かめたいこと"], question)
         self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.5"))

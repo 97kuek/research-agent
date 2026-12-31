@@ -9,7 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-from . import model_catalog, reply_records
+from . import reply_records
 
 TASKS = {"probe": "モデル確認", "review": "夜間の棚卸し", "feedback": "改善", "weekly": "週報", "scheduled": "定期実行",
          "experiment": "実験分析", "onboarding": "初回案内"}
@@ -119,8 +119,8 @@ def _matching_records(runtime, channel, wanted):
     return records
 
 
-def experiment_post_times(runtime, channel, threads, model, effort):
-    """分析が成功し、同じ実験スレッドに届いた報告の投稿時刻だけを返す。"""
+def experiment_reports(runtime, channel, threads):
+    """分析が成功した実験ごとに、報告の到着時刻と実際に使ったモデルを返す。"""
     if not threads:
         return {}
     try:
@@ -129,13 +129,12 @@ def experiment_post_times(runtime, channel, threads, model, effort):
     except sqlite3.Error:
         return {}
     records = _matching_records(runtime, channel, posts)
-    times = {}
+    reports = {}
     for rid, (thread, ts) in posts.items():
         record = records.get(rid)
-        if (record and record["task"] == "experiment" and record["success"] and record["effort"] == effort
-                and model in (record["model"], model_catalog.family(record["model"]))):
-            times[thread] = ts
-    return times
+        if record and record["task"] == "experiment" and record["success"]:
+            reports[thread] = (ts, record["model"], record["effort"]) if thread not in reports else None
+    return reports
 
 
 def thread_records(runtime, channel, thread, before=None):

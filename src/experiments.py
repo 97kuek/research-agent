@@ -110,11 +110,11 @@ def _announce_estimate(client, key, run):
     """最初の返信は一度だけ。受領が不明な場合は、カードの更新だけを続ける。"""
     channel, thread = key.split(":", 1)
     try:
-        estimate = experiment_run.report_estimate(key, run)
+        estimate = experiment_run.report_estimate(run)
     except Exception:
         log.warning("could not estimate experiment report time", exc_info=True)
         estimate = None
-    text = "結果の報告見込み　" + (estimate or "まだ見積もれません。")
+    text = estimate or "結果の報告見込み　まだ見積もれません。"
     # 送信直後の再起動でも、同じ予告を二度投稿しない。
     with threadstate.edit(key) as state:
         current = state["experiment"]

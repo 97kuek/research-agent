@@ -153,6 +153,9 @@ def _analyze(client, key, run, profile, tail, run_turn, groups):
                 raise ValueError("この実験を参照できません。")
             if name == "read_memory":
                 return memories.read(client, **args)
+            if name == "read_experiment_timings":
+                experiment_run.current_profile(client, run, starting=True)
+                return experiment_run.recent_timings(channel, run["owner"], run["scope"])
             if name in request_tools.FIGURE_TOOLS:
                 return plots.call(name, args)
             if name == "read_research_note":

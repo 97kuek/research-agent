@@ -27,7 +27,7 @@
 | 変更したいこと | 担当コード | ツール・操作 |
 | --- | --- | --- |
 | 既出の文献 | [slack_reader.py](../src/slack_reader.py) で同じスレッドか研究内の Bot 投稿から ID を取得。[先行研究スキル](../.agents/skills/literature-review/SKILL.md) で版を照合 | `read_paper_history` |
-| 開始カード・監視・配信 | [experiments.py](../src/experiments.py) で進行管理。[experiment_run.py](../src/experiment_run.py) で起動・記録・報告時刻の見積もり | `propose_experiment` |
+| 開始カード・監視・配信 | [experiments.py](../src/experiments.py) で進行管理。[experiment_run.py](../src/experiment_run.py) で起動・記録し、モデルの見積もりを開始時刻に足す | `read_experiment_timings`、`propose_experiment` |
 | 実験の実行条件 | [experiment_command.py](../src/experiment_command.py) と [gpu.py](../src/gpu.py) で検査し、[experiment_runner.py](../src/experiment_runner.py) で実行 | 本人の開始操作 |
 | 終了時の分析 | [experiment_report.py](../src/experiment_report.py) で入力を準備。[research_memory.py](../src/research_memory.py) で研究の `AGENTS.md` を読み、[experiment_records.py](../src/experiment_records.py) で測定値とログを照合 | `read_research_note`、`read_metrics`、その実験の `read_thread` |
 | 論文図 | [作図スキル](../.agents/skills/scientific-figures/SKILL.md) で表現を選び、[figures.py](../src/figures.py) で描画 | `render_figure`、`view_figure` |

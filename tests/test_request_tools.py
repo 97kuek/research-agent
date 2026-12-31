@@ -91,16 +91,21 @@ class RequestToolsTest(unittest.TestCase):
             self.assertNotIn("seminar", skills.instructions(CONTEXT))
 
     def test_report_can_read_guide_and_measurements_but_only_propose_a_followup_without_results(self):
-        args = {"title": "条件を比較", "command": "python run.py", "gpu_index": 0}
+        args = {"title": "条件を比較", "command": "python run.py", "gpu_index": 0,
+                "start_message": "集計を含めて{eta}に報告します。", "report_seconds": 120}
         context = {"report": True, "experiments": True}
         listing, denied, invalid, proposal = self.run_stdio(
             LIST, call("schedule_task", **SCHEDULE), call("propose_experiment", **{**args, "gpu_index": True}),
             call("propose_experiment", **args), context=context)
         self.assertEqual({t["name"] for t in listing["result"]["tools"]},
-                         {"read_research_guide", "propose_experiment", "read_metrics", "read_thread"})
+                         {"read_research_guide", "propose_experiment", "read_metrics", "read_thread",
+                          "read_experiment_timings"})
         self.assertIn("error", denied)
         self.assertIn("error", invalid)
         self.assertEqual(read_requests(self.root, context), [{"name": "propose_experiment", "arguments": args}])
+        for message in ("まもなく報告", "{eta}と{eta}", "<!channel> {eta}", "連絡先 lab@example.org {eta}"):
+            with self.subTest(message=message), self.assertRaises(ValueError):
+                request_tools._call(self.root, context, "propose_experiment", {**args, "start_message": message})
         with self.assertRaises(ValueError):
             read_requests(self.root, {**CONTEXT, "experiments": False})
 
@@ -108,7 +113,8 @@ class RequestToolsTest(unittest.TestCase):
         context = {"report": True, "experiments": True, "metrics": {"m1": {"name": "time", "unit": "s", "count": 2}}}
         render = call("render_figure", code="ax = fig.subplots()\nax.plot(metrics['m1']['values'])")
         attach = call("attach_figure", id="unknown")
-        experiment = call("propose_experiment", title="次の比較", command="python run.py", gpu_index=-1)
+        experiment = call("propose_experiment", title="次の比較", command="python run.py", gpu_index=-1,
+                          start_message="初めて使う機器なので、まだ所要時間は分かりません。")
         # 未接続の MCP や CLI が直接書いたファイルだけでは、図の送信を確定できない。
         listing, preview, choice, proposal = self.run_stdio(LIST, render, attach, experiment, context=context)
         names = {tool["name"] for tool in listing["result"]["tools"]}

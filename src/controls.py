@@ -165,12 +165,18 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *,
                 if name == "read_memory":
                     return memories.read(client, **args)
                 return memories.change(client, request_ts, **args)
-        if name in ("read_usage_report", "read_paper_history"):
+        if name in ("read_usage_report", "read_paper_history", "read_experiment_timings"):
             profile = profiles.current(client, channel)
             if not profile or not profile.research or scope(profile) != target:
                 raise ValueError("この研究の参照範囲を確認できません。")
             if name == "read_paper_history":
                 return slack_reader.paper_history(client, channel, context["paper_thread"], **args)
+            if name == "read_experiment_timings":
+                from . import experiment_run
+
+                if not profile.experiments:
+                    raise ValueError("実験の設定が変わりました。")
+                return experiment_run.recent_timings(channel, owner, target)
             from . import weekly_report
 
             report = weekly_report.on_demand(store(), owner, channel, target)
