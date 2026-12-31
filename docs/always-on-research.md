@@ -1,14 +1,12 @@
-# 研究者が席に戻ったときのための常駐型エージェント
+# 常駐型エージェントから学ぶ返信の設計
 
-[ドキュメント一覧](README.md) · 設計の参考資料。現行の仕様は[要件定義書](requirements.md)と[機能一覧](features.md)を参照。
+**研究者がスレッドを一度読んで、次の実験を決められるようにする。** まず結論と比較した数値を示し、手順や経緯は必要なときにたどれるようにする。
 
-2026年12月28日調査。Meta Muse、Claude Duet、OpenAI Dots の公式資料と日英の利用記録を、依頼から離席、途中変更、承認、結果の確認、終了まで追った。ここでの Muse は Meta の個人向け製品を指す。
-
-**目標は、研究者が返信を一度読めば、自分で結果を確かめて次の実験を決められること。** 結論を先に置き、そのすぐ下に比較した数字を示す。経過や詳しい手順は、必要な人が後から読める形にする。
+[返信例](#研究のスレッドで試す返答) · [改善の測り方](#改善の測り方) · [現在の仕様](requirements.md)
 
 ## 利用者レビューから学ぶ
 
-製品名のリンク先に、公式の返答例と操作の順序、好評だった点、失敗した例、調査の限界をまとめた。中央の列は当事者の記録、右列は Research Agent で試す案。
+2026年12月28日調査。公式資料と、依頼から結果の確認までを追える日英の利用記録を比較した。製品名から詳しい事例を読める。
 
 | 製品と詳しい調査 | どこで手間が減り、どこで増えたか | 研究の場面で試すこと |
 | --- | --- | --- |
@@ -16,7 +14,6 @@
 | [Claude Duet](claude-duet.md) | 中止連絡の発見、返信案、別途必要な予定変更の確認まで続いた。[社内検証](https://visk.co.jp/blog/claude-duet-japan-gmail-slack)　送信を許可したのに送信済み一覧で確認できなかった例もある。[大学研究者による3日間の記録](https://note.com/wildriver/n/n6e89c66c6abc) | 追試案と判断理由を用意する。承認後にジョブの登録を照合し、開始できたかを別に確かめる。 |
 | [OpenAI Dots](openai-dots.md) | 実験と資料を照合し、記事を作る負担が減った。[実験から公開までの記録](https://qiita.com/daikubo/items/6542ba39a91e0abf7aa6)　委任先の承認待ちが元の会話へ届かず、夜間に待機した例もある。[2週間の利用記録](https://note.com/amon_1995/n/n24a7aa103721) | 判断が要る箇所を元のスレッドに戻し、止まった条件と続けられる条件を分ける。 |
 
-使った機能、返答後に本人が行った確認、手戻りを具体的に読める記録を選んだ。自己申告の少数例で、公開時期も利用環境も異なる。製品全体の成功率や順位は算出できない。3製品を同じ環境で実行した比較試験は行っていない。
 
 ## 呼び名と研究室の知識をどう分けるか
 
@@ -28,19 +25,17 @@
 | [Claude Duet](https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context) | 本人の Claude の記憶を読み書きする。設定で確認できる記憶のほかに、Duet の作業メモがある。保存ファイル名は未確認。 |
 | [Claude Tag](https://claude.com/docs/claude-tag/users/memory) | 担当や決定はチャンネルごとに記録する。公開チャンネルから全体のノートに書ける。非公開チャンネルからは全体のノートを読めるが、書き込み先はそのチャンネルに限る。 |
 
-**本人の希望は、研究が変わっても引き継ぐ。** Slack のワークスペースと本人の ID にひも付け、本人が保存内容を確認、訂正、削除できるようにする。呼び名や確認結果は同じスレッドの他の参加者にも見える。
-
-研究室では「誰が、何の担当か」を、本人や研究室が共有した範囲で使う。出所と確認日を残す。「私の先輩」は話し手によって変わる。個人的な印象を研究室共通の事実にしない。別チャンネルでも使う情報は共有先を明示し、許可されたものだけを渡す。ファイルの置き場所だけに頼らず、同じ実行環境から他人の記憶が読めないことを確認する。
-
-[研究の記録](research-memory.md)は引き続き研究ごとに管理する。呼び名や個人の相談は実験ノートや夜間の共有候補から外す。[Slack での確認・削除と共有先の選び方](memory-design.md)
+- **個人**　呼び名や話し方は Slack のワークスペースと本人の ID に結び付ける。[本人が確認・訂正・削除できる](memory-design.md)。
+- **研究室**　「私の先輩」は話し手によって変わる。担当者を共有するときは出所、確認日、共有先を残す。
+- **研究**　条件と測定値は[実験ノート](research-memory.md)に残す。個人の相談は夜間の共有候補から外す。
 
 ## 返答を場面ごとに比べる
 
 | 場面 | 参考になる振る舞い | Slack での設計 |
 | --- | --- | --- |
 | 引き受ける | Dots は比較の観点を先に置き、後から届いた上限を反映する。[会話例](https://learn.chatgpt.com/docs/dots#message-or-call-your-dot) | すぐ答えられる質問は直接返す。長い比較では、何と何をどの指標で比べるかを進捗に出す。 |
-| 途中で条件が変わる | Muse は進行中も依頼を受け、簡潔な状況と詳細な活動履歴を分ける。[設計の解説](https://muse.ai/blog/how-we-designed-muse) | 変更前に開始した実験と、新しい条件で走る実験を明示する。現在は同じスレッドで直列に処理するため、即時に割り込めると約束しない。 |
-| 判断を戻す | Duet は対象と内容を見せて許可を扱う。[操作の確認](https://claude.com/resources/articles/claude-duet-safety-privacy-and-security) | 理由、未実行の操作、所要資源を短く書く。実行コマンドとボタンは Bot が付ける。 |
+| 途中で条件が変わる | Muse は進行中も依頼を受け、簡潔な状況と詳細な活動履歴を分ける。[設計の解説](https://muse.ai/blog/how-we-designed-muse) | 変更前に開始した実験と、新しい条件で走る実験を明示する。同じスレッドの依頼は順に処理する。 |
+| 判断を戻す | Duet は対象と内容を見せて許可を扱う。[操作の確認](https://claude.com/resources/articles/claude-duet-safety-privacy-and-security) | 理由、未実行の操作、所要資源を短く書く。実験案には開始と取り消しのボタンを付ける。 |
 | 結果を返す | Dots は変更した箇所、確認できる成果物、残った調査を分ける。[作業の委任](https://learn.chatgpt.com/docs/dots/tasks-and-memory) | まず前回との差。比較対象が一致しない場合は順位を保留する。表・図と数値を同じ実験にひも付ける。 |
 | 休止する | [Duet の一時停止](https://academy.claude.com/ja/tutorials/use-claude-duet)と [Dots の停止](https://learn.chatgpt.com/docs/dots/controls#stop-work)では予定と進行中の仕事の扱いが異なる。 | 今後の予定、実行中の計算、通知のどれを止めたかを示す。実行先で停止を確認するまでは「停止を依頼した」と伝える。 |
 
@@ -48,19 +43,14 @@
 
 OpenAI は Plus 向け Dots の初期構成で主に GPT-6.2 Sol を用い、同じモデルを Dots と Codex の異なる確認方針で評価した。[OpenAI の評価報告](https://deploymentsafety.openai.com/expanding-dots-to-chatgpt-plus/improper-actions-in-consumer-tasks)　Meta は外部への通信と承認を扱う Sentinel を説明し、Anthropic は Duet の認証情報とブラウザーの隔離を説明している。[Muse の技術解説](https://muse.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse)・[Duet の技術解説](https://claude.com/resources/articles/claude-duet-safety-privacy-and-security)
 
-3製品が同じモデルやハーネスを使っているとは確認できない。比較するのは、どこで人に判断を戻すか、何を引き継ぐか、どう結果を確かめるか。Research Agent 内ではエンジンを替えて同じ課題を試し、共通の評価項目で比べる。
 
 ## 研究のスレッドで試す返答
 
-### 本文に何を残すか
+- [Muse の表示例](https://muse.ai/blog/how-we-designed-muse)のように、変化はグラフ、予定は時刻順に示す。[確認済みの6件を次の通知から外した例](https://visk.co.jp/blog/meta-muse-review)も参考になる。
+- [Duet の朝の報告](https://claude.com/product/claude-duet)のように優先順を示し、[残った判断だけを聞く](https://visk.co.jp/blog/claude-duet-japan-gmail-slack)。
+- [短すぎて意図を読み取れなかった例](https://www.reddit.com/r/MuseAgent/comments/1yt7lbw/recent_changes_in_conversation_have_me_stumped/)もある。比較対象、単位、試行数、結論を変える条件を残す。
 
-- **Muse から取り入れること**　予定は旅程表、支出の推移はグラフなど、用途に合う形で見せる。[Muse の設計者による説明](https://muse.ai/blog/how-we-designed-muse)　利用者の記録には、連絡の期限を具体的な日付と時刻に直し、対応済みの6件を次の通知から省いた例がある。[VISK の利用記録](https://visk.co.jp/blog/meta-muse-review)　研究では、本文に今の判断を変える値を残し、変化のない項目は全件の表から確認できるようにする。
-- **Claude Duet から取り入れること**　朝の報告で優先順位を示し、確認を求める時点で下書きを用意しておく。[公式の利用例](https://claude.com/product/claude-duet)　中止連絡に返信した後、まだ予定表に残っている予定の時刻を示し、削除するかだけを尋ねた例がある。[VISK の利用記録](https://visk.co.jp/blog/claude-duet-japan-gmail-slack)　研究でも、次の候補と根拠を用意してから、本人が決める必要のある点だけを尋ねる。
-- **短くする際の注意**　Muse の利用者からは、短くなりすぎて文の意味を補って読んだという声もある。[利用者の投稿](https://www.reddit.com/r/MuseAgent/comments/1yt7lbw/recent_changes_in_conversation_have_me_stumped/)　削るのは前置き、重複、本人が言っていない主張への反論。比較対象、単位、試行数、結論を変えうる条件は残す。
-
-### 研究者への返信例
-
-以下の数字は書き方を試すために用意した架空の例。質問の大きさに合わせて、答えの長さと見せ方を変える。
+### 架空の実験での返信例
 
 **「昨日の実験、何件終わった？」**
 
@@ -97,44 +87,20 @@ OpenAI は Plus 向け Dots の初期構成で主に GPT-6.2 Sol を用い、同
 >
 > C のメモリを倍にして再実行する場合、GPU 1台を約30分使う見込みです。
 
-承認が必要な場合は Bot がこの後にコマンドとボタンを出す。すでに合意した作業なら、次の確認を自分で進める。
+長い報告は [Slack の表](https://docs.slack.dev/reference/block-kit/blocks/markdown-block/)に判断に必要な値を残し、全件の CSV や詳しい手順を[同じスレッドに添える](../src/workspace.py)。
 
-### 長い報告を分ける方法
+## Slack で確認すること
 
-[Slack の Markdown ブロック](https://docs.slack.dev/reference/block-kit/blocks/markdown-block/)で表や箇条書きを表示する。全件の表は CSV、詳しい解説は見出しのある Markdown 文書、傾向はグラフにして、既存の [outbox](../src/workspace.py) から同じスレッドに添付する。本文には判断に必要な数値を残し、資料名と中身をひと言添える。ファイルを作れなかったときも、確認できた結果を伝える。
-
-### 書き方を見直すときの確認方法
-
-同じ問いを Claude Code と Codex の両方で試す。競合の新しい返答例や利用者が聞き返した場面を見つけたら、何に迷ったかを特定する。架空の数値に置き換え、今の指示と改善案で比べる。
-
-- 最初の一文で、聞かれたことに答えたか。
-- 読み手が専門用語を調べずに、表や箇条書きから結論を確かめられるか。
-- 実際に測った値、そこから考えたこと、次に変える条件を読み分けられるか。
-- 添付を開く前に判断でき、必要なら元の測定値や手順までたどれるか。
-
-## Slack とコードの改善順
-
-### 反映したこと
-
-- [定期実行と改善の承認](operations.md)を両 CLI で共有する。利用者が確定した予定は毎回新しいセッションで実行し、元のスレッドに届ける。継続的な改善要望はモデルが会話から拾い、管理者が適用範囲を決める。
-- [共通の処理](../src/bot.py)でモデルとエフォートを選び、[CLI ごとのセッション](../src/sessions.py)を再開する。切り替え時は[直近の会話](../src/threadstate.py)を引き継ぐ。作業場や許可利用者が変われば、旧セッションを再利用しない。
-- コマンド全文が Slack に届いた後だけ承認を受け付ける。承認を別のモデルや作業場へ引き継がない。[承認の記録](../src/approvals.py)
-- 投稿結果が不明なときに本文を即座に二重送信しない。書式拒否時はプレーンテキストで再送する。添付は成功分を `sent/`、容量超過や成否不明の分を `held/` に分ける。[Slack の投稿エラー](https://docs.slack.dev/reference/methods/chat.postMessage/)・[ファイル共有の応答](https://docs.slack.dev/reference/methods/files.completeUploadExternal/)
-- [実行記録](../src/usage.py)は返信の本文から分け、同じスレッドで質問があれば、確認できた回答ごとに所要時間、モデル、エフォート、トークンの内訳を答える。
-
-### 次に試すこと
-
-以下は調査時点の候補。その後、[通常の回答の配信と再起動時の照合](architecture.md#実行と配信の境界)などを実装した。現在の未解決項目は[既知の問題](known-issues.md)を参照。
-
-| 優先順 | 現在の制約と最小の変更案 | 合格条件 |
+| 場面 | 確認すること | 実装と参考資料 |
 | --- | --- | --- |
-| 1 | [受付と返信](../src/bot.py)の重複判定はプロセス内だけで、再起動時に未完了の記録を先に取り出す。受付、CLI 終了、返信先の投稿 ID を永続化し、結果保存後は配信だけを復旧する。[Socket Mode の受信確認](https://docs.slack.dev/apis/events-api/using-socket-mode/#acknowledge-events) | 同じイベントの再送、CLI 終了直後の停止、投稿タイムアウトを再現する。実験の二重実行ゼロ。成否不明の送信を確認なしに繰り返さない。 |
-| 2 | [実験ノート](research-memory.md)に終了コードと数値を記録できる。次は実験前に合意した図や出力ファイルも記録し、終了時に実物と照合する。[常駐の設計](https://claude.com/resources/articles/building-always-on-agents) | 出力欠落、旧版の結果、途中停止、重複通知を区別する。本文と図の条件が一致し、結果と未完了分を依頼スレッドから追える。 |
-| 3 | [進捗](../src/status.py)は「作業中…」に統一した。長文の分割投稿では 429 の待ち時間を尊重する。Slack が案内する新しいセッション API は通常のチャンネルで使える範囲を先に試す。[投稿制限](https://docs.slack.dev/apis/web-api/rate-limits/)・[ステータス API](https://docs.slack.dev/reference/methods/assistant.threads.setStatus/) | 同時依頼で進捗が重複せず、承認待ちと最終結果が埋もれない。 |
-| 4 | [定期実行の記録](../src/jobs.py)から、前回の実行時刻と配信状況を本人が Slack で確かめられるようにする。 | 変化なし、未登録、実行失敗、配信の成否不明を区別できる。 |
+| 途中でモデルを替える | 問いと数値は引き継ぎ、承認は実行先ごとに確認 | [セッション](../src/sessions.py)・[会話](../src/threadstate.py)・[承認](../src/approvals.py) |
+| 返信の直前に再起動する | 保存した結果だけを届け、二重実行を防ぐ | [配信の復旧](architecture.md#実行と配信の境界)・[受信確認](https://docs.slack.dev/apis/events-api/using-socket-mode/#acknowledge-events) |
+| 結果や添付が一部欠ける | 終了記録、実測値、届いたファイルを照合し、不足分を特定 | [実験ノート](research-memory.md)・[常駐の設計](https://claude.com/resources/articles/building-always-on-agents)・[本文](https://docs.slack.dev/reference/methods/chat.postMessage/)・[添付](https://docs.slack.dev/reference/methods/files.completeUploadExternal/) |
+| 依頼が重なる | 進捗の重複と承認の見落としを確認 | [進捗表示](../src/status.py)・[投稿制限](https://docs.slack.dev/apis/web-api/rate-limits/)・[ステータス API](https://docs.slack.dev/reference/methods/assistant.threads.setStatus/) |
+| 定期実行の結果を探す | 実行時刻、配信状況、使用量を元のスレッドで確認 | [運用手順](operations.md)・[予定](../src/jobs.py)・[実行記録](../src/usage.py) |
 
 ## 改善の測り方
 
-同じ架空の課題で現行の返信と改善案を順序を入れ替えて提示する。正常終了、条件の不一致、出力欠落、承認待ち、配信失敗、途中変更を含める。評価者には「今使える結果はどれか」「何が止まっているか」「次に何をするか」を選んでもらう。
-
-まず正答率と誤承認件数を比べる。正確さが保たれた場合に、正答までの時間の中央値、追加の質問数、開いた画面数、不要な通知数を比べる。実行時間やトークン数は別に記録する。ここで示した比較は評価計画で、改善効果は未測定。
+1. 両 CLI で同じ課題を試す。正常終了、条件の不一致、出力欠落、承認待ち、配信失敗、途中変更を含める。
+2. 返信の順を入れ替え、本人に「使える結果」「止まった作業」「次の一手」を選んでもらう。
+3. 正答率と誤承認件数を先に比べる。正確さが保てた案で、正答までの時間の中央値、聞き直し、開いた画面、不要な通知の数を比べる。
