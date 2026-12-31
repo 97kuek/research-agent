@@ -3,8 +3,11 @@
 import hashlib
 import os
 import secrets
+import select
 import stat
 import subprocess
+import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 _prefix = ()
@@ -14,6 +17,33 @@ hidden = ()
 def command(argv):
     """ネットワーク、デバイス、研究フォルダはそのまま使う。"""
     return [*_prefix, *argv] if _prefix else argv
+
+
+def mcp_command(argv):
+    """Codex の一時スレッドが終了しても、隔離したツールは会話中使えるようにする。"""
+    if not _prefix:
+        return argv
+    return [sys.executable, "-I", "-S", "-B", __file__, *command(argv)]
+
+
+def _supervise(argv):
+    # Linux の --die-with-parent は起動したスレッドの終了でも発火する。
+    # このプロセスを固定の親にして、Codex 本体とツールのどちらが先に終了しても片付ける。
+    with ExitStack() as stack:
+        parent = os.getppid()
+        owner = os.pidfd_open(parent)
+        stack.callback(os.close, owner)
+        if os.getppid() != parent:
+            return 1
+        child = stack.enter_context(subprocess.Popen(argv))
+        try:
+            tool = os.pidfd_open(child.pid)
+            stack.callback(os.close, tool)
+            select.select([owner, tool], [], [])
+        finally:
+            if child.poll() is None:
+                child.kill()
+        return child.wait()
 
 
 def _private(path):
@@ -65,3 +95,7 @@ def open_store(runtime, env_file, *, keys=None):
                 or info.st_mode & 0o077 or info.st_size != 32):
             raise PermissionError("メモリーの鍵と権限を確認してください。")
         return Store(directory, file.read())
+
+
+if __name__ == "__main__":
+    sys.exit(_supervise(sys.argv[1:]))

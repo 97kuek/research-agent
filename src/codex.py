@@ -20,7 +20,7 @@ def _quote(value):
 
 def _mcp_config(name, server, tools):
     # Codex 本体は自身のファイル制限を使い、ホストで動く研究ツールだけに隔離を加える。
-    executable, *args = memory_protection.command([server["command"], *server["args"]])
+    executable, *args = memory_protection.mcp_command([server["command"], *server["args"]])
     server = {**server, "command": executable, "args": args}
     options = [f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in server.items()]
     options.append("required=true")

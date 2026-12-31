@@ -55,6 +55,8 @@
 
 [memory_protection.py](../src/memory_protection.py) は起動時に bubblewrap を検査する。Claude Code、Codex の研究用ツール、実験コマンド、添付の PDF 変換には bubblewrap を使う。Codex 本体ではファイルのアクセス制限で保存先と鍵の読み書きを禁止する。ネットワークや研究フォルダは引き続き利用できる。[起動条件と保護の範囲](memory-design.md#起動時の確認) · [DB と鍵](database.md#メモリー)
 
+Codex の MCP サーバー（`research`、`requests`）を隔離するときは、専用の親プロセスから bubblewrap を起動する。Codex の起動用スレッドが終了しても接続を保ち、Codex 本体の終了を Linux の `pidfd_open` で検知してツールを止める。標準入出力は Codex とツールが直接やり取りする。
+
 ## 会話と記録の引き継ぎ
 
 - **同じスレッド**　[sessions.py](../src/sessions.py) が CLI ごとにセッションを保存する。同じ CLI のモデル変更なら、設定の一致を確認して再開する。利用者の範囲、作業場、外部共有、権限、本人の Notion 接続などが変われば履歴の利用範囲を見直す。

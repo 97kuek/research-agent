@@ -1,14 +1,19 @@
 """Codex の引数・イベント・権限を外部 API なしで確認する。"""
 
+import json
+import os
+import select
+import subprocess
 import tempfile
 import tomllib
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 import bot_case  # noqa: F401  本番設定を読み込む前に仮の設定を使う
-from src import cli, codex, profiles
+from src import cli, codex, memory_protection, profiles
 
 SESSION = "0199a213-81c0-7800-8aa1-bbab2a035a53"
 
@@ -96,6 +101,37 @@ class CodexTest(unittest.TestCase):
                                                                "AGENT_SCOPE", "AGENT_OWNER", "CUDA_VISIBLE_DEVICES"})
                     self.assertNotIn("dummy-proxy", str(args))
                     self.assertNotIn("hidden", str(args))
+
+    def test_isolated_tools_outlive_the_codex_worker_that_started_them(self):
+        self.enterContext(patch.object(memory_protection, "_prefix", ()))
+        self.enterContext(patch.object(memory_protection, "hidden", ()))
+        try:
+            memory_protection.protect(self.root / "memory", self.root / "keys", self.root / "dummy.env")
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            self.skipTest("この環境では bubblewrap を起動できません")
+        profile = replace(profiles.load("research", {"work_dir": str(self.work)}), request_dir=self.work)
+        args = codex.command("test", profile, None)
+        servers = tomllib.loads("\n".join(args[i+1] for i, arg in enumerate(args) if arg == "-c"))["mcp_servers"]
+        self.assertEqual(set(servers), {"research", "requests"})
+        env = {"PATH": os.defpath, "AGENT_THREAD": "C1:100.1", "AGENT_SCOPE": "test"}
+
+        def ping(proc):
+            print('{"jsonrpc":"2.0","id":1,"method":"ping"}', file=proc.stdin, flush=True)
+            self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+            self.assertEqual(json.loads(proc.stdout.readline()), {"jsonrpc": "2.0", "id": 1, "result": {}})
+
+        for name, server in servers.items():
+            with self.subTest(server=name):
+                cmd = [server["command"], *server["args"]]
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    future = worker.submit(subprocess.Popen, cmd, env=env, cwd=self.work,
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                    proc = self.enterContext(future.result())
+                    ping(proc)
+                # Codex 本体は動いたまま、起動を担当したスレッドだけが終了した状態。
+                ping(proc)
+                proc.stdin.close()
+                self.assertEqual(proc.wait(timeout=5), 0)
 
     def test_default_can_only_write_outbox_and_see_selected_inputs(self):
         files = self.root / "attachments"
