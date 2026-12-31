@@ -826,6 +826,7 @@ class ControlsTest(BotTestCase):
             self.assertIn("propose_default_model", profile.prompt)
             self.assertFalse(context["experiments"])
             check.assert_called_once_with(config.MODELS["sol"], "medium")
+            self.client.chat_postMessage.assert_called_once()
             card = self.client.chat_postMessage.call_args_list[0].kwargs
             self.assertEqual(card["channel"], "C1")
             self.assertEqual(updates.defaults_for("C1", self.profile), ("astra", "medium"))

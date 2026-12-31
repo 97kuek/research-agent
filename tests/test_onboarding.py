@@ -87,7 +87,6 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual([b["action_id"] for b in root["blocks"][-1]["elements"]], ["setup_guide"])
         text = self.guide("C1", "U1")
         self.assertIn("改善案", text)
-        self.assertIn("Notion に接続したい", text)
         review, = controls.store().list("U1", "C1", jobs.REVIEW_JOB)
         self.assertEqual((review["active"], review["cron"]), (1, "0 0 * * *"))
         config.ADMIN_CHANNEL_ID = ""

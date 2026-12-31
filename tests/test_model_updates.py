@@ -87,8 +87,11 @@ class ModelUpdateTest(unittest.TestCase):
     def test_admin_default_changes_only_after_confirmation_and_survives_restart(self):
         admin = self.admin_profile
         self.assertEqual(updates.defaults_for("C9", admin), ("astra", "medium"))
-        updates.request(self.client, "C9", "Sol")
+        with patch.object(self.client, "chat_postMessage", side_effect=ValueError):
+            self.assertIn("確認できません", updates.request(self.client, "C9", "Sol"))
+        self.assertIsNone(updates.request(self.client, "C9", "Sol"))
         self.assertIn("修正案", self.client.chat_postMessage.call_args.kwargs["text"])
+        self.assertIn("提案済み", updates.request(self.client, "C9", "Sol"))
         self.press(user="U1")
         self.assertEqual(updates.defaults_for("C9", admin), ("astra", "medium"))
         self.press()
@@ -181,7 +184,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.client.chat_update.assert_called_once()
 
     def test_joint_request_stays_pending_during_scan_and_needs_explicit_approval(self):
-        updates.request(self.client, "C1", "Sol 6.3", "low")
+        self.assertIn("確認待ち", updates.request(self.client, "C1", "Sol 6.3", "low"))
         self.assertIn('model_reasoning_effort="low"', self.run.call_args.args[0])
         card = self.client.chat_postMessage.call_args.kwargs["text"]
         self.assertIn(f"変更前\n{config.MODELS['sol']['id']}（high）\n\n変更後\n{SOL['id']}（low）", card)

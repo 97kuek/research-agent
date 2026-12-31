@@ -1051,11 +1051,15 @@ def _deliver_answer(client, key, ts, answer, requests, usage, status, *, owner, 
         threadstate.end_turn(key, ts)
     if admin:
         receipts = [controls.submit_admin(client, key, owner, item) for item in admin]
-        answer = "\n\n".join(receipts + ([answer] if answer else []))
-    if admin or not cards:
+        answer = "\n\n".join(part for part in [*receipts, answer] if part) or None
+        if answer is None:
+            # 管理先に直接出したカードの内容は次の会話に引き継ぐ。
+            shown.append("このチャンネルの既定モデル設定の変更を提案し、承認を待っています。")
+            status.clear()
+    if answer is not None and (admin or not cards):
         send_answer()
     if not cards:
-        return answer, figure
+        return "\n".join(shown), figure
 
     current = threadstate.get(key)
     for item in cards:

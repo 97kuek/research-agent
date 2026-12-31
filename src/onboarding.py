@@ -6,7 +6,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from . import config, controls, model_updates, notion, profiles, registry, reply_records, scheduler, sessions
+from . import config, controls, model_updates, profiles, registry, reply_records, scheduler, sessions
 from . import research_review, slack_delivery, slack_reader, threadstate, weekly_report
 from .prompts import render
 from .slack_blocks import actions, labeled, plain, posted_ts
@@ -259,8 +259,6 @@ def help_menu(client, channel, owner, *, welcome=None):
         if research:
             note = "実験条件と測定値は実験ノートに自動記録します。" if profile.experiments else "過去の実験ノートを参照できます。"
             text += "\n\n" + labeled("研究フォルダ", profile.work_dir) + "\n問いと方針は AGENTS.md に残します。\n" + note
-        if notion.supported(profile, channel):
-            text += "\n\n「Notion に接続したい」と送ると、本人だけに設定方法を案内します。"
     elif welcome is not None or profiles.configured(info):
         return False
     elif config.ADMIN_CHANNEL_ID:

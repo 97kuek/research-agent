@@ -196,17 +196,12 @@ def _settings(client, view, store, *, overview):
         return view.post(client, "ここで使うメモリーはまだありません。" if overview else
                          "ここで使う呼び名と返信の好みはまだ設定されていません。")
 
-    def send(page, *, last=False):
+    def send(page):
         blocks = []
         for title, lines in page.items():
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*"}})
             blocks.append(plain("\n".join(lines)))
         text = "\n\n".join("\n".join([title, *lines]) for title, lines in page.items())
-        if last and overview:
-            tip = "変更や削除は対象を添えて依頼できます。"
-            if shared:
-                tip += "共有事項の変更は申請者か管理者が依頼できます。"
-            blocks.append({"type": "context", "elements": [{"type": "plain_text", "text": tip}]})
         return view.post(client, text, *blocks)
 
     # Slack の本文上限を超えるときは、次の投稿にも適用範囲を添える。
@@ -221,7 +216,7 @@ def _settings(client, view, store, *, overview):
                 size += len(title) + 2
             page.setdefault(title, []).append(line)
             size += len(line) + 1
-    return send(page, last=True)
+    return send(page)
 
 
 def _destinations(client, view, item, channels):

@@ -288,8 +288,10 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
         for previous_ts in previous_posts:
             _refresh_previous(client, admin, cards, previous_ts)
         threadstate.update(KEY, **{card_key: cards})
-    if not automatic:
-        return f"管理チャンネルで確認待ちです。承認後、新しいスレッドに適用されます。{_effect(targets)}\n\n{_description(details)}"
+    # 依頼元に新しいカードが届いたときは、それを回答にする。既存投稿の更新時は控えを返す。
+    if automatic or (admin in targets and ts is None):
+        return None
+    return f"管理チャンネルで確認待ちです。承認後、新しいスレッドに適用されます。{_effect(targets)}\n\n{_description(details)}"
 
 
 def request(client, channel, model=None, effort=None):
