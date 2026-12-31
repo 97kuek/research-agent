@@ -39,6 +39,7 @@ class Auth:
                     and dict(db.execute("SELECT owner, fingerprint FROM accounts")) == self._fingerprints):
                 return
             db.executescript("""
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS accounts(
                     owner TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, version TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS bindings(
@@ -50,7 +51,6 @@ class Auth:
                     owner TEXT, channel TEXT, source_id TEXT, PRIMARY KEY(owner, channel, source_id));
                 CREATE TABLE IF NOT EXISTS used_targets(
                     key TEXT PRIMARY KEY REFERENCES bindings(key) ON DELETE CASCADE);
-                BEGIN IMMEDIATE;
             """)
             # トークンの変更・削除時は全チャンネルの接続先と古い予約の権限を無効にする。
             for user, prior in db.execute("SELECT owner, fingerprint FROM accounts").fetchall():

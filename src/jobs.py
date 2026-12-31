@@ -21,6 +21,8 @@ _CURRENT = """
 """
 # 実行中に設定が変わっても、同じ予定の次の回は重ねない。
 _PENDING = "status IN ('waiting','running','ready','sending')"
+# 部分索引 one_pending_run と同じ条件で候補を絞り、完了した履歴を毎回読まずに済ませる。
+_PENDING_RUNS = "SELECT j.*, r.run_id, r.due_at, r.result " + _CURRENT + " AND " + _PENDING
 _ACTIVE_RUN = "SELECT 1 " + _CURRENT + " AND run_id=? AND status IN ('running','ready','sending')"
 
 
@@ -323,7 +325,7 @@ class Store:
         """準備を始める1件を予約する。停止中に複数回分がたまっていたら直近の1回だけを選ぶ。"""
         with self._db(write=True) as db:
             # 保留中の回はモデルをまだ呼んでいない。次の配信時刻も過ぎたら直近の回を選び直す。
-            waiting = db.execute("SELECT j.*, r.run_id, r.due_at, r.result " + _CURRENT + """
+            waiting = db.execute(_PENDING_RUNS + """
                 AND status='waiting' AND json_extract(result,'$.retry_at')<=?
                 ORDER BY due_at, run_id LIMIT 1""", (now,)).fetchone()
             if waiting:
@@ -369,7 +371,7 @@ class Store:
 
     def take_ready(self, now):
         with self._db(write=True) as db:
-            row = db.execute("SELECT j.*, r.run_id, r.due_at, r.result " + _CURRENT + """
+            row = db.execute(_PENDING_RUNS + """
                 AND status='ready' AND due_at<=:now
                 AND coalesce(CASE WHEN json_valid(result) THEN json_extract(result,'$.retry_at') END, 0)<=:now
                 ORDER BY due_at, run_id LIMIT 1""", {"now": now}).fetchone()
