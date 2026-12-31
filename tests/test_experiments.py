@@ -1003,6 +1003,8 @@ class ExperimentTest(unittest.TestCase):
         first, rejected, last = self.post.call_args_list
         self.assertEqual([c.args[3] for c in (first, rejected, last)], [head, "残り", "残り"])
         self.assertEqual(rejected.kwargs["reply_id"], last.kwargs["reply_id"])
+        self.assertNotIn("footer", first.kwargs)
+        self.assertEqual(rejected.kwargs["footer"], last.kwargs["footer"])
         self.assertNotEqual(first.kwargs["metadata"], last.kwargs["metadata"])
         self.turn.assert_called_once()
         self.assertEqual(self.current_run()["phase"], "sent")

@@ -29,6 +29,10 @@ def plain(text):
     return {"type": "section", "text": {"type": "plain_text", "text": text, "emoji": False}}
 
 
+def usage_context(footer):
+    return {"type": "context", "elements": [{"type": "plain_text", "text": footer}]}
+
+
 def labeled(label, value):
     return f"{label}\n{value}"
 

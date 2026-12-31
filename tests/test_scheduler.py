@@ -198,7 +198,7 @@ class SchedulerTest(SchedulerCase):
         self.deliver(self.store.take_ready(self.due))
         self.info["is_ext_shared"] = False
         self.post.assert_called_once_with(self.client, "C1", "100.1", "集計結果", metadata=mock.ANY,
-                                          reply_id=mock.ANY)
+                                          reply_id=mock.ANY, footer=mock.ANY)
         self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, can_share=mock.ANY)
         self.assertEqual(sessions.load()[key]["codex"]["id"], "manual-session")
         self.prepare(offset=86400)
@@ -343,6 +343,7 @@ class SchedulerTest(SchedulerCase):
         self.deliver(self.store.take_ready(self.due + 30))
         self.assertEqual([c.args[3] for c in self.post.call_args_list], [head, "続き", "続き"])
         self.assertNotIn("footer", self.post.call_args_list[0].kwargs)
+        self.assertEqual(self.post.call_args_list[1].kwargs["footer"], self.post.call_args_list[2].kwargs["footer"])
         self.client.conversations_replies.assert_not_called()
         self.upload.assert_called_once()
         self.turn.assert_called_once()

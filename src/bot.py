@@ -59,7 +59,7 @@ from .config import (
     WORK_DIR,
 )
 from .prompts import render
-from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
+from .slack_blocks import actions, labeled, plain, posted_ts, publish_card, usage_context
 from .status import StatusReporter
 from .startup import slack_configuration_error
 from .turn import Turn, thread_settings
@@ -132,7 +132,7 @@ def pick_effort(prompt, *, after_model=False):
     return None, prompt
 
 
-def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=None):
+def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=None, footer=None):
     """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
 
     last_blocks は最後のメッセージに足すブロック（ボタンなど）。
@@ -150,13 +150,16 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=No
         last = not text
         if last:
             blocks.extend(last_blocks)
+            if footer:
+                blocks.append(usage_context(footer))
         try:
             res = client.chat_postMessage(**destination, text=chunk, blocks=blocks)
         except SlackApiError as exc:
             # Slack がブロックを拒否したときだけ本文を再送する。承認ボタンは別の投稿に残す。
             if exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
                 raise
-            res = client.chat_postMessage(**destination, text=chunk)
+            fallback = f"{chunk}\n\n{footer}" if last and footer else chunk
+            res = client.chat_postMessage(**destination, text=fallback)
             if last_blocks and last:
                 posted.append(posted_ts(res, channel))
                 res = client.chat_postMessage(channel=channel, thread_ts=thread_ts,
@@ -166,10 +169,10 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=No
             return posted
 
 
-def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None):
+def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None, footer=None):
     """最後の投稿と実行記録を結び付ける。通知には reply_id を渡さない。"""
     try:
-        ts = post_chunks(client, channel, thread_ts, text, metadata=metadata)[-1]
+        ts = post_chunks(client, channel, thread_ts, text, metadata=metadata, footer=footer)[-1]
     except Exception:
         if reply_id:
             log.warning("reply unconfirmed reply_id=%s", reply_id)
@@ -857,13 +860,13 @@ def _deliver_turn(turn, outcome, usage, status):
     try:
         if turn.feedback:
             try:
-                post_reply(client, channel, thread, outcome.text, reply_id=usage.reply_id)
+                post_reply(client, channel, thread, outcome.text, **usage.reply_fields())
             finally:
                 post_proposal(client, channel, thread, outcome.error)
         elif outcome.requests:
             _deliver_actions(turn, outcome, usage, status)
         else:
-            reply = turn.reply(outcome.text, usage.reply_id, outcome.error)
+            reply = turn.reply(outcome.text, usage, outcome.error)
             if not replies.deliver(client, key, ts, reply, ALLOWED_USER_IDS, post_reply, upload_outbox):
                 status.clear()
     except Exception:
@@ -924,7 +927,7 @@ def _deliver_answer(client, key, ts, answer, requests, usage, status, *, owner, 
     shown = []
 
     def send_answer():
-        post_reply(client, channel, thread, answer, reply_id=usage.reply_id)
+        post_reply(client, channel, thread, answer, **usage.reply_fields())
         shown.append(answer)
 
     cards, admin = [], []

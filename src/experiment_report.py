@@ -85,19 +85,21 @@ def prepare(client, key, run, profile, tail, points, run_turn):
         parts.append("終了状態を確認できません。再実行は保留しました。")
     elif code != 0:
         parts.append("実験に失敗しました。")
-    reply_id, proposals = None, {}
+    usage, proposals = None, {}
     if tail is None:
         parts.append("実験ノートまたはログを確認できず、自動分析を保留しました。")
     elif code is not None:
         try:
             groups = figures.series(points)
             points.clear()  # 時間のかかる分析中は、集計前の行を保持しない。
-            result, reply_id, proposals = _analyze(client, key, run, profile, tail, run_turn, groups)
+            result, usage, proposals = _analyze(client, key, run, profile, tail, run_turn, groups)
             parts.append(result or _ANALYSIS_FAILED)
         except Exception:
             log.exception("experiment analysis failed")
             parts.append(_ANALYSIS_FAILED)
-    report = dict(text="\n".join(parts), reply_id=reply_id, followup=proposals.get("propose_experiment"))
+    report = dict(text="\n".join(parts), followup=proposals.get("propose_experiment"))
+    if usage:
+        report.update(usage.reply_fields())
     for name in ("image", "memory"):
         if name in proposals:
             report[name] = proposals[name]
@@ -115,7 +117,7 @@ def _report_profile(profile, ctx, root, effort):
 
 
 def _analyze(client, key, run, profile, tail, run_turn, groups):
-    """終了時のモデルで記録を分析し、本文、返信 ID、次の提案や確認済みの図を返す。"""
+    """終了時のモデルで記録を分析し、本文、利用量、次の提案や確認済みの図を返す。"""
     channel, thread = key.split(":", 1)
     choice = run.get("report_settings", run)
     output = experiment_run.output_folder(run)
@@ -191,4 +193,4 @@ def _analyze(client, key, run, profile, tail, run_turn, groups):
             except (OSError, ValueError):
                 log.exception("could not save reviewed figure")
                 result += "\n図を保存できませんでした。"
-        return result, usage.reply_id, proposals
+        return result, usage, proposals

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from bot_case import threadstate
 from src import reply_records
-from src.usage import Usage, thread_usage
+from src.usage import Usage, summary, thread_usage
 
 
 class UsageTest(unittest.TestCase):
@@ -19,6 +19,11 @@ class UsageTest(unittest.TestCase):
 
     def records(self):
         return [json.loads(line) for line in self.path.read_text().splitlines()]
+
+    def test_summary_uses_the_recorded_total_and_only_known_model_names(self):
+        self.assertEqual(summary("gpt-6.2-sol", "medium", 141.9, 1_470_000), "2m 21s / Sol 6.2 (medium) / 1.47M tokens")
+        self.assertEqual(summary("claude-opus-4-8", "high", 7, 12_345), "7s / Opus 4.8 (high) / 12.3K tokens")
+        self.assertEqual(summary("<@U123>", "private", 1, None), "1s / モデル未取得 / トークン数未取得")
 
     def codex(self, incoming, cached, outgoing, session="session-a", resume=None, feedback=False):
         usage = Usage("thread", "sol", "medium", resume, feedback)
@@ -37,6 +42,7 @@ class UsageTest(unittest.TestCase):
         usage.on_event({"type": "result", "result": "private response", "usage": counts,
                         "modelUsage": {"claude-opus-4-8": {"inputTokens": 1_000_000}}})
         self.assertIsNone(usage.finish(True))
+        self.assertIn("Opus 4.8 (high) / 181 tokens", usage.footer)
         record, = self.records()
         self.assertEqual(record["total_tokens"], 181)
         self.assertEqual((record["input_tokens"], record["output_tokens"], record["cache_tokens"]), (50, 31, 100))
@@ -69,6 +75,7 @@ class UsageTest(unittest.TestCase):
             usage.start_attempt()
             usage.on_event(event)
             usage.finish(False)
+            self.assertTrue(usage.footer.endswith("20 tokens" if measured else "トークン数未取得"))
         known, partial = self.records()
         self.assertEqual((known["total_tokens"], known["attempts"]), (20, 2))
         self.assertEqual((partial["total_tokens"], partial["tokens_missing"]), (None, "partial_retry"))

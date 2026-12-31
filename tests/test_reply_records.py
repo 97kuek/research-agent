@@ -22,14 +22,19 @@ class ReplyRecordsTest(BotTestCase):
         with closing(sqlite3.connect(self.db)) as db:
             return db.execute(query).fetchall()
 
-    def test_only_the_last_chunk_is_linked_to_usage_and_no_buttons_or_footer_are_sent(self):
+    def test_only_the_last_chunk_shows_usage_and_links_to_the_record(self):
         self.bot.post_reply(self.client, "C1", "100.1", "通知")
         self.assertFalse(self.db.exists())
+        footer = "2m 21s / Sol 6.2 (medium) / 1.47M tokens"
         ts = self.bot.post_reply(self.client, "C1", "100.1", "x" * (self.bot.SLACK_CHUNK + 1),
-                                 reply_id="example")
+                                 reply_id="example", footer=footer)
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
-        for call in self.client.chat_postMessage.call_args_list:
+        for call in self.client.chat_postMessage.call_args_list[:-1]:
             self.assertEqual([b["type"] for b in call.kwargs["blocks"]], ["markdown"])
+        last = self.client.chat_postMessage.call_args.kwargs
+        self.assertEqual([b["type"] for b in last["blocks"]], ["markdown", "context"])
+        self.assertEqual(last["blocks"][-1]["elements"][0]["text"], footer)
+        self.assertNotIn(footer, last["text"])
         self.assertEqual(self.rows("SELECT channel,thread_ts,message_ts,reply_id FROM replies"),
                          [("C1", "100.1", ts, "example")])
         self.assertEqual(self.rows("SELECT name FROM sqlite_master WHERE name='ratings'"), [])
@@ -56,11 +61,11 @@ class ReplyRecordsTest(BotTestCase):
         usage = self.bot.Usage("C1:100.1", "opus", "high", None, False)
         text = "本文" * 1700
         usage.finish(False)
-        self.bot.post_reply(self.client, "C1", "100.1", text, reply_id=usage.reply_id)
+        self.bot.post_reply(self.client, "C1", "100.1", text, **usage.reply_fields())
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         last = self.client.chat_postMessage.call_args.kwargs
         self.assertNotIn(usage.reply_id, str(last))
-        self.assertEqual(last, dict(channel="C1", thread_ts="100.1", text=text))
+        self.assertEqual(last, dict(channel="C1", thread_ts="100.1", text=f"{text}\n\n{usage.footer}"))
         record = json.loads((self.folder / "usage.jsonl").read_text())
         self.assertEqual(self.rows("SELECT reply_id FROM replies"), [(record["reply_id"],)])
         self.assertNotIn("本文", str(record))

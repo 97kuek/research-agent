@@ -675,7 +675,9 @@ class ModelSelectionTest(BotTestCase):
         for ts, selection in [("100.1", "sonnet"), ("100.2", "astra")]:
             self.mention(ts, selection + " high 調査")
             self.assertEqual(self.bot.post_reply.call_args.args[3], "回答")
-            self.assertNotIn("footer", self.bot.post_reply.call_args.kwargs)
+            footer = self.bot.post_reply.call_args.kwargs["footer"]
+            self.assertIn(selection.title(), footer)
+            self.assertTrue(footer.endswith("(high) / 57 tokens"))
             record = json.loads((self.folder / "usage.jsonl").read_text().splitlines()[-1])
             self.assertEqual((record["effort"], record["total_tokens"]), ("high", 57))
         ids = [json.loads(line)["reply_id"] for line in (self.folder / "usage.jsonl").read_text().splitlines()]

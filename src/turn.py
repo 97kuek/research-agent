@@ -260,9 +260,9 @@ class Turn:
     def through(self):
         return self.latest if not self.resumed and self.complete else None
 
-    def reply(self, text, reply_id, error):
+    def reply(self, text, usage, error):
         """通常の回答は、再送だけで済むように参照範囲と配信後に残す記録も一緒に保存する。"""
-        return dict(text=text, reply_id=reply_id, error=error, owner=self.owner, scope=self.scope, target=self.target,
+        return dict(text=text, **usage.reply_fields(), error=error, owner=self.owner, scope=self.scope, target=self.target,
                     members=self.members, linked=self.linked, research=bool(self.tools.get("research")),
                     provider=self.provider, request=self.request[:1000], summary=text[:3000],
                     files=list(map(str, self.files)), review=self.review, through=self.through, memory=self.memories.refs,

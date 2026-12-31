@@ -1,4 +1,4 @@
-"""モデルの利用量を記録し、求められたときだけ同じスレッドの明細を返す。"""
+"""回答ごとの利用量を記録し、Slack には合計、質問されたときは同じスレッドの明細を返す。"""
 
 import json
 import logging
@@ -30,6 +30,24 @@ def model_name(model_id):
     parts = model_id.split("-")
     version = parts[1] if parts[0] == "gpt" else ".".join(n for n in parts[2:] if len(n) != 8)
     return f"{family.title()} {version}"
+
+
+def summary(model, effort, duration_seconds, total_tokens):
+    """CLI から受け取った任意の文字列を Slack に出さず、表示用の値だけに絞る。"""
+    name = model_name(model) if model in MODELS or model_catalog.family(model) else "モデル未取得"
+    if effort in model_catalog.EFFORTS:
+        name += f" ({effort})"
+    minutes, seconds = divmod(int(duration_seconds), 60)
+    duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+    if total_tokens is None:
+        tokens = "トークン数未取得"
+    elif total_tokens >= 1_000_000:
+        tokens = f"{total_tokens / 1_000_000:.2f}M tokens"
+    elif total_tokens >= 1_000:
+        tokens = f"{total_tokens / 1_000:.1f}K tokens"
+    else:
+        tokens = f"{total_tokens} tokens"
+    return f"{duration} / {name} / {tokens}"
 
 
 def _counts(provider, usage):
@@ -72,6 +90,7 @@ class Usage:
         self.experiment = experiment
         self.review = review
         self.onboarding = onboarding
+        self.footer = None
         self.counts = None
         self.attempts = self.timeouts = 0
         self.failure = None
@@ -158,6 +177,7 @@ class Usage:
             "total_tokens": total, "tokens_missing": missing,
             **(counts or {"input_tokens": None, "output_tokens": None, "cache_tokens": None}),
         }
+        self.footer = summary(self.model, self.effort, record["duration_seconds"], total)
         try:
             path = threadstate.THREADS_FILE.with_name("usage.jsonl")
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -169,3 +189,7 @@ class Usage:
         else:
             log.info("usage saved reply_id=%s outcome=%s tokens=%s", self.reply_id, record["failure"] or "ok",
                      missing or total)
+
+    def reply_fields(self):
+        """再送時も初回と同じ計測値を使う。"""
+        return {"reply_id": self.reply_id, "footer": self.footer}

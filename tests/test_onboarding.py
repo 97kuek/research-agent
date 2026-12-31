@@ -287,7 +287,9 @@ class InvitationTest(BotTestCase):
         greeting = self.client.chat_postMessage.call_args.kwargs
         self.assertIn(self.opening, greeting["text"])
         self.assertEqual(greeting["thread_ts"], "100.1")
-        self.assertEqual([b["type"] for b in greeting["blocks"]], ["section", "section"])
+        self.assertEqual([b["type"] for b in greeting["blocks"]], ["section", "section", "context"])
+        self.assertIn("Sol 6.2 (medium) / トークン数未取得", greeting["blocks"][-1]["elements"][0]["text"])
+        self.assertNotIn("tokens", greeting["text"])
         self.assertTrue(threadstate.get(self.KEY)["research_intro"])
 
     def test_configured_channels_skip_empty_mentions_and_reply_to_questions_normally(self):
@@ -375,10 +377,10 @@ class InvitationTest(BotTestCase):
                                            ("長" * 241, False, "応答がありました")]:
                 with self.subTest(failed=failed, expected=expected):
                     self.claude.return_value = (text, None, failed)
-                    message, reply_id = onboarding._opening(self.client, info, self.KEY, False, self.bot.run_turn)
+                    message, usage = onboarding._opening(self.client, info, self.KEY, False, self.bot.run_turn)
                     self.assertIn(expected, message)
                     self.assertNotIn(text, message)
-                    self.assertIsNone(reply_id)
+                    self.assertIsNone(usage)
 
     def test_do_not_greet_if_channel_became_external_during_generation(self):
         def share(*args):

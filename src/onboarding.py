@@ -9,7 +9,7 @@ from pathlib import Path
 from . import config, controls, model_updates, profiles, registry, reply_records, scheduler, sessions
 from . import research_review, slack_delivery, slack_reader, threadstate, weekly_report
 from .prompts import render
-from .slack_blocks import actions, plain, posted_ts
+from .slack_blocks import actions, plain, posted_ts, usage_context
 from .usage import Usage
 
 log = logging.getLogger(__name__)
@@ -89,7 +89,7 @@ def _opening(client, info, key, admin, run_turn):
             question = "ここが管理チャンネルです。何を試しますか？" if admin else "この研究で何を確かめたいですか？"
             return f"{config.MODELS[model]['label']} から応答がありました。\n{question}", None
         usage.finish(False)
-        return text, usage.reply_id
+        return text, usage
     except Exception as exc:
         log.warning("welcome generation failed (%s)", type(exc).__name__)
         if usage:
@@ -102,7 +102,7 @@ def _opening(client, info, key, admin, run_turn):
 def _greet(client, info, ts, inviter, admin, run_turn):
     channel = info["id"]
     key = sessions.thread_key(channel, ts)
-    message, reply_id = _opening(client, info, key, admin, run_turn)
+    message, usage = _opening(client, info, key, admin, run_turn)
     latest = slack_reader.internal_channel(client, channel)
     if (not latest or inviter not in config.ALLOWED_USER_IDS
             or admin != (channel == config.ADMIN_CHANNEL_ID) or profiles.from_info(latest) != profiles.from_info(info)):
@@ -110,15 +110,17 @@ def _greet(client, info, ts, inviter, admin, run_turn):
     state = threadstate.get(key)
     if state.get("turns") or state.get("context") or state.get("mentions_only"):
         return
-    hello = f"こんにちは、<@{inviter}> さん！" if reply_id else f"<@{inviter}> さん、Slack に接続しました。"
+    hello = f"こんにちは、<@{inviter}> さん！" if usage else f"<@{inviter}> さん、Slack に接続しました。"
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": hello, "verbatim": True}}, plain(message)]
+    if usage:
+        blocks.append(usage_context(usage.footer))
     client = slack_delivery.without_retries(client)
     response = client.chat_postMessage(channel=channel, thread_ts=ts, text=hello + "\n" + message, mrkdwn=False,
                                        unfurl_links=False, unfurl_media=False, blocks=blocks)
     reply_ts = posted_ts(response, channel)
     threadstate.update(key, opening=message)
-    if reply_id:
-        reply_records.register(channel, ts, reply_ts, reply_id)
+    if usage:
+        reply_records.register(channel, ts, reply_ts, usage.reply_id)
 
 
 def intro(state, channel, profile):

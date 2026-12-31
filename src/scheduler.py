@@ -142,7 +142,7 @@ def execute(client, store, run, run_turn):
             result += "今回分が必要なら、このスレッドで「今回の分を確認して」と依頼してください。"
         workspace.hold(outbox)
     usage.finish(error)
-    payload = {"text": result, "error": error, "reply_id": usage.reply_id}
+    payload = {"text": result, "error": error, **usage.reply_fields()}
     if memories.refs:
         payload["memory"] = memories.refs
     store.complete(rid, json.dumps(payload, ensure_ascii=False), time.time())
