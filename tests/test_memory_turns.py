@@ -1,0 +1,111 @@
+"""同じスレッドで二人がモデルを切り替えても、個人の情報を混ぜない。"""
+
+import json
+import secrets
+from unittest.mock import MagicMock, patch
+
+from bot_case import BotTestCase, config
+from src import controls, memory, profiles, request_tools, sessions, threadstate
+from src.memory_store import Store
+
+
+class MemoryTurnsTest(BotTestCase):
+    def setUp(self):
+        super().setUp()
+        self.store = Store(self.folder / "memory", secrets.token_bytes(32))
+        self.enterContext(patch.multiple(memory, _store=self.store, _team="T1"))
+        self.addCleanup(memory._hidden.cache_clear)
+        allowed = {"U1", "U2"}
+        self.enterContext(patch.multiple(config, ALLOWED_USER_IDS=allowed, ADMIN_CHANNEL_ID="C1",
+                                         ADMIN_USER_IDS={"U2"}))
+        self.enterContext(patch.multiple(self.bot, ALLOWED_USER_IDS=allowed))
+        self.client = MagicMock()
+        self.info = dict(id="C1", name="aoba", is_member=True, is_ext_shared=False, context_team_id="T1")
+        self.client.conversations_info.return_value = {"channel": self.info}
+        self.client.conversations_members.return_value = {"members": list(allowed)}
+        self.client.conversations_replies.return_value = {"messages": []}
+        self.client.chat_postMessage.return_value = {"ts": "201.1"}
+        self.profile = profiles.load("default", {"work_dir": str(self.folder / "workspace")})
+        self.enterContext(patch.object(profiles, "from_info", return_value=self.profile))
+        self.target = controls.scope(self.profile)
+        self.enterContext(patch.object(self.bot, "StatusReporter"))
+
+    def ask(self, user, ts, text, run, model="opus"):
+        event = {"channel": "C1", "thread_ts": "100.1", "ts": ts, "user": user}
+        with patch.object(self.bot, "run_turn", side_effect=run):
+            self.bot.handle_request(self.client, event, text, model)
+
+    def test_memory_operations_never_become_public_answers_or_other_actions(self):
+        def run(client, channel, thread, prompt, resume, model, profile, *args, **options):
+            root = profile.request_dir
+            ctx = json.loads((root / "context.json").read_text())
+            request_tools._call(root, ctx, "manage_memory", {"kind": "nickname", "text": "ユウさん"})
+            request_tools._call(root, ctx, "set_thread_watch", {"enabled": False})
+            return "公開してはいけない本文", "private-session", False
+
+        self.ask("U1", "100.1", "ユウさんと呼んで", run)
+        self.client.chat_postMessage.assert_not_called()
+        self.assertIn("ユウさん", str(self.client.chat_postEphemeral.call_args))
+        self.assertEqual(self.client.chat_postEphemeral.call_args.kwargs["user"], "U1")
+        self.assertTrue(memory.excluded("C1", "100.1"))
+        self.assertNotIn("ユウ", str(threadstate.get(self.KEY)))
+        self.assertFalse(threadstate.get(self.KEY).get("mentions_only"))
+        self.assertNotIn("private-session", str(sessions.load()))
+        self.assertFalse(self.store.own("T1", "U1"))
+
+    def test_reply_settings_follow_only_the_speaker_and_notes_stay_in_the_form(self):
+        self.store.save("T1", "U1", "note", "私の先輩は佐藤さん")
+        self.store.save("T1", "U1", "preference", "表で比較する")
+        self.store.save("T1", "U1", "nickname", "ユウさん", targets={"C1": self.target})
+        seen = []
+
+        def run(client, channel, thread, prompt, resume, model, profile, *args, **options):
+            seen.append((profile.transient, profile.turn_input(prompt)))
+            return "回答", "session", False
+
+        self.ask("U1", "101.1", "比較して", run)
+        posted = self.client.chat_postMessage.call_args.kwargs
+        self.assertIn("ユウさん", str(posted["blocks"]))
+        self.assertNotIn("ユウさん", posted["text"])
+        self.ask("U2", "102.1", "もう一度", run, model="sol")
+        self.assertEqual([item[0] for item in seen], [True, False])
+        self.assertIn("表で比較する", seen[0][1])
+        self.assertNotIn("表で比較する", seen[1][1])
+        self.assertNotIn("佐藤さん", str(seen))
+        self.assertNotIn("ユウさん", str(self.client.chat_postMessage.call_args))
+        self.assertNotIn("ユウさん", str(threadstate.get(self.KEY)))
+
+    def test_revocation_during_a_turn_stops_the_old_answer(self):
+        item = self.store.save("T1", "U1", "shared", "予約は佐藤さん", targets={"C1": self.target}, admin=True)
+        read = []
+
+        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
+            root = profile.request_dir
+            context = json.loads((root / "context.json").read_text())
+            reply = request_tools._call(root, context, "read_shared_memory", {}, env[request_tools.READER_KEY])
+            read.append(reply["content"][0]["text"])
+            self.store.delete("T1", "U1", item["id"], item["version"])
+            return "佐藤さん", "old", False
+
+        self.ask("U2", "103.1", "予約は誰に頼めばいい？", run)
+        self.assertIn("予約は佐藤さん", str(read))
+        self.assertNotIn("U1", str(read))
+        self.client.chat_postMessage.assert_not_called()
+        self.assertNotIn("佐藤さん", str(threadstate.get(self.KEY)))
+        self.assertIn("止めました", str(self.client.chat_postEphemeral.call_args))
+
+    def test_membership_workspace_and_scope_must_still_match(self):
+        self.store.save("T1", "U1", "shared", "共通事項", targets={"C1": self.target}, admin=True)
+        self.store.save("T1", "U1", "note", "本人限定")
+        self.store.save("T1", "U1", "preference", "表で比較する")
+        context = memory.prepare(self.client, "U1", "C1", self.target)
+        self.assertFalse(context.preferences)
+        self.assertNotIn("manage_memory", str(request_tools._tools({**context.tools(), "report": True})))
+        self.assertIn("共通事項", context.read(self.client))
+        for changes in ({"context_team_id": "T2"}, {"is_ext_shared": True}, {"is_member": False}):
+            with self.subTest(changes=changes), patch.dict(self.info, changes), self.assertRaises(ValueError):
+                context.read(self.client)
+        self.client.conversations_members.return_value = {"members": ["U2"]}
+        with self.assertRaises(ValueError):
+            memory.check(self.client, "U1", "C1", self.target, context.refs)
+        self.assertFalse(memory.prepare(self.client, "U2", "C1", "other").shared)

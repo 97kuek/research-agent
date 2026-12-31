@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 from uuid import UUID
 
+from . import memory_protection
 from .cli import environment, python_server, request_server, stream
 from .config import ATTACHMENTS_DIR, CODEX_BIN, PROFILES_DIR, ROOT_DIR
 from .guarded_shell import shell_environment
@@ -18,6 +19,9 @@ def _quote(value):
 
 
 def _mcp_config(name, server, tools):
+    # Codex 本体は自身のファイル制限を使い、ホストで動く研究ツールだけに隔離を加える。
+    executable, *args = memory_protection.command([server["command"], *server["args"]])
+    server = {**server, "command": executable, "args": args}
     options = [f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in server.items()]
     options.append("required=true")
     options.extend(f'tools.{tool}.approval_mode="approve"' for tool in tools)
@@ -49,6 +53,7 @@ def _filesystem(binary, profile):
         path = Path(path)
         if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(ATTACHMENTS_DIR.resolve()):
             entries.append(f'{_quote(path.resolve())}="read"')
+    entries.extend(f'{_quote(path)}="deny"' for path in memory_protection.hidden)
     return "permissions.slack.filesystem={" + ",".join(entries) + "}"
 
 
@@ -71,6 +76,8 @@ def command(model_id, profile, session_id):
     ]
     if profile.name in ("nightly-review", "onboarding"):
         args += ["--ephemeral", "-c", 'web_search="disabled"']
+    elif profile.transient:
+        args.append("--ephemeral")
     if profile.guard or profile.name in ("experiment-report", "nightly-review", "onboarding"):
         args += ["--disable", "shell_tool", "--disable", "unified_exec"]
     if profile.research:

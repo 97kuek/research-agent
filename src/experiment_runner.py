@@ -16,6 +16,8 @@ OUTPUT_DIRS = {"AGENT_EXPERIMENT_DIR": "outputs", "RESEARCH_FIGURE_DIR": "figure
 
 def launch(folder: Path, work_dir: Path, argv: list[str], gpu_uuid: str | None, env: dict[str, str]) -> None:
     """確認済みの引数で一度だけ起動する。中断した場合も同じフォルダは再利用しない。"""
+    from . import memory_protection
+
     if not argv or not argv[0]:
         raise ValueError("実験のコマンドがありません。")
     folder = folder.absolute()
@@ -34,7 +36,7 @@ def launch(folder: Path, work_dir: Path, argv: list[str], gpu_uuid: str | None, 
     with (folder / "runner.lock").open("xb") as lock, (folder / "output.log").open("xb") as log:
         fcntl.flock(lock, fcntl.LOCK_EX)
         runner = subprocess.Popen(
-            [sys.executable, "-I", "-S", "-B", __file__, folder, *argv],
+            [sys.executable, "-I", "-S", "-B", __file__, folder, *memory_protection.command(argv)],
             cwd=work_dir, env=child_env, start_new_session=True, pass_fds=(lock.fileno(),),
             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, umask=0o077,
         )

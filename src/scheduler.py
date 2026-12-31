@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, controls, experiments, jobs, model_updates, notion, profiles
+from . import config, controls, experiments, jobs, memory, model_updates, notion, profiles
 from . import request_tools, research_review, sessions, skills, slack_delivery, slack_reader, weekly_report, workspace
 from .prompts import render
 from .usage import Usage
@@ -46,9 +46,11 @@ def _target(client, store, run, *, delivering=False):
 
 
 @contextmanager
-def _scheduled_tools(client, store, run, profile, env):
+def _scheduled_tools(client, store, run, profile, env, memories=None):
     owner, channel, grant = run["owner"], run["channel"], run.get("notion")
     context = {}
+    if memories and memories.shared:
+        context.update(scheduled_memory=True, shared_memory=True)
     if run["thread"] and profile.research:
         context["scheduled_research"] = True
     if grant:
@@ -60,12 +62,16 @@ def _scheduled_tools(client, store, run, profile, env):
         return
 
     def call(name, args):
+        if name == "read_shared_memory" and memories and _target(client, store, run):
+            return memories.read(client, **args)
         if name == "read_paper_history":
             if _target(client, store, run) is None:
                 raise ValueError("予定や権限を確認できません。")
             return slack_reader.paper_history(client, channel, run["thread"], **args)
         if not grant:
             raise notion.NotionError("この予定には Notion の操作が登録されていません。")
+        if name == "add_notion_page" and memories and memories.refs.get("shared"):
+            raise notion.NotionError("共有先を限定したメモリーの参照後は、Notion に書き込めません。")
         return notion.tool(client, owner, channel, name, args, scheduled=grant,
                            current=lambda profile: _current(store, run, profile))
 
@@ -114,11 +120,12 @@ def execute(client, store, run, run_turn):
     weekly = run["id"] == jobs.weekly_id(run["channel"])
     usage = Usage(key, run["model"], run["effort"], None, False, scheduled=True,
                   channel=run["channel"], weekly=weekly)
+    memories = memory.prepare(client, run["owner"], run["channel"], run["scope"])
     try:
         if weekly:
             prompt += "\n\n" + weekly_report.materials(run)
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
-        with _scheduled_tools(client, store, run, profile, env) as prepared:
+        with _scheduled_tools(client, store, run, memories.profile(profile), env, memories) as prepared:
             result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, run["model"],
                                         prepared, usage, env, 0)
     except Exception as exc:
@@ -128,6 +135,8 @@ def execute(client, store, run, run_turn):
     if error:
         workspace.hold(outbox)
     payload = {"text": result, "footer": usage.finish(error), "error": error, "reply_id": usage.reply_id}
+    if memories.refs:
+        payload["memory"] = memories.refs
     store.complete(rid, json.dumps(payload, ensure_ascii=False), time.time())
 
 
@@ -148,8 +157,14 @@ def deliver(client, store, run, post_reply, upload_outbox):
             if profile is None:
                 store.finish(rid, "access_changed")
                 return
+            memory.check(client, run["owner"], run["channel"], run["scope"], payload.get("memory"))
             if slack_delivery.send_chunk(client, run["channel"], run["thread"] or None, payload, post_reply, save):
                 break
+    except (PermissionError, ValueError):
+        if not payload.get("memory"):
+            raise
+        store.finish(rid, "access_changed")
+        return
     except Exception as exc:
         if not slack_delivery.temporary(exc):
             raise
@@ -163,8 +178,11 @@ def deliver(client, store, run, post_reply, upload_outbox):
         sessions.register(sessions.thread_key(run["channel"], thread))
     # 本文を確定してから添付する。添付中の中断で本文やファイルを二重に送らない。
     if not payload["error"] and store.save_delivery(rid, None):
-        upload_outbox(client, run["channel"], thread, _outbox(profile, run),
-                      can_share=lambda: _target(client, store, run, delivering=True) is not None)
+        def can_share():
+            memory.check(client, run["owner"], run["channel"], run["scope"], payload.get("memory"))
+            return _target(client, store, run, delivering=True) is not None
+
+        upload_outbox(client, run["channel"], thread, _outbox(profile, run), can_share=can_share)
     store.finish(rid, "failed" if payload["error"] else "sent")
 
 

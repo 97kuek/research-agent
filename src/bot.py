@@ -30,7 +30,7 @@ from slack_bolt.middleware.ignoring_self_events import IgnoringSelfEvents
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
-from . import notion, onboarding, profiles, ratings, request_tools, research_review, review_card
+from . import memory, memory_ui, notion, onboarding, profiles, ratings, request_tools, research_review, review_card
 from . import replies, scheduler, sessions, slack_reader, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
@@ -82,6 +82,7 @@ class IgnoreSelfExceptJoin(IgnoringSelfEvents):
 app = App(token=SLACK_BOT_TOKEN, listener_executor=ThreadPoolExecutor(max_workers=LISTENER_WORKERS),
           ignoring_self_events_enabled=False)
 app.use(IgnoreSelfExceptJoin())
+memory_ui.register(app)
 thread_locks = defaultdict(threading.RLock)
 seen_events = set()
 _events_lock = threading.Lock()
@@ -105,7 +106,7 @@ def pick_effort(prompt, *, after_model=False):
     return None, prompt
 
 
-def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *, metadata=None):
+def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *, metadata=None, nickname=""):
     """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
 
     last_blocks は最後のメッセージに足すブロック（ボタンなど）。
@@ -120,6 +121,9 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
         size = slack_reader.chunk_size(text, SLACK_CHUNK)
         chunk, text = text[:size], text[size:]
         blocks = [{"type": "markdown", "text": chunk}]
+        if nickname and not posted:
+            # 呼び名は表示用ブロックだけに置き、検索・会話の引き継ぎに使う本文に混ぜない。
+            blocks.insert(0, plain(nickname))
         last = not text
         if last:
             blocks.extend(last_blocks)
@@ -142,10 +146,10 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
             return posted
 
 
-def post_reply(client, channel, thread_ts, text, footer=None, *, reply_id=None, metadata=None):
+def post_reply(client, channel, thread_ts, text, footer=None, *, reply_id=None, metadata=None, nickname=""):
     """最後の投稿と実行記録を結び付ける。通知には reply_id を渡さない。"""
     try:
-        ts = post_chunks(client, channel, thread_ts, text, footer=footer, metadata=metadata)[-1]
+        ts = post_chunks(client, channel, thread_ts, text, footer=footer, metadata=metadata, nickname=nickname)[-1]
     except Exception:
         if reply_id:
             log.warning("reply unconfirmed reply_id=%s", reply_id)
@@ -565,6 +569,8 @@ def thread_brief(client, key, state, target, *, parent=None, prompt=""):
     def describe(title="", url=""):
         return render("thread", title=title or "分からない", url=url or "分からない", thread_ts=thread_ts)
 
+    if memory.excluded(channel, thread_ts):
+        return describe()
     cached = state.get("brief", {})
     brief = cached.copy()
     if run := state.get("experiment"):
@@ -726,17 +732,21 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     provider = MODELS[model]["provider"]
     profile = replace(profile, effort=effort)
     request = prompt
+    use_memory = (not feedback_mode and not approval and not profile.external and memory.enabled()
+                  and (profile.research or channel == config.ADMIN_CHANNEL_ID) and owner in ALLOWED_USER_IDS)
     parent = {}
     prompt, files, complete = attachments.prepare(
         client, event, prompt, state=selected, scope=scope, saved_files=saved_files,
-        include_history=not feedback_mode and not resumed, parent=parent,
+        include_history=not feedback_mode and not resumed and not use_memory, parent=parent,
     )
     outbox = None
+    memories = memory.Context(channel, owner, target)
 
     def can_share():
         if owner and owner not in ALLOWED_USER_IDS:
             return False
         try:
+            memory.check(client, owner, channel, target, memories.refs)
             return replies.destination(client, channel, owner, linked, target)
         except Exception as exc:
             log.warning("reply destination unconfirmed (%s)", type(exc).__name__)
@@ -784,16 +794,31 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         prepared = None
         reader = nullcontext()
         run = current.get("experiment") if not feedback_mode else None
+        if use_memory:
+            # 先の発言がメモリー操作だと判明してから、同じスレッドの履歴を取得する。
+            if not resumed and event.get("thread_ts"):
+                prompt, prior_files, history_ok = attachments.prepare(
+                    client, {**event, "files": []}, prompt, state=current, scope=scope, parent=parent)
+                files = list(dict.fromkeys([*files, *prior_files]))
+                complete = complete and history_ok
+            memories = memory.prepare(client, owner, channel, target, interactive=True)
+            profile = memories.profile(profile)
+            if memories.suggestion:
+                try:
+                    memory_ui.suggest(client, owner, channel, thread=thread_ts if thread_ts != ts else "")
+                except Exception as exc:
+                    log.warning("memory suggestion unavailable (%s)", type(exc).__name__)
         if not feedback_mode and not approval and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts, target,
+                                        memories=memories,
                                         mentions_only=current.get("mentions_only", False),
                                         research=profile.research, experiments=profile.experiments,
                                         notion_access=bool(linked) if use_notion else None, external=profile.external,
                                         paper=experiments.can_publish(run, event["user"], channel, target))
             tool_context = prepared[0]
-            if tool_context["research"] or use_notion:
+            if tool_context["research"] or use_notion or memories.shared:
                 reader = controls.reader(client, channel, event["user"], ALLOWED_USER_IDS, target,
-                                         Path(directory), tool_context, env, connection=linked)
+                                         Path(directory), tool_context, env, connection=linked, memories=memories)
             profile = replace(profile, request_dir=Path(directory),
                               prompt=profile.prompt + "\n\n" + interactive(tool_context))
         review = None
@@ -807,6 +832,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 threadstate.personal_review(row, owner, target) for row in previous.get("exchanges", []))
             resume, cli_scope = sessions.for_turn(key, provider, scope, owner, target,
                                                   review=review, prior_review=prior_review)
+            if profile.transient:
+                sessions.detach(key, provider)
+                resume = None
             if profile.guard and (not previous or previous.get("scope", [])[:3] == scope[:3]):
                 prompt += "\n\n" + thread_brief(client, key, current, target, parent=parent, prompt=prompt)
             if introduction := onboarding.intro(current, channel, profile):
@@ -825,9 +853,13 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             extra += "\n\n" + render("pending_review", commands=json.dumps(pending, ensure_ascii=False))
         usage = Usage(key, model, profile.effort, resume, feedback_mode)
 
-        def save_session(session):
+        def save_session(session, *, confirmed=False):
             # 中断時に同じセッションで再開できるよう、新しい ID が分かった時点で残す。
-            sessions.save(key, session, provider, cli_scope)
+            if not profile.transient:
+                # 設定操作を含むか判明するまで、他の利用者には引き継がない。
+                pending_scope = [*scope, {"owner": owner, "target": target}]
+                sessions.save(key, session, provider,
+                              pending_scope if memories.interactive and not confirmed else cli_scope)
 
         def execute(session):
             # セッションが見つからず新しく始めるときは、同じ CLI の過去の回答も必要になる。
@@ -839,7 +871,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     history += "\n前の添付ファイル\n" + "\n".join(prior)
             inputs = replace(profile, attachments=tuple(dict.fromkeys([*map(Path, prior), *files])))
             return run_turn(client, channel, thread_ts, prompt + history + extra, session, model, inputs, usage, env,
-                            0 if feedback_mode else TIMEOUT_CONTINUES, on_session=None if feedback_mode else save_session)
+                            0 if feedback_mode or profile.transient else TIMEOUT_CONTINUES,
+                            on_session=None if feedback_mode else save_session)
 
         if approval:
             if not approvals.approve(key, approval_ids, owner=owner, button=True):
@@ -858,6 +891,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         status.start()
         requests = []
         try:
+            if memories.interactive and resume:
+                save_session(resume)
             with reader:
                 result, session_id, is_error = execute(resume)
                 if provider == "claude" and is_error and resume and "No conversation found" in result:
@@ -865,6 +900,13 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     result, session_id, is_error = execute(None)
             if not is_error and prepared and owner in ALLOWED_USER_IDS:
                 result, requests = controls.prepare_reply(key, ts, directory, prepared[0], result, can_share=can_share)
+                if memories.refs.get("shared"):
+                    # 共有先を限った情報は、管理チャンネルや外部サービスへの提案に含めない。
+                    safe = [row for row in requests if row["name"] not in (
+                        *request_tools.ADMIN_REQUESTS, "propose_notion_change", "schedule_task")]
+                    if len(safe) != len(requests):
+                        result = "設定の変更や外部への書き込みは、共有事項の参照と分けて依頼してください。"
+                        requests = safe
                 # 管理者への依頼など、同時に頼まれた別の操作が先に失敗する場合もある。
                 if any(item["name"] == "propose_experiment" for item in requests):
                     experiments.withdraw_preview(client, key, owner)
@@ -877,6 +919,18 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if prepared and prepared[0].get("weekly_read"):
             usage.weekly = True
         footer = usage.finish(is_error)
+        if memories.interactive and (Path(directory) / "memory.json").exists():
+            # 個人の設定を含む依頼の出力は公開しない。複数の操作が混ざった回も確認画面だけに絞る。
+            status.clear()
+            sessions.detach(key, provider)
+            if ts == thread_ts:
+                with threadstate.edit(key) as state:
+                    state.pop("brief", None)
+            if outbox:
+                workspace.hold(outbox)
+            draft = next((r["arguments"] for r in requests if r["name"] == "manage_memory"), {})
+            _show_memory(client, event, **draft)
+            return
         if (requests or feedback_mode) and not can_share():
             status.clear()
             if outbox:
@@ -886,7 +940,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if feedback_mode:
                 feedback.set_session(session_id, model, effort)
             else:
-                save_session(session_id)
+                save_session(session_id, confirmed=not is_error)
 
         try:
             through = ts if not resumed and complete else None
@@ -894,7 +948,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 reply = dict(text=result, footer=footer, reply_id=usage.reply_id, error=is_error,
                              owner=owner, scope=scope, target=target, members=members, linked=linked,
                              research=bool(research), provider=provider, request=request[:1000], summary=result[:3000],
-                             files=list(map(str, files)), review=review, through=through)
+                             files=list(map(str, files)), review=review, through=through, memory=memories.refs)
                 if not replies.deliver(client, key, ts, reply, ALLOWED_USER_IDS, post_reply, upload_outbox):
                     status.clear()
                 return
@@ -914,7 +968,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if is_error:
                 workspace.hold(outbox)
                 return
-            if owner in ALLOWED_USER_IDS:
+            if owner in ALLOWED_USER_IDS and not memories.refs.get("shared"):
                 if research:
                     research_review.track(channel, owner, target, thread_ts, request_ts=ts)
                 threadstate.remember(key, scope, provider, owner, request, result, files, review=review,
@@ -1159,10 +1213,32 @@ def on_join(event, client, context):
     onboarding.joined(client, event, context.bot_user_id, run_turn=run_turn)
 
 
-@app.action(re.compile(r"^setup_(guide|files|notion|admin|research)$"))
+@app.action(re.compile(r"^setup_(guide|files|notion|admin|research|memory)$"))
 def on_setup(ack, body, client):
     ack()
+    action = body["actions"][0]
+    if action["action_id"] == "setup_memory":
+        owner, channel = body["user"]["id"], body["channel"]["id"]
+        if action.get("value") == channel and owner in ALLOWED_USER_IDS:
+            try:
+                memory_ui.show(client, owner, channel)
+            except Exception as exc:
+                log.warning("memory menu unavailable (%s)", type(exc).__name__)
+                client.chat_postEphemeral(channel=channel, user=owner, text="メモリーの利用権限を確認できませんでした。")
+        return
     onboarding.respond(client, body, run_turn=run_turn)
+
+
+def _show_memory(client, event, **options):
+    channel, owner, ts = event["channel"], event["user"], event["ts"]
+    try:
+        if memory.enabled():
+            memory.exclude(channel, ts)
+        memory_ui.show(client, owner, channel, thread=event.get("thread_ts") or ts, ts=ts, **options)
+    except Exception as exc:
+        log.warning("memory menu unavailable (%s)", type(exc).__name__)
+        client.chat_postEphemeral(channel=channel, user=owner,
+                                  text="メモリーを開けませんでした。参加中の管理・研究チャンネルでお試しください。")
 
 
 @app.event("app_mention")
@@ -1181,6 +1257,8 @@ def on_mention(event, client, context=None):
     else:
         model, prompt = None, re.sub(mention, "", text).strip()
     effort, prompt = pick_effort(prompt, after_model=bool(model)) if prefix else (None, prompt)
+    if not model and not effort and not event.get("files") and prompt.casefold() in {"メモリー", "memory.md"}:
+        return _show_memory(client, event)
     defaults = None
     if model or effort:
         # 承認待ちの間に別の CLI へ切り替えて、同じ承認を使わせない。
@@ -1285,6 +1363,7 @@ def main():
     log.info("starting Research Agent")
     # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
+    memory.start(app.client)
     approvals.expire_grants()
     sessions.migrate_legacy_ids()
     threadstate.migrate_experiment_cards()

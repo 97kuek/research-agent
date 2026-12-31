@@ -2,7 +2,7 @@
 
 [ドキュメント一覧](README.md) · [SQLite 以外の保存先](architecture.md#sqlite-以外の保存先)
 
-実験ノートは研究フォルダごとに置く。Bot 全体で使う予定、改善案、返信の記録、Notion の接続先は `runtime/` に分けて保存する。新規環境で作る SQLite ファイルは5種類、テーブルは計11個。旧環境には評価履歴の `ratings` も残る。
+実験ノートは研究フォルダごとに置く。Bot 全体で使う予定、改善案、返信の記録、メモリー、Notion の接続先は `runtime/` に分けて保存する。新規環境で全機能を使う場合、SQLite ファイルは6種類、テーブルは計14個。旧環境には評価履歴の `ratings` も残る。
 
 | 調べたいこと | 保存先 | テーブル |
 |---|---|---|
@@ -10,6 +10,7 @@
 | 予定のどの回が実行・配信されたか | `runtime/jobs.sqlite3` | `jobs`、`runs`、`weekly_defaults`、`deleted_weekly` |
 | どの指示が有効で、誰が承認したか | `runtime/improvements.sqlite3` | `improvements` |
 | どの実行の回答が届いたか | `runtime/ratings.sqlite3` | `replies` |
+| 本人の設定、共有範囲、期限、夜間の提案 | `runtime/memory/memory.sqlite3` | `records`、`dismissed` |
 | 誰がどのチャンネルでどの保存先を使えるか | `runtime/notion/bindings.sqlite3` | `accounts`、`bindings`、`used_targets`、`read_only` |
 
 Slack の投稿時刻は識別子として文字列のまま扱う。実験と予定の時刻は Unix 秒の実数、改善案の時刻は Unix 秒の整数で保存する。主キー以外で `NULL` を許す列に `?` を付けた。各ファイルの `run_id` は独立しており、実験と定期実行を結合するキーには使えない。
@@ -117,6 +118,21 @@ ORDER BY j.next_at, j.id;
 評価ボタンの受付と票の集計は終了した。過去の `ratings` はそのまま保管し、新規環境では `replies` だけを作る。
 
 [返信の登録](../src/ratings.py) · [利用状況の集計](../src/usage_report.py)
+
+## メモリー
+
+| テーブル | 主キー | ほかの列 |
+|---|---|---|
+| `records` | `id` | `data` に暗号化した記録を格納。起動時に鍵を照合する行も持つ |
+| `dismissed` | `id` | 本人が見送った、または削除した返信の好みを再提案しないための照合値だけを保存 |
+
+[memory_store.py](../src/memory_store.py) は個人欄をワークスペースと本人ごと、共有事項をワークスペースごとにまとめて AES-GCM で暗号化する。設定操作の投稿 ID はチャンネルごとに別に保管し、削除後も過去の会話の検索から外す。読み出し、版の確認、更新を一つのトランザクションで行う。
+
+- **本人の設定**　項目ごとに ID、版、所有者、用途、本文、対象、更新時刻、期限を持つ。期限は Unix 秒の整数で、0 は無期限。夜間の候補は `suggested` として保存し、通知済みかを記録する。本人が採用すると `active` になる。
+- **共有事項**　依頼元、承認者、共有先のチャンネル ID と作業場・権限の対応も記録する。確認待ちの `pending` は変更元の ID と版を参照できる。承認までは元の内容が有効。共有先だけを減らすと直ちに版が進み、変更前の申請は失効する。
+- **配信待ち**　参照した項目の ID と版を通常の返信や実験報告では `threads.json` に、定期実行では `runs.result` に記録する。配信用の回答本文や投稿済みの Slack メッセージはメモリーと別に扱う。
+
+**復旧**　[起動時に生成する鍵](../src/memory_protection.py)は `~/.local/share/research-agent/memory-keys/` に置く。ファイル名はメモリー保存先のパスから決まる。DB と鍵は別々に保護し、復旧時は両方を元の場所に戻す。所有者を Bot の Linux ユーザー、ディレクトリを `0700`、ファイルを `0600` に保つ。鍵を失うと記録を復元できない。
 
 ## Notion の接続先
 

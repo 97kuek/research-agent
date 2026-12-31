@@ -15,6 +15,7 @@ import urllib.request
 from decimal import Decimal
 from pathlib import Path
 
+from . import memory, memory_protection
 from .config import ALLOWED_USER_IDS, ATTACHMENTS_DIR, MAX_ATTACHMENT_BYTES, SLACK_BOT_TOKEN
 
 log = logging.getLogger(__name__)
@@ -38,7 +39,7 @@ def to_pdf(path):
         shutil.copyfile(path, source)
         command = [soffice, "--headless", f"-env:UserInstallation=file://{tmp}/profile", "--convert-to", "pdf", "--outdir", tmp, str(source)]
         try:
-            subprocess.run(command, capture_output=True, timeout=CONVERT_TIMEOUT, check=True)
+            subprocess.run(memory_protection.command(command), capture_output=True, timeout=CONVERT_TIMEOUT, check=True)
         except (subprocess.SubprocessError, OSError) as e:
             log.warning("failed to convert %s: %s", path.name, e)
             return None
@@ -183,6 +184,7 @@ def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=No
     for m in messages:
         if (m.get("channel", channel) != channel or m.get("thread_ts", thread_ts) != thread_ts
                 or m.get("hidden") or m.get("bot_id") or m.get("user") not in ALLOWED_USER_IDS
+                or memory.excluded(channel, m["ts"])
                 or Decimal(m["ts"]) >= Decimal(before_ts) or (since and Decimal(m["ts"]) <= Decimal(since))):
             continue
         # 題を取るためだけに親投稿を読み直さず、この依頼で参照できる本文を使う。

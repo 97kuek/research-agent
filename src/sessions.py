@@ -65,3 +65,13 @@ def register(key):
         if key not in sessions:
             sessions[key] = None
             state_file.write(SESSIONS_FILE, sessions)
+
+
+def detach(key, provider):
+    """今回の入力を含む CLI だけを切り離し、スレッドへの返信は引き続き受け取る。"""
+    with _lock:
+        sessions = load()
+        current = sessions.get(key)
+        if current and provider in current:
+            del current[provider]
+            state_file.write(SESSIONS_FILE, sessions)

@@ -8,7 +8,7 @@
 
 - Linux、Python 3.12 以降、Git、uv、tmux を使う。[初回セットアップ](README.md#初回セットアップ)の `uv sync --locked` で Python の依存関係をそろえる。
 - Claude Code は 2.1.295 以降。Codex CLI の動作確認版は 0.177.4。どちらか一方でも使える。
-- [実験終了後の作図](docs/operations.md#実験の図を論文に使う)には bubblewrap、文書とスライドの PDF 変換には LibreOffice が必要。表計算の添付は原本を両 CLI に渡す。
+- [メモリー](docs/memory-design.md#起動時の確認)と[実験終了後の作図](docs/operations.md#実験の図を論文に使う)には bubblewrap、文書とスライドの PDF 変換には LibreOffice が必要。表計算の添付は原本を両 CLI に渡す。
 
 ## 変更するときの約束
 

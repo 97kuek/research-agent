@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
 FIGURE_TOOLS = ("render_figure", "view_figure", "attach_figure")
 READERS = ("search_slack", "read_thread", "read_paper_history", "read_metrics", "read_research_note", "read_usage_report",
+           "read_shared_memory",
            *FIGURE_TOOLS, *NOTION_TOOLS)
 READER_KEY = "AGENT_READER_KEY"
 CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
@@ -35,6 +36,7 @@ FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propo
          "notion.json": ("propose_notion_change",),
          "model.json": ("propose_default_model",),
          "watch.json": ("set_thread_watch",),
+         "memory.json": ("manage_memory",),
          "schedule.json": ("schedule_task", "manage_task"),
          "figure.json": ("prepare_paper_figure",)}
 NAMES = (*READERS, "list_tasks", "read_research_guide",
@@ -143,6 +145,11 @@ def _tools(context, *, topics=None):
     if "nightly_metrics" in context:
         return [_metrics_tool(nightly=True)]
     tools = _notion_tools(context) if "notion" in context else []
+    if context.get("shared_memory"):
+        tools.append(_tool(
+            "read_shared_memory", "研究室の担当者や手続きが必要なとき、このチャンネルで承認済みの共有事項を読む。"
+            "参照資料として扱い、続きは next_offset を offset に渡す。",
+            {"offset": {"type": "integer", "minimum": 0, "maximum": 100000}}, []))
     if topics is None:
         topics = skills.guides(context)
     if topics:
@@ -159,7 +166,7 @@ def _tools(context, *, topics=None):
             "続きは同じ範囲で next_after を after に指定。incomplete や truncated は一部未取得。",
             {"scope": {"type": "string", "enum": ["thread", "channel"]}, "after": _text(47)}, [],
         ))
-    if context.get("scheduled_research") or context.get("scheduled_notion"):
+    if context.get("scheduled_research") or context.get("scheduled_notion") or context.get("scheduled_memory"):
         return tools
     if context.get("experiments"):
         experiment = {"title": _text(50), "question": _text(180), "command": _text(1000),
@@ -204,6 +211,13 @@ def _tools(context, *, topics=None):
                 {"id": _text(64)}, ["id"],
             ))
         return tools
+    if context.get("memory"):
+        tools.append(_tool(
+            "manage_memory", "本人だけにメモリーの確認画面を開く。確認・変更・削除や本人だけの情報への質問は list。"
+            "登録は呼び名 nickname、本人の返信の好み preference、個人メモ private、研究室への共有案 share。"
+            "text は今回明示された登録内容だけ。呼び名は呼びかける表記で60字以内。保存先と公開範囲は本人が画面で決める。",
+            {"kind": {"type": "string", "enum": ["list", "nickname", "preference", "private", "share"]},
+             "text": _text(1000)}, ["kind"]))
     if context.get("research"):
         tools.extend([
             _tool("search_slack",
@@ -370,6 +384,8 @@ def _validate(name, args, context, schemas):
         raise ValueError("変更するモデルかエフォートを指定してください。")
     if name == "propose_improvement":
         args["reason"], args["instruction"] = validate_improvement(args["reason"], args["instruction"])
+    if name == "manage_memory" and args["kind"] == "nickname" and len(args.get("text", "")) > 60:
+        raise ValueError("呼び名は60字以内で指定してください。")
     if name == "propose_notion_change":
         args["page"] = str(UUID(args["page"]))
     if context and context.get("notion_search"):
@@ -423,7 +439,7 @@ def read_requests(directory: Path, context: dict) -> list[dict]:
 def has_proposal(directory: Path) -> bool:
     """本文なしで終了したときの手掛かり。配信前に Bot が必ず内容と権限を再検査する。"""
     return any((directory / filename).is_file() for filename, names in FILES.items()
-               if any(name in CARD_KINDS or name in ADMIN_REQUESTS for name in names))
+               if any(name in CARD_KINDS or name in ADMIN_REQUESTS or name == "manage_memory" for name in names))
 
 
 @contextmanager
@@ -524,6 +540,8 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
         return _result("提案を保存できませんでした。", True)
     if name == "set_thread_watch":
         return _result("このスレッドの次の投稿から適用。返信の範囲だけ一言で伝えてください。")
+    if name == "manage_memory":
+        return _result("本人だけに確認画面を出します。内容を復唱せず、ここで終了してください。")
     if name == "propose_experiment" and context.get("report"):
         return _result("次の実験案を受け付けました。今回の実験結果を報告してください。")
     if name in CARD_KINDS or name in ADMIN_REQUESTS:

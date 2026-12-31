@@ -53,6 +53,7 @@ class Profile:
     request_dir: Path | None = None  # この依頼だけで使う MCP ツールの受け渡し先
     experiments: bool = True  # Bot の開始カードによる新規実験だけを切り替える。
     turn_hint: str = ""
+    transient: bool = False  # 今回だけ使う設定と共有事項を再開用の会話に残さない。
 
     def turn_input(self, text):
         """再開時も、変わり得る設定と添付先を依頼本文と一緒に渡す。"""

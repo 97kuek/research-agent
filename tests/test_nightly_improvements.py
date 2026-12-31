@@ -109,6 +109,39 @@ class NightlyImprovementsTest(unittest.TestCase):
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(db.execute("SELECT action_ts, reviewed_ts FROM ratings").fetchall(), [(10, None)])
 
+    def test_reply_preferences_follow_the_speaker_and_stay_out_of_shared_results(self):
+        self.track()
+        other = f"{MIDNIGHT - 10}.1"
+        target = controls.scope(profiles.from_info(self.info["C1"]))
+        research_review.track("C1", "U2", target, other, other)
+        self.client.conversations_replies.side_effect = lambda channel, ts, **kw: (
+            {"messages": [{"user": "U2", "ts": other, "text": "今回は短くして"}]}
+            if ts == other else self.messages(channel, ts))
+        preference = "比較表には単位を添える。"
+        hidden = f"{MIDNIGHT - 90}.1"
+
+        def answer(*args):
+            data = json.loads(args[3])
+            self.assertNotIn("架空の結果", args[3])
+            self.assertNotIn("U2", args[3])
+            request, response = data["会話"]
+            self.assertNotEqual(request["会話"][0]["発言者"], response["会話"][-1]["発言者"])
+            self.assertNotIn("発言番号", response["会話"][0])
+            source = response["会話"][-1]["発言番号"]
+            # モデルが別人の ID を返したり、同じ文を共有用にも出力した場合。
+            return json.dumps({"preferences": {source: preference, "U2": preference, "P1": "<@U1>"},
+                               "question": preference + " 今後もそうしますか？",
+                               "proposal": IDEA | {"instruction": preference}}), None, False
+
+        self.turn.side_effect = answer
+        with (patch("src.memory.excluded", side_effect=lambda channel, ts: ts == hidden),
+              patch("src.memory.suggest", return_value=True) as suggest):
+            self.assertEqual(self.night(), "reviewed")
+            suggest.assert_called_once_with(self.client, "U1", "C1", preference, source=f"{MIDNIGHT - 30}.1")
+        self.client.chat_postMessage.assert_not_called()
+        self.client.chat_postEphemeral.assert_not_called()
+        self.assertNotIn(preference, threadstate.THREADS_FILE.read_text())
+
     def test_review_does_not_mix_channels_and_routes_code_to_existing_review(self):
         self.track()
         self.track("C9")
@@ -193,6 +226,19 @@ class NightlyImprovementsTest(unittest.TestCase):
 
         self.turn.side_effect = revoke_on_submit
         self.assertEqual(self.night(), "access_changed")
+        self.client.chat_postMessage.assert_not_called()
+
+    def test_message_marked_private_during_analysis_is_not_forwarded(self):
+        self.track()
+        private = set()
+
+        def changed(*args):
+            private.add(f"{MIDNIGHT - 30}.1")
+            return self.turn.return_value
+
+        self.turn.side_effect = changed
+        with patch("src.memory.excluded", side_effect=lambda channel, ts: ts in private):
+            self.assertEqual(self.night(), "access_changed")
         self.client.chat_postMessage.assert_not_called()
 
     def test_transient_and_invalid_results_retry_without_exposing_content(self):

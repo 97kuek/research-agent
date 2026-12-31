@@ -1,0 +1,211 @@
+"""メモリーの閲覧者と使う場所を Slack で照合する。モデルには個人欄を公開しない。"""
+
+import json
+import logging
+import threading
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
+
+log = logging.getLogger(__name__)
+_store = None
+_team = None
+_lock = threading.Lock()
+
+
+def start(client):
+    from . import config, memory_protection
+
+    global _store, _team
+    directory = config.RUNTIME_DIR / "memory"
+    try:
+        _store = memory_protection.open_store(config.RUNTIME_DIR, config.ENV_FILE)
+    except Exception as exc:
+        if directory.exists() and any(directory.iterdir()):
+            raise RuntimeError("メモリーの保存先と鍵を保護できないため起動を停止します。") from exc
+        log.warning("memory disabled (%s)", type(exc).__name__)
+        return
+    _team = client.auth_test()["team_id"]
+    if not _team:
+        raise ValueError("Slack のワークスペースが分かりません。")
+    log.info("memory ready")
+
+
+def admins():
+    from . import config
+
+    return config.ADMIN_USER_IDS & config.ALLOWED_USER_IDS
+
+
+def admin_channel():
+    from . import config
+
+    return config.ADMIN_CHANNEL_ID
+
+
+def enabled():
+    return bool(_store and _team)
+
+
+def _member(client, owner, channel):
+    cursor = None
+    seen = set()
+    while True:
+        page = client.conversations_members(channel=channel, limit=200, cursor=cursor)
+        if owner in page["members"]:
+            return True
+        cursor = (page.get("response_metadata") or {}).get("next_cursor")
+        if not cursor or cursor in seen:
+            return False
+        seen.add(cursor)
+
+
+def access(client, owner, channel):
+    """Bot と本人の両方が参加する内部チャンネルで、その研究の現在の権限を確認する。"""
+    from . import config, controls, profiles, slack_reader
+
+    if not enabled() or owner not in config.ALLOWED_USER_IDS:
+        raise ValueError("メモリーを利用できません。")
+    info = slack_reader.internal_channel(client, channel)
+    if (not info or info.get("context_team_id", _team) != _team
+            or info.get("is_pending_ext_shared") or not _member(client, owner, channel)):
+        raise ValueError("このチャンネルのメモリーは利用できません。")
+    profile = profiles.from_info(info)
+    if not profile or profile.external or not (profile.research or channel == admin_channel()):
+        raise ValueError("管理チャンネルか研究チャンネルで開いてください。")
+    return _store, _team, controls.scope(profile)
+
+
+@lru_cache(maxsize=128)
+def _hidden(store, team, channel):
+    return store.excluded(team, channel)
+
+
+def excluded(channel, ts):
+    if not enabled():
+        return False
+    with _lock:
+        return ts in _hidden(_store, _team, channel)
+
+
+def exclude(channel, ts):
+    with _lock:
+        _store.exclude(_team, channel, ts)
+        _hidden.cache_clear()
+
+
+def suggest(client, owner, channel, text, *, source=""):
+    """夜間の候補は本人の確認を待ち、設定として使うのは承認後に限る。"""
+    try:
+        store, team, target = access(client, owner, channel)
+        if source and excluded(channel, source):
+            return False
+        return bool(store.save(team, owner, "preference", text, targets={channel: target},
+                               source=f"{channel}:{source}", suggested=True))
+    except Exception as exc:
+        log.info("memory suggestion skipped (%s)", type(exc).__name__)
+        return False
+
+
+def _ref(item):
+    return [item["id"], item["version"]]
+
+
+@dataclass
+class Context:
+    """依頼の間だけ持つ。再送用に保存するのは使った項目の ID と版まで。"""
+
+    channel: str
+    owner: str
+    target: str
+    interactive: bool = False
+    shared: bool = False
+    suggestion: bool = False
+    preferences: list = field(default_factory=list)
+    refs: dict = field(default_factory=dict)
+
+    def tools(self):
+        return {"memory": self.interactive, "shared_memory": self.shared}
+
+    def profile(self, profile):
+        if not self.preferences and not self.shared:
+            return profile
+        hint = profile.turn_hint
+        if self.shared:
+            hint += "\n研究室の担当や手続きを調べるときは、最初に read_shared_memory でこのチャンネルの共有事項を確認します。"
+        if self.preferences:
+            hint += ("\n今回の依頼者が選んだ回答の見せ方です。今回の指定を優先し、形式だけに使います。"
+                     "設定の引用や操作の許可には使いません。\n" + json.dumps(self.preferences, ensure_ascii=False))
+        return replace(profile, turn_hint=hint, transient=True)
+
+    def read(self, client, *, offset=0):
+        if not self.shared:
+            raise ValueError("この依頼で参照できる共有事項はありません。")
+        store, team, target = access(client, self.owner, self.channel)
+        if target != self.target:
+            raise ValueError("研究フォルダが変わりました。")
+        items = store.shared(team, self.channel, target)
+        page = items[offset:offset + 12]
+        self.refs["team"] = team
+        used = self.refs.setdefault("shared", [])
+        for item in page:
+            if _ref(item) not in used:
+                used.append(_ref(item))
+        data = {"items": [{"text": x["text"], "confirmed_at": x["updated"]} for x in page]}
+        if offset + len(page) < len(items):
+            data["next_offset"] = offset + len(page)
+        return json.dumps(data, ensure_ascii=False)
+
+
+def prepare(client, owner, channel, target, *, interactive=False):
+    context = Context(channel, owner, target, interactive=interactive)
+    if not enabled():
+        return context
+    try:
+        # 利用可能な設定が無い間は、通常の会話に Slack API の呼び出しを増やさない。
+        shared = bool(_store.shared(_team, channel, target))
+        personal = _store.own(_team, owner) if interactive else []
+        entries = [i for i in personal if i["kind"] in ("preference", "nickname")
+                   and (not i["targets"] or i["targets"].get(channel) == target)]
+        if entries and access(client, owner, channel)[2] != target:
+            return context
+        context.shared = shared
+        for row in entries:
+            if row["status"] == "suggested":
+                context.suggestion |= not row["seen"]
+            elif row["status"] == "active":
+                context.refs["team"] = _team
+                if row["kind"] == "preference":
+                    context.refs.setdefault("personal", []).append(_ref(row))
+                    context.preferences.append(row["text"])
+                else:
+                    context.refs["nickname"] = _ref(row)
+    except Exception as exc:
+        log.warning("memory unavailable (%s)", type(exc).__name__)
+        return Context(channel, owner, target, interactive=interactive)
+    return context
+
+
+def check(client, owner, channel, target, refs):
+    """配信先とすべての版を再確認し、許可した呼び名だけを送信処理に返す。"""
+    if not refs:
+        return ""
+    store, team, current = access(client, owner, channel)
+    if team != refs["team"] or current != target:
+        raise PermissionError("メモリーの参照先が変わりました。")
+    if refs.get("shared"):
+        available = [_ref(x) for x in store.shared(team, channel, target)]
+        if any(ref not in available for ref in refs["shared"]):
+            raise PermissionError("共有内容が変わりました。")
+    if refs.get("personal") or refs.get("nickname"):
+        active = {item["id"]: item for item in store.own(team, owner)
+                  if item["status"] == "active" and item["kind"] in ("preference", "nickname")
+                  and (not item["targets"] or item["targets"].get(channel) == target)}
+        if any(active.get(key, {}).get("version") != version for key, version in refs.get("personal", [])):
+            raise PermissionError("本人の設定が変わりました。")
+        if refs.get("nickname"):
+            # 呼び名を使うのは画面だけ。送信を待つ間に変わったら呼びかけを省く。
+            key, version = refs["nickname"]
+            item = active.get(key)
+            if item and item["kind"] == "nickname" and item["version"] == version:
+                return item["text"]
+    return ""

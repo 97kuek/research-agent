@@ -59,6 +59,7 @@ class RestartTestCase(BotTestCase):
             (self.bot, "run_claude", self.fake_claude),
             (self.bot, "post_reply", self.fake_post),
             (self.bot, "stop_leftovers", self.mocks["stop_leftovers"]),
+            (self.bot.memory, "start", mock.Mock()),
             (self.bot.scheduler, "start", mock.Mock()),
             (self.bot.app, "client", self.client),
         )

@@ -4,7 +4,7 @@ import hashlib
 import json
 import logging
 
-from . import controls, notion, profiles, research_review, slack_delivery, threadstate, workspace
+from . import controls, memory, notion, profiles, research_review, slack_delivery, threadstate, workspace
 
 log = logging.getLogger(__name__)
 
@@ -34,10 +34,21 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
     owner, target = reply["owner"], reply["target"]
     outbox = workspace.outbox_dir(reply["scope"][0], f"reply-{channel}-{ts}")
     client = slack_delivery.without_retries(client)
+    refs = reply.get("memory")
+    nickname = ""
 
     def can_share():
-        return (owner in allowed and members(allowed) == reply["members"]
-                and destination(client, channel, owner, reply["linked"], target, retry=retry))
+        nonlocal nickname
+        if (owner not in allowed or members(allowed) != reply["members"]
+                or not destination(client, channel, owner, reply["linked"], target, retry=retry)):
+            return False
+        nickname = memory.check(client, owner, channel, target, refs)
+        return True
+
+    def post(*args, **options):
+        if nickname and "first_ts" not in reply:
+            options["nickname"] = nickname
+        return post_reply(*args, **options)
 
     def save():
         # 配信待ちへの切替を一度の書き込みで確定する。再起動時に同じ依頼を実行させない。
@@ -53,7 +64,7 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
                 raise PermissionError("返信先の利用条件が変わりました。")
             if reply.get("body_sent"):
                 break
-            if slack_delivery.send_chunk(client, channel, thread, reply, post_reply, save):
+            if slack_delivery.send_chunk(client, channel, thread, reply, post, save):
                 reply["body_sent"] = True
                 save()
                 break
@@ -63,12 +74,18 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
             save()
             log.warning("reply deferred reply_id=%s (%s)", reply["reply_id"], type(exc).__name__)
             return False
+        if refs and isinstance(exc, PermissionError) and owner in allowed:
+            try:
+                client.chat_postEphemeral(channel=channel, user=owner,
+                                          text="参照したメモリーが変わったため、前の内容を使った返信を止めました。")
+            except Exception:
+                log.warning("memory change notice unavailable")
         log.warning("reply stopped reply_id=%s (%s)", reply["reply_id"], type(exc).__name__)
         status = "access_changed" if isinstance(exc, (PermissionError, notion.NotionError)) else "unconfirmed"
     else:
         status = "sent"
 
-    if status == "sent" and not reply["error"]:
+    if status == "sent" and not reply["error"] and not (refs or {}).get("shared"):
         current = threadstate.remember(key, reply["scope"], reply["provider"], owner, reply["request"], reply["summary"],
                                        reply["files"], review=reply["review"], attachments_through=reply["through"], ts=ts)
         if current and reply["research"]:

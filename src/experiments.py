@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
 from . import figure_candidates, figures, profiles, request_tools, research_memory
-from . import sessions, skills, slack_delivery, slack_reader, threadstate
+from . import memory, sessions, skills, slack_delivery, slack_reader, threadstate
 from .prompts import experiment_result, render
 from .slack_blocks import actions, labeled, plain, posted_ts
 from .usage import Usage
@@ -418,6 +418,10 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
     channel, thread = key.split(":", 1)
     choice = run.get("report_settings", run)
     ctx = {"experiments": profile.experiments, "report": True}
+    memories = memory.prepare(client, run["owner"], channel, run["scope"])
+    if memories.shared:
+        ctx["shared_memory"] = True
+        profile = memories.profile(profile)
     if profile.research:
         ctx["paper_thread"] = thread
     profile = controls.improved(profile, channel)
@@ -445,6 +449,8 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
         def read(name, args):
             if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, controls.scope(profile)):
                 raise ValueError("この実験を参照できません。")
+            if name == "read_shared_memory":
+                return memories.read(client, **args)
             if name in request_tools.FIGURE_TOOLS:
                 return plots.call(name, args)
             if name == "read_research_note":
@@ -476,6 +482,8 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
             requests = []
             result += "\n図や次の実験の提案を確認できませんでした。"
         proposals = {item["name"]: item["arguments"] for item in requests}
+        if memories.refs:
+            proposals["memory"] = memories.refs
         if not failed and plots.selected:
             try:
                 proposals["image"] = plots.save(_folder(run))
@@ -635,13 +643,26 @@ def _deliver(client, key, run, post_reply):
     def save():
         threadstate.update(key, experiment=run)
 
+    def check_memory():
+        nonlocal report
+        if report.get("memory"):
+            try:
+                memory.check(client, run["owner"], channel, run["scope"], report["memory"])
+            except (PermissionError, ValueError):
+                # 共有解除後は残りの文章や図、次の提案を取り下げる。測定を繰り返さない。
+                report = run["report"] = dict(text="共有事項が変わったため、古い分析の送信を止めました。"
+                                                   "実験の終了記録は実験ノートで確認できます。", footer=None)
+                save()
     try:
         if channel != run["channel"]:
             raise ValueError("実験の投稿先が変わりました。")
         if "image" in report:
-            _deliver_figure(client, key, run, _profile(client, run))
+            check_memory()
+            if "image" in report:
+                _deliver_figure(client, key, run, _profile(client, run))
         while True:
             _profile(client, run)
+            check_memory()
             if slack_delivery.send_chunk(client, channel, thread, report, post_reply, save):
                 break
     except Exception as exc:
@@ -657,6 +678,8 @@ def _deliver(client, key, run, post_reply):
         run["result_card"] = {"ts": report["first_ts"]}
     if report.get("followup"):
         run["followup"] = report["followup"]
+        if report.get("memory"):
+            run["followup_memory"] = report["memory"]
     threadstate.update(key, experiment=run)
     _after_report(client, key, run, post_reply)
 
@@ -666,10 +689,17 @@ def _after_report(client, key, run, post_reply):
         _update_result_card(client, key, run)
     if followup := run.pop("followup", None):
         # カード更新中の中断では提案を復旧する。送信を始めた後は再送しない。
+        refs = run.pop("followup_memory", None)
         threadstate.update(key, experiment=run)
         channel, thread = key.split(":", 1)
         if channel != run["channel"]:
             return
+        if refs:
+            try:
+                memory.check(client, run["owner"], channel, run["scope"], refs)
+            except Exception as exc:
+                log.warning("experiment followup unavailable (%s)", type(exc).__name__)
+                return
         choice = run.get("report_settings", run)
         item = {"name": "propose_experiment", "arguments": followup}
         _, notice = controls.offer_card(client, key, run["owner"], choice["model"], choice["effort"],
@@ -743,6 +773,8 @@ def _finish(client, key, run, code, run_turn, post_reply):
         report = dict(text="\n".join(parts), footer=footer, reply_id=reply_id, followup=proposals.get("propose_experiment"))
         if "image" in proposals:
             report["image"] = proposals["image"]
+        if "memory" in proposals:
+            report["memory"] = proposals["memory"]
         run.update(phase="sending", report=report)
         threadstate.update(key, experiment=run)
     except experiment_records.NotebookBusy:

@@ -51,7 +51,7 @@ def scope(profile):
 
 
 def prepare(directory, owner, channel, thread, target, *, research=False, experiments=False, paper=False, mentions_only=False,
-            notion_access=None, external=False):
+            notion_access=None, external=False, memories=None):
     """実行先や権限を決める情報は Bot 側に残す。本人の予定のうち週報はチャンネル内で管理する。"""
     schedules = store()
     rows = [row for row in schedules.list(owner, channel, thread) if row["scope"] == target]
@@ -69,6 +69,8 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
         "jobs": [{k: row[k] for k in ("id", "active", *fields)} for row in rows],
         "timezone": config.SCHEDULE_TIMEZONE,
     }
+    if memories and not external:
+        context.update(memories.tools())
     if notion_access is not None:
         # 保存先の名前は必要なときにだけ検索し、予定には登録された1件だけを渡す。
         context["notion"] = {}
@@ -119,7 +121,7 @@ def readable_experiment(run, channel, allowed, target):
                 and run.get("scope") == target)
 
 
-def reader(client, channel, owner, allowed, target, directory, context, env, *, connection=None):
+def reader(client, channel, owner, allowed, target, directory, context, env, *, connection=None, memories=None):
     """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
     def experiment(key):
         run = threadstate.get(key).get("experiment")
@@ -129,6 +131,8 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *, 
     def read(name, args):
         if owner not in allowed:
             raise ValueError("依頼者の権限を確認できません。")
+        if name == "read_shared_memory" and memories:
+            return memories.read(client, **args)
         if name in ("read_usage_report", "read_paper_history"):
             profile = profiles.current(client, channel)
             if not profile or not profile.research or scope(profile) != target:
@@ -141,6 +145,10 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *, 
             context["weekly_read"] = True
             return report
         if name in request_tools.NOTION_TOOLS:
+            if name == "add_notion_page" and ((memories and memories.refs.get("shared"))
+                                              or (directory / "memory.json").exists()):
+                raise ValueError("メモリーの処理と Notion への書き込みを別々に依頼してください。")
+
             def current(profile):
                 return connection and scope(profile) == target and notion.connection(owner) == connection
 
@@ -477,6 +485,8 @@ def prepare_reply(key, ts, directory, context, answer, *, can_share):
         requests = {item["name"]: item for item in request_tools.read_requests(Path(directory), context)}
     except ValueError:
         return "提案の内容を読み取れなかったため、設定は変更していません。", []
+    if draft := requests.get("manage_memory"):
+        return None, [draft]
     include = [item["arguments"].pop("include_answer", False) for name, item in requests.items()
                if name in request_tools.CARD_KINDS or name in request_tools.ADMIN_REQUESTS]
     if include and len(include) == len(requests) and not any(include):

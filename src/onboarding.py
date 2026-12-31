@@ -6,7 +6,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from . import config, controls, model_updates, notion, profiles, ratings, registry, scheduler, sessions
+from . import config, controls, memory, model_updates, notion, profiles, ratings, registry, scheduler, sessions
 from . import research_review, slack_delivery, slack_reader, threadstate, weekly_report
 from .prompts import render
 from .slack_blocks import actions, labeled, plain, posted_ts
@@ -257,6 +257,8 @@ def help_menu(client, channel, owner, *, welcome=None):
         text = _guide(admin, profile) + "\n\n初回案内のスレッドではメンションを省けます。"
         if research:
             choices.append(("files", "記録の場所"))
+        if memory.enabled():
+            choices.append(("memory", "メモリー"))
         if notion.supported(profile, channel):
             label = "Notion の接続状況" if owner in config.notion_tokens() else "Notion を接続"
             choices.append(("notion", label))

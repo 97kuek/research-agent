@@ -9,7 +9,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-from . import config, controls, experiment_records, model_updates, profiles
+from . import config, controls, experiment_records, memory, model_updates, profiles
 from . import request_tools, research_memory, slack_reader, threadstate
 from .improvements import plain_instruction
 from .research_memory import fingerprint
@@ -124,8 +124,18 @@ def _proposal(change, materials, ids):
 
 def _parse(text, materials, ids):
     data = json.loads(text.strip().removeprefix("```json").removesuffix("```").strip())
-    if not isinstance(data, dict) or data.keys() - {"evidence", "open", "question", "proposal"}:
+    if not isinstance(data, dict) or data.keys() - {"evidence", "open", "question", "proposal", "preferences"}:
         raise ValueError("棚卸しの形式を確認できません。")
+    # 本人用の案が別欄にも重ねて出た場合、管理者や他の依頼者に転送しない。
+    preferences = data.pop("preferences", {})
+    if preferences:
+        data.pop("proposal", None)
+        if isinstance(preferences, dict):
+            for field in ("question", "open"):
+                if isinstance(data.get(field), str) and any(
+                    isinstance(value, str) and value.strip() in data[field] for value in preferences.values()
+                ):
+                    del data[field]
     selected = data.pop("evidence", [])
     known = {key for row in materials["実験"] for key in row["測定"]}
     if not isinstance(selected, list) or len(selected) > 3 or not set(selected) <= known:
@@ -142,7 +152,23 @@ def _parse(text, materials, ids):
         if (not isinstance(line, str) or len(line) > 120 or not line.isprintable()
                 or slack_reader.contains_private_text(line) or any(ch in line for ch in "<>`")):
             raise ValueError("棚卸しの内容を確認できません。")
-    return list(dict.fromkeys(selected)), data | local, admin
+    return list(dict.fromkeys(selected)), data | local, admin, preferences
+
+
+def _suggest(client, channel, sources, preferences):
+    """提案先は実際に発言した本人に固定する。誤った番号や不適切な候補は採用しない。"""
+    if not isinstance(preferences, dict):
+        return
+    seen = set()
+    for label, (owner, ts) in sources.items():
+        if label not in preferences or owner in seen or owner not in config.ALLOWED_USER_IDS:
+            continue
+        try:
+            text = plain_instruction(preferences[label], 120)
+        except ValueError:
+            continue
+        if memory.suggest(client, owner, channel, text, source=ts):
+            seen.add(owner)
 
 
 def _review_input(materials, folder, env, profile, channel, evidence, facts):
@@ -280,8 +306,10 @@ def _channel(client, store, run, run_turn, channel, state):
         if len(entry) > 2:
             earlier[thread] = [request for request, replied in entry[2].items()
                                if float(request) <= chat_after < replied and request not in previous]
+    sources = {}
     chats = slack_reader.nightly_conversations(client, channel, config.ALLOWED_USER_IDS, recent,
-                                              after=chat_after, until=due, earlier=earlier, reviewed=reviewed)
+                                              after=chat_after, until=due, earlier=earlier, reviewed=reviewed,
+                                              sources=sources)
 
     selected, result = [], {}
     status = "skipped"
@@ -291,11 +319,13 @@ def _channel(client, store, run, run_turn, channel, state):
         active = manager.active(channel)
         if can_share and (pending := manager.pending_for(channel)):
             materials["管理者の確認待ち"] = pending
-        selected, result, admin = _analyze(client, run, run_turn, channel, profile, materials, active, evidence, facts)
+        selected, result, admin, preferences = _analyze(
+            client, run, run_turn, channel, profile, materials, active, evidence, facts)
 
         def check_access(source=None):
             if (not _current(store, run) or owner not in config.ALLOWED_USER_IDS
                     or any(user not in config.ALLOWED_USER_IDS for _, user in recent)
+                    or any(memory.excluded(channel, ts) for ts in reviewed)
                     or source is not None and profiles.from_info(source) != profile):
                 return "access_changed"
 
@@ -314,6 +344,8 @@ def _channel(client, store, run, run_turn, channel, state):
             return stopped
         else:
             status = "reviewed"
+            if preferences:
+                _suggest(client, channel, sources, preferences)
 
     with threadstate.edit(key) as latest:
         if latest.get("scope") != target or latest.get("through") != after:

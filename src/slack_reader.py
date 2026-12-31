@@ -57,11 +57,16 @@ def _pauses(channel, thread):
     return [(Decimal(start), Decimal(end or "Infinity")) for start, end in threadstate.watch_pauses(state)]
 
 
-def _post(message, allowed, bot, *, pauses=()):
+def _post(channel, message, allowed, bot, *, pauses=()):
+    # 検索結果を組み立てる Bot の中でだけ読み込み、CLI に設定や個人メモを渡さない。
+    from . import memory
+
     text = message.get("text", "")
-    if not text.strip() or message.get("hidden") or message.get("subtype") not in (
+    if not text.strip() or message.get("hidden") or message.get("is_ephemeral") or message.get("subtype") not in (
         None, "file_share", "bot_message", "thread_broadcast", "me_message"
     ):
+        return None
+    if message.get("channel", channel) != channel or memory.excluded(channel, message["ts"]):
         return None
     user = message.get("user")
     if message.get("bot_id"):
@@ -161,13 +166,14 @@ def _context_page(client, channel, thread, **options):
         raise
 
 
-def nightly_conversations(client, channel, allowed, threads, *, after, until, earlier=None, reviewed=None):
+def nightly_conversations(client, channel, allowed, threads, *, after, until, earlier=None, reviewed=None,
+                          sources=None):
     """新しい順に指定された最大6スレッドで、対象期間の本人と当 Bot の発言だけを抜粋する。"""
     targets = [(ts, owner) for ts, owner in threads[:6] if owner in allowed]
     if not targets or until <= after or not internal_channel(client, channel):
         return []
     bot = client.auth_test()
-    samples = []
+    samples, speakers = [], {}
     for thread, owner in targets:
         posts = deque(maxlen=6)
         # 前日分は期間を広げず、返信が翌日になった依頼の投稿 ID だけを指定する。
@@ -190,7 +196,7 @@ def nightly_conversations(client, channel, allowed, threads, *, after, until, ea
                         continue
                 elif not after < float(_timestamp(ts)) <= until:
                     continue
-                post = _post(message, {owner}, bot, pauses=pauses)
+                post = _post(channel, message, {owner}, bot, pauses=pauses)
                 if not post:
                     continue
                 if not request:
@@ -199,10 +205,20 @@ def nightly_conversations(client, channel, allowed, threads, *, after, until, ea
                     posts.appendleft(post)
                     break
         if posts:
-            if reviewed is not None:
-                reviewed.update(p["ts"] for p in posts if p["user"] == owner)
-            samples.append({"会話": [{"発言者": "依頼者" if p["user"] == owner else "Research Agent",
-                                    "本文": _excerpt(p["text"], 400)} for p in posts]})
+            chat = []
+            for post in posts:
+                row = {"発言者": "Research Agent", "本文": _excerpt(post["text"], 400)}
+                if post["user"] == owner:
+                    row["発言者"] = "依頼者"
+                    if reviewed is not None:
+                        reviewed.add(post["ts"])
+                    if sources is not None:
+                        # 同じ本人の希望を見分けられるよう、この回だけの番号を渡す。
+                        row["発言者"] = speakers.setdefault(owner, f"依頼者{len(speakers) + 1}")
+                        row["発言番号"] = label = f"P{len(sources) + 1}"
+                        sources[label] = (owner, post["ts"])
+                chat.append(row)
+            samples.append({"会話": chat})
     return samples
 
 
@@ -246,7 +262,7 @@ def search_slack(client, channel, allowed, query, before=None):
                     if _more(replies):
                         result["partial_threads"].append(key)
             for message in posts:
-                post = _post(message, allowed, bot)
+                post = _post(channel, message, allowed, bot)
                 if not post or (i := post["text"].casefold().find(term)) < 0:
                     continue
                 if len(matches) >= 10:
@@ -290,7 +306,7 @@ def read_thread(client, channel, allowed, thread, after=None, *, experiment=None
                 continue
             if after and message["ts"] == ts:
                 continue
-            post = _post(message, allowed, bot, pauses=pauses)
+            post = _post(channel, message, allowed, bot, pauses=pauses)
             if post:
                 if posts and (len(post["text"]) > budget or len(posts) >= 50):
                     result["next_after"] = last
@@ -379,8 +395,8 @@ def _channel_papers(client, channel, after):
 
     def add(message, thread):
         nonlocal budget
-        post = _post(message, set(), bot)
-        if not post or message.get("is_ephemeral"):
+        post = _post(channel, message, set(), bot)
+        if not post:
             return True
         if len(post["text"]) > 12000:
             post.update(text=post["text"][:12000], truncated=True)
