@@ -2,7 +2,7 @@
 
 1 つのスレッドで研究を進めると、ターン（Slack の依頼を処理する単位）がいくつも続く。ターンをまたいで要るものをここに置く。
 - brief: スレッドの題と URL（bot.thread_brief）
-- review_questions: 本人にだけ表示した棚卸しの質問と時刻。通常の会話とは分けて持つ。
+- review_question: スレッドで回答を待っている研究方針の相談と投稿時刻。
 - mentions_only, watch_since, watch_pauses: 現在の返信設定、最後の指定時刻、自動返信を止めた期間
 - turns: 受けたのに、まだ終わっていない依頼（順番待ちも含む）。bot が途中で止まるとここに残り、次の起動で続きをさせる（bot.resume_thread）
 - replies: モデルの処理が終わり、Slack の受領を待っている通常の返信。再起動後も配信だけを続ける。
@@ -143,11 +143,16 @@ def take_followups(key, ts, reply_id):
     with edit(key) as state:
         turns = state.get("turns", {})
         first = turns[ts]
+        question = state.get("review_question")
         batch = []
         for stamp in sorted(turns, key=Decimal):
             if stamp == ts:
                 continue
             item = turns[stamp]
+            # 実行中に届いた相談への返事は、元の依頼への追記にせず質問と一緒に次のターンで渡す。
+            if (question and question["scope"] == first["target"]
+                    and Decimal(ts) <= Decimal(question["ts"]) < Decimal(stamp)):
+                break
             if (Decimal(stamp) <= Decimal((first["followups"] or [ts])[-1]) or not accepts_reply(state, stamp)
                     or not item.get("automatic") or not item.get("deferred_history")
                     or item.get("approved") or item.get("resumed")
@@ -191,12 +196,12 @@ def take_unfinished_turns():
 
 def personal_review(exchange, owner, target):
     review = exchange.get("review")
-    if review and exchange["user"] == owner and review["scope"] == target:
+    if review and not review.get("shared") and exchange["user"] == owner and review["scope"] == target:
         return review
 
 
 def handoff(key, scope, provider, allowed, *, owner=None, target=None):
-    """再開する CLI が知らない会話を渡す。本人にだけ見せた質問は回答と一緒に本人にだけ渡す。"""
+    """再開する CLI が知らない会話を渡す。旧版の個人宛ての質問は本人に限る。"""
     context = get(key).get("context", {})
     if context.get("scope") != scope:
         return "", []
@@ -209,7 +214,10 @@ def handoff(key, scope, provider, allowed, *, owner=None, target=None):
             continue
         if exchange["user"] not in allowed:
             continue
-        if review := personal_review(exchange, owner, target):
+        review = exchange.get("review")
+        if review and review.get("shared") and review["scope"] == target:
+            lines.append("スレッドでの研究方針の相談: " + review["question"])
+        elif personal_review(exchange, owner, target):
             lines.append("この投稿の前に本人にだけ表示した相談: " + review["question"])
         lines.append(exchange["text"])
     if not lines:
@@ -255,9 +263,12 @@ def remember_rejection(key, ts, owner, items):
 
 def remember(key, scope, provider, user, request, reply, files, *, attachments_through=None, review=None,
              ts=None, after=None):
-    """Slack での会話を短く保持する。本人だけに見せた相談は共有する本文と分ける。"""
+    """研究方針の相談と返事をまとめて、次のモデルに渡す会話に残す。"""
     with edit(key) as thread:
         # 応答を届けるまでは再開に備えて残し、同じターンで新たに表示した相談は消さない。
+        if review and review.get("shared"):
+            if thread.get("review_question") == review:
+                del thread["review_question"]
         questions = thread.get("review_questions", {})
         if review and questions.get(user) == review:
             del questions[user]

@@ -279,24 +279,31 @@ class ModelSelectionTest(BotTestCase):
             self.assertEqual(retry.args[0].count(text), 1)
         self.assertEqual(sessions.load()[self.KEY]["claude"]["id"], "E")
 
-    def show_review(self, question):
+    def show_review(self, question, *, legacy=False):
         self.bot.ALLOWED_USER_IDS.add("U2")
         self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", self.bot.ALLOWED_USER_IDS))
         self.profile = profiles.load("research", {"work_dir": str(self.folder)})
         self.lookup.return_value = self.profile
         self.enterContext(mock.patch.object(profiles, "current", return_value=self.profile))
         self.client.conversations_replies.return_value = {"messages": []}
-        self.client.chat_postEphemeral.return_value = {"ok": True, "message_ts": "101.000003"}
-        threadstate.update("_research_review:C1", pending=dict(
-            owner="U1", scope=controls.scope(self.profile), question=question, token="review",
-            fingerprint=research_memory.fingerprint(research_memory.documents(self.folder))))
+        scope = controls.scope(self.profile)
+        shown = "101.000003"
+        if not legacy:
+            self.client.chat_postMessage.return_value = {"ok": True, "channel": "C1", "ts": shown}
+            threadstate.update("_research_review:C1", pending=dict(
+                owner="U1", scope=scope, question=question, token="review",
+                fingerprint=research_memory.fingerprint(research_memory.documents(self.folder))))
         self.mention("100.1", "astra 今日の結果は？", thread=None)
-        self.assertIn(question, self.client.chat_postEphemeral.call_args.kwargs["text"])
+        if legacy:
+            threadstate.update(self.KEY, review_questions={"U1": dict(scope=scope, ts=shown, question=question)})
+        else:
+            self.assertIn(question, self.client.chat_postMessage.call_args.kwargs["text"])
+        self.client.chat_postEphemeral.assert_not_called()
         self.assertNotIn(question, self.codex.call_args.args[0])
 
-    def test_only_later_replies_by_the_recipient_get_the_question_even_after_switching_models(self):
+    def test_old_private_review_stays_with_its_recipient_even_after_switching_models(self):
         question = "正答数は同じでした。検索は5件に戻しますか？"
-        self.show_review(question)
+        self.show_review(question, legacy=True)
         self.reply("101.000002", "表示前の投稿")
         self.assertNotIn(question, self.codex.call_args.args[0])
         self.mention("101.1", "別の人", user="U2")
@@ -336,6 +343,21 @@ class ModelSelectionTest(BotTestCase):
         self.assertIsNone(self.codex.call_args.args[1])
         self.assertNotIn(question, self.codex.call_args.args[0])
 
+    def test_thread_review_follows_other_participants_and_models_after_posting(self):
+        question = "計測はここで区切りますか？"
+        self.show_review(question)
+        self.reply("101.000002", "相談より前の投稿")
+        self.assertNotIn(question, self.codex.call_args.args[0])
+        self.mention("101.1", "別のスレッド", thread=None, user="U2")
+        self.assertNotIn(question, self.codex.call_args.args[0])
+        self.mention("101.2", "opus そうして", user="U2")
+        self.assertIn(question, self.claude.call_args.args[0])
+        self.assertNotIn("review_question", threadstate.get(self.KEY))
+        self.mention("101.3", "astra その続き")
+        prompt = self.codex.call_args.args[0]
+        self.assertEqual(prompt.count(question), 1)
+        self.assertIn("そうして", prompt)
+
     def test_review_reply_does_not_reject_a_pending_command_and_buttons_do_not_consume_the_question(self):
         question = "評価の対象を増やしますか？"
         self.show_review(question)
@@ -356,7 +378,7 @@ class ModelSelectionTest(BotTestCase):
         self.assertIn(question, prompt)
         self.assertEqual([a["id"] for a in approvals.pending(self.KEY)], [second])
         self.mention("103.3", "他の人", user="U2")
-        self.assertIsNone(self.codex.call_args.args[1])
+        self.assertEqual(self.codex.call_args.args[1], "X")
         self.assertNotIn(question, self.codex.call_args.args[0])
 
     def pending_push(self, ts, name, runner):

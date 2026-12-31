@@ -96,7 +96,7 @@ def read(client, channel, owner, target, profile, *, scope_for, replacing=(), of
     review = threadstate.get("_research_review:" + channel).get("pending") or {}
     if (review.get("owner") == owner and review.get("scope") == target and review.get("shown")
             and review_card._current(profile, review)):
-        cards[review["shown"]] = "研究の決まりの見直し（元のスレッドで確認）"
+        cards[review.get("card_ts") or review["shown"]] = "研究の決まりの見直し（元のスレッドで確認）"
 
     result = {"items": [], "incomplete": bool(replacing)}
     improvements = {}

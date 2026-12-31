@@ -185,7 +185,7 @@ class Turn:
             threadstate.personal_review(row, self.owner, self.target) for row in previous.get("exchanges", []))
         self.resume, self.cli_scope = sessions.for_turn(
             self.key, self.provider, self.memories.session_scope(self.scope), self.owner, self.target,
-            review=self.review, prior_review=prior_review,
+            review=self.review and not self.review.get("shared"), prior_review=prior_review,
         )
         if self.profile.transient:
             sessions.detach(self.key, self.provider)

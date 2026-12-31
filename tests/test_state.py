@@ -76,6 +76,15 @@ class StateTests(unittest.TestCase):
         self.legacy.rename(self.backup)
         self.assertEqual(threadstate.get(self.key), {"model": "astra"})
 
+    def test_reply_after_review_is_not_merged_into_the_earlier_request(self):
+        turn = dict(user="U1", model="opus", effort="medium", scope=[], target="lab", automatic=True,
+                    deferred_history=True, prompt="依頼", files=[], followups=[])
+        turns = {"100.1": turn, "100.2": dict(turn, prompt="補足"), "100.4": dict(turn, prompt="そうして")}
+        threadstate.update(self.key, turns=turns, review_question=dict(ts="100.3", scope="lab", question="続けますか？"))
+        batch = threadstate.take_followups(self.key, "100.1", "reply")
+        self.assertEqual([ts for ts, _ in batch], ["100.2"])
+        self.assertEqual(threadstate.get(self.key)["turns"]["100.4"]["prompt"], "そうして")
+
     def test_failed_write_rolls_back_and_releases_the_thread(self):
         threadstate.update(self.key, model="astra")
         with self.assertRaises(TypeError):

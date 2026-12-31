@@ -1,10 +1,10 @@
-"""夜間の確認事項を、次に研究者が話しかけたとき本人にだけ見せる。"""
+"""夜間の相談は研究スレッドで共有し、教訓の変更は依頼者が決める。"""
 
 import logging
 from decimal import Decimal
 
-from . import config, controls, profiles, research_memory, sessions, slack_delivery, threadstate
-from .slack_blocks import actions, labeled, plain, proposal_blocks
+from . import config, controls, profiles, research_memory, sessions, slack_delivery, slack_reader, threadstate
+from .slack_blocks import actions, labeled, plain, posted_ts, proposal_blocks
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +40,8 @@ def _card(item, can_share):
     """操作する決まりとボタンをひとまとまりにし、研究方針の相談をその下に分ける。"""
     blocks, choices = [], []
     action = item.get("action", "add")
-    if item.get("lesson") or action == "delete":
+    # 手書きの教訓は変更前の行をそのまま表示する。個人情報などを含む行は提案から外す。
+    if (item.get("lesson") or action == "delete") and not slack_reader.contains_private_text(item.get("before", "")):
         title, label = {
             "add": ("この研究の決まりに追加しますか？", "この研究に追加"),
             "edit": ("この研究の決まりを変更しますか？", item.get("subject", "この決まり") + "を変更"),
@@ -65,7 +66,8 @@ def _card(item, can_share):
 
 def question_for(state, owner, ts, target=None):
     """表示より先に投稿され、処理を待っていた発言には質問を添えない。"""
-    question = state.get("review_questions", {}).get(owner)
+    # 旧版で本人にだけ送った質問は、引き続きその人に限って参照する。
+    question = state.get("review_question") or state.get("review_questions", {}).get(owner)
     if question and (target is None or question["scope"] == target) and Decimal(ts) > Decimal(question["ts"]):
         return question
 
@@ -82,26 +84,27 @@ def show(client, channel, thread, owner, target):
                      and config.ADMIN_CHANNEL_ID and config.ADMIN_CHANNEL_ID == item["admin"]
                      and controls.improvements().proposal_source(client, channel))
         card, choices = _card(item, can_share)
-        shown = dict(item, shown=thread, choices=choices) if choices else None
+        shown = dict(item, shown=thread, choices=choices, card_ts=None) if choices else None
         if not _replace(key, item, shown):
             return
+        if not card["blocks"]:
+            return
         try:
-            response = slack_delivery.without_retries(client).chat_postEphemeral(
-                channel=channel, thread_ts=thread, user=owner, **card)
+            response = slack_delivery.without_retries(client).chat_postMessage(
+                channel=channel, thread_ts=thread, mrkdwn=False, unfurl_links=False, unfurl_media=False, **card)
         except Exception as exc:
-            # 一時カードは配信履歴を照合できない。未送信と分かるときだけ次の会話で再試行する。
+            # Slack が受け取った可能性があれば、次の会話で同じ案を二重に投稿しない。
             if slack_delivery.not_sent(exc):
                 _replace(key, shown, item)
             raise
-        # 一時メッセージはスレッドの履歴から読み直せない。教訓のボタンとは別に質問を残す。
-        if item.get("question") and response.get("ok") is True:
-            ts = response["message_ts"]
-            if not isinstance(ts, str) or not Decimal(ts).is_finite():
-                raise ValueError("質問の表示時刻を確認できませんでした。")
+        ts = posted_ts(response, channel)
+        if not isinstance(ts, str) or not Decimal(ts).is_finite():
+            raise ValueError("相談の投稿時刻を確認できませんでした。")
+        if shown:
+            _replace(key, shown, dict(shown, card_ts=ts))
+        if item.get("question"):
             with threadstate.edit(sessions.thread_key(channel, thread)) as state:
-                state.setdefault("review_questions", {})[owner] = {
-                    "scope": target, "ts": ts, "question": item["question"],
-                }
+                state["review_question"] = dict(scope=target, ts=ts, question=item["question"], shared=True)
     except Exception as exc:
         log.warning("夜間の確認案を表示できませんでした (%s)", type(exc).__name__)
 
@@ -116,13 +119,23 @@ def respond(client, body, reply=None):
             or action.get("value") != item["token"] or choice not in item["choices"]
             or choice == "share" and not _shareable(item)):
         return
+    shared = "card_ts" in item
+    message = body.get("message", {})
+    if shared and (message.get("thread_ts") != item["shown"]
+                   or item["card_ts"] and message.get("ts") != item["card_ts"]):
+        return
+
+    def announce(text):
+        if shared:
+            client.chat_postMessage(channel=channel, thread_ts=item["shown"], text=text)
+        elif reply:
+            reply(text=text, replace_original=False)
+
     try:
         profile = profiles.current(client, channel)
     except Exception as exc:
         log.warning("教訓の反映先を確認できませんでした (%s)", type(exc).__name__)
-        if reply:
-            reply(text="研究フォルダを確認できませんでした。もう一度ボタンを押してください。",
-                  response_type="ephemeral", replace_original=False)
+        announce("研究フォルダを確認できませんでした。もう一度ボタンを押してください。")
         return
     if not _current(profile, item):
         if reply:
@@ -154,12 +167,13 @@ def respond(client, body, reply=None):
         _replace(key, None, item)
     elif reply:
         try:
-            # ボタンで決めるのは教訓だけ。研究の方針についての質問は本人の手元に残す。
+            # 教訓を決めても、研究方針の相談は元の投稿と同じ範囲に残す。
             if question := item.get("question"):
-                reply(text=question, blocks=[plain(question)], replace_original=True, response_type="ephemeral")
+                visibility = {"response_type": "in_channel"} if shared else {}
+                reply(text=question, blocks=[plain(question)], replace_original=True, **visibility)
             else:
                 reply(delete_original=True)
         except Exception:
-            log.warning("確認済みの一時カードを閉じられませんでした。")
+            log.warning("確認済みのカードを閉じられませんでした。")
     if notice:
-        client.chat_postEphemeral(channel=channel, thread_ts=item["shown"], user=owner, text=notice)
+        announce(notice)
