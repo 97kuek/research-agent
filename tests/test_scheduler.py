@@ -382,7 +382,15 @@ class SchedulerTest(SchedulerCase):
         self.assertEqual(self.saved(), ("sent", None))
 
     def test_unconfirmed_delivery_checks_history_without_reposting(self):
-        run = self.prepare()
+        # 参照した共有事項が有効なら、受領不明の本文を照合用に残す。
+        target = self.params["scope"]
+        refs = {"team": "T1", "shared": [["m1", 1]]}
+        memories = scheduler.memory.Context("C1", "U1", target, shared=True, refs=refs)
+        store = mock.Mock()
+        store.shared.return_value = [{"id": "m1", "version": 1}]
+        self.enterContext(mock.patch.object(scheduler.memory, "access", return_value=(store, "T1", target)))
+        with mock.patch.object(scheduler.memory, "prepare", return_value=memories):
+            run = self.prepare()
         self.post.side_effect = TimeoutError("投稿の成否が不明")
         for offset in (0, 30, 150):
             self.defer_delivery(self.due + offset)
@@ -394,6 +402,7 @@ class SchedulerTest(SchedulerCase):
         status, retained = self.saved()
         self.assertEqual(status, "unconfirmed")
         self.assertEqual(json.loads(retained)["text"], "集計結果")
+        self.assertEqual(json.loads(retained)["memory"], refs)
         self.assertFalse(self.store.current(run["run_id"]))
         restarted = controls.store()
         restarted.recover()

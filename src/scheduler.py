@@ -160,14 +160,13 @@ def deliver(client, store, run, post_reply, upload_outbox):
             if profile is None:
                 store.finish(rid, "access_changed")
                 return
-            memory.check(client, run["owner"], run["channel"], run["scope"], payload.get("memory"))
+            try:
+                memory.check(client, run["owner"], run["channel"], run["scope"], payload.get("memory"))
+            except (PermissionError, ValueError):
+                store.finish(rid, "access_changed")
+                return
             if slack_delivery.send_chunk(client, run["channel"], run["thread"] or None, payload, post_reply, save):
                 break
-    except (PermissionError, ValueError):
-        if not payload.get("memory"):
-            raise
-        store.finish(rid, "access_changed")
-        return
     except Exception as exc:
         if not slack_delivery.temporary(exc):
             raise
