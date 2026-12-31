@@ -115,6 +115,12 @@ class NotionTurnsTest(BotTestCase):
                 self.assertEqual(seen["followup"], self.api.create.return_value)
                 self.assertEqual(self.post.call_args.args[1:4], ("C1", thread, "今週の測定を保存しました。"))
                 self.client.chat_postEphemeral.assert_not_called()
+                self.api.search.return_value = {"items": [{"dates": {"集計対象": fields["集計対象"]}}]}
+                key = seen["result"]["items"][0]["database"]
+                listing = self.turn(model, thread=thread, request="Notion の予定ある？",
+                                    tool=("search_notion", {"database": key}))
+                self.api.search.assert_called_once_with(source)
+                self.assertEqual(listing["result"], self.api.search.return_value)
 
     def test_same_title_targets_have_distinct_keys_private_to_the_requester(self):
         name = "架空の合同ゼミ"

@@ -70,9 +70,28 @@ class NotionTest(unittest.TestCase):
 
     def test_foreign_query_result_cannot_leak_content(self):
         self.call.return_value = {**EMPTY, "results": [PAGE]}
-        with self.assertRaises(NotionError):
-            self.api.search(OTHER, "検索")
+        for query in (None, "検索"):
+            with self.assertRaises(NotionError):
+                self.api.search(OTHER, query)
+        self.assertEqual(self.call.call_count, 2)
+
+    def test_list_dates_without_opening_pages_and_keep_text_search(self):
+        period = {"start": "2026-12-28", "end": "2027-01-04"}
+        fields = {**PAGE["properties"], "開催期間": {"type": "date", "date": period},
+                  "締切": {"type": "date", "date": {"start": "2026-12-31", "end": None}},
+                  "別の列": {"type": "rich_text", "rich_text": [{"plain_text": "本文以外"}]}}
+        page = {**PAGE, "properties": fields}
+        data = {**EMPTY, "results": [page], "next_cursor": "next"}
+        self.call.side_effect = [data, data, MARKDOWN, PARENT, {**EMPTY, "results": [BLOCK]}]
+        result = self.api.search(SOURCE, cursor="start")
         self.call.assert_called_once()
+        self.assertEqual(self.call.call_args.args[2]["start_cursor"], "start")
+        self.assertEqual(result["items"], [{"title": "定例会議", "id": ID, "url": URL,
+                                            "dates": {"開催期間": period, "締切": "2026-12-31"}}])
+        self.assertEqual(result["next_cursor"], "next")
+        self.assertTrue(result["truncated"])
+        self.assertIn("精度", self.api.search(SOURCE, "検索時間")["items"][0]["snippet"])
+        self.assertEqual(self.api.search_children(SOURCE)["items"], [{"title": "研究会", "id": ID, "url": URL}])
 
     def test_create_checks_title_then_writes_dates_to_the_selected_database(self):
         period = {"start": "2028-02-29", "end": "2028-03-02"}

@@ -128,6 +128,11 @@ def _query(value):
     return value.strip()
 
 
+def _search_size(query):
+    # 一覧は1回で返る。本文検索は行ごとに API を呼ぶため少数ずつ調べる。
+    return 25 if query is None else 5
+
+
 def _rich(value):
     return [{"type": "text", "text": {"content": value}}]
 
@@ -290,33 +295,42 @@ class Notion:
         text = data["markdown"]
         return text, bool(data.get("truncated") or data.get("unknown_block_ids") or "<unknown " in text)
 
-    def search(self, source, query, cursor=None):
-        """指定したデータソースだけを、更新順に5件ずつ本文まで調べる。"""
+    def search(self, source, query=None, cursor=None):
+        """一覧は行の情報だけを使い、キーワード検索のときだけ本文を取得する。"""
         source = _id(source)
         data = self._request("POST", f"data_sources/{source}/query", {
-            "result_type": "page", "page_size": 5, **_cursor(cursor),
+            "result_type": "page", "page_size": _search_size(query), **_cursor(cursor),
             "sorts": [{"timestamp": "last_edited_time", "direction": "descending"}],
         })
-        pages = [{**_page(row, source), "title": _title(row["properties"])} for row in data["results"]]
+        pages = []
+        for row in data["results"]:
+            props = row["properties"]
+            dates = {key: _plain(field) for key, field in props.items() if field["type"] == "date"}
+            pages.append({**_page(row, source), "title": _title(props), "dates": dates})
         return self._matches(query, data, pages)
 
-    def search_children(self, source, query, cursor=None):
+    def search_children(self, source, query=None, cursor=None):
         """選択した親ページの直下にある子ページのみを対象にする。"""
         source = self.parent(source)["id"]
-        data, pages = self._children(source, cursor, 5)
+        data, pages = self._children(source, cursor, _search_size(query))
         return self._matches(query, data, pages)
 
     def _matches(self, query, data, pages):
-        query = _query(query).casefold()
+        if query is not None:
+            query = _query(query).casefold()
         items, truncated = [], False
         for page in pages:
             title = page["title"]
-            text, partial = self._body(page["id"])
-            truncated |= partial
-            index = text.casefold().find(query)
-            if index >= 0 or query in title.casefold():
+            if query is not None:
+                text, partial = self._body(page["id"])
+                truncated |= partial
+                index = text.casefold().find(query)
+                if index < 0 and query not in title.casefold():
+                    continue
                 start = max(0, index - 100)
-                items.append({**page, "title": title[:240], "snippet": text[start:start + 400]})
+                page["snippet"] = text[start:start + 400]
+            truncated |= len(title) > 240
+            items.append({**page, "title": title[:240]})
         return _listing(data, items, truncated)
 
     def read(self, source, page):
