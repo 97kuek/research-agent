@@ -2,45 +2,44 @@
 
 ## 概要
 
-Slack で研究の問いを相談し、実験を始め、結果を確かめるための常駐 Bot です。**1チャンネルに1研究、1スレッドに1実験**。Claude Code と Codex を途中で切り替えても、同じスレッドで続きを頼めます。
+**Slack で研究の相談から実験結果の確認まで進められる、自己運用型の研究アシスタントです。**
 
-**[初めて導入する](#初回セットアップ)**　·　[招待済みのチャンネルで頼む](#呼び出し方)　·　[機能と使い方](docs/features.md)　·　[運用とトラブル対応](docs/operations.md)
+1チャンネルに1研究、1スレッドに1実験。Claude Code と Codex を切り替えても、同じスレッドで続きを頼めます。
+
+[初めて導入する](#初回セットアップ) · [招待済みのチャンネルで使う](#呼び出し方) · [運用で困ったとき](docs/operations.md) · [公開前の検証状況](docs/release.md)
+
+**相談例**　架空のデータを使った [Codex の回答](docs/release.md#分野の違う相談を試す) です。
+
+> **研究者**　地域別の調査で賛成がAは10人中8人、Bは90人中36人。全員で何％？
+>
+> **Research Agent**　全員では44％が賛成です。AとBを合わせると、100人中44人（8人＋36人）が賛成です。
 
 ## 呼び出し方
 
-研究チャンネルで `@Research Agent` を入力し、Slack の候補からアプリを選びます。初回の「▶︎オンボーディング」には、そのまま返信できます。
-
-> **あなた**　@Research Agent 検索結果を5件から10件に増やす価値があるか、何を比べればいい？
->
-> **Research Agent**　同じ100問で正答数と平均回答時間を比べましょう。正答数が変わらず遅くなるなら、5件を維持する判断ができます。
->
-> **あなた**　その条件で実験を提案して。
-
-実験案には、何を比べてどう決めるか、CPU と共有 GPU のどちらを使うかが出ます。実行方法は本人が **詳細** で確認できます。**開始** を押すと専用スレッドができ、報告が届くと元のカードから **結果を見る** を開けます。[実験の手順](docs/operations.md#実験を開始する)
+Slack で `@Research Agent` を候補から選び、知りたいことを一言添えてください。初回の「▶︎オンボーディング」と相談中のスレッドでは、そのまま返信できます。
 
 | やりたいこと | Slack に送る文 |
 | --- | --- |
-| 自分だけに使い方を表示 | `@Research Agent` |
-| [自分のメモリー](docs/memory-design.md)を確認 | `@Research Agent 僕のこと、何を覚えてる？` |
-| 呼び名と話し方を伝える | `@Research Agent ユウと呼んで。気軽な口調で話して` |
-| この研究だけ話し方を変える | `@Research Agent このチャンネルでは敬語でお願い` |
-| このスレッドでモデルと考える深さを指定 | `@Research Agent opus high 結果を検討して` |
-| [判断待ちを確認](docs/features.md#判断待ちと実行情報) | `@Research Agent 今、僕が決めることある？` |
-| 続きを Codex に依頼 | `@Research Agent astra medium 先週の実験と比べて` |
-| [論文の執筆](.agents/skills/README.md#論文の執筆) | `@Research Agent この実験の結果を英語で表にして、今の LaTeX 原稿に入れて` |
-| [スライド](.agents/skills/slides/SKILL.md)を作成 | `@Research Agent この実験の結果を5分の発表用に、HTMLスライド3枚にまとめて` |
-| [週報](docs/operations.md#毎週の利用レポート)を今見る | `@Research Agent 利用レポートをお願い` |
-| 定期実行を依頼 | `@Research Agent 毎週月曜の朝9時に、新着論文を調べて` |
+| 新しい研究を始める | `@Research Agent このテーマで、まず何を読めばいい？` |
+| 既存の研究を引き継ぐ | `@Research Agent 添付した研究メモから、次に決めることを整理して` |
+| 実験する | `@Research Agent この2通りで作業時間を比べたい。実験を提案して` |
+| 途中でモデルを替える | `@Research Agent opus high さっきの結果を別の視点から見て` |
+| 自分の設定を確かめる | `@Research Agent 僕のこと、何を覚えてる？` |
 
-[モデルの指定と会話の引き継ぎ](docs/features.md#会話とモデル) · [研究の記録](docs/research-memory.md) · [Notion 連携](docs/notion.md)
+- **開始** を押すと実験専用のスレッドができます。終了後は **結果を見る** から報告を開けます。
+- 使い方に迷ったら `@Research Agent` だけ送ります。案内は自分だけに表示されます。
+- [論文・図・スライドの作成](docs/features.md#研究を始める) · [定期実行と Notion](docs/features.md#定期実行と-notion) · [判断待ちの確認](docs/features.md#判断待ちと実行情報)
 
 ## 権限
 
-**研究用コマンドはサーバー上で、Bot と同じ Linux ユーザーの権限で実行されます。** 研究専用のユーザーを用意し、依頼を許可する人と作業フォルダを絞ってください。実験の開始や Git の push には本人の承認が必要です。[操作の制限](docs/operations.md#ボタンが必要な操作)はスクリプトの内部まで検査しません。
+**信頼できるメンバーで使い、専用の Linux ユーザーを用意してください。** 研究用のコマンドは Bot と同じ権限で動きます。
 
-**チャンネルの参加者は、依頼、添付、メモリーの確認結果を読めます。** モデルは会話から今後も役立つ好みや背景を覚え、同じ Slack ワークスペースの別の研究でも本人への回答に使います。[記憶する範囲と訂正方法](docs/memory-design.md)
-
-メモリーの本文はサーバーの `runtime/memory/` に個人と研究室を分けて平文で保存します。会話や資料は Git 管理外の `runtime/` や各 CLI の履歴にも残ります。トークンはサーバーの `config/.env` にだけ保存し、Slack やチャットには貼りません。
+| 事前に確認すること | 動作 |
+| --- | --- |
+| 誰が実行できるか | 許可した Slack メンバーが対象。実験開始や Git の push は本人が承認します。[操作の制限](docs/operations.md#ボタンが必要な操作)はスクリプトの内部まで検査しません。 |
+| 誰に見えるか | 依頼・添付・返信・本人が確認したメモリーはチャンネル参加者に見えます。研究資料を扱える人だけを招待してください。 |
+| どこに残るか | [メモリー](docs/memory-design.md)は `runtime/memory/` に平文で保存。同じワークスペース内で本人の好みを引き継ぎます。会話・添付は `runtime/` や各 CLI の履歴にも残ります。 |
+| 自動処理と料金 | 毎晩0時の棚卸しと金曜19時の[週報](docs/operations.md#毎週の利用レポート)があります。モデルの利用枠を使い、契約によっては費用がかかります。 |
 
 ## 初回セットアップ
 
@@ -48,7 +47,11 @@ Slack で研究の問いを相談し、実験を始め、結果を確かめる�
 
 ### 1. サーバーを準備する
 
-Git、[uv](https://docs.astral.sh/uv/getting-started/installation/)、tmux を用意し、Bot を動かすユーザーで [Claude Code](https://code.claude.com/docs/en/quickstart) か [Codex CLI](https://developers.openai.com/codex/cli/) にログインします。両方使う場合は両方にログインします。[対応バージョンと追加ソフト](CONTRIBUTING.md#動作環境)
+- Linux に Git、[uv](https://docs.astral.sh/uv/getting-started/installation/)、tmux を用意します。Python は 3.12 以上が必要です。
+- Bot を動かすユーザーで [Claude Code](https://code.claude.com/docs/en/quickstart) か [Codex CLI](https://developers.openai.com/codex/cli/) にログインします。どちらか一方で始められます。
+- メモリーと実験の作図には bubblewrap を使います。[対応バージョンと追加ソフト](CONTRIBUTING.md#動作環境)
+- 既存の Bot を更新する場合は [更新手順](docs/operations.md#更新時の注意) へ進んでください。
+- 試用版のソース一式を受け取った場合は、展開先の `pyproject.toml` がある場所で `uv sync --locked` から始めます。Bot 自身のコード変更をブランチに保存するには Git の履歴が必要です。
 
 ```bash
 git clone https://github.com/97kuek/research-agent.git
@@ -79,7 +82,7 @@ chmod 600 config/.env
 
 ### 3. トークン2つと自分の ID を保存する
 
-サーバー上の `config/.env` をエディタで開き、次の3つを保存します。
+サーバー上の `config/.env` をエディタで開き、次の3つを保存します。**トークンは Slack やチャットに貼らず、このファイルだけに保存してください。**
 
 **① Bot 用（`SLACK_BOT_TOKEN`）**
 
@@ -111,14 +114,22 @@ ADMIN_CHANNEL_ID=
 
 ### 4. 起動して2か所に招待する
 
-`research-agent` フォルダで Bot を1つだけ起動します。
+まず `research-agent` フォルダで `uv run research-agent --check` を実行します。診断は Slack に接続せず、ローカルの設定を確認します。
+
+![検証環境での初回診断。両方の CLI がログイン済み。Office 変換だけは追加ソフトが必要](docs/images/check.png)
+
+| 表示 | 次の操作 |
+| --- | --- |
+| 要修正 | 表示された項目を直して、同じ診断をもう一度実行します。 |
+| 注意 | 対象の機能を使うときに追加設定します。 |
+| 基本設定を確認しました | 次のコマンドで Bot を1つ起動します。 |
 
 ```bash
-tmux new-session -d -s research-agent ./scripts/run.sh
+tmux new-session -d -s research-agent uv run research-agent
 tail -F runtime/bot.log
 ```
 
-`Slack Socket Mode hello received` が出たら接続完了です。Ctrl+C でログ表示を閉じても Bot は動き続けます。
+`Slack Socket Mode hello received` が出たら Slack に接続できました。Ctrl+C でログ表示を閉じても Bot は動き続けます。
 
 Slack のチャンネルで `@Research Agent` を候補から選んで送信し、確認が出たら **チャンネルに追加** を押します。[チャンネル名 → エージェントとアプリ](https://slack.com/intl/ja-jp/help/articles/360001537467) からも追加できます。
 
@@ -129,7 +140,9 @@ Slack のチャンネルで `@Research Agent` を候補から選んで送信し�
 
 ### 5. 研究チャンネルで一問試す
 
-「▶︎オンボーディング」に「検索の速さと精度を比べる方法を一つ教えて」と返信します。質問への回答が届けば完了です。使ったモデルは「今の回答はどのモデル？」と聞くと確認できます。
+1. 「▶︎オンボーディング」に「作業時間を比べたい。まず何を決める？」と返信します。
+2. 回答が届いたら、同じスレッドで「今の回答はどのモデル？」と聞きます。
+3. 試し終えたら、実際の研究の問いや手元のメモを伝えます。
 
 | インストール済みの CLI | 研究チャンネル | 管理チャンネル |
 | --- | --- | --- |
@@ -144,6 +157,7 @@ Slack のチャンネルで `@Research Agent` を候補から選んで送信し�
 | 症状 | 確認すること |
 | --- | --- |
 | 接続完了のログが出ない | 2つのトークンが同じアプリのものか、接続用に `connections:write` が付いているかを確認します。 |
+| 管理者に招待を頼むよう表示された | 管理者が管理用チャンネルに招待した後、元のチャンネルで `@Research Agent` だけ送ります。 |
 | 招待済みで案内がない | 管理者の ID を2か所に設定したか確認し、`@Research Agent` だけ送ります。未設定なら **管理チャンネルにする** または **研究フォルダを作る** を選べます。外部共有チャンネルや DM は自動設定の対象外です。 |
 | Slack には接続したがモデルの応答がない | Bot と同じユーザーで、表示された CLI のインストール、ログイン、モデルの利用可否を確認します。CLI を追加した場合は Bot を再起動し、同じスレッドで質問を送ります。 |
 | フォルダを作れない | 同名の既存フォルダには自動接続しません。[既存フォルダの指定方法](docs/research-memory.md#既存フォルダを使うときとチャンネル名を変えるとき)を確認してください。 |
@@ -154,6 +168,6 @@ Slack のチャンネルで `@Research Agent` を候補から選んで送信し�
 
 画面例は Slack 公式の[アプリ作成と接続用トークン](https://docs.slack.dev/tools/bolt-js/tutorials/custom-steps-workflow-builder-new/#create-app)、[Bot 用トークン](https://docs.slack.dev/tools/bolt-python/creating-an-app/)、[インストールと招待](https://docs.slack.dev/tools/python-slack-sdk/tutorial/uploading-files/#installing)から該当箇所を撮影しました。言語や表示形式でボタン名が異なる場合があります。
 
-[設計・運用のドキュメント一覧](docs/README.md) · [スキルを追加する](.agents/skills/README.md#スキルを追加するとき) · [開発と動作確認](CONTRIBUTING.md)
+[設計・運用のドキュメント一覧](docs/README.md) · [スキルを追加する](.agents/skills/README.md#スキルを追加するとき) · [開発と動作確認](CONTRIBUTING.md) · [改善に参加する](CONTRIBUTING.md#改善を共有する)
 
 [slack-app]: https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Research%20Agent%22%2C%22description%22%3A%22Claude%20Code%20%E3%81%BE%E3%81%9F%E3%81%AF%20Codex%20%E3%81%AB%E7%A0%94%E7%A9%B6%E3%82%BF%E3%82%B9%E3%82%AF%E3%82%92%E4%BE%9D%E9%A0%BC%E3%81%99%E3%82%8B%22%2C%22background_color%22%3A%22%232c2d30%22%7D%2C%22features%22%3A%7B%22bot_user%22%3A%7B%22display_name%22%3A%22Research%20Agent%22%2C%22always_online%22%3Atrue%7D%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22bot%22%3A%5B%22app_mentions%3Aread%22%2C%22chat%3Awrite%22%2C%22files%3Awrite%22%2C%22files%3Aread%22%2C%22channels%3Ahistory%22%2C%22groups%3Ahistory%22%2C%22channels%3Aread%22%2C%22groups%3Aread%22%5D%7D%7D%2C%22settings%22%3A%7B%22event_subscriptions%22%3A%7B%22bot_events%22%3A%5B%22app_mention%22%2C%22member_joined_channel%22%2C%22message.channels%22%2C%22message.groups%22%5D%7D%2C%22interactivity%22%3A%7B%22is_enabled%22%3Atrue%7D%2C%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Atrue%2C%22token_rotation_enabled%22%3Afalse%7D%7D
