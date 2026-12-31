@@ -22,7 +22,6 @@ from .usage import Usage
 
 log = logging.getLogger(__name__)
 _lock = threading.RLock()
-CARD_TTL = 3600
 _GPU_WAIT = "GPU は使用中です。空いたら「開始」を押してください。"
 _SLACK_WAIT = "Slack との通信に失敗しました。時間をおいてもう一度「開始」を押してください。"
 _ANALYSIS_FAILED = "結果の分析が途中で止まりました。このスレッドで「記録からもう一度分析して」と依頼できます。"
@@ -290,7 +289,7 @@ def _start(client, card):
             raise ValueError("実験の権限を確認できませんでした。") from exc
 
     def checked_resources():
-        if time.time() - run["at"] > CARD_TTL:
+        if time.time() - run["at"] > controls.CARD_TTL:
             raise ValueError("確認から1時間を過ぎました。再度依頼してください。")
         profile = checked_profile()
         if run["uuid"]:
@@ -331,10 +330,7 @@ def _start(client, card):
     if not reuse:
         threadstate.update(key, model=run["model"], effort=run["effort"])
     try:
-        link = client.chat_getPermalink(channel=run["channel"], message_ts=run["parent_ts"])
-        if link.get("channel", run["channel"]) != run["channel"]:
-            raise ValueError("実験の投稿先を確認できません。")
-        run["permalink"] = link["permalink"]
+        run["permalink"] = slack_reader.permalink(client, run["channel"], run["parent_ts"])
     except Exception as exc:
         if reuse:
             if slack_delivery.temporary(exc):
@@ -625,8 +621,7 @@ def _deliver_figure(client, key, run, profile):
 def _result_card(client, run, can_retry):
     channel = run["channel"]
     try:
-        response = client.chat_getPermalink(channel=channel, message_ts=run["result_card"]["ts"])
-        report_link = response.get("permalink") if response.get("channel", channel) == channel else None
+        report_link = slack_reader.permalink(client, channel, run["result_card"]["ts"])
     except Exception as exc:
         if not run.get("permalink") and can_retry and slack_delivery.temporary(exc):
             raise
@@ -911,7 +906,7 @@ def poll(client, run_turn, post_reply, submit, *, recover=False):
                     _poll_one(client, key, run, run_turn, post_reply, submit, recover)
                 for owner, card in state.get("experiment_cards", {}).items():
                     pending = card.get("values", {})
-                    if (pending and now - pending["at"] > CARD_TTL
+                    if (pending and now - pending["at"] > controls.CARD_TTL
                             and pending["channel"] == key.split(":", 1)[0] and pending["owner"] == owner
                             and controls.matching_card(key, owner, "experiment", card["ts"], card["token"])):
                         submit(_expire_card, client, pending, card["ts"])

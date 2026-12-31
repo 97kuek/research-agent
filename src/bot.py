@@ -174,14 +174,12 @@ def accept(event):
     return True
 
 
-def permalink(client, channel, ts):
+def optional_permalink(client, channel, ts):
     try:
-        response = client.chat_getPermalink(channel=channel, message_ts=ts)
-        if response.get("channel", channel) == channel:
-            return response["permalink"]
+        return slack_reader.permalink(client, channel, ts)
     except Exception:
         log.warning("could not get permalink for %s:%s", channel, ts)
-    return ""
+        return ""
 
 
 def route(client, event, prompt, model, effort=None, *, automatic=False, profile=None):
@@ -377,10 +375,7 @@ def on_feedback(ack, body, client):
                 show_feedback_result(client, key, card)
             return
         pending = feedback.pending() or {}
-        review = pending.get("review") or {}
-        if (pending.get("thread") != key or card["branch"] != pending.get("branch")
-                or pending.get("approved_by") not in (None, user)
-                or card["digest"] and (not review.get("shown") or card["digest"] != review.get("digest"))):
+        if not feedback.matches_card(pending, key, card, user):
             return
         name = action["action_id"]
         if pending.get("commit") and pending["remote"] and card.get("commit") != pending["commit"]:
@@ -599,7 +594,7 @@ def thread_brief(client, key, state, target, *, parent=None, prompt=""):
             _, text = pick_effort(re.sub(r"<@[A-Z0-9]+>", "", root.get("text", "")).strip())
             brief["title"] = (text.splitlines() or ["分からない"])[0][:100]
     if not brief.get("url"):
-        brief["url"] = permalink(client, channel, thread_ts)
+        brief["url"] = optional_permalink(client, channel, thread_ts)
     if brief != cached:
         threadstate.update(key, brief=brief)
     title = run["title"] if run else brief.get("title")
@@ -1193,7 +1188,7 @@ def on_improvement(ack, body, client):
 
     def prepare_code():
         try:
-            busy = feedback.start(key, permalink(client, channel, ts))
+            busy = feedback.start(key, optional_permalink(client, channel, ts))
         except Exception:
             log.exception("failed to start feedback")
             return "修正用の作業場を準備できませんでした。もう一度「修正案を作る」を押してください。"

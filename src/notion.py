@@ -7,10 +7,19 @@ import sqlite3
 import sys
 
 from . import config, profiles, slack_reader
-from .notion_api import Notion, NotionError, NotionTemporaryError, NotionUnauthorized
+from .notion_api import Notion, NotionError, NotionTemporaryError, NotionUnauthorized, _encode
 from .notion_auth import Auth
 from .setup_notion import CHECK_HINT
 from .slack_blocks import labeled, plain
+
+
+# ツールから指定できるのはこの4操作だけ。既存のページの更新は承認カードを通す。
+_METHODS = {
+    "notion_schema": {"database": "schema", "page": "parent"},
+    "search_notion": {"database": "search", "page": "search_children"},
+    "read_notion": {"database": "read", "page": "read_child"},
+    "add_notion_page": {"database": "create", "page": "create_child"},
+}
 
 
 def account():
@@ -135,26 +144,10 @@ def grant(owner, channel, value, *, verify=False):
 
 
 def _call(api, binding, name, args):
-    source = binding.source_id
-    if binding.kind == "page":
-        if name == "notion_schema":
-            return api.parent(source)
-        if name == "search_notion":
-            return api.search_children(source, **args)
-        if name == "read_notion":
-            return api.read_child(source, **args)
-        if name == "add_notion_page" and binding.write:
-            return api.create_child(source, **args)
+    method = _METHODS.get(name, {}).get(binding.kind)
+    if not method or (name == "add_notion_page" and not binding.write):
         raise ValueError("許可されていない操作です。")
-    if name == "notion_schema":
-        return api.schema(source)
-    if name == "search_notion":
-        return api.search(source, **args)
-    if name == "read_notion":
-        return api.read(source, **args)
-    if name == "add_notion_page" and binding.write:
-        return api.create(source, **args)
-    raise ValueError("許可されていない操作です。")
+    return getattr(api, method)(binding.source_id, **args)
 
 
 def _target(client, owner, channel, key, *, current, write, consume=None):
@@ -181,33 +174,53 @@ def tool(client, owner, channel, name, args, *, scheduled=None, current=None):
     if name == "find_notion_targets" and scheduled is None:
         checked_channel(client, owner, channel, current=current)
         return _find(owner, channel, **args)
-    if name not in ("notion_schema", "search_notion", "read_notion", "add_notion_page"):
+    if name not in _METHODS:
         raise ValueError("許可されていない操作です。")
     args = dict(args)
     key = args.pop("database")
-    if scheduled is not None and (scheduled not in ("read:" + key, "add:" + key) or (
-            name == "add_notion_page" and scheduled != "add:" + key)):
+    creating = name == "add_notion_page"
+    if scheduled is not None and not (scheduled == "add:" + key or not creating and scheduled == "read:" + key):
         raise NotionError("登録した予定の範囲外です。")
-    api, binding = _target(client, owner, channel, key, current=current, write=name == "add_notion_page")
-    if name == "add_notion_page":
+    api, binding = _target(client, owner, channel, key, current=current, write=creating)
+    if creating:
         if binding.kind == "page" and ("title" not in args or "properties" in args or "unique_by" in args):
             raise NotionError("親ページの下には title と任意の body を指定してください。")
         if binding.kind == "database" and ("properties" not in args or "title" in args):
             raise NotionError("DB ではタイトルを含む properties を指定してください。")
     result = _call(api, binding, name, args)
-    if scheduled is None and (name == "read_notion" or name == "add_notion_page" and result.get("created")):
+    if scheduled is None and (name == "read_notion" or creating and result.get("created")):
         _remember(owner, channel, key)
     return json.dumps(result, ensure_ascii=False)
+
+
+def _preview_value(value):
+    if isinstance(value, bool):
+        return "チェックを入れる" if value else "チェックを外す"
+    if isinstance(value, dict):
+        period = _encode({"type": "date"}, value)["date"]
+        return f"{period['start']} 〜 {period['end']}"
+    if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+        return "選択　" + "、".join(json.dumps(v, ensure_ascii=False) for v in value)
+    if isinstance(value, (str, int, float)):
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    raise NotionError("Notion の列に合う値を指定してください。")
 
 
 def write_preview(owner, channel, args):
     _, binding = resolve(owner, channel, args["database"], write=True)
     if binding.kind != "database":
         raise ValueError("更新できるのはデータベースの項目だけです。")
-    lines = [f"Notion「{binding.name}」を更新",
+    # 改行と引用符をエスケープし、列名や本文が次の項目に見えるのを防ぐ。
+    name = json.dumps(binding.name, ensure_ascii=False)[1:-1]
+    lines = [f"Notion「{name}」を更新",
              labeled("対象ページ", "https://www.notion.so/" + args["page"].replace("-", "")),
-             labeled("更新後の値", json.dumps(args["properties"], ensure_ascii=False, indent=2))]
+             "更新後の値"]
+    for column, value in args["properties"].items():
+        label = json.dumps(column, ensure_ascii=False)[1:-1]
+        lines.append(labeled(f"• {label}", "　" + _preview_value(value)))
     text = "\n\n".join(lines)
+    if any(not ch.isprintable() and ch not in "\n　" for ch in text):
+        raise NotionError("Notion の変更に表示できない文字が含まれています。")
     if len(text) > 2800:
         raise ValueError("確認カードに収まるよう、Notion の変更を小さく分けてください。")
     return text

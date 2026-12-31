@@ -70,7 +70,8 @@ class ControlsTest(BotTestCase):
         def experiment(ts, **extra):
             return dict(ts=ts, token="private", values={"at": now, "title": "検索件数", "scope": target, **extra})
 
-        threadstate.update("C1:101.0", experiment_cards={"U1": experiment("201.0"), "U2": experiment("202.0")},
+        cards = {"U1": experiment("201.0", title="検索件数|><!here>"), "U2": experiment("202.0")}
+        threadstate.update("C1:101.0", experiment_cards=cards,
                            notion_cards={"U1": {**experiment("203.0"), "result": "完了"}})
         threadstate.update("C1:102.0", experiment_cards={"U1": experiment("204.0", at=now-3601)})
         threadstate.update("C1:103.0", experiment_cards={"U1": experiment("205.0", scope="other")})
@@ -83,6 +84,9 @@ class ControlsTest(BotTestCase):
         view = self.client.chat_postEphemeral.call_args.kwargs
         self.assertEqual((view["user"], view["channel"]), ("U1", "C1"))
         self.assertIn("2件", view["text"])
+        self.assertEqual(len(view["blocks"]), 3)
+        self.assertNotIn("<!here>", str(view["blocks"]))
+        self.assertIn("/201.0|実験の開始", str(view["blocks"]))
         self.assertIn("検索件数", str(view["blocks"]))
         self.assertIn("定期実行の登録", str(view["blocks"]))
         self.assertNotIn("private", str(view))
@@ -90,6 +94,21 @@ class ControlsTest(BotTestCase):
         self.assertEqual({call.kwargs["message_ts"] for call in self.client.chat_getPermalink.call_args_list},
                          {"200.1", "201.0"})
         self.assertTrue(threadstate.get(self.KEY)["schedule_cards"]["U1"]["token"])
+
+    def test_pending_commands_are_filtered_in_one_read_without_granting_or_withdrawing(self):
+        from src import approvals, pending_actions, state_file
+
+        states, recorded = {}, {}
+        for i, (owner, scope) in enumerate([("U1", "lab"), ("U2", "lab"), ("U1", "old")]):
+            key = f"C1:10{i}.1"
+            states[key] = dict(approval_messages=[dict(ts=[f"20{i}.1"], ids=["x"], owner="U1")])
+            recorded[key] = dict(pending=[dict(id="x", owner=owner, scope=scope)], granted=[])
+        state_file.write(approvals.STATE_FILE, recorded)
+        with mock.patch.object(state_file, "read", wraps=state_file.read) as read:
+            cards = list(pending_actions._cards(states, "U1", "C1", "lab", lambda _: "lab", False))
+            read.assert_called_once_with(approvals.STATE_FILE)
+        self.assertEqual(cards, [("200.1", "コマンドの実行")])
+        self.assertEqual(state_file.read(approvals.STATE_FILE), recorded)
 
     def test_reply_usage_reads_the_last_confirmed_card_revision_in_this_thread(self):
         self.request("schedule_task", self.schedule)
@@ -133,9 +152,11 @@ class ControlsTest(BotTestCase):
 
         card = dict(details={"admin": "C1"}, ts="202.1", token="x", status="pending")
         threadstate.update(model_updates.KEY, cards={"C2": card, "C3": card, "C4": dict(card, status="applied", ts="203.1")})
+        draft = dict(thread="C1:105.0", branch="draft", review={"digest": "new", "shown": True})
+        threadstate.update(draft["thread"], feedback_card=dict(ts="205.0", token="x", branch="draft", digest="old"))
         with (mock.patch.object(config, "ADMIN_CHANNEL_ID", "C1"),
               mock.patch.object(controls.Improvements, "pending_cards", return_value=[("204.1", "pending")]),
-              mock.patch.object(feedback, "pending", return_value=None)):
+              mock.patch.object(feedback, "pending", return_value=draft)):
             self.request("show_pending_actions", {})
             self.assertIn("ありません", self.client.chat_postEphemeral.call_args.kwargs["text"])
             with mock.patch.object(config, "ADMIN_USER_IDS", {self.owner}):
@@ -154,7 +175,10 @@ class ControlsTest(BotTestCase):
 
     def test_notion_update_requires_the_original_owner_and_card_once(self):
         binding = self.connect_notion()
-        args = {"database": binding.key, "page": "22222222-2222-4222-8222-222222222222", "properties": {"既読": True}}
+        args = {"database": binding.key, "page": "22222222-2222-4222-8222-222222222222",
+                "properties": {"既読": True, "要確認": False, "件数": 0, "タグ": ["言語、画像", "評価"],
+                               "期間": {"start": "2028-01-10", "end": "2028-01-13"},
+                               "メモ\n• 列": '改行\n• 既読\n"確認"'}}
         with mock.patch.object(notion, "Notion", autospec=True) as connect:
             api = connect.return_value
             api.update.return_value = {"url": "https://www.notion.so/example"}
@@ -164,7 +188,11 @@ class ControlsTest(BotTestCase):
             card = self.posted_card()
             body = card["blocks"][0]["text"]["text"]
             self.assertIn("対象ページ\nhttps://www.notion.so/" + args["page"].replace("-", ""), body)
-            self.assertEqual(json.loads(body.split("更新後の値\n")[1]), args["properties"])
+            self.assertEqual(card["blocks"][0]["text"]["type"], "plain_text")
+            self.assertEqual(body.split("\n\n")[2:], [
+                "更新後の値", "• 既読\n　チェックを入れる", "• 要確認\n　チェックを外す", "• 件数\n　0",
+                '• タグ\n　選択　"言語、画像"、"評価"', "• 期間\n　2028-01-10 〜 2028-01-13",
+                '• メモ\\n• 列\n　"改行\\n• 既読\\n\\"確認\\""'])
             self.assertEqual(card["blocks"][-1]["elements"][0]["text"]["text"], "ページを更新")
             for options in ({"owner": "U2"}, {"token": "invalid"}, {"channel": "C2"}):
                 self.press(card, **options)
@@ -521,9 +549,10 @@ class ControlsTest(BotTestCase):
 - 使用したモデル　モデル名と回数を利用の多い順に示す。件数と詳しさは今週の利用状況に合わせる。
 - 今週改善したこと　この研究で変わったことを、次の依頼で何が楽になるかが伝わる一文で示す。
 - Tips　来週この Bot に頼めることを、Slack にそのまま書ける一文で。利用回数だけでモデルの得意分野を決めない。"""
-        store.ensure_weekly(owner="U1", channel="C1", scope=scope, task=old, timezone=jobs.WEEKLY_ZONE,
-                            model="opus", effort="medium", now=0)
+        store.ensure_weekly(owner="U1", channel="C1", scope=scope, now=0)
         weekly = jobs.weekly_id("C1")
+        with store._db(write=True) as db:
+            db.execute("UPDATE jobs SET task=?, model='opus', effort='medium' WHERE id=?", (old, weekly))
         self.request("schedule_task", {"job_id": weekly, "cron": "0 18 * * 5"})
         body = self.posted_card()["blocks"][0]["text"]["text"]
         self.assertIn(render("weekly_task").strip(), body)

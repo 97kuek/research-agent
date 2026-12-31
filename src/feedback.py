@@ -55,6 +55,14 @@ def _paths():
     return STATE_FILE.with_stem(f"state-{channel}"), WORKTREE.with_name(f"worktree-{channel}")
 
 
+def matches_card(draft, key, card, owner):
+    """判断待ちの一覧とボタン操作で、本人が確認できる最新の差分を同じ条件で選ぶ。"""
+    review = draft.get("review") or {}
+    return (draft.get("thread") == key and draft.get("branch") == card["branch"]
+            and draft.get("approved_by") in (None, owner)
+            and (not card["digest"] or review.get("shown") and review.get("digest") == card["digest"]))
+
+
 def pending():
     return _load().get("pending")
 

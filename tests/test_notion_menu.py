@@ -47,6 +47,16 @@ class NotionMenuTest(unittest.TestCase):
     def add(self, args, *, owner="U1", channel="C1", scheduled=None):
         return notion.tool(self.client, owner, channel, "add_notion_page", args, scheduled=scheduled)
 
+    def test_change_preview_requires_all_values_to_be_readable_on_the_card(self):
+        key = self.target()["database"]
+        for properties in ({"列": "あ" * 1500, "別の列": "い" * 1500}, {"値": "abc\u202edef"},
+                           {"期間": {"start": "2028-01-10", "end": "2028-01-13", "別の列": 1}}):
+            with self.subTest(columns=list(properties)), self.assertRaises(ValueError):
+                notion.write_preview("U1", "C1", {"database": key, "page": "2" * 32, "properties": properties})
+        with self.assertRaises(ValueError):
+            notion.tool(self.client, "U1", "C1", "update", {"database": key})
+        self.api.update.assert_not_called()
+
     def test_check_reads_saved_key_without_restart_or_leaking_it_to_slack(self):
         file = config.RUNTIME_DIR / "synthetic.env"
         self.enterContext(patch.object(config, "dotenv_values", dotenv_values))

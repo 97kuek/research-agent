@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from slack_sdk.errors import SlackApiError
 
-from . import approvals, config, controls, experiments, feedback, memory_ui, model_updates
+from . import approvals, config, controls, feedback, memory_ui, model_updates
 from . import profiles, review_card, slack_delivery, slack_reader, threadstate
 from .slack_blocks import plain
 
@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 def _cards(states, owner, channel, target, scope_for, experiments_enabled):
     now = time.time()
     schedules = None
+    pending = None
     for key, state in states.items():
         for kind in ("experiment", "notion", "schedule"):
             card = state.get(f"{kind}_cards", {}).get(owner, {})
@@ -43,17 +44,19 @@ def _cards(states, owner, channel, target, scope_for, experiments_enabled):
                 experiment = kind == "experiment"
                 if experiment and not experiments_enabled:
                     continue
-                until = values["at"] + (experiments.CARD_TTL if experiment else controls.NOTION_CARD_TTL)
+                until = values["at"] + controls.CARD_TTL
                 if until < now:
                     continue
                 label = "実験の開始　" + values["title"] if experiment else "Notion のページ更新"
                 deadline = datetime.fromtimestamp(until, ZoneInfo(config.SCHEDULE_TIMEZONE))
-                label += f"（{deadline:%H:%M %Z} まで）"
+                label += f"（{deadline:%m/%d %H:%M %Z} まで）"
             yield card["ts"], label
 
         if messages := state.get("approval_messages"):
+            if pending is None:
+                pending = approvals.pending_ids(states, owner)
             scope = scope_for(state.get("model"))
-            ids = {i["id"] for i in approvals.pending(key) if i["owner"] == owner and i.get("scope") == scope}
+            ids = {i for i, target_scope in pending.get(key, {}).items() if target_scope == scope}
             for message in messages:
                 if message.get("owner") == owner and message["ids"] and ids.issuperset(message["ids"]):
                     yield message["ts"][-1], "コマンドの実行"
@@ -69,25 +72,24 @@ def _admin_cards(client, states, owner, channel):
             if (card["details"]["admin"] == channel and card["status"] == "pending"
                     and card.get("token") and not card.get("refresh")):
                 yield card["ts"], label
-    draft = feedback.pending()
-    if draft and draft.get("approved_by") in (None, owner):
+    if draft := feedback.pending():
         card = states.get(draft["thread"], {}).get("feedback_card") or {}
         if (card.get("token") and not card.get("editing") and "result" not in card
-                and card["branch"] == draft["branch"]):
+                and feedback.matches_card(draft, draft["thread"], card, owner)):
             yield card["ts"], "Bot の修正内容の確認"
 
 
-def _link(client, channel, ts):
+def _link(client, channel, ts, label):
     try:
-        result = client.chat_getPermalink(channel=channel, message_ts=ts)
-        url = result["permalink"]
-        if result.get("channel", channel) == channel and isinstance(url, str) and url.startswith("https://"):
-            return {"type": "section", "text": {"type": "mrkdwn", "text": f"<{url}|元の投稿を開く>"}}
+        url = slack_reader.permalink(client, channel, ts)
     except Exception as exc:
         if isinstance(exc, SlackApiError) and exc.response.get("error") in ("message_not_found", "thread_not_found"):
             return None
         log.warning("pending action link unavailable (%s)", type(exc).__name__)
-    return plain("元の投稿へのリンクを取得できませんでした。")
+        return plain(f"{label}\n元の投稿へのリンクを取得できませんでした。")
+    # 依頼文に含まれる記号でリンクを閉じたり、メンションを作ったりできないようにする。
+    title = label.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "｜")
+    return {"type": "section", "text": {"type": "mrkdwn", "verbatim": True, "text": f"<{url}|{title}>"}}
 
 
 def show(client, channel, thread, owner, target, *, scope_for, experiments_enabled):
@@ -107,7 +109,7 @@ def show(client, channel, thread, owner, target, *, scope_for, experiments_enabl
         if channel == config.ADMIN_CHANNEL_ID and owner in config.ADMIN_USER_IDS:
             cards.update(_admin_cards(client, states, owner, channel))
             shared = memory_ui.pending_count(client, owner, channel)
-        visible = [(label, link) for ts, label in cards.items() if (link := _link(client, channel, ts))]
+        visible = [link for ts, label in cards.items() if (link := _link(client, channel, ts, label))]
     except Exception as exc:
         log.warning("pending actions unavailable (%s)", type(exc).__name__)
         return post("判断待ちの一覧を確認できませんでした。少し待って、もう一度お尋ねください。")
@@ -119,9 +121,6 @@ def show(client, channel, thread, owner, target, *, scope_for, experiments_enabl
         title += f"\nメモリーの共有が{shared}件あります。「承認待ちの共有案を見せて」で確認できます。"
     if not visible:
         return post(title)
-    for page in batched(visible, 20):
-        blocks = []
-        for label, link in page:
-            blocks.extend((plain(label), link))
-        post(title, *blocks)
+    for page in batched(visible, 40):
+        post(title, *page)
         title = "判断待ちの続き"

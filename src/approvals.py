@@ -112,6 +112,13 @@ def pending(thread, *, scope_for=None):
         return list(entry["pending"])
 
 
+def pending_ids(threads, owner):
+    """一覧用に本人の承認待ちだけを一度の読み取りで返す。実行時は改めて照合する。"""
+    with _locked_state() as state:
+        return {key: {item["id"]: item.get("scope") for item in state[key]["pending"] if item.get("owner") == owner}
+                for key in threads if key in state}
+
+
 def _split(pending, ids, owner):
     """指定した ID のうち本人の依頼だけを取り出す。"""
     items, rest = [], []

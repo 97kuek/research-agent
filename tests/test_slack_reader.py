@@ -35,6 +35,15 @@ class SlackReaderTest(unittest.TestCase):
         }
         self.allowed = {"U1", "U2"}
 
+    def test_permalink_checks_the_response_and_the_destination_before_display(self):
+        url = "https://example.slack.com/archives/C1/p1700000000000001"
+        for result in (dict(channel="C2", permalink=url), dict(ok=False, permalink=url),
+                       dict(permalink=url.replace("C1", "C2")), dict(permalink=url.replace("https:", "http:")),
+                       dict(permalink=url + "|別のリンク>"), dict(permalink="https:///"), {}):
+            with self.subTest(result=result), self.assertRaises(ValueError):
+                self.client.chat_getPermalink.return_value = result
+                slack_reader.permalink(self.client, "C1", PARENT)
+
     def test_parent_receipt_matches_only_our_post_in_the_requested_channel(self):
         metadata = {"event_type": "research_agent_report", "event_payload": {"receipt": "weekly"}}
         post = message(PARENT, "報告", bot_id="BBOT", metadata=metadata)

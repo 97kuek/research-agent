@@ -16,6 +16,20 @@ def _timestamp(value):
     return value
 
 
+def permalink(client, channel, ts):
+    """指定したチャンネルの投稿だけを Slack のリンクとして使う。通信エラーの扱いは呼び出し側で決める。"""
+    result = client.chat_getPermalink(channel=channel, message_ts=ts)
+    url = result.get("permalink")
+    if (result.get("ok", True) is not True or result.get("channel", channel) != channel
+            or not isinstance(url, str) or not re.fullmatch(r"https://[^\s<>|]+", url)):
+        raise ValueError("Slack の投稿リンクを確認できません。")
+    parsed = urlsplit(url)
+    archive = re.match(r"/archives/([^/]+)", parsed.path)
+    if not parsed.hostname or (archive and archive[1] != channel):
+        raise ValueError("Slack の投稿先を確認できません。")
+    return url
+
+
 def _parent(channel, thread):
     """リンクは ID の抽出だけに使い、リンク先への通信はしない。"""
     if thread.startswith("https://"):

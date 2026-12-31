@@ -16,7 +16,7 @@ from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 
 log = logging.getLogger(__name__)
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
-NOTION_CARD_TTL = 3600
+CARD_TTL = 3600  # 実験の開始と Notion の更新を確認できる時間
 
 
 def store():
@@ -326,10 +326,8 @@ def _schedule_destination(client, job):
     """依頼文は plain_text のまま、Slack が返した配信先だけをリンクにする。"""
     channel, thread = job["channel"], job["thread"]
     try:
-        result = client.chat_getPermalink(channel=channel, message_ts=thread)
-        url = result["permalink"]
-        if result.get("channel", channel) == channel and isinstance(url, str) and url.startswith("https://"):
-            return {"type": "section", "text": {"type": "mrkdwn", "text": f"配信先\n<{url}|元のスレッドを開く>"}}
+        url = slack_reader.permalink(client, channel, thread)
+        return {"type": "section", "text": {"type": "mrkdwn", "text": f"配信先\n<{url}|元のスレッドを開く>"}}
     except Exception as exc:
         log.warning("schedule destination link unavailable (%s)", type(exc).__name__)
     # 親投稿を削除済みでも、その予定を停止・削除できるようにする。
@@ -511,7 +509,7 @@ def respond_notion(client, key, owner, message_ts, action):
     text = "Notion の更新を見送りました。"
     if action["action_id"] == "notion_confirm":
         def current(profile):
-            if scope(profile) != values["scope"] or time.time() - values["at"] > NOTION_CARD_TTL:
+            if scope(profile) != values["scope"] or time.time() - values["at"] > CARD_TTL:
                 raise notion.NotionError("期限か権限が変わりました。更新内容を再確認してください。")
             return True
 
