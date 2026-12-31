@@ -28,6 +28,7 @@
 
 ## 変更を考えるとき
 
+- [個人・研究・研究室のメモリー設計案](memory-design.md)で、呼び名や担当を使える範囲と、訂正・削除の方法を検討しています。
 - [設計思想](../AGENTS.md)に沿って、[モデルに渡す指示](../.agents/README.md)や[既存のスキル](../.agents/skills/README.md)で対応できるかを確かめます。
 - 仕様を変えるときは要件と確認条件を先に揃え、影響する設計・保存形式・操作手順を更新します。再現した不具合は、修正を確認した時点で既知の問題から外します。
 - [常駐型エージェントの調査](always-on-research.md)は設計の参考資料です。[Meta Muse](meta-muse.md)、[Claude Duet](claude-duet.md)、[OpenAI Dots](openai-dots.md) の事例と、検討中の案を収録しています。
