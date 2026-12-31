@@ -6,7 +6,8 @@ from pathlib import Path
 
 # wheel はパッケージの中に、チェックアウトではリポジトリ直下に .agents がある。
 AGENTS_DIR = Path(__file__).resolve().with_name(".agents")
-if not AGENTS_DIR.is_dir():
+PACKAGED = AGENTS_DIR.is_dir()
+if not PACKAGED:
     AGENTS_DIR = AGENTS_DIR.parent.parent / ".agents"
 PROFILES_DIR = AGENTS_DIR / "profiles"
 
@@ -33,10 +34,10 @@ def experiment_result(run, code, tail, context, *, research=None):
         record["起動時に設定した出力先の環境変数"] = run["output_variables"]
     if context.get("metrics"):
         record["測定値の要約"] = context["metrics"]
-    templates = _templates()
     if context.get("candidates"):
         record["図の候補"] = context["candidates"]
     record["出力の末尾"] = tail
+    templates = _templates()
     return templates["experiment_result"].format(
         failure_hint="\n" + templates["experiment_failure"] if code != 0 else "",
         followup=templates["followup"] if context.get("experiments") else templates["no_start"],
@@ -48,18 +49,14 @@ def interactive(context):
     """この対話で使える機能だけを案内する。予定の内容や利用者の入力は展開しない。"""
     from . import skills
 
-    hints = _templates()["interactive"]
+    templates = _templates()
+    hints = templates["interactive"]
     state = "メンション時のみ" if context.get("mentions_only") else "有効"
     parts = [hints["watch"].format(state=state), hints["schedule"]]
-    if context.get("activity"):
-        parts.append(hints["activity"])
-    if context.get("memory"):
-        parts.append(hints["memory"])
-    if context.get("weekly_report"):
-        parts.append(hints["weekly_report"])
+    parts.extend(hints[key] for key in ("activity", "memory", "weekly_report") if context.get(key))
     if context["research"]:
         parts.append(hints["research"])
-        parts.append(hints["experiment"] if context["experiments"] else render("no_start"))
+        parts.append(hints["experiment"] if context["experiments"] else templates["no_start"])
         if context["paper"]:
             parts.append(hints["paper_figure"])
     if "notion" in context:

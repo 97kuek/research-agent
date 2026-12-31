@@ -45,7 +45,7 @@
 | 共通の改善・コード修正 | `propose_improvement` | [improvements.py](../src/improvements.py) が承認と適用範囲、[feedback.py](../src/feedback.py) が別の作業コピーと差分の照合を担当 |
 | 既定モデルの変更 | `propose_default_model` | [model_catalog.py](../src/model_catalog.py) が候補を探し、[model_updates.py](../src/model_updates.py) が利用確認と管理者の選択を扱う |
 
-[request_tools.py](../src/request_tools.py) がその回に許されたツールを両 CLI に渡し、Bot が引数と権限を照合する。定期実行は毎回新しいセッションで始まり、通常の会話の添付や実行許可を引き継がない。Notion を閲覧するだけの予定には読み取り用の操作だけを案内する。終了分析の `read_thread` はその実験が対象になる。
+[request_tools.py](../src/request_tools.py) は、今回使えるツールの定義を両 CLI への案内と Bot 側の引数検査で共用する。提案の保存先と読み取り時の照合には同じ対応表 `FILES` を使う。定期実行は毎回新しいセッションで始まり、通常の会話の添付や実行許可を引き継がない。Notion を閲覧するだけの予定には読み取り用の操作だけを案内する。終了分析の `read_thread` はその実験が対象になる。
 
 [skills.py](../src/skills.py) は依頼ごとにスキルを探す。たとえば[実験の準備](../.agents/skills/experiment-setup/SKILL.md)は実験を提案できるときに案内する。読める資料の一覧は `read_research_guide` の引数検査と読み取りで共用する。
 

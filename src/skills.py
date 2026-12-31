@@ -4,16 +4,13 @@ import logging
 import re
 import stat
 import sys
-from pathlib import Path
 
 import yaml
 
-from .prompts import AGENTS_DIR
+from .prompts import AGENTS_DIR, PACKAGED
 
 log = logging.getLogger(__name__)
 ROOT = AGENTS_DIR / "skills"
-# uv はインストール時に配布ファイルをキャッシュとハードリンクすることがある。
-_PACKAGED = AGENTS_DIR == Path(__file__).resolve().with_name(".agents")
 _HEADER = re.compile(r"---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)", re.S)
 
 
@@ -27,8 +24,9 @@ def _contexts(context):
 
 
 def _regular(path):
+    # uv はインストール時に配布ファイルをキャッシュとハードリンクすることがある。
     info = path.lstat()
-    return stat.S_ISREG(info.st_mode) and (_PACKAGED or info.st_nlink == 1) and info.st_size <= 256 * 1024
+    return stat.S_ISREG(info.st_mode) and (PACKAGED or info.st_nlink == 1) and info.st_size <= 256 * 1024
 
 
 def _metadata(path):
