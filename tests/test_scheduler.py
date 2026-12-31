@@ -66,6 +66,44 @@ class SchedulerCase(unittest.TestCase):
 
 
 class SchedulerTest(SchedulerCase):
+    def test_only_idle_standard_weekly_delivery_is_skipped_and_next_week_still_runs(self):
+        self.store.change(self.job["id"], 1, "U1", "C1", "100.1", "delete", self.start)
+        with mock.patch.object(weekly_report.time, "time", return_value=self.start):
+            weekly_report.register(self.store, "C1", "U1", self.profile)
+        job, = self.store.list("U1", "C1", "")
+        due = job["next_at"]
+        path = self.root / "usage.jsonl"
+        event = dict(reply_id="a", channel="C2", model="opus", success=True,
+                     timestamp=datetime.fromtimestamp(due - 10).astimezone().isoformat())
+        path.write_text(json.dumps(event) + "\n")
+        with mock.patch.object(weekly_report.time, "time", return_value=due):
+            run = self.store.claim(due)
+            scheduler.execute(self.client, self.store, run, self.turn)
+            self.turn.assert_not_called()
+            self.assertIsNone(self.store.take_ready(due))
+            self.assertIn("利用レポート", weekly_report.on_demand(self.store, "U1", "C1", job["scope"]))
+            for change in (dict(task="今週の進捗を報告"), dict(cron="0 8 * * 5"), dict(model="opus")):
+                with self.subTest(change=change):
+                    self.assertTrue(weekly_report.materials(run | change, scheduled=True))
+            with mock.patch.object(controls.Improvements, "applied_since", return_value=["集計方法を変更"]):
+                self.assertIn("集計方法を変更", weekly_report.materials(run, scheduled=True))
+            experiment = dict(channel="C1", id="e", title="再測定", owner="U1", scope=job["scope"], ended=due - 1, code=1)
+            with mock.patch.object(threadstate, "experiments", return_value={"C1:1.2": experiment}):
+                self.assertIn("再測定", weekly_report.materials(run, scheduled=True))
+            path.unlink()
+            self.assertIn("利用記録を確認できません", weekly_report.materials(run, scheduled=True))
+        next_job, = self.store.list("U1", "C1", "")
+        self.assertEqual(next_job["last_status"], "skipped")
+        next_due = next_job["next_at"]
+        self.assertEqual(next_due, due + 7 * 86400)
+        event.update(channel="C1", timestamp=datetime.fromtimestamp(next_due - 10).astimezone().isoformat())
+        path.write_text(json.dumps(event) + "\n")
+        with mock.patch.object(weekly_report.time, "time", return_value=next_due):
+            scheduler.execute(self.client, self.store, self.store.claim(next_due), self.turn)
+        self.turn.assert_called_once()
+        self.deliver(self.store.take_ready(next_due))
+        self.post.assert_called_once()
+
     def test_weekly_report_uses_only_this_research_and_posts_a_new_thread(self):
         self.store.change(self.job["id"], 1, "U1", "C1", "100.1", "delete", self.start)
         scope = self.params["scope"]

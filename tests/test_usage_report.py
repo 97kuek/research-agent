@@ -56,6 +56,7 @@ class UsageReportTest(unittest.TestCase):
         self.assertEqual(weekly_models(self.root, "C1", 10, 20),
                          [("gpt-6.2-sol", 3), ("gpt-6.3-astra", 2), ("claude-opus-5-5", 1), ("gpt-6-luna", 1)])
         self.assertEqual(weekly_models(self.root, "C2", 10, 20), [("gpt-6.3-astra", 1)])
+        self.assertIsNone(weekly_models(self.root, "C3", 10, 20))
 
     def test_receipts_match_usage_without_reporting_legacy_votes_or_ids(self):
         with closing(sqlite3.connect(self.db)) as db:

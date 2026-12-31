@@ -108,6 +108,7 @@ def execute(client, store, run, run_turn):
     if profile is None:
         store.finish(rid, "access_changed")
         return
+    weekly = run["id"] == jobs.weekly_id(run["channel"])
     model, effort = jobs.selection(run, model_updates.defaults_for(run["channel"], profile))
     profile = controls.improved(profile, run["channel"])
     outbox = _outbox(profile, run)
@@ -118,13 +119,16 @@ def execute(client, store, run, run_turn):
     due = datetime.fromtimestamp(run["due_at"], ZoneInfo(run["timezone"]))
     prompt = render("scheduled", due=due, timezone=run["timezone"], task=run["task"])
     key = f"scheduled:{rid}"
-    weekly = run["id"] == jobs.weekly_id(run["channel"])
     usage = Usage(key, model, effort, None, False, scheduled=True,
                   channel=run["channel"], weekly=weekly)
     memories = memory.prepare(client, run["owner"], run["channel"], run["scope"])
     try:
         if weekly:
-            prompt += "\n\n" + weekly_report.materials(run)
+            summary = weekly_report.materials(run, scheduled=True)
+            if summary is None:
+                store.finish(rid, "skipped")
+                return
+            prompt += "\n\n" + summary
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
         with _scheduled_tools(client, store, run, memories.profile(profile), env, memories) as prepared:
             result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, model,

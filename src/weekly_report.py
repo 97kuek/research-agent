@@ -58,8 +58,8 @@ def on_demand(store, owner, channel, scope):
     return render("weekly_now", task=job["task"]) + "\n\n" + materials({**job, "due_at": time.time()})
 
 
-def materials(run):
-    """配信を基準とする直近7日間。早めに準備したときは準備開始までの記録を使う。"""
+def materials(run, *, scheduled=False):
+    """配信を基準とする直近7日間。活動のない週は初期設定の定期配信だけを休む。"""
     channel = run["channel"]
     end = min(run["due_at"], time.time())
     start = end - 7 * 86400
@@ -74,14 +74,22 @@ def materials(run):
     count = len(experiments)
     succeeded = sum(item["成功"] for item in experiments.values())
     models = usage_report.weekly_models(threadstate.THREADS_FILE.parent, channel, start, end)
+    changes = controls.improvements().applied_since(channel, start, end)
+    standard = render("weekly_task").strip()
+    if scheduled and not experiments and models == [] and not changes:
+        defaults = dict(task=standard, cron=jobs.WEEKLY_CRON, timezone=jobs.WEEKLY_ZONE,
+                        lead_minutes=0, model=None, effort=None)
+        if jobs.same_schedule(run, defaults):
+            return None
     data = {
         "期間": [datetime.fromtimestamp(t, zone).isoformat(timespec="minutes") for t in (start, end)],
         "終了した実験": dict(合計=count, 成功=succeeded, 失敗=count - succeeded),
         "実験": list(experiments.values()),
-        "使用したモデル": [dict(モデル=model_name(model), 回数=n) for model, n in models],
-        "今週反映した改善": controls.improvements().applied_since(channel, start, end),
+        "使用したモデル": ([dict(モデル=model_name(model), 回数=n) for model, n in models]
+                     if models is not None else "対象期間の利用記録を確認できませんでした。"),
+        "今週反映した改善": changes,
     }
     summary = render("weekly_data", data=json.dumps(data, ensure_ascii=False))
-    if run["task"] == render("weekly_task").strip():
+    if run["task"] == standard:
         return render("weekly_format").strip() + "\n\n" + summary
     return summary

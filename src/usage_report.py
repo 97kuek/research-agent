@@ -44,39 +44,49 @@ def _reply_channels(path):
 
 
 def weekly_models(runtime, channel, start, end):
-    """対象チャンネルで期間内に完了した回答をモデル別に数え、回数順で返す。"""
+    """完了した回答をモデル別に集計する。0件を確認できたら空配列、確認できなければ None。"""
     if not channel:
-        return []
+        return None
     legacy = None
     replies = {}
+    incomplete = False
     try:
         with (runtime / "usage.jsonl").open("rb") as source:
             for line in source:
                 try:
                     row = json.loads(line)
-                    if not isinstance(row, dict) or row.get("success") is not True:
-                        continue
-                    if any(row.get(flag) for flag in ("probe", "review", "onboarding", "feedback", "weekly")):
+                    if not isinstance(row["success"], bool):
+                        raise ValueError
+                    if not row["success"] or any(row.get(flag) for flag in (
+                            "probe", "review", "onboarding", "feedback", "weekly")):
                         continue
                     when = datetime.fromisoformat(row["timestamp"])
-                    if when.tzinfo is None or not start <= when.timestamp() < end:
+                    if when.tzinfo is None:
+                        raise ValueError
+                    if not start <= when.timestamp() < end:
                         continue
                     rid, model = row["reply_id"], row["model"]
                     if not isinstance(rid, str) or not rid.strip() or not _MODEL_ID.fullmatch(model):
-                        continue
+                        raise ValueError
                 except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+                    incomplete = True
                     continue
                 if "channel" not in row:
                     if legacy is None:
                         legacy = _reply_channels(runtime / "ratings.sqlite3")
                     row["channel"] = legacy.get(rid)
+                if not isinstance(row["channel"], str) or not row["channel"]:
+                    incomplete = True
                 # 再記録は1件。投稿先やモデルが食い違う回答はどちらにも入れない。
                 item = (row["channel"], model)
                 if replies.setdefault(rid, item) != item:
                     replies[rid] = None
+                    incomplete = True
     except OSError:
-        return []
+        return None
     counts = Counter(item[1] for item in replies.values() if item and item[0] == channel)
+    if not counts and incomplete:
+        return None
     return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
 
 

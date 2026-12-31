@@ -60,7 +60,7 @@ Slack の投稿時刻は識別子として文字列のまま扱う。実験と�
 | `ready` | 配信待ち。`result` に本文や再試行時刻を JSON で保存し、予定時刻以降に配信する。 |
 | `sending` | 送信中。再起動時、現行の回で `result.receipt` が JSON の `null` なら未送信、文字列なら Slack の履歴と照合する。どちらも `ready` に戻し、それ以外は `interrupted` にする。 |
 
-通常の配信は `sent`、実行失敗は `failed`、権限変更は `access_changed`、予定変更などによる取り消しは `cancelled`。棚卸しには `reviewed` や `skipped` もある。終了時に `result` を消去する。送信結果が不明な `unconfirmed` のときだけ照合用に保持する。
+通常の配信は `sent`、実行失敗は `failed`、権限変更は `access_changed`、予定変更などによる取り消しは `cancelled`。棚卸しには `reviewed` や `skipped` もある。活動がなく配信を休んだ標準週報も `skipped` で記録する。終了時に `result` を消去する。送信結果が不明な `unconfirmed` のときだけ照合用に保持する。
 
 標準週報の `jobs.task` には集計範囲を短く記録する。手動でも定期でも、実行時に[共通の書式](../.agents/profiles/turns.toml)を読み込む。旧版で保存した長い依頼文は、全文のハッシュが旧標準2版のどちらかと一致するときだけ短い標準文として読み取る。個別に編集した依頼は全文を使う。
 
