@@ -1,7 +1,6 @@
 """同じスレッドで二人がモデルを切り替えても、個人の情報を混ぜない。"""
 
 import json
-import secrets
 from unittest.mock import MagicMock, patch
 
 from bot_case import BotTestCase, config
@@ -12,7 +11,7 @@ from src.memory_store import Store
 class MemoryTurnsTest(BotTestCase):
     def setUp(self):
         super().setUp()
-        self.store = Store(self.folder / "memory", secrets.token_bytes(32))
+        self.store = Store(self.folder / "memory")
         self.enterContext(patch.multiple(memory, _store=self.store, _team="T1"))
         self.addCleanup(memory._hidden.cache_clear)
         allowed = {"U1", "U2"}
@@ -114,35 +113,55 @@ class MemoryTurnsTest(BotTestCase):
         text = "表で比較する。\n結論は先に。"
         self.store.save("T1", "U1", "preference", text)
 
-        def run(client, channel, thread, prompt, resume, model, profile, *args, **options):
+        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
-            request_tools._call(root, ctx, "manage_memory", {
-                "kind": "preference", "action": "forget", "previous": text})
-            return text, "session", False
+            reply = request_tools._call(root, ctx, "manage_memory", {
+                "kind": "preference", "action": "forget", "previous": text}, env[request_tools.READER_KEY])
+            self.assertFalse(reply["isError"])
+            return "以前の好みを削除しました。", "session", False
 
         self.ask("U1", "101.1", "この好みを忘れて", run)
         self.assertEqual(self.store.own("T1", "U1"), [])
-        self.client.chat_postMessage.assert_not_called()
-        self.assertNotIn("button", str(self.client.chat_postEphemeral.call_args))
+        self.assertNotIn(text, str(self.client.chat_postMessage.call_args))
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["thread_ts"], "100.1")
+        self.client.chat_postEphemeral.assert_not_called()
 
-    def test_memory_operations_never_become_public_answers_or_other_actions(self):
-        def run(client, channel, thread, prompt, resume, model, profile, *args, **options):
+    def test_name_and_style_are_saved_in_one_turn_and_can_be_confirmed_after_switching_models(self):
+        results = []
+        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
-            request_tools._call(root, ctx, "manage_memory", {"kind": "nickname", "text": "ユウさん"})
-            request_tools._call(root, ctx, "set_thread_watch", {"enabled": False})
-            return "公開してはいけない本文", "private-session", False
+            def call(name, **args):
+                reply = request_tools._call(root, ctx, name, args, env[request_tools.READER_KEY])
+                self.assertFalse(reply["isError"], reply)
+                return json.loads(reply["content"][0]["text"])
+            if not results:
+                results.append(call("manage_memory", kind="nickname", text="ユウさん"))
+                results.append(call("manage_memory", kind="preference", text="親しげに話す"))
+                return "ユウさん、これからは気軽に話すね。", "first", False
+            results.append(call("read_memory", scope="settings")["items"])
+            results.append(call("read_memory"))
+            results.append(profile.turn_input(prompt))
+            return "呼び名と話し方の両方を覚えてるよ。", "second", False
 
-        self.ask("U1", "100.1", "ユウさんと呼んで", run)
-        self.client.chat_postMessage.assert_not_called()
-        self.assertIn("変更していません", str(self.client.chat_postEphemeral.call_args))
-        self.assertEqual(self.client.chat_postEphemeral.call_args.kwargs["user"], "U1")
+        self.ask("U1", "100.1", "ユウさんと呼んで。親しげに話して", run)
+        self.assertEqual([r["kind"] for r in results], ["nickname", "preference"])
+        self.assertEqual(self.client.chat_postMessage.call_count, 1)
+        posted = self.client.chat_postMessage.call_args.kwargs
+        self.assertEqual(posted["thread_ts"], "100.1")
+        self.assertEqual(str(posted["blocks"]).count("ユウさん"), 1)
         self.assertTrue(memory.excluded("C1", "100.1"))
         self.assertNotIn("ユウ", str(threadstate.get(self.KEY)))
-        self.assertFalse(threadstate.get(self.KEY).get("mentions_only"))
-        self.assertNotIn("private-session", str(sessions.load()))
-        self.assertFalse(self.store.own("T1", "U1"))
+        self.assertNotIn("first", str(sessions.load()))
+        self.ask("U1", "101.1", "メモリー更新された？", run, model="astra")
+        self.assertEqual({i["text"] for i in results[2]}, {"ユウさん", "親しげに話す"})
+        self.assertTrue(results[3]["settings_available"])
+        self.assertEqual(results[3]["items"], [])
+        self.assertIn("親しげに話す", results[4])
+        self.assertIn("ユウさん", results[4])
+        self.client.chat_postEphemeral.assert_not_called()
+        self.assertFalse(self.store.own("T1", "U2"))
 
     def test_settings_reuse_only_the_same_speakers_session_and_version(self):
         pref = self.store.save("T1", "U1", "preference", "表で比較する")
@@ -155,7 +174,8 @@ class MemoryTurnsTest(BotTestCase):
 
         self.ask("U1", "101.1", "比較して", run)
         posted = self.client.chat_postMessage.call_args.kwargs
-        self.assertIn("ユウさん", str(posted["blocks"]))
+        self.assertNotIn("ユウさん", str(posted["blocks"]))
+        self.assertIn("ユウさん", seen[0][1])
         self.assertNotIn("ユウさん", posted["text"])
         self.ask("U1", "102.1", "続けて", run)
         self.store.save("T1", "U1", "preference", "箇条書きで比較する", id=pref["id"], version=pref["version"])
@@ -202,7 +222,8 @@ class MemoryTurnsTest(BotTestCase):
             root = profile.request_dir
             context = json.loads((root / "context.json").read_text())
             request_tools._call(root, context, "read_memory", {}, env[request_tools.READER_KEY])
-            request_tools._call(root, context, "manage_memory", {"kind": "preference", "text": item["text"]})
+            request_tools._call(root, context, "manage_memory", {"kind": "preference", "text": item["text"]},
+                                env[request_tools.READER_KEY])
             self.store.delete("T1", "U1", item["id"], item["version"])
             return item["text"], "session", False
 
@@ -229,7 +250,8 @@ class MemoryTurnsTest(BotTestCase):
         proposal, = self.store.pending("T1")
         self.assertEqual((proposal["owner"], proposal["requested_by"]), ("U1", "U2"))
         self.assertEqual(proposal["text"], "機器の予約は田中さん")
-        self.client.chat_postMessage.assert_not_called()
+        self.client.chat_postMessage.assert_called_once()
+        self.assertNotIn(proposal["text"], str(self.client.chat_postMessage.call_args))
 
     def test_membership_workspace_and_scope_must_still_match(self):
         self.share("共通事項")

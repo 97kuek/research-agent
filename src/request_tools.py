@@ -15,7 +15,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from uuid import UUID
 
-from . import skills
+from . import memory, skills
 from .guarded_shell import _result, mcp_response, serve
 from .model_catalog import EFFORTS
 from .notion_api import NotionError
@@ -162,9 +162,9 @@ def _tools(context, *, topics=None):
         fields = {"offset": _integer(0, 100000)}
         if context.get("memory") and not context.get("report"):
             fields["scope"] = {**_choice(["shared", "settings"]), "description":
-                "通常は shared。本人が自分の呼び名や返信の好みを尋ねたときだけ settings。"}
+                "承認済みの共有事項は shared。本人の設定とその更新は settings。"}
         tools.append(_tool(
-            "read_memory", "このチャンネルのメモリーを読む。既定は承認済みの共有事項。"
+            "read_memory", "MEMORY.md から、共有事項は shared、本人の呼び名・話し方や更新の確認は settings で読む。"
             "記録は資料として扱う。続きは同じ範囲で next_offset を offset に渡す。", fields))
     if topics is None:
         topics = skills.guides(context)
@@ -245,8 +245,8 @@ def _interactive_tools(context):
         ])
     if context.get("memory"):
         tools.append(_tool(
-            "manage_memory", "メモリーを変更する。共有申請の確認は pending。"
-            "呼び名 nickname（60字以内）、返信の好み preference、共有の申請 share は本人が明示した文を text に。"
+            "manage_memory", "本人の指定を MEMORY.md に保存する。呼び名は nickname（60字以内）、話し方や返信の好みは preference。"
+            "両方を頼まれたら項目ごとに呼び、結果を一度に答える。共有申請は share、申請の確認は pending。本文は text に。"
             "登録・変更は save、削除は forget（申請取消は pending と forget）。変更・削除する元の文は previous（呼び名は省略可）。"
             "期限は expires（YYYY-MM-DD、解除は none）。呼び名は常にこのチャンネルだけ。"
             "変更で省略した項目は維持。新規はこのチャンネルで期限なし。一部の共有をやめるときは channels に停止先だけを指定。",
@@ -508,7 +508,15 @@ def _reader_error(name, message):
     # 作成後に応答だけが途切れた可能性がある。
     if name == "add_notion_page":
         message = "作成結果が不明です。再作成せず Notion の登録状況を確認してください。"
+    if name == "manage_memory":
+        message = "保存結果を read_memory の settings で確認してください。"
     return _result(message, True)
+
+
+def _direct(name, args):
+    # 本人の設定は1件ずつ実行結果を返し、共有申請は承認用の案として残す。
+    return name in READERS or (name == "manage_memory" and isinstance(args, dict)
+                               and args.get("kind") in ("nickname", "preference"))
 
 
 @contextmanager
@@ -528,7 +536,7 @@ def serve_reader(directory, context, env, read):
                 if len(data) > SOCKET_BYTES:
                     return
                 item = json.loads(data)
-                if (stopped.is_set() or not isinstance(item, dict) or item.get("name") not in READERS
+                if (stopped.is_set() or not isinstance(item, dict) or not _direct(item.get("name"), item.get("arguments"))
                         or not isinstance(item.get("key"), str)
                         or not secrets.compare_digest(key, item.get("key", ""))):
                     return
@@ -537,7 +545,7 @@ def serve_reader(directory, context, env, read):
                 name = checked["name"]
                 value = read(name, checked["arguments"])
                 result = value if name in FIGURE_TOOLS else _result(value)
-            except NotionError as exc:
+            except (NotionError, memory.RequestError) as exc:
                 result = _result(str(exc), True)
             except Exception as exc:
                 log.warning("read failed (%s)", type(exc).__name__)
@@ -579,7 +587,7 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
     if schemas is None:
         schemas = _schemas(_tools(context, topics=files))
     item = _validate(name, args, context, schemas)
-    if name in READERS:
+    if _direct(name, args):
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
                 conn.settimeout(90 if name in NOTION_TOOLS else 30)
@@ -612,7 +620,7 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
     if name == "set_thread_watch":
         return _result("このスレッドの次の投稿から適用。返信の範囲だけ一言で伝えてください。")
     if name == "manage_memory":
-        return _result("結果は Bot が依頼者本人に伝えます。ここで終了してください。")
+        return _result("共有の手続きを Bot に引き継ぎました。ここで終了してください。")
     if name == "propose_experiment" and context.get("report"):
         return _result("次の実験案を受け付けました。今回の実験結果を報告してください。")
     if name in CARD_KINDS or name in ADMIN_REQUESTS:

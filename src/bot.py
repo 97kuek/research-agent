@@ -106,7 +106,7 @@ def pick_effort(prompt, *, after_model=False):
     return None, prompt
 
 
-def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=None, nickname=""):
+def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=None):
     """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
 
     last_blocks は最後のメッセージに足すブロック（ボタンなど）。
@@ -121,9 +121,6 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=No
         size = slack_reader.chunk_size(text, SLACK_CHUNK)
         chunk, text = text[:size], text[size:]
         blocks = [{"type": "markdown", "text": chunk}]
-        if nickname and not posted:
-            # 呼び名は表示用ブロックだけに置き、検索・会話の引き継ぎに使う本文に混ぜない。
-            blocks.insert(0, plain(nickname))
         last = not text
         if last:
             blocks.extend(last_blocks)
@@ -143,10 +140,10 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=No
             return posted
 
 
-def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None, nickname=""):
+def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None):
     """最後の投稿と実行記録を結び付ける。通知には reply_id を渡さない。"""
     try:
-        ts = post_chunks(client, channel, thread_ts, text, metadata=metadata, nickname=nickname)[-1]
+        ts = post_chunks(client, channel, thread_ts, text, metadata=metadata)[-1]
     except Exception:
         if reply_id:
             log.warning("reply unconfirmed reply_id=%s", reply_id)
@@ -811,7 +808,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             tool_context = prepared[0]
             if tool_context.get("activity") or use_notion or memories.interactive or memories.shared:
                 reader = controls.reader(client, channel, event["user"], ALLOWED_USER_IDS, target,
-                                         Path(directory), tool_context, env, connection=linked, memories=memories,
+                                         Path(directory), tool_context, env, connection=linked, memories=memories, request_ts=ts,
                                          pending_scope=lambda selected: operation_scope(scope, selected or defaults[0]))
             profile = replace(profile, request_dir=Path(directory),
                               prompt=profile.prompt + "\n\n" + interactive(tool_context))
@@ -922,13 +919,14 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if prepared and prepared[0].get("weekly_read"):
             usage.weekly = True
         usage.finish(is_error)
-        if memories.interactive and (Path(directory) / "memory.json").exists():
-            # 個人の設定を含む依頼は、結果だけを本人に返す。
+        share_request = memories.interactive and (Path(directory) / "memory.json").exists()
+        if ts == thread_ts and (share_request or memories.refs.get("modified")):
+            with threadstate.edit(key) as state:
+                state.pop("brief", None)
+        if share_request:
+            # 共有申請の本文と承認ボタンは対象者だけに返す。
             status.clear()
             sessions.detach(key, provider)
-            if ts == thread_ts:
-                with threadstate.edit(key) as state:
-                    state.pop("brief", None)
             if outbox:
                 workspace.hold(outbox)
             draft = next((r["arguments"] for r in requests if r["name"] == "manage_memory"), {})
@@ -1206,19 +1204,19 @@ def on_setup(ack, body, client):
 
 def _show_memory(client, event, memories, **options):
     channel, owner, ts = event["channel"], event["user"], event["ts"]
+    thread = event.get("thread_ts") or ts
     try:
         if memory.enabled():
-            memory.exclude(channel, ts)
+            for stamp in (ts, *memories.followups):
+                memory.exclude(channel, stamp)
         if not options:
-            client.chat_postEphemeral(channel=channel, user=owner,
-                                      text="メモリーは変更していません。設定の依頼を一つずつ送ってください。")
+            post_reply(client, channel, thread, "共有申請を確認できませんでした。共有したい内容をもう一度教えてください。")
             return
-        memory_ui.show(client, owner, channel, thread=event.get("thread_ts") or ts, ts=ts,
+        memory_ui.show(client, owner, channel, thread=thread, ts=ts,
                        target=memories.target, refs=memories.refs, **options)
     except Exception as exc:
         log.warning("memory operation unconfirmed (%s)", type(exc).__name__)
-        client.chat_postEphemeral(channel=channel, user=owner,
-                                  text="メモリーの処理結果を確認できませんでした。今の設定をもう一度確認してください。")
+        post_reply(client, channel, thread, "共有申請の結果を確認できませんでした。最新の申請状況を確認してください。")
 
 
 @app.event("app_mention")

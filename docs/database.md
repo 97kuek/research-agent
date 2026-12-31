@@ -2,16 +2,16 @@
 
 [ドキュメント一覧](README.md) · [SQLite 以外の保存先](architecture.md#sqlite-以外の保存先)
 
-実験ノートは研究フォルダごとに置く。Bot 全体で使う記録は `runtime/` に分けて保存する。新規環境で全機能を使う場合、SQLite ファイルは7種類、テーブルは計14個。旧環境には過去の評価の `ratings` や返信の好みの見送り履歴 `dismissed` が残る場合がある。
+実験ノートは研究フォルダごとに置く。Bot 全体で使う記録は `runtime/` に分けて保存する。メモリーは Markdown で管理し、スレッド・実験・定期実行などの記録に SQLite を使う。
 
-| 調べたいこと | 保存先 | テーブル |
+| 調べたいこと | 保存先 | テーブル・形式 |
 |---|---|---|
 | どの条件で何を測ったか | 各研究フォルダの `EXPERIMENTS.sqlite3` | `experiments`、`metrics` |
 | どこまで会話・実行・配信が進んだか、どの設定を引き継ぐか | `runtime/threads.sqlite3` | [`threads`](#スレッドと管理設定) |
 | 予定のどの回が実行・配信されたか | `runtime/jobs.sqlite3` | `jobs`、`runs`、`weekly_defaults`、`deleted_weekly` |
 | どの指示が有効で、誰が承認したか | `runtime/improvements.sqlite3` | `improvements` |
 | どの実行の回答が届いたか | `runtime/ratings.sqlite3` | `replies` |
-| 呼び名・返信の好み・研究室の共有事項と期限 | `runtime/memory/memory.sqlite3` | `records` |
+| 呼び名・返信の好み・研究室の共有事項と期限 | `runtime/memory/MEMORY.md` | Markdown |
 | 誰がどのチャンネルでどの保存先を使えるか | `runtime/notion/bindings.sqlite3` | `accounts`、`bindings`、`used_targets`、`read_only` |
 
 Slack の投稿時刻は識別子として文字列のまま扱う。実験と予定の時刻は Unix 秒の実数、改善案の時刻は Unix 秒の整数で保存する。主キー以外で `NULL` を許す列に `?` を付けた。各ファイルの `run_id` は独立しており、実験と定期実行を結合するキーには使えない。
@@ -138,17 +138,15 @@ ORDER BY j.next_at, j.id;
 
 ## メモリー
 
-| テーブル | 主キー | ほかの列 |
-|---|---|---|
-| `records` | `id` | `data` に暗号化した記録を格納。起動時に鍵を照合する行も持つ |
-
-[memory_store.py](../src/memory_store.py) は個人欄をワークスペースと本人ごと、共有事項をワークスペースごとにまとめて AES-GCM で暗号化する。設定操作の投稿 ID はチャンネルごとに別に保管し、削除後も過去の会話の検索から外す。読み出し、版の確認、更新を一つのトランザクションで行う。
+[保存先](../src/memory_markdown.py)は `runtime/memory/MEMORY.md`。本文、承認待ちの案、設定操作の投稿 ID を一つの平文ファイルで管理する。使用中はディレクトリをロックし、一時ファイルに書き終えてから置き換える。管理情報の誤編集はチェックサムで検出する。[直接編集](memory-design.md#保存先と直接編集)の後は読み取り時に本文の変更を検知して版を進める。
 
 - **本人の設定**　呼び名と返信の好みは、本人が保存したものを使う。項目ごとに ID、版、所有者、用途、本文、対象、更新時刻、期限を持つ。期限は Unix 秒の整数で、0 は無期限。旧版の個人メモと未採用の候補は読み出し対象から外す。
 - **共有事項**　依頼元、承認者、共有先のチャンネル ID と作業場・権限の対応も記録する。確認待ちの `pending` には申請者を示す `requested_by` と、変更する場合は元の ID と版を記録する。管理者が変更しても元の所有者は維持する。承認までは元の内容が有効。共有先だけを減らすと直ちに版が進み、変更前の申請は失効する。
 - **配信待ち**　参照した項目の ID と版を通常の返信や実験報告では `threads.data` に、定期実行では `runs.result` に記録する。配信用の回答本文や投稿済みの Slack メッセージはメモリーと別に扱う。
 
-**復旧**　[起動時に生成する鍵](../src/memory_protection.py)は `~/.local/share/research-agent/memory-keys/` に置く。ファイル名はメモリー保存先のパスから決まる。DB と鍵は別々に保護し、復旧時は両方を元の場所に戻す。所有者を Bot の Linux ユーザー、ディレクトリを `0700`、ファイルを `0600` に保つ。鍵を失うと記録を復元できない。
+**移行**　旧版の `runtime/memory/memory.sqlite3` があれば、初回起動時に[移行処理](../src/memory_migration.py)が従来の鍵で読み、Markdown を保存し直して全項目と除外 ID を照合する。照合後に旧版を `memory.sqlite3.bak` へ退避する。旧版だけで使う鍵は `~/.local/share/research-agent/memory-keys/` にある。新規導入では鍵を作らない。
+
+**復旧**　最新の `MEMORY.md` をバックアップしておく。ディレクトリは `0700`、ファイルは `0600` で、所有者は Bot の Linux ユーザーにする。移行後にファイルが見つからず退避済みの DB が残る場合は起動を停止する。旧 DB の内容は移行時点のため、その後の変更を含む Markdown から復旧する。
 
 ## Notion の接続先
 

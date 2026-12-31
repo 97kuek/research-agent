@@ -14,6 +14,10 @@ _team = None
 _lock = threading.Lock()
 
 
+class RequestError(ValueError):
+    """保存内容や他の依頼者の情報を含まず、モデルに伝えられる案内。"""
+
+
 def start(client):
     from . import config, memory_protection
 
@@ -23,7 +27,7 @@ def start(client):
         _store = memory_protection.open_store(config.RUNTIME_DIR, config.ENV_FILE)
     except Exception as exc:
         if directory.exists() and any(directory.iterdir()):
-            raise RuntimeError("メモリーの保存先と鍵を保護できないため起動を停止します。") from exc
+            raise RuntimeError("メモリーを安全に開けないため起動を停止します。") from exc
         log.warning("memory disabled (%s)", type(exc).__name__)
         return
     _team = client.auth_test()["team_id"]
@@ -107,7 +111,7 @@ def settings(store, team, owner, channel, target):
 
 def consulted(refs):
     """設定を自動で返信に使う場合と、本文を読んで回答する場合を区別する。"""
-    return bool(refs and (refs.get("shared") or refs.get("settings")))
+    return bool(refs and (refs.get("shared") or refs.get("settings") or refs.get("modified")))
 
 
 def expires_on(item):
@@ -130,7 +134,10 @@ class Context:
     interactive: bool = False
     shared: bool = False
     preferences: list = field(default_factory=list)
+    nickname: str = ""
     refs: dict = field(default_factory=dict)
+    followups: list = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
     def tools(self):
         return {"memory": self.interactive, "shared_memory": self.shared}
@@ -140,24 +147,39 @@ class Context:
         return consulted(self.refs)
 
     def profile(self, profile):
-        if not self.preferences and not self.shared:
+        if not self.preferences and not self.nickname and not self.shared:
             return profile
         hint = profile.turn_hint
         if self.shared:
             hint += "\n研究室の担当や手続きは read_memory でこのチャンネルの共有事項を確認できます。"
-        if self.preferences:
-            hint += ("\n今回の依頼者が選んだ回答の見せ方です。今回の指定を優先し、形式だけに使います。"
-                     "設定の確認には read_memory の記録を使います。\n" + json.dumps(self.preferences, ensure_ascii=False))
+        if self.preferences or self.nickname:
+            style = {"呼び名": self.nickname, "話し方と返信の好み": self.preferences}
+            hint += ("\n本人が選んだ呼び名と話し方です。今回の指定を優先し、自然に使います。"
+                     "更新の確認には read_memory の settings を読みます。\n" + json.dumps(style, ensure_ascii=False))
         settings = {**json.loads(profile.settings), "autoMemoryEnabled": False}
         return replace(profile, turn_hint=hint, settings=json.dumps(settings),
                        transient=profile.transient or not self.interactive)
 
     def session_scope(self, scope):
         """同じ本人・同じ設定の間だけ好みを含む会話を再開する。本文は保存しない。"""
-        if not self.preferences:
+        if not self.preferences and not self.nickname:
             return scope
         return [*scope, {"owner": self.owner, "team": self.refs["team"], "target": self.target,
-                         "preferences": self.refs["personal"]}]
+                         "preferences": self.refs.get("personal", []), "nickname": self.refs.get("nickname")}]
+
+    def change(self, client, ts, **args):
+        """呼び名と話し方は1回の会話で何件でも更新し、結果をその場でモデルに返す。"""
+        from . import memory_ui
+
+        if not self.interactive or not ts:
+            raise ValueError("本人の有効な依頼を確認できません。")
+        if not self.refs.get("modified"):
+            for stamp in (ts, *self.followups):
+                exclude(self.channel, stamp)
+            self.refs.setdefault("team", _team)
+            self.refs["modified"] = True
+        result = memory_ui.personal(client, self.owner, self.channel, target=self.target, refs=self.refs, **args)
+        return json.dumps(result, ensure_ascii=False)
 
     def read(self, client, *, scope="shared", offset=0):
         if not (self.interactive or self.shared):
@@ -170,15 +192,16 @@ class Context:
         items = (settings(store, team, self.owner, self.channel, target) if scope == "settings"
                  else store.shared(team, self.channel, target))
         page = items[offset:offset + 12]
-        if not page:
-            return json.dumps({"items": []})
-        self.refs["team"] = team
-        used = self.refs.setdefault(scope, [])
-        for item in page:
-            if _ref(item) not in used:
-                used.append(_ref(item))
-        data = {"items": [{"text": x["text"], "confirmed_at": x["updated"], "expires_on": expires_on(x)}
+        if page:
+            self.refs["team"] = team
+            used = self.refs.setdefault(scope, [])
+            for item in page:
+                if _ref(item) not in used:
+                    used.append(_ref(item))
+        data = {"scope": scope, "items": [{"text": x["text"], "confirmed_at": x["updated"], "expires_on": expires_on(x)}
                           for x in page]}
+        if self.interactive and scope == "shared" and (self.refs.get("nickname") or self.refs.get("personal")):
+            data["settings_available"] = True
         if scope == "settings":
             for row, item in zip(data["items"], page):
                 row.update(kind=item["kind"], audience="here" if item["targets"] else "all")
@@ -205,6 +228,7 @@ def prepare(client, owner, channel, target, *, interactive=False):
                 context.preferences.append(row["text"])
             else:
                 context.refs["nickname"] = _ref(row)
+                context.nickname = row["text"]
     except Exception as exc:
         log.warning("memory unavailable (%s)", type(exc).__name__)
         return Context(channel, owner, target, interactive=interactive)
@@ -212,9 +236,9 @@ def prepare(client, owner, channel, target, *, interactive=False):
 
 
 def check(client, owner, channel, target, refs):
-    """配信先とすべての版を再確認し、許可した呼び名だけを送信処理に返す。"""
+    """回答の送信前に配信先と設定の版を再確認する。"""
     if not refs:
-        return ""
+        return
     store, team, current = access(client, owner, channel)
     if team != refs["team"] or current != target:
         raise PermissionError("メモリーの参照先が変わりました。")
@@ -225,12 +249,7 @@ def check(client, owner, channel, target, refs):
     if refs.get("personal") or refs.get("nickname") or refs.get("settings"):
         active = {item["id"]: item for item in settings(store, team, owner, channel, target)}
         used = refs.get("personal", []) + refs.get("settings", [])
+        if refs.get("nickname"):
+            used.append(refs["nickname"])
         if any(active.get(key, {}).get("version") != version for key, version in used):
             raise PermissionError("本人の設定が変わりました。")
-        if refs.get("nickname") and not refs.get("settings"):
-            # 呼び名を使うのは画面だけ。送信を待つ間に変わったら呼びかけを省く。
-            key, version = refs["nickname"]
-            item = active.get(key)
-            if item and item["kind"] == "nickname" and item["version"] == version:
-                return item["text"]
-    return ""

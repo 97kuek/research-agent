@@ -35,20 +35,13 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
     outbox = workspace.outbox_dir(reply["scope"][0], f"reply-{channel}-{ts}")
     client = slack_delivery.without_retries(client)
     refs = reply.get("memory")
-    nickname = ""
 
     def can_share():
-        nonlocal nickname
         if (owner not in allowed or members(allowed) != reply["members"]
                 or not destination(client, channel, owner, reply["linked"], target, retry=retry)):
             return False
-        nickname = memory.check(client, owner, channel, target, refs)
+        memory.check(client, owner, channel, target, refs)
         return True
-
-    def post(*args, **options):
-        if nickname and "first_ts" not in reply:
-            options["nickname"] = nickname
-        return post_reply(*args, **options)
 
     def save():
         # 配信待ちへの切替を一度の書き込みで確定する。再起動時に同じ依頼を実行させない。
@@ -64,7 +57,7 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
                 raise PermissionError("返信先の利用条件が変わりました。")
             if reply.get("body_sent"):
                 break
-            if slack_delivery.send_chunk(client, channel, thread, reply, post, save):
+            if slack_delivery.send_chunk(client, channel, thread, reply, post_reply, save):
                 reply["body_sent"] = True
                 save()
                 break

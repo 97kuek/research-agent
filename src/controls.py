@@ -134,7 +134,7 @@ def readable_experiment(run, channel, allowed, target):
 
 
 def reader(client, channel, owner, allowed, target, directory, context, env, *,
-           connection=None, memories=None, pending_scope=None):
+           connection=None, memories=None, pending_scope=None, request_ts=None):
     """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
     def experiment(key):
         run = threadstate.get(key).get("experiment")
@@ -160,8 +160,11 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *,
                          if (directory / request_tools.FILE_BY_TOOL[tool]).is_file()}
             return pending_actions.read(client, channel, owner, target, profile, scope_for=pending_scope,
                                         replacing=replacing, **args)
-        if name == "read_memory" and memories:
-            return memories.read(client, **args)
+        if name in ("read_memory", "manage_memory") and memories:
+            with memories.lock:
+                if name == "read_memory":
+                    return memories.read(client, **args)
+                return memories.change(client, request_ts, **args)
         if name in ("read_usage_report", "read_paper_history"):
             profile = profiles.current(client, channel)
             if not profile or not profile.research or scope(profile) != target:

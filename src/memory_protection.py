@@ -1,10 +1,7 @@
-"""Bot だけがメモリーを開く。研究用の子プロセスからは保存先と鍵を隠す。"""
+"""研究用の子プロセスからメモリーと旧版の鍵を隠す。"""
 
-import hashlib
 import os
-import secrets
 import select
-import stat
 import subprocess
 import sys
 from contextlib import ExitStack
@@ -56,23 +53,24 @@ def _private(path):
 def protect(directory, keys, env_file):
     """子プロセスの /proc から親のファイルを開く経路も分け、起動前に検査する。"""
     global _prefix, hidden
-    for path in (directory, keys):
+    paths = [directory, keys] if keys.exists() else [directory]
+    for path in paths:
         _private(path)
     args = ["/usr/bin/bwrap", "--die-with-parent", "--bind", "/", "/", "--dev-bind", "/dev", "/dev",
             "--unshare-pid", "--proc", "/proc"]
-    for path in (directory, keys):
+    for path in paths:
         args.extend(["--tmpfs", str(path), "--remount-ro", str(path)])
     if env_file.is_file():
         args.extend(["--ro-bind", "/dev/null", str(env_file)])
     # 空の保管場所でも、ホストと別のファイルシステムになったことを確認できる。
     args.append("--")
-    result = subprocess.run([*args, "/usr/bin/stat", "-c", "%d", directory, keys],
+    result = subprocess.run([*args, "/usr/bin/stat", "-c", "%d", *paths],
                             capture_output=True, text=True, check=True, timeout=12, env={"PATH": "/usr/bin:/bin"})
     if any(int(device) == path.stat().st_dev
-           for path, device in zip((directory, keys), result.stdout.splitlines(), strict=True)):
+           for path, device in zip(paths, result.stdout.splitlines(), strict=True)):
         raise PermissionError("メモリーを研究用の処理から分離できません。")
     _prefix = tuple(args)
-    hidden = (directory, keys)
+    hidden = tuple(paths)
 
 
 def open_store(runtime, env_file, *, keys=None):
@@ -81,20 +79,15 @@ def open_store(runtime, env_file, *, keys=None):
     directory = runtime / "memory"
     keys = keys or Path.home() / ".local/share/research-agent/memory-keys"
     protect(directory, keys, env_file)
-    path = keys / hashlib.sha256(os.fsencode(directory)).hexdigest()
-    if not path.exists():
-        if any(directory.iterdir()):
-            raise PermissionError("既存のメモリーの鍵を確認してください。")
-        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as file:
-            file.write(secrets.token_bytes(32))
-            file.flush()
-            os.fsync(file.fileno())
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
-        info = os.fstat(file.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
-                or info.st_mode & 0o077 or info.st_size != 32):
-            raise PermissionError("メモリーの鍵と権限を確認してください。")
-        return Store(directory, file.read())
+    database = directory / "memory.sqlite3"
+    if (directory / "memory.sqlite3.bak").exists() and not (directory / "MEMORY.md").exists():
+        raise FileNotFoundError("移行後の MEMORY.md が見つかりません。退避時点以降の記録を確認してください。")
+    store = Store(directory)
+    if database.exists() or database.is_symlink():
+        from .memory_migration import migrate
+
+        migrate(store, directory, keys)
+    return store
 
 
 if __name__ == "__main__":
