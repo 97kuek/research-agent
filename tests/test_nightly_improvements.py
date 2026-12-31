@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from slack_sdk.errors import SlackApiError
 
 from bot_case import config
-from src import claude, codex, controls, profiles, ratings, research_review, scheduler, threadstate
+from src import claude, codex, controls, profiles, reply_records, research_review, scheduler, threadstate
 
 IDEA = dict(kind="instruction", action="add", basis="explicit", reason="条件をそろえると差を読み取れた。",
             instruction="比較表では条件と単位をそろえる。")
@@ -98,11 +98,11 @@ class NightlyImprovementsTest(unittest.TestCase):
 
     def test_historical_votes_remain_untouched_without_triggering_a_review(self):
         path = self.root / "ratings.sqlite3"
-        ratings.register("C1", "1.1", "2.1", "old")
+        reply_records.register("C1", "1.1", "2.1", "old")
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TABLE ratings(channel, message_ts, user_id, value, action_ts, reviewed_ts)")
             db.execute("INSERT INTO ratings VALUES ('C1', '2.1', 'U1', 'down', 10, NULL)")
-        ratings.register("C1", "1.1", "3.1", "new")
+        reply_records.register("C1", "1.1", "3.1", "new")
         self.assertEqual(self.night(), "skipped")
         self.assertFalse(self.client.mock_calls)
         self.turn.assert_not_called()

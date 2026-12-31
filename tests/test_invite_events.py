@@ -166,7 +166,7 @@ class InvitationTest(BotTestCase):
         purpose = {"creator": "U1", "value": "ntn_" + "x" * 32}
         self.client.conversations_info.return_value["channel"]["purpose"] = purpose
         self.client.chat_postMessage.side_effect = [{"ts": "100.1"}, {"ts": "100.2"}]
-        with patch.object(onboarding.ratings, "register") as register:
+        with patch.object(onboarding.reply_records, "register") as register:
             self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
         record = json.loads((self.folder / "usage.jsonl").read_text())
         register.assert_called_once_with("C1", "100.1", "100.2", record["reply_id"])

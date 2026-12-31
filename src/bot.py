@@ -30,7 +30,7 @@ from slack_bolt.middleware.ignoring_self_events import IgnoringSelfEvents
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
-from . import memory, memory_ui, notion, onboarding, profiles, ratings, request_tools, research_review, review_card
+from . import memory, memory_ui, notion, onboarding, profiles, reply_records, request_tools, research_review, review_card
 from . import pending_actions, replies, scheduler, sessions, slack_reader, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
@@ -152,7 +152,7 @@ def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None
             log.warning("reply unconfirmed reply_id=%s", reply_id)
         raise
     if reply_id:
-        recorded = ratings.register(channel, thread_ts, ts, reply_id)
+        recorded = reply_records.register(channel, thread_ts, ts, reply_id)
         log.info("reply sent reply_id=%s recorded=%s", reply_id, recorded)
     return ts
 
@@ -1076,7 +1076,8 @@ def _deliver_answer(client, key, ts, answer, requests, usage, status, *, owner, 
                 # 本文も届いた回は本文だけを参照し、更新したカードの旧記録を明細から外す。
                 updated = previous.get("ts") == card["ts"]
                 if not shown or updated:
-                    ratings.register(channel, thread, card["ts"], None if shown else usage.reply_id, updated_card=updated)
+                    reply_records.register(channel, thread, card["ts"], None if shown else usage.reply_id,
+                                           updated_card=updated)
         shown.append(notice or text)
     return "\n".join(shown), figure
 

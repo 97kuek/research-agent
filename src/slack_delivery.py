@@ -59,7 +59,7 @@ def temporary(exc):
 def send_chunk(client, channel, thread, report, post_reply, save):
     """1件確認ごとに残りの本文を保存する。最後まで届いたら True を返す。"""
     # モデル用ツールも送信失敗の判定を使う。Bot の設定は実際の配信時だけ読み込む。
-    from . import config, ratings
+    from . import config, reply_records
 
     # 新しい親投稿から始めた報告は、再開時もその投稿に続きをつなげる。
     if thread is None:
@@ -92,7 +92,7 @@ def send_chunk(client, channel, thread, report, post_reply, save):
             raise ReceiptPending()
         ts = message["ts"]
         if not rest and report.get("reply_id"):
-            ratings.register(channel, thread, ts, report.get("reply_id"))
+            reply_records.register(channel, thread, ts, report.get("reply_id"))
         log.info("reply confirmed reply_id=%s", report.get("reply_id"))
     report.setdefault("first_ts", ts)
     if not rest:

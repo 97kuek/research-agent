@@ -6,7 +6,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from . import config, controls, model_updates, notion, profiles, ratings, registry, scheduler, sessions
+from . import config, controls, model_updates, notion, profiles, registry, reply_records, scheduler, sessions
 from . import research_review, slack_delivery, slack_reader, threadstate, weekly_report
 from .prompts import render
 from .slack_blocks import actions, labeled, plain, posted_ts
@@ -117,7 +117,7 @@ def _greet(client, info, ts, inviter, admin, run_turn):
     reply_ts = posted_ts(response, channel)
     threadstate.update(key, opening=message)
     if reply_id:
-        ratings.register(channel, ts, reply_ts, reply_id)
+        reply_records.register(channel, ts, reply_ts, reply_id)
 
 
 def intro(state, channel, profile):

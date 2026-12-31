@@ -1010,7 +1010,7 @@ class ExperimentTest(unittest.TestCase):
         self.turn.assert_called_once()
         self.assertEqual(threadstate.get(self.run_key)["experiment"]["phase"], "sent")
 
-    def test_restart_recognizes_own_report_in_same_thread_and_restores_ratings(self):
+    def test_restart_recognizes_own_report_in_same_thread_and_restores_reply_record(self):
         self.run_to_exit()
         self.post.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
@@ -1025,7 +1025,7 @@ class ExperimentTest(unittest.TestCase):
             {"messages": wrong, "response_metadata": {"next_cursor": "page2"}},
             {"messages": [message]},
         ]
-        with mock.patch("src.ratings.register") as register:
+        with mock.patch("src.reply_records.register") as register:
             self.poll(recover=True)
             self.poll(recover=True)
             register.assert_called_once_with("C1", "200.2", "300.1", self.post.call_args.kwargs["reply_id"])

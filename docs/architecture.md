@@ -34,7 +34,7 @@
 | Slack の参照と返信の停止 | `search_slack`、`read_thread`、`set_thread_watch` | [slack_reader.py](../src/slack_reader.py) が閲覧範囲を絞り、[threadstate.py](../src/threadstate.py) が設定を保存 |
 | 個人の設定と研究室の共有事項 | `manage_memory`、`read_shared_memory` | [memory.py](../src/memory.py) が閲覧範囲と版を検査。[memory_ui.py](../src/memory_ui.py) が本人向けの返答と管理者の承認、[memory_store.py](../src/memory_store.py) が保存を担当 |
 | 判断待ちの確認 | `show_pending_actions` | [pending_actions.py](../src/pending_actions.py) が、このチャンネルで依頼者が操作できる元の投稿を本人だけに示す |
-| 回答の実行情報 | `read_reply_usage` | [usage_report.py](../src/usage_report.py) が現在のスレッドに届いた投稿と利用記録を照合する |
+| 回答の実行情報 | `read_reply_usage` | [reply_records.py](../src/reply_records.py) が確認済みの投稿を管理。[usage_report.py](../src/usage_report.py) がスレッドの回答別明細、週報、全体集計で同じ実行ログを読む |
 | 実験の提案・起動 | `propose_experiment` | [experiments.py](../src/experiments.py) が開始カードを管理。[experiment_command.py](../src/experiment_command.py) と [gpu.py](../src/gpu.py) が条件を照合し、[experiment_runner.py](../src/experiment_runner.py) が実行 |
 | 研究資料と測定値 | `read_research_note`、`read_metrics` | [research_memory.py](../src/research_memory.py) が終了分析で省略した研究フォルダの `AGENTS.md` の原文を返す。[experiment_records.py](../src/experiment_records.py) が実験ノートと元ログを照合する |
 | 論文図 | `render_figure`、`view_figure`、`attach_figure`、`prepare_paper_figure` | [作図スキル](../.agents/skills/scientific-figures/SKILL.md) に沿ってモデルが表現と仕上げ方を決める。[figures.py](../src/figures.py) と [figure_candidates.py](../src/figure_candidates.py) が描画と選択した画像の再検査を担当 |
@@ -83,7 +83,7 @@ Codex の MCP サーバー（`research`、`requests`）を隔離するときは�
 | `attachments/` | 受信資料をチャンネルと投稿ごとに保存。送信用の添付は各作業場の `outbox/` に依頼ごとに分ける。[workspace.py](../src/workspace.py) が送信済みと保留を区別 |
 | `experiments/<実行ID>/` | `runner.lock`、`output.log`、`returncode` と出力ファイル。[実験ノート](database.md#実験ノート)の `run_id` と照合 |
 | `feedback/` | 管理先ごとの `state-<チャンネルID>.json` と `worktree-<チャンネルID>/` に修正案と作業コピーを保存。旧版で確認中の案は元の管理先に限り `state.json` と `worktree/` で続行。保存済みのブランチは `repository.git/` に残す |
-| `usage.jsonl` | モデル実行の種類・時間・トークン・失敗区分。回答 ID で [Slack の返信記録](database.md#返信と旧評価) と照合 |
+| `usage.jsonl` | モデル実行の種類・時間・トークン・失敗区分。回答 ID で [Slack の返信記録](database.md#返信と実行記録) と照合 |
 | `bot.log`、`guard.log` | 接続・復旧などの運用記録、承認が必要なコマンドの記録 |
 
 ## 実行と配信の境界

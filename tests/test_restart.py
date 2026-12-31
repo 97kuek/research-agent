@@ -72,7 +72,7 @@ class RestartTestCase(BotTestCase):
         self.during_claude(on_event)
         return REPLY, SESSION, False
 
-    def fake_post(self, client, channel, thread_ts, text, footer=None, *, reply_id=None, metadata=None):
+    def fake_post(self, client, channel, thread_ts, text, *, reply_id=None, metadata=None):
         self._append("posts.jsonl", text)
         return "300.1"
 

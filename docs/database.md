@@ -108,18 +108,17 @@ ORDER BY j.next_at, j.id;
 
 [提案の登録と状態変更](../src/improvements.py) · [コード修正](../src/feedback.py)
 
-## 返信と旧評価
+## 返信と実行記録
 
 | テーブル | 主キー | ほかの列 |
 |---|---|---|
 | `replies` | `channel`、`message_ts` | `thread_ts`?、`reply_id`? |
-| `ratings` | `channel`、`message_ts`、`user_id` | `value`?、`action_ts`?、`reviewed_ts`? |
 
 回答の最後の投稿を `replies` に登録する。確認カードだけを投稿した場合は、最初のカードに対応付ける。カードを修正すると対応を最新版に替え、本文も届いた場合は本文を優先する。`reply_id` は実行ログの同名の ID に対応する。旧記録に欠ける ID は空欄のままにする。登録失敗時も、すでに届いた返信を再送しない。
 
-評価ボタンの受付と票の集計は終了した。過去の `ratings` はそのまま保管し、新規環境では `replies` だけを作る。
+既存の記録をそのまま使えるよう、ファイル名は `ratings.sqlite3` を維持する。作成・参照するのは `replies` だけ。旧版の `ratings` は集計対象から外し、保存内容を維持する。
 
-[返信の登録](../src/ratings.py) · [利用状況の集計](../src/usage_report.py)
+[返信の登録と照合](../src/reply_records.py) · [利用状況の集計](../src/usage_report.py)
 
 ## メモリー
 

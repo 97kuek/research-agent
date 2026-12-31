@@ -307,7 +307,7 @@ class ResearchReviewTest(unittest.TestCase):
         ]}
         allowed = config.ALLOWED_USER_IDS
         reply = dict(owner="U1", scope=[str(self.work)], target=self.scope, members=replies.members(allowed),
-                     linked=None, text="分かりました", error=False, footer="", reply_id="r1", provider="claude",
+                     linked=None, text="分かりました", error=False, reply_id="r1", provider="claude",
                      research=True, request="次から秒も付けて", summary="分かりました", files=[], review=None,
                      through=request)
         with patch.object(research_review.time, "time", return_value=float(answer)):

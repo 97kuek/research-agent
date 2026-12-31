@@ -771,7 +771,7 @@ class ControlsTest(BotTestCase):
         args = {**self.experiment_args(), "title": "Hit@1を比較"}
         for ts, model, delivery in (("100.1", "astra", self.client.chat_postMessage),
                                     ("100.2", "opus", self.client.chat_update)):
-            with self.subTest(model=model), mock.patch.object(self.bot.ratings, "register") as rate:
+            with self.subTest(model=model), mock.patch.object(self.bot.reply_records, "register") as register:
                 goal = "研究の問い " + ts
                 (self.folder / "AGENTS.md").write_text(goal)
                 self.request("propose_experiment", args, ts, model)
@@ -784,7 +784,7 @@ class ControlsTest(BotTestCase):
                 self.assertEqual([b["type"] for b in card["blocks"]], ["section", "actions"])
                 self.assertEqual([b["action_id"] for b in card["blocks"][1]["elements"]],
                                  ["experiment_start", "experiment_dismiss", "experiment_details"])
-                rate.assert_called_once_with("C1", "100.1", "200.1", mock.ANY, updated_card=ts == "100.2")
+                register.assert_called_once_with("C1", "100.1", "200.1", mock.ANY, updated_card=ts == "100.2")
                 state = threadstate.get(self.KEY)
                 self.assertEqual(state["experiment_cards"][self.owner]["values"]["title"], args["title"])
                 self.assertEqual(state["turns"], {})

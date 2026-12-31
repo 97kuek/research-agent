@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bot_case import threadstate
-from src import ratings
+from src import reply_records
 from src.usage import Usage, thread_usage
 
 
@@ -101,7 +101,7 @@ class UsageTest(unittest.TestCase):
                                 "cache_read_input_tokens": 3, "cache_creation_input_tokens": 1}})
             usage.finish(False)
             if i != 5:
-                ratings.register(channel, thread, f"10{i}.1", usage.reply_id)
+                reply_records.register(channel, thread, f"10{i}.1", usage.reply_id)
         result = json.loads(thread_usage(key))
         self.assertEqual([r["task"] for r in result["replies"]], ["normal", "experiment", "scheduled"])
         self.assertEqual([r["total_tokens"] for r in result["replies"]], [8, 7, None])

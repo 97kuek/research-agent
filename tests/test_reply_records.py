@@ -8,7 +8,7 @@ from unittest import mock
 from bot_case import BotTestCase
 
 
-class RatingsTest(BotTestCase):
+class ReplyRecordsTest(BotTestCase):
     def setUp(self):
         super().setUp()
         self.db = self.folder / "ratings.sqlite3"
@@ -35,7 +35,7 @@ class RatingsTest(BotTestCase):
 
     def test_legacy_rating_only_acknowledges_slack_without_opening_storage(self):
         ack = mock.Mock()
-        with mock.patch.object(self.bot.ratings, "_db") as database:
+        with mock.patch.object(self.bot.reply_records, "_db") as database:
             self.bot.ignore_legacy_rating(ack)
         ack.assert_called_once_with()
         database.assert_not_called()
@@ -76,7 +76,7 @@ class RatingsTest(BotTestCase):
             self.assertTrue(options["params"]["include_all_metadata"])
             return {"messages": messages}
 
-        run = dict(channel="C1", phase="sending", report=dict(text="結果", footer="1s", reply_id="internal"))
+        run = dict(channel="C1", phase="sending", report=dict(text="結果", reply_id="internal"))
         with mock.patch.object(WebClient, "api_call", api), mock.patch.object(experiments, "_profile"):
             experiments._deliver(client, self.KEY, run, self.bot.post_reply)
         self.assertEqual(len(messages), 1)
@@ -90,7 +90,7 @@ class RatingsTest(BotTestCase):
         self.client.auth_test.return_value = {"bot_id": "B1"}
         self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, TimeoutError()]
         self.client.conversations_replies.return_value = {"messages": []}
-        report = dict(text="x" * self.bot.SLACK_CHUNK + "続き", footer="1s", reply_id="weekly")
+        report = dict(text="x" * self.bot.SLACK_CHUNK + "続き", reply_id="weekly")
         saved = []
 
         def send():
@@ -119,7 +119,7 @@ class RatingsTest(BotTestCase):
         self.client.auth_test.return_value = {"bot_id": "B1"}
         prefix = "文" * (self.bot.SLACK_CHUNK - len(" 10.1234/abc")) + " "
         text = prefix + "10.1234/abc.test-123"
-        report = dict(text=text, footer="1s")
+        report = dict(text=text)
         self.client.chat_postMessage.side_effect = KeyboardInterrupt()
         saved = []
 

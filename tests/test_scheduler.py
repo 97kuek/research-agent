@@ -352,7 +352,7 @@ class SchedulerTest(SchedulerCase):
         message = {"metadata": self.post.call_args.kwargs["metadata"], "bot_id": "B1", "thread_ts": "100.1",
                    "ts": "201.1"}
         self.client.conversations_replies.return_value = {"messages": [message]}
-        with mock.patch("src.ratings.register") as register:
+        with mock.patch("src.reply_records.register") as register:
             self.deliver(self.store.take_ready(self.due + 30))
         register.assert_called_once_with("C1", "100.1", "201.1", self.post.call_args.kwargs["reply_id"])
         self.turn.assert_called_once()
