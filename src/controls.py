@@ -365,7 +365,7 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
             pending = _cards(key, "schedule").get(owner, {})
             if (revise_pending and pending.get("action") == "update"
                     and all(pending["values"].get(k) == values[k] for k in ("job_id", "revision", "scope"))):
-                _finish_card(client, key, owner, "schedule", pending, note)
+                finish_card(client, key, owner, "schedule", pending, note)
                 return note
             raise ValueError(note)
     profile = profiles.for_channel(client, values["channel"])
@@ -458,7 +458,7 @@ def respond_schedule(client, key, owner, message_ts, action):
                 text = str(exc)
         except ValueError as exc:
             text = str(exc)
-    _finish_card(client, key, owner, "schedule", card, text)
+    finish_card(client, key, owner, "schedule", card, text)
 
 
 def _save_result(key, owner, kind, card, text):
@@ -471,7 +471,7 @@ def _save_result(key, owner, kind, card, text):
             ts=card["ts"], token=card["token"], values=values, result=text)
 
 
-def _finish_card(client, key, owner, kind, card, text):
+def finish_card(client, key, owner, kind, card, text):
     channel, thread = key.split(":", 1)
     message_ts = card["ts"]
     if "result" not in card:
@@ -518,7 +518,7 @@ def respond_notion(client, key, owner, message_ts, action):
                                           text="接続を確認できません。同じボタンで結果をもう一度確認できます。")
                 return
             text = unknown
-        return _finish_card(client, key, owner, "notion", card, text)
+        return finish_card(client, key, owner, "notion", card, text)
 
     text = "Notion の更新を見送りました。"
     if action["action_id"] == "notion_confirm":
@@ -546,7 +546,7 @@ def respond_notion(client, key, owner, message_ts, action):
             else:
                 log.warning("Notion update unconfirmed (%s)", type(exc).__name__)
                 text = unknown
-    _finish_card(client, key, owner, "notion", card, text)
+    finish_card(client, key, owner, "notion", card, text)
 
 
 def prepare_reply(key, ts, directory, context, answer, *, can_share):

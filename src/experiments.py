@@ -153,6 +153,11 @@ def respond(client, key, owner, message_ts, action):
     with _lock:
         card = controls.matching_card(key, owner, "experiment", message_ts, action.get("value"), consume=False)
         if not card:
+            log.info("experiment button ignored: no matching proposal")
+            return
+        if "result" in card:
+            # 取り消し後に表示だけ失敗した場合、古い「開始」が届いても結果だけを再表示する。
+            controls.finish_card(client, key, owner, "experiment", card, card["result"])
             return
         run = card["values"]
         if run["owner"] != owner or run["channel"] != channel or run.get("source_thread", key) != key:
@@ -160,31 +165,36 @@ def respond(client, key, owner, message_ts, action):
         # クリックの遅延や再配信で、通信や GPU の空きが回復した直後に自動起動しない。
         if card.get("busy_at") and Decimal(action.get("action_ts") or 0) <= Decimal(card["busy_at"]):
             return
+        if action["action_id"] == "experiment_dismiss":
+            try:
+                controls.finish_card(client, key, owner, "experiment", card, run["title"] + "\n取り消しました。")
+            finally:
+                _close_parent(client, run)
+            log.info("experiment proposal dismissed")
+            return
         if not controls.matching_card(key, owner, "experiment", card["ts"], card["token"]):
             return
-        notice = "実験の開始を取り消しました。"
-        if action["action_id"] == "experiment_start":
-            run.setdefault("source_thread", key)
-            try:
-                run_key, run = experiment_run.start(client, card)
-            except experiment_run.RetryStart as exc:
-                # 未開始が確実なときだけ同じカードを戻す。提案時刻と承認内容は変えない。
-                card["busy_at"] = action.get("action_ts")
-                with threadstate.edit(key) as state:
-                    state["experiment_cards"][owner] = card
-                text, blocks = _preview(run, card.get("action"), str(exc))
-                client.chat_update(channel=channel, ts=card["ts"], text=text,
-                                   blocks=[*blocks, actions("experiment", card["token"], _CHOICES)])
-                return
-            except ValueError as exc:
-                notice = f"開始していません。{exc}"
-            except Exception:
-                log.exception("experiment start unconfirmed")
-                notice = "開始を確認できませんでした。実行記録を確認してください。"
-            else:
-                # 起動済み。以後はこの投稿の表示だけ再試行する。
-                _update_card(client, run_key, run, just_started=True)
-                return
+        run.setdefault("source_thread", key)
+        try:
+            run_key, run = experiment_run.start(client, card)
+        except experiment_run.RetryStart as exc:
+            # 未開始が確実なときだけ同じカードを戻す。提案時刻と承認内容は変えない。
+            card["busy_at"] = action.get("action_ts")
+            with threadstate.edit(key) as state:
+                state["experiment_cards"][owner] = card
+            text, blocks = _preview(run, card.get("action"), str(exc))
+            client.chat_update(channel=channel, ts=card["ts"], text=text,
+                               blocks=[*blocks, actions("experiment", card["token"], _CHOICES)])
+            return
+        except ValueError as exc:
+            notice = f"開始していません。{exc}"
+        except Exception:
+            log.exception("experiment start unconfirmed")
+            notice = "開始を確認できませんでした。実行記録を確認してください。"
+        else:
+            # 起動済み。以後はこの投稿の表示だけ再試行する。
+            _update_card(client, run_key, run, just_started=True)
+            return
         _close_parent(client, run)
         text = run["title"] + "\n" + notice
         client.chat_update(channel=channel, ts=card["ts"], text=text, blocks=[plain(text)])
@@ -508,6 +518,8 @@ def poll(client, run_turn, post_reply, submit, *, recover=False):
                 if run := state.get("experiment"):
                     _poll_one(client, key, run, run_turn, post_reply, submit, recover)
                 for owner, card in state.get("experiment_cards", {}).items():
+                    if "result" in card:
+                        continue
                     pending = card.get("values", {})
                     if (pending and now - pending["at"] > controls.CARD_TTL
                             and pending["channel"] == key.split(":", 1)[0] and pending["owner"] == owner

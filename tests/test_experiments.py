@@ -755,6 +755,18 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
         self.assert_not_started()
 
+    def test_failed_dismissal_display_cannot_start_the_experiment(self):
+        self.preview()
+        with (mock.patch.object(self.client, "chat_update", side_effect=TimeoutError()),
+              self.assertLogs(controls.log, "WARNING")):
+            self.press(dismiss=True)
+        self.assertIn("result", self.pending_cards()["U1"])
+        self.poll(recover=True)
+        self.press()
+        self.assertIn("取り消しました", self.updated_card()["text"])
+        self.assertFalse(self.pending_cards())
+        self.assert_not_started()
+
     def test_busy_does_not_extend_ttl_and_dismiss_still_works(self):
         for dismiss in (False, True):
             with self.subTest(dismiss=dismiss):

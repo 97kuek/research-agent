@@ -1078,15 +1078,18 @@ def on_improvement(ack, body, client):
 
 @app.action(re.compile(r"^(experiment_(start|dismiss)|(schedule|notion)_(confirm|dismiss))$"))
 def on_thread_card(ack, body, client):
-    """本人用の操作は同じスレッドの提案、変更、ボタン操作と直列化する。"""
+    """実行の承認は同じスレッドの変更が確定してから照合する。"""
     ack()
     owner, message, action = body["user"]["id"], body["message"], body["actions"][0]
     if owner not in ALLOWED_USER_IDS or not message.get("thread_ts"):
         return
     key = sessions.thread_key(body["channel"]["id"], message["thread_ts"])
-    kind = action["action_id"].split("_", 1)[0]
+    kind, operation = action["action_id"].split("_", 1)
     if kind == "experiment":
-        log.info("experiment button received")
+        log.info("experiment button received action=%s", operation)
+        if operation == "dismiss":
+            # モデルが条件を検討中でも、表示中の案は取り消せる。カードの更新とは experiments のロックで直列化。
+            return experiments.respond(client, key, owner, message["ts"], action)
     with thread_locks[key]:
         respond = {"experiment": experiments.respond, "schedule": controls.respond_schedule,
                    "notion": controls.respond_notion}[kind]

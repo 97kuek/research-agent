@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
 from unittest import mock
@@ -798,6 +799,21 @@ class ControlsTest(BotTestCase):
         self.research_profile()
         (self.folder / "compare.py").write_text("print(1)\n")
         return dict(title="二つの設定の精度を比較", command="python compare.py", gpu_index=-1)
+
+    def test_dismiss_while_model_is_busy_only_cancels_the_visible_experiment(self):
+        args = self.experiment_args()
+        self.request("propose_experiment", args)
+        old = self.posted_card()
+        with ThreadPoolExecutor(max_workers=1) as workers, self.bot.thread_locks[self.KEY]:
+            workers.submit(self.press, old, confirm=False).result(timeout=3)
+            self.assertIn("取り消しました", self.client.chat_update.call_args.kwargs["text"])
+            self.assertFalse(threadstate.get(self.KEY)["experiment_cards"])
+        self.request("propose_experiment", {**args, "title": "別の実験"}, "100.2")
+        self.press(old, confirm=False)
+        current = threadstate.get(self.KEY)["experiment_cards"][self.owner]
+        self.assertNotEqual(current["ts"], old["ts"])
+        self.assertEqual(current["values"]["title"], "別の実験")
+        self.client.chat_update.assert_called_once()
 
     def test_experiment_alone_delivers_only_the_card_and_remembers_its_title(self):
         args = {**self.experiment_args(), "title": "Hit@1を比較"}
