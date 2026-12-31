@@ -160,6 +160,32 @@ class FeedbackTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             feedback.proposal()
 
+    def test_slide_files_must_be_tracked_edits_and_reviewed_as_a_diff(self):
+        assets = Path(".agents/skills/slides/assets")
+        (self.root / assets).mkdir(parents=True)
+        names = ["template.html", "components.html", "check.js"]
+        for name in names:
+            (self.root / assets / name).write_text("original\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "Add slide sources")
+        self.start()
+        for name in names:
+            self.write(assets / name, "updated\n")
+        diff = self.show()
+        for name in names:
+            self.assertIn(name, diff)
+        extra = self.write(assets / "other.js")
+        with self.assertRaisesRegex(feedback.UnsupportedChange, "JavaScript"):
+            feedback.proposal()
+        extra.unlink()
+        (self.work / assets / "template.html").unlink()
+        with self.assertRaisesRegex(feedback.UnsupportedChange, "template.html"):
+            feedback.proposal()
+        self.assertNotIn("review", feedback.pending())
+        self.write(assets / "template.html", 'API_KEY="example_private_value"')
+        with self.assertRaisesRegex(RuntimeError, "認証情報"):
+            feedback.proposal()
+
     def test_existing_test_values_are_allowed_only_outside_the_displayed_diff(self):
         name = "tests/test_buttons.py"
         sample = 'cases = [{"token": "invalid"}, {"token": "wrong"}]\n'

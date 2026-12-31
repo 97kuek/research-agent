@@ -291,10 +291,13 @@ def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
                 raise RuntimeError("差分を添付できませんでした。")
             lines.insert(0, labeled("差分の全文", filename))
         publish("\n\n".join(lines), diff=diff, review=review)
-    except Exception:
-        log.exception("failed to post proposal")
+    except Exception as exc:
+        unsupported = isinstance(exc, feedback.UnsupportedChange)
+        if not unsupported:
+            log.exception("failed to post proposal")
         try:
-            publish("差分の検査か表示に失敗しました。修正する内容をこのスレッドに返信できます。", retry=not is_error)
+            problem = str(exc) if unsupported else "差分の検査か表示に失敗しました。"
+            publish(problem + "\n\n修正する内容をこのスレッドに返信できます。", retry=not (is_error or unsupported))
         except Exception:
             log.exception("failed to post recovery controls")
             post_reply(client, channel, thread_ts, "修正案を表示できませんでした。「差分を再表示」と返信してください。")

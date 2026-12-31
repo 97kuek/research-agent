@@ -227,6 +227,14 @@ class FeedbackSlackTest(BotTestCase):
         self.assertIn("https://example.org/pr/7", failed.call_args.kwargs["text"])
         self.assertIsNone(self.card())
 
+    def test_unsupported_changes_display_safe_guidance_without_approval_or_retry(self):
+        self.begin()
+        self.snapshot.side_effect = feedback.UnsupportedChange("template.html は既存ファイルの編集だけが対象です。")
+        self.show()
+        card = self.client.chat_postMessage.call_args.kwargs
+        self.assertIn("template.html", card["text"])
+        self.assertEqual([b["action_id"] for b in card["blocks"][-1]["elements"]], ["feedback_reject"])
+
     def test_failed_inspection_can_only_be_discarded_by_a_current_button(self):
         self.begin()
         self.show()

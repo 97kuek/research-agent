@@ -22,6 +22,8 @@ from .profiles import Profile, base_settings, persona
 WORKTREE = FEEDBACK_DIR / "worktree"
 REPOSITORY = FEEDBACK_DIR / "repository.git"
 STATE_FILE = FEEDBACK_DIR / "state.json"
+_SLIDE_ASSETS = Path(".agents/skills/slides/assets")
+_SLIDE_FILES = {"template.html", "components.html", "check.js"}
 _lock = threading.Lock()
 _CREDENTIAL = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?:xox[baprs]|xapp)-[\w-]{12,}|ntn_[\w-]{20,}|"
@@ -108,7 +110,11 @@ def profile(base):
                    work_dir=worktree, edit_dir=worktree, effort=base.effort)
 
 
-def _allowed(name):
+class UnsupportedChange(RuntimeError):
+    """管理者に表示できる、変更範囲についての案内。"""
+
+
+def _allowed(name, *, modified=False):
     path = Path(name)
     if not name.isprintable() or re.search(r"[<>`\\]|(^|/)(?:\.git|\.env|\.ssh|\.aws|\.codex)(?:/|$)", name):
         return False
@@ -122,6 +128,8 @@ def _allowed(name):
         return path.suffix == ".md"
     if any(part.startswith(".") for part in path.parts[1:]):
         return False
+    if path.parent == _SLIDE_ASSETS and path.name in _SLIDE_FILES:
+        return modified
     if path.is_relative_to(".agents/skills") and path.suffix == ".mplstyle":
         return True
     if path.parts[0] not in ("src", "scripts", "tests", "docs", ".agents"):
@@ -157,9 +165,17 @@ def _snapshot(p):
             continue
         name = entry[3:]
         path = worktree / name
-        if (entry.startswith("!!") or not _allowed(name) or _SECRET.search(name) or path.is_symlink()
+        if (entry.startswith("!!") or _SECRET.search(name) or path.is_symlink()
                 or not path.resolve().is_relative_to(worktree.resolve())):
             raise RuntimeError("許可範囲外のファイルまたはリンクが含まれています。")
+        if not _allowed(name, modified=entry.startswith(" M ")):
+            # 任意のパスやファイルの内容は Slack に載せない。
+            if Path(name).parent == _SLIDE_ASSETS and path.name in _SLIDE_FILES:
+                raise UnsupportedChange(f"{path.name} は既存ファイルの編集だけが対象です。追加・削除を元に戻してください。")
+            if path.suffix in (".html", ".js"):
+                raise UnsupportedChange("HTML と JavaScript はスライド用の既存ファイルだけ編集できます。"
+                                        "対象は template.html、components.html、check.js です。")
+            raise UnsupportedChange("自動修正の対象外のファイルが含まれています。対象の変更を外して再度依頼してください。")
         paths.append(name)
         if not path.exists():
             continue
