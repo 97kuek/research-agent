@@ -107,9 +107,8 @@ def _description(info):
     return f"{before}\n\n{after}"
 
 
-def _matches_source(info, workspace, settings):
-    return (info["workspace"] == workspace
-            and (info["old"], info.get("old_effort", info["effort"])) == settings)
+def _source(info):
+    return info["workspace"], info["old"], info.get("old_effort", info["effort"])
 
 
 def _effect(channels):
@@ -122,7 +121,7 @@ def _effect(channels):
 def _message(candidate, group, token):
     """選択肢とボタンを同じ投稿に置き、適用を押したときの選択だけを使う。"""
     model = candidate["id"]
-    link = f" <{candidate['url']}|公式モデル情報>" if "url" in candidate else ""
+    link = f" <{candidate['url']}|公式モデル情報>" if candidate.get("url") else ""
     blocks = []
     if len(group) == 1:
         card = next(iter(group.values()))
@@ -173,6 +172,36 @@ def _card_exists(client, admin, ts):
     return None
 
 
+def _publish(client, admin, candidate, group, ts):
+    """表示と投稿先を確かめたカードにだけ、新しいボタンを紐付ける。"""
+    token = secrets.token_hex(16)
+    group = {ch: card.copy() for ch, card in group.items()}
+    message = _message(candidate, group, token)
+    posted = publish_card(client, admin, None, ts, unfurl_links=False, **message)
+    for card in group.values():
+        card.pop("refresh", None)
+        card.update(ts=posted, token=token)
+    return group
+
+
+def _refresh_previous(client, admin, cards, ts):
+    """別のモデルに移ったチャンネルを以前の選択肢から外す。"""
+    remaining = {ch: card for ch, card in cards.items() if card["status"] == "pending"
+                 and card["ts"] == ts and card["details"]["admin"] == admin}
+    try:
+        if remaining:
+            sample = next(iter(remaining.values()))
+            candidate = {"id": sample["details"]["model"], "url": sample.get("url")}
+            cards.update(_publish(client, admin, candidate, remaining, ts))
+        else:
+            client.chat_update(channel=admin, ts=ts, text="新しい変更案に差し替えました。", blocks=[])
+    except Exception as exc:
+        # 残った宛先では旧ボタンでも再表示だけを行い、変更には改めて承認を求める。
+        log.warning("model selection refresh failed (%s)", type(exc).__name__)
+        for card in remaining.values():
+            card["refresh"] = True
+
+
 def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=False):
     """同じ固定版の確認待ちの投稿には、後から届いた変更希望もまとめる。"""
     # エフォートだけの依頼は、確認待ちの新版と独立して現在のモデルで試す。
@@ -200,11 +229,13 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
         if same and automatic and previous["status"] != "pending":
             continue
         if (previous.get("status") == "pending" and previous["details"]["admin"] == admin
-                and _matches_source(previous["details"], details["workspace"], (old, old_effort))):
-            if automatic and "old_effort" in previous["details"]:
-                continue
+                and _source(previous["details"]) == _source(details)):
             pending = previous["details"]["model"]
-            if same or (pending != model and not model_catalog.is_newer(model, pending)):
+            # 手動の指定と、依頼元を記録していない旧版の候補を定期確認から保護する。
+            if automatic and (not previous.get("automatic")
+                              or not same and not model_catalog.is_newer(model, pending)):
+                continue
+            if same:
                 ts = previous["ts"]
                 if ts not in existing:
                     existing[ts] = _card_exists(client, admin, ts)
@@ -213,13 +244,20 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
                         continue
                     if existing[ts] is None:
                         return "管理チャンネルの提案を確認できませんでした。既定は変えていません。"
-                    if same:
-                        return "管理チャンネルでこの変更を提案済みです。"
-                    return "別のモデルへの変更が管理チャンネルで確認待ちです。"
+                    # 同じ候補を明示的に依頼された場合も、新版で上書きしない。
+                    if previous.get("automatic"):
+                        with _lock:
+                            cards = threadstate.get(KEY).get(card_key, {})
+                            if cards.get(channel) != previous:
+                                return "新しい提案を管理チャンネルで確認してください。"
+                            cards[channel]["automatic"] = False
+                            threadstate.update(KEY, **{card_key: cards})
+                    return "管理チャンネルでこの変更を提案済みです。"
         if requested not in verified:
             verified[requested] = _available(candidate, requested)
         if verified[requested]:
-            additions[channel] = dict(details=details, status="pending", at=time.time())
+            additions[channel] = dict(details=details, status="pending", at=time.time(),
+                                      automatic=automatic, url=candidate.get("url"))
     if not additions:
         return "この環境で指定のモデルとエフォートを確認できませんでした。既定は変えていません。"
     if not slack_reader.internal_channel(client, admin):
@@ -227,7 +265,14 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
 
     with _lock:
         cards = threadstate.get(KEY).get(card_key, {})
-        additions = {ch: card for ch, card in additions.items() if cards.get(ch) == prior.get(ch)}
+        # CLI の確認中に自動通知だけが先着しても、同じ変更元への明示依頼を優先する。
+        for ch, card in list(additions.items()):
+            now = cards.get(ch, {})
+            if now == prior.get(ch, {}):
+                continue
+            if (automatic or not now.get("automatic") or now["status"] != "pending"
+                    or now["details"]["admin"] != admin or _source(now["details"]) != _source(card["details"])):
+                del additions[ch]
         if not additions:
             return "新しい提案を管理チャンネルで確認してください。"
         group = {ch: card for ch, card in cards.items() if card["status"] == "pending"
@@ -241,17 +286,21 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
                 return "確認待ちの投稿が上限に達しています。管理者の回答後に再度依頼してください。"
         if not additions.keys() & group.keys():
             return
-        token = secrets.token_hex(16)
-        message = _message(candidate, group, token)
+        previous_posts = {card["ts"] for ch, card in cards.items() if ch in group and card["status"] == "pending"
+                          and card["details"]["admin"] == admin and card["ts"] != ts}
+        # 変更先にカードがなく、以前のカードに他の宛先が残らなければ同じ投稿を更新する。
+        if not ts and len(previous_posts) == 1:
+            previous_ts = next(iter(previous_posts))
+            if not any(ch not in group and card["ts"] == previous_ts for ch, card in cards.items()):
+                ts = previous_posts.pop()
         if existing.get(ts) is False:
             ts = None
         try:
-            message_ts = publish_card(client, admin, None, ts, unfurl_links=False, **message)
-        except ValueError:
+            cards.update(_publish(client, admin, candidate, group, ts))
+        except (OSError, SlackApiError, ValueError):
             return "管理チャンネルへの通知を確認できませんでした。"
-        for card in group.values():
-            card.update(ts=message_ts, token=token)
-        cards.update(group)
+        for previous_ts in previous_posts:
+            _refresh_previous(client, admin, cards, previous_ts)
         threadstate.update(KEY, **{card_key: cards})
     if not automatic:
         return f"管理チャンネルで確認待ちです。承認後、新しいスレッドに適用されます。{_effect(targets)}\n\n{_description(details)}"
@@ -324,7 +373,7 @@ def _validated(client, model, group, selected, effort_only):
         info = group[channel]["details"]
         profile = _profile(client, channel)
         old = info["old"]
-        if (not profile or not _matches_source(info, str(profile.work_dir.resolve()), defaults_for(channel, profile))
+        if (not profile or _source(info) != (str(profile.work_dir.resolve()), *defaults_for(channel, profile))
                 or (effort_only and config.MODELS[old]["id"] != model)):
             return None
         changes[channel] = dict(id=old if effort_only else model, base=profile.model,
@@ -381,7 +430,9 @@ def respond(client, body):
     action, ts = body["actions"][0], body["message"]["ts"]
     if action["action_id"] not in ("model_apply", "model_dismiss"):
         return
-    before = threadstate.get(KEY)
+    # 同じ投稿の選択肢を更新中なら、新しいボタンの保存まで待ってから照合する。
+    with _lock:
+        before = threadstate.get(KEY)
     for card_key in ("cards", "effort_cards"):
         group = {ch: card for ch, card in before.get(card_key, {}).items()
                  if card["ts"] == ts and card["token"] == action.get("value")
@@ -392,6 +443,15 @@ def respond(client, body):
         return
     if any(card["status"] != "pending" for card in group.values()):
         return _show_result(client, admin, ts, user, card_key, group, retry=True)
+    if any(card.get("refresh") for card in group.values()):
+        if not slack_reader.internal_channel(client, admin):
+            return
+        with _lock:
+            cards = threadstate.get(KEY).get(card_key, {})
+            if all(cards.get(ch) == card for ch, card in group.items()):
+                _refresh_previous(client, admin, cards, ts)
+                threadstate.update(KEY, **{card_key: cards})
+        return
     effort_only = card_key == "effort_cards"
     model = next(iter(group.values()))["details"]["model"]
     changes = {}

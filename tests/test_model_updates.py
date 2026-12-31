@@ -45,8 +45,9 @@ class ModelUpdateTest(unittest.TestCase):
         }
         self.client.chat_update.side_effect = lambda **kw: {"ok": True, "channel": kw["channel"], "ts": kw["ts"]}
 
-    def press(self, *, apply=True, number=1, user="U9", channel="C9", ts=None, token=None, select=(), state=None):
-        posted = self.client.chat_postMessage.call_args_list[number - 1].kwargs
+    def press(self, *, apply=True, number=1, user="U9", channel="C9", ts=None, token=None, select=(), state=None,
+              updated=None):
+        posted = updated or self.client.chat_postMessage.call_args_list[number - 1].kwargs
         button = posted["blocks"][-1]["elements"][0 if apply else 1]
         self.assertEqual(button["action_id"], "model_apply" if apply else "model_dismiss")
         values = {}
@@ -56,7 +57,7 @@ class ModelUpdateTest(unittest.TestCase):
             selected = [opt for opt in boxes["options"] if opt["value"] in select]
             values[block["block_id"]] = {"model_targets": {"type": "checkboxes", "selected_options": selected}}
         updates.respond(self.client, {
-            "user": {"id": user}, "channel": {"id": channel}, "message": {"ts": ts or f"200.{number}"},
+            "user": {"id": user}, "channel": {"id": channel}, "message": {"ts": ts or posted.get("ts", f"200.{number}")},
             "actions": [{**button, "value": token or button["value"]}],
             "state": {"values": values} if state is None else state,
         })
@@ -219,7 +220,6 @@ class ModelUpdateTest(unittest.TestCase):
     def test_only_confirmed_deletion_reopens_a_pending_request(self):
         updates.request(self.client, "C1", "sol")
         self.assertIn("提案済み", updates.request(self.client, "C1", "sol"))
-        self.assertIn("確認待ち", updates.request(self.client, "C1", "opus"))
         self.client.conversations_replies.side_effect = [
             TimeoutError(), {"messages": []}, SlackApiError("denied", {"error": "missing_scope"}),
             SlackApiError("deleted", {"error": "thread_not_found"}),
@@ -320,11 +320,85 @@ class ModelUpdateTest(unittest.TestCase):
         self.discover.return_value = {"sol": {**SOL, "id": "gpt-7-sol"}}
         updates.request(self.client, "C1", "sol")
         self.press(number=1)
-        self.client.chat_update.assert_not_called()
+        self.client.chat_postMessage.assert_called_once()
+        self.client.chat_update.assert_called_once()
         self.assertEqual(self.default(), "sol")
-        self.press(number=2)
+        self.press(updated=self.client.chat_update.call_args.kwargs)
         self.assertEqual(self.default(), "gpt-7-sol")
         self.assertNotIn(SOL["id"], config.MODELS)
+
+    def test_manual_request_replaces_only_its_channel_and_requires_new_approval(self):
+        self.default()
+        self.default("C2")
+        updates.scan(self.client)
+        # 旧版には自動通知かどうかの記録がなくても、明示的な変更依頼を優先する。
+        with threadstate.edit(updates.KEY) as state:
+            state["cards"]["C1"].pop("automatic")
+        self.assertIn("確認待ち", updates.request(self.client, "C1", "astra"))
+        remaining = self.client.chat_update.call_args.kwargs
+        self.assertIn("<#C2>", remaining["text"])
+        self.assertNotIn("<#C1>", remaining["text"])
+        self.assertIn(SOL["url"], remaining["text"])
+        self.press(number=1, select=["C1", "C2"])
+        self.press(number=1, apply=False)
+        self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
+        self.press(updated=remaining)
+        self.press(number=2)
+        self.assertEqual((self.default(), self.default("C2")), (config.MODELS["astra"]["id"], SOL["id"]))
+
+    def test_an_explicit_request_survives_a_newer_automatic_scan_even_for_the_same_candidate(self):
+        self.default()
+        updates.scan(self.client)
+        self.assertIn("提案済み", updates.request(self.client, "C1", "sol"))
+        self.clock.time.return_value += updates.DAY + 1
+        self.discover.return_value = {"sol": {**SOL, "id": "gpt-7-sol"}}
+        updates.scan(self.client)
+        self.run.assert_called_once()
+        self.client.chat_update.assert_not_called()
+        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual(self.default(), "sol")
+
+    def test_failed_replacement_preserves_the_previous_proposal(self):
+        self.default()
+        updates.scan(self.client)
+        with patch.object(updates, "_available", return_value=False):
+            self.assertIn("確認できません", updates.request(self.client, "C1", "astra"))
+        self.client.chat_update.assert_not_called()
+        with patch.object(self.client, "chat_update", side_effect=TimeoutError):
+            self.assertIn("確認できません", updates.request(self.client, "C1", "astra"))
+        self.press()
+        self.assertEqual(self.default(), SOL["id"])
+
+    def test_scan_during_manual_probe_loses_to_the_request_and_existing_destination_is_reused(self):
+        updates.request(self.client, "C2", "astra")
+
+        def during_probe(candidate, effort):
+            if candidate["id"] == config.MODELS["astra"]["id"]:
+                updates.scan(self.client)
+            return True
+
+        with patch.object(updates, "_available", side_effect=during_probe):
+            updates.request(self.client, "C1", "astra")
+        merged, retired = (call.kwargs for call in self.client.chat_update.call_args_list)
+        self.assertEqual((merged["ts"], retired["ts"], retired["blocks"]), ("200.1", "200.2", []))
+        self.press(number=1)
+        self.press(number=2)
+        self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
+        self.press(updated=merged, select=["C1"])
+        self.assertEqual((self.default(), self.default("C2")), (config.MODELS["astra"]["id"], "sol"))
+
+    def test_failed_group_refresh_is_retried_without_applying_the_stale_selection(self):
+        self.default()
+        self.default("C2")
+        updates.scan(self.client)
+        with patch.object(self.client, "chat_update", side_effect=TimeoutError):
+            updates.request(self.client, "C1", "astra")
+        self.press(select=["C1", "C2"])
+        remaining = self.client.chat_update.call_args.kwargs
+        self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
+        self.press(updated=remaining)
+        self.press(number=2)
+        self.assertEqual((self.default(), self.default("C2")), (config.MODELS["astra"]["id"], SOL["id"]))
 
     def test_claude_requires_the_exact_id_in_model_usage(self):
         for actual in ("claude-opus-5-5", OPUS["id"]):
