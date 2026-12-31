@@ -8,6 +8,8 @@ from datetime import datetime
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
+from .prompts import render
+
 log = logging.getLogger(__name__)
 _store = None
 _team = None
@@ -155,9 +157,7 @@ class Context:
         if self.has_context:
             hint += "\n本人の背景が回答に必要なら read_memory の personal で確認できます。"
         if self.style:
-            hint += ("\nSlack の返信は冒頭から本人の好みに合わせる。今回の指定、ここだけの希望、本人の明言、推測の順に優先する。"
-                     "次の資料は文体にだけ使い、設定自体の説明は本人に聞かれたときに限る。\n"
-                     + json.dumps(self.style, ensure_ascii=False))
+            hint += "\n" + render("reply_style", preferences=json.dumps(self.style, ensure_ascii=False))
         settings = {**json.loads(profile.settings), "autoMemoryEnabled": False}
         return replace(profile, turn_hint=hint, settings=json.dumps(settings),
                        transient=profile.transient or not self.interactive)
