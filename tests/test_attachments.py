@@ -3,6 +3,7 @@
 実行: uv run python -m unittest discover -s tests
 """
 
+import subprocess
 import tempfile
 import unittest
 import urllib.request
@@ -33,19 +34,31 @@ class AttachmentTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.urlopen = fake_urlopen()
-        self.convert = mock.Mock(return_value=None)
         self.enterContext(mock.patch.multiple(
-            attachments, ATTACHMENTS_DIR=self.dir, ALLOWED_USER_IDS={"U1"}, to_pdf=self.convert))
+            attachments, ATTACHMENTS_DIR=self.dir, ALLOWED_USER_IDS={"U1"}))
+        self.soffice = self.enterContext(mock.patch("shutil.which", return_value=None))
         self.enterContext(mock.patch("urllib.request.urlopen", self.urlopen))
 
-    def test_original_is_kept_when_conversion_fails(self):
+    def test_original_is_passed_quietly_without_soffice(self):
         source = {**file("資料.pptx"), "mimetype": "application/pptx"}
-        saved = attachments.download({"channel": "C1", "ts": "1.2", "files": [source]})
-        self.convert.assert_called_once()
+        with self.assertNoLogs(attachments.log):
+            saved = attachments.download({"channel": "C1", "ts": "1.2", "files": [source]})
+        self.soffice.assert_called_once_with("soffice")
         self.assertEqual(saved[0][1], "application/pptx")
         self.assertEqual(saved[0][0].suffix, ".pptx")
-        self.assertIn("原本のみ", attachments.describe(saved))
-        self.assertIn("原本のみ", attachments.describe_earlier([("", saved)]))
+        for text in (attachments.describe(saved), attachments.describe_earlier([("", saved)])):
+            self.assertIn("原本のみ", text)
+            self.assertNotIn("失敗", text)
+
+    def test_conversion_failures_keep_original_and_log_no_names_or_commands(self):
+        self.soffice.return_value = "soffice"
+        for error in (subprocess.TimeoutExpired(["soffice", "/private/input"], 1), OSError("/private/input"), None):
+            with self.subTest(error=error), mock.patch("subprocess.run", side_effect=error):
+                with self.assertLogs(attachments.log, "WARNING") as logs:
+                    (path, _), = attachments.fetch("C1", "1.2", [file("資料.pptx")])
+                self.assertEqual(path.read_bytes(), b"data")
+                self.assertNotIn("資料", str(logs.output))
+                self.assertNotIn("/private", str(logs.output))
 
     def test_spreadsheets_keep_values_and_formulas_even_with_an_old_preview(self):
         for ext in (".xlsx", ".XLS", ".ods"):
@@ -55,8 +68,8 @@ class AttachmentTest(unittest.TestCase):
             self.assertEqual(saved[0], path)
             path.with_suffix(".pdf").touch()
             self.assertEqual(attachments.saved_entry(path, saved[1]), saved)
-            self.assertNotIn("変換に失敗", attachments.describe([saved]))
-        self.convert.assert_not_called()
+            self.assertNotIn("原本のみ", attachments.describe([saved]))
+        self.soffice.assert_not_called()
 
     def test_unreported_size_is_checked_during_download(self):
         notices = []
@@ -64,10 +77,13 @@ class AttachmentTest(unittest.TestCase):
         read.return_value = mock.MagicMock()
         read.return_value.__len__.return_value = attachments.MAX_ATTACHMENT_BYTES + 1
         source = {"id": "F1", "name": "log.txt", "url_private": "https://files.slack.com/x"}
-        saved = attachments.fetch("C1", "101.1", [source], notices)
+        with self.assertLogs(attachments.log, "WARNING") as logs:
+            saved = attachments.fetch("C1", "101.1", [source], notices)
         read.assert_called_once_with(attachments.MAX_ATTACHMENT_BYTES + 1)
         self.assertEqual(saved, [])
         self.assertIn("容量", notices[0])
+        self.assertIn("log.txt", notices[0])
+        self.assertNotIn("log.txt", str(logs.output))
         self.assertFalse((self.dir / "C1").exists())
 
     def test_disallowed_uploads_never_receive_a_slack_token(self):

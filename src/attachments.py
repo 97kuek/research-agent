@@ -31,25 +31,25 @@ EARLIER_HEADING = "このスレッドで利用者が前に投稿していて、�
 def to_pdf(path):
     """Office の文書を、同じフォルダに PDF にして、そのパスを返す。できなければ None。"""
     if not (soffice := shutil.which("soffice")):
-        log.warning("soffice not found; passing %s as is", path.name)
         return None
     # LibreOffice は設定フォルダを共有すると同時に動かない。ファイル名は引数に載せない（ps で他のユーザーに見える）
-    with tempfile.TemporaryDirectory() as tmp:
-        source = Path(tmp) / f"input{path.suffix.lower()}"
-        shutil.copyfile(path, source)
-        command = [soffice, "--headless", f"-env:UserInstallation=file://{tmp}/profile", "--convert-to", "pdf", "--outdir", tmp, str(source)]
-        try:
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / f"input{path.suffix.lower()}"
+            shutil.copyfile(path, source)
+            command = [soffice, "--headless", f"-env:UserInstallation=file://{tmp}/profile",
+                       "--convert-to", "pdf", "--outdir", tmp, str(source)]
             subprocess.run(memory_protection.command(command), capture_output=True, timeout=CONVERT_TIMEOUT, check=True)
-        except (subprocess.SubprocessError, OSError) as e:
-            log.warning("failed to convert %s: %s", path.name, e)
-            return None
-        converted = source.with_suffix(".pdf")
-        if not converted.exists():
-            log.warning("soffice wrote no PDF for %s", path.name)
-            return None
-        pdf = path.with_suffix(".pdf")
-        shutil.move(converted, pdf)
-    return pdf
+            converted = source.with_suffix(".pdf")
+            if not converted.is_file():
+                log.warning("soffice wrote no PDF")
+                return None
+            pdf = path.with_suffix(".pdf")
+            shutil.move(converted, pdf)
+            return pdf
+    except (subprocess.SubprocessError, OSError) as exc:
+        log.warning("attachment PDF conversion failed: %s", type(exc).__name__)
+        return None
 
 
 def saved_path(channel, ts, f):
@@ -109,17 +109,12 @@ def fetch(channel, ts, files, notices=None):
     for f in files:
         path, reason = _save(channel, ts, f)
         if reason:
-            name = " ".join((f.get("name") or f.get("id") or "名前不明").split())
-            log.warning("attachment %s: %s", name, reason)
+            log.warning("attachment unavailable: %s", reason)
             if notices is not None:
+                name = " ".join((f.get("name") or f.get("id") or "名前不明").split())
                 notices.append(f"- 投稿 {ts}「{name}」　{reason}")
             continue
-        pdf = None
-        if path.suffix.lower() in OFFICE_SUFFIXES:
-            try:
-                pdf = to_pdf(path)
-            except OSError:
-                log.warning("failed to convert %s", path.name)
+        pdf = to_pdf(path) if path.suffix.lower() in OFFICE_SUFFIXES else None
         saved.append((pdf, "application/pdf") if pdf else (path, f.get("mimetype", "")))
     return saved
 
@@ -211,7 +206,7 @@ def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=No
 
 
 def _entry(path, mime):
-    note = "（PDF 変換に失敗。原本のみ）" if path.suffix.lower() in OFFICE_SUFFIXES else ""
+    note = "（原本のみ）" if path.suffix.lower() in OFFICE_SUFFIXES else ""
     return f"{path}（{mime}）{note}"
 
 
