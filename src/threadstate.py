@@ -1,4 +1,4 @@
-"""スレッドごとの状態（runtime/threads.json）。CLI のセッションの外で、bot がスレッドについて覚えておくこと。
+"""スレッドごとの状態（runtime/threads.sqlite3）。CLI のセッションの外で、bot がスレッドについて覚えておくこと。
 
 1 つのスレッドで研究を進めると、ターン（Slack の依頼を処理する単位）がいくつも続く。ターンをまたいで要るものをここに置く。
 - brief: スレッドの題と URL（bot.thread_brief）
@@ -11,43 +11,40 @@
 
 import json
 import logging
-import threading
 from contextlib import contextmanager
-from copy import deepcopy
 from decimal import Decimal
-from functools import lru_cache
 
-from . import state_file
+from . import thread_store
 from .config import THREADS_FILE
 from .prompts import render
 
-_lock = threading.Lock()
 log = logging.getLogger(__name__)
 
 
-def _load():
-    # 読み取れない記録を新規扱いすると、次の投稿で全チャンネルの状態が上書きされる。
-    return state_file.read(THREADS_FILE)
+def initialize():
+    thread_store.initialize(THREADS_FILE)
+
+
+def running():
+    return thread_store.running(THREADS_FILE)
 
 
 @contextmanager
 def edit(key):
     """同じスレッドへの更新が重なっても、先の変更を上書きしない。"""
-    with _lock:
-        state = _load()
-        yield state.setdefault(key, {})
-        state_file.write(THREADS_FILE, state)
+    with thread_store.connect(THREADS_FILE, write=True) as db:
+        state = thread_store.read(db, key)
+        yield state
+        thread_store.put(db, key, state)
 
 
 def get(key):
-    with _lock:
-        return _load().get(key, {})
+    with thread_store.connect(THREADS_FILE) as db:
+        return thread_store.read(db, key)
 
 
 def channel_threads(channel):
-    """判断待ちを探すため、現在のチャンネルのスレッドを一度だけ読む。"""
-    with _lock:
-        return {key: value for key, value in _load().items() if key.startswith(channel + ":")}
+    return thread_store.group(THREADS_FILE, channel)
 
 
 def _after_watch_change(state, ts):
@@ -86,61 +83,22 @@ def set_watch(key, ts, *, enabled):
         return True
 
 
-def _needs_poll(run):
-    phase = run.get("phase")
-    if phase == "sent":
-        return bool(run.get("result_card") or run.get("followup"))
-    if phase == "not_started":
-        return "cancel_pending" in run
-    return phase != "unconfirmed"
-
-
-@lru_cache(maxsize=1)
-def _pending(path, revision):
-    """同じ版の監視に使う情報だけを残す。会話や配信済みの実験は保持しない。"""
-    runs, replies = {}, []
-    for key, state in state_file.read(path).items():
-        if not isinstance(state, dict):
-            log.warning("invalid thread record for %s", key)
-            continue
-        run = state.get("experiment")
-        cards = state.get("experiment_cards")
-        if run and isinstance(run, dict) and not _needs_poll(run):
+def experiment_threads():
+    """監視対象の実験とカードだけを返す。週報や実験ノートは全履歴を使う。"""
+    with thread_store.connect(THREADS_FILE) as db:
+        records = thread_store.pending(db)
+    active = {}
+    for key, state in records.items():
+        run, cards = state.get("experiment"), state.get("experiment_cards")
+        if not thread_store.needs_poll(run):
             run = None
         if run or cards:
-            runs[key] = {"experiment": run, "experiment_cards": cards or {}}
-        queued = state.get("replies", {})
-        if not isinstance(queued, dict):
-            log.warning("invalid reply queue for %s", key)
-            continue
-        for ts, reply in queued.items():
-            if isinstance(reply, dict) and isinstance(reply.get("retry_at", 0), (int, float)):
-                replies.append((key, ts, reply.get("retry_at", 0)))
-            else:
-                log.warning("invalid reply deadline for %s", key)
-    return runs, replies
+            active[key] = {"experiment": run, "experiment_cards": cards or {}}
+    return active
 
 
-def _poll_snapshot():
-    # ファイルの置き換えと外部での編集の両方を検出する。更新・承認時は常に _load で読み直す。
-    with _lock:
-        try:
-            info = THREADS_FILE.stat()
-        except FileNotFoundError:
-            return {}, []
-        return _pending(THREADS_FILE, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
-
-
-def experiment_threads():
-    """監視側が記録を書き換えても、次の確認には未保存の変更を渡さない。"""
-    runs, _ = _poll_snapshot()
-    return deepcopy(runs)
-
-
-def experiments():
-    """週報や実験ノートの照合には、配信済みを含む全履歴を返す。"""
-    with _lock:
-        return {key: run for key, state in _load().items() if (run := state.get("experiment"))}
+def experiments(channel=None):
+    return thread_store.experiments(THREADS_FILE, channel)
 
 
 def update(key, **fields):
@@ -164,30 +122,40 @@ def turn(key, ts, **record):
 
 def end_turn(key, ts):
     """依頼の記録を消す（もう消えていれば何もしない）。"""
-    with _lock:
-        state = _load()
-        turns = state.get(key, {}).get("turns", {})
+    with thread_store.connect(THREADS_FILE, write=True) as db:
+        state = thread_store.read(db, key)
+        turns = state.get("turns", {})
         if ts in turns:
             del turns[ts]
-            state_file.write(THREADS_FILE, state)
+            thread_store.put(db, key, state)
 
 
 def due_replies(now):
-    _, replies = _poll_snapshot()
-    return [(key, ts) for key, ts, retry_at in replies if retry_at <= now]
+    with thread_store.connect(THREADS_FILE) as db:
+        records = thread_store.pending(db)
+    due = []
+    for key, state in records.items():
+        queued = state.get("replies", {})
+        if not isinstance(queued, dict):
+            log.warning("invalid reply queue for %s", key)
+            continue
+        for ts, reply in queued.items():
+            if not isinstance(reply, dict) or not isinstance(reply.get("retry_at", 0), (int, float)):
+                log.warning("invalid reply deadline for %s", key)
+            elif reply.get("retry_at", 0) <= now:
+                due.append((key, ts))
+    return due
 
 
 def take_unfinished_turns():
-    """記録が残っている依頼を {スレッド: {ts: 記録}} で取り出して消す。
-
-    続きを動かす前に消すので、続きの途中で落ちるのを繰り返しても、同じ記録から何度も動くことはない。
-    """
-    with _lock:
-        state = _load()
-        unfinished = {key: thread.pop("turns") for key, thread in state.items() if thread.get("turns")}
-        if unfinished:
-            state_file.write(THREADS_FILE, state)
-        return unfinished
+    """取り出しと削除を一括で確定し、中断した依頼の再開を1回に限る。"""
+    unfinished = {}
+    with thread_store.connect(THREADS_FILE, write=True) as db:
+        for key, state in thread_store.pending(db).items():
+            if state.get("turns"):
+                unfinished[key] = state.pop("turns")
+                thread_store.put(db, key, state)
+    return unfinished
 
 
 def personal_review(exchange, owner, target):
@@ -278,6 +246,5 @@ def remember(key, scope, provider, user, request, reply, files, *, attachments_t
 
 def review_targets():
     """チャンネルを最後に利用した本人と、研究フォルダの照合に必要な情報だけを返す。"""
-    with _lock:
-        state = _load()
-    return {key.split(":", 1)[1]: row for key, row in state.items() if key.startswith("_research_review:")}
+    records = thread_store.group(THREADS_FILE, "_research_review")
+    return {key.split(":", 1)[1]: row for key, row in records.items()}

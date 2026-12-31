@@ -21,7 +21,7 @@ from src.prompts import render
 class SchedulerCase(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.root / "threads.json"))
+        self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.root / "threads.sqlite3"))
         self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.root / "sessions.json"))
         self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {"U1"}))
         work = self.root / "work"

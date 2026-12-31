@@ -1,6 +1,7 @@
 """CLI セッションとスレッドの保存を、一時ファイルだけで確認する。"""
 
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -17,41 +18,100 @@ class StateTests(unittest.TestCase):
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "runtime"
-        self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "threads.json"))
+        self.legacy = root / "threads.json"
+        self.backup = root / "threads.json.bak"
+        self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "threads.sqlite3"))
         self.enterContext(patch.object(sessions, "SESSIONS_FILE", root / "sessions.json"))
 
-    def test_failed_write_preserves_last_record_and_cleans_up(self):
+    def test_import_keeps_the_whole_record_and_only_one_worker_resumes_it(self):
+        turn = {"100.2": {"user": "U1", "prompt": "続き", "model": "opus"}}
+        run = {"id": "r1", "phase": "running"}
+        state = {
+            self.key: {"turns": turn, "experiment": run, "replies": {"100.3": {"retry_at": 42}},
+                       "approval_messages": [{"ts": "100.4", "ids": ["a"]}],
+                       "context": {"exchanges": [{"text": "比較", "user": "U1"}]},
+                       "future": [False, None, {"値": [0, "0", "改行\nあり"]}]},
+            "C10:100.1": {"model": "sol"},
+            "_onboarding": {"admin": "C1"},
+            "_channel_models": {"channels": {"C1": {"id": "astra", "effort": "high"}}},
+            "_research_review:C1": {"pending": {"owner": "U1"}},
+        }
+        state_file.write(self.legacy, state)
+        original = self.legacy.read_bytes()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            resumed = [pool.submit(threadstate.take_unfinished_turns) for _ in range(2)]
+            self.assertCountEqual([f.result() for f in resumed], [{self.key: turn}, {}])
+        del state[self.key]["turns"]
+        self.assertEqual({k: threadstate.get(k) for k in state}, state)
+        self.assertEqual(threadstate.channel_threads("C1"), {self.key: state[self.key]})
+        self.assertEqual(threadstate.review_targets(), {"C1": state["_research_review:C1"]})
+        self.assertEqual(threadstate.experiment_threads()[self.key]["experiment"], run)
+        self.assertEqual(threadstate.due_replies(42), [(self.key, "100.3")])
+        self.assertFalse(self.legacy.exists())
+        self.assertEqual(self.backup.read_bytes(), original)
+        self.assertEqual(threadstate.take_unfinished_turns(), {})
+        # DB を失っても、移行時点に残っていた実行中の依頼は再開しない。
+        threadstate.THREADS_FILE.unlink()
+        with self.assertRaises((ValueError, sqlite3.Error, OSError)):
+            threadstate.take_unfinished_turns()
+        self.assertEqual(self.backup.read_bytes(), original)
+
+    def test_invalid_legacy_file_can_be_repaired_and_imported_without_partial_updates(self):
+        self.legacy.parent.mkdir()
+        for data in ('{"C1:100.1":', '{"C1:100.1":{"old":true},"C2:1":null}', '{"C1:1":{},"C1:1":{}}'):
+            with self.subTest(data=data):
+                self.legacy.write_text(data)
+                with self.assertRaises((ValueError, sqlite3.Error, OSError)):
+                    threadstate.update(self.key, model="astra")
+                self.assertEqual(self.legacy.read_text(), data)
+        state_file.write(self.legacy, {self.key: {"model": "opus"}})
+        self.assertEqual(threadstate.get(self.key), {"model": "opus"})
+        # DB の確定後、元ファイルの退避前に停止した場合は、内容が一致するときだけ続行できる。
+        self.backup.rename(self.legacy)
+        threadstate.initialize()
+        threadstate.update(self.key, model="astra")
+        self.backup.rename(self.legacy)
+        with self.assertRaises(ValueError):
+            threadstate.initialize()
+        self.legacy.rename(self.backup)
+        self.assertEqual(threadstate.get(self.key), {"model": "astra"})
+
+    def test_failed_write_rolls_back_and_releases_the_thread(self):
         threadstate.update(self.key, model="astra")
         with self.assertRaises(TypeError):
             threadstate.update(self.key, model=object())
         self.assertEqual(threadstate.get(self.key), {"model": "astra"})
-        path = threadstate.THREADS_FILE
-        self.assertEqual(list(path.parent.iterdir()), [path])
+        threadstate.update(self.key, model="opus")
+        self.assertEqual(threadstate.get(self.key), {"model": "opus"})
+        self.assertFalse(self.legacy.exists())
 
-    def test_poll_reuses_unchanged_records_but_rechecks_deadlines_and_replacements(self):
+    def test_poll_rechecks_deadlines_and_separates_active_from_completed_runs(self):
         retry = {"phase": "sent", "result_card": {"retry_at": 20}}
         threadstate.update(self.key, experiment=retry, replies={"101.1": {"retry_at": 20}})
         threadstate.update("C2:200.1", experiment={"phase": "unconfirmed"}, replies={"201.1": None})
-        with patch.object(state_file, "read", wraps=state_file.read) as read, self.assertLogs("src.threadstate"):
-            self.assertFalse(threadstate.due_replies(19))
-            active = threadstate.experiment_threads()
-            self.assertEqual(list(active), [self.key])
-            active[self.key]["experiment"]["result_card"].clear()
-            self.assertEqual(threadstate.due_replies(20), [(self.key, "101.1")])
-            self.assertEqual(threadstate.experiment_threads()[self.key]["experiment"], retry)
-            read.assert_called_once()
+        self.assertFalse(threadstate.due_replies(19))
+        active = threadstate.experiment_threads()
+        self.assertEqual(list(active), [self.key])
+        active[self.key]["experiment"]["result_card"].clear()
+        self.assertEqual(threadstate.due_replies(20), [(self.key, "101.1")])
+        self.assertEqual(threadstate.experiment_threads()[self.key]["experiment"], retry)
         sent = {"phase": "sent"}
-        state_file.write(threadstate.THREADS_FILE, {self.key: {"experiment": sent}})
+        threadstate.update(self.key, experiment=sent, replies={})
+        threadstate.update("C2:200.1", replies={})
         self.assertFalse(threadstate.experiment_threads())
         self.assertFalse(threadstate.due_replies(21))
-        self.assertEqual(threadstate.experiments(), {self.key: sent})
+        self.assertEqual(threadstate.experiments(), {self.key: sent, "C2:200.1": {"phase": "unconfirmed"}})
 
     def test_damaged_records_are_never_overwritten(self):
-        for path, save in [(sessions.SESSIONS_FILE, sessions.register), (threadstate.THREADS_FILE, threadstate.update)]:
+        state_file.write(self.legacy, {self.key: {"model": "opus"}})
+        for path, save, error in [
+            (sessions.SESSIONS_FILE, sessions.register, json.JSONDecodeError),
+            (threadstate.THREADS_FILE, threadstate.update, (sqlite3.Error, OSError, ValueError)),
+        ]:
             with self.subTest(path=path.name):
                 save(self.key)
                 path.write_text("{")
-                with self.assertRaises(json.JSONDecodeError):
+                with self.assertRaises(error):
                     save("C1:100.2")
                 self.assertEqual(path.read_text(), "{")
 
@@ -80,6 +140,9 @@ class StateTests(unittest.TestCase):
         self.assertTrue(threadstate.accepts_reply(threadstate.get(self.key), "124.3"))
 
     def test_concurrent_turns_keep_both_sessions_and_exchanges(self):
+        self.enterContext(threadstate.running())
+        with self.assertRaises(RuntimeError), threadstate.running():
+            self.fail("同じ Bot を二重起動できてしまいました")
         barrier = threading.Barrier(2, timeout=5)
 
         def record(provider):

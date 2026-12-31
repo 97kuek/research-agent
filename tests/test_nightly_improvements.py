@@ -21,7 +21,7 @@ MIDNIGHT = 1_800_025_200  # UTC の15時は日本の0時
 class NightlyImprovementsTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(threadstate, "THREADS_FILE", self.root / "threads.json"))
+        self.enterContext(patch.object(threadstate, "THREADS_FILE", self.root / "threads.sqlite3"))
         self.enterContext(patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, ADMIN_USER_IDS={"U1"},
                                          ADMIN_CHANNEL_ID="C9", RUNTIME_DIR=self.root))
         self.store = controls.store()

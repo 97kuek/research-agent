@@ -43,7 +43,8 @@ class ExperimentTest(unittest.TestCase):
         channels = self.root / "channels.toml"
         channels.write_text(f'lab = {{profile = "research", work_dir = "{self.work}"}}\n')
         self.enterContext(mock.patch.object(profiles, "CHANNELS_FILE", channels))
-        self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.root / "threads.json"))
+        self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.root / "threads.sqlite3"))
+        self.enterContext(threadstate.running())
         self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.root / "sessions.json"))
         self.enterContext(mock.patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, CLI_ENV={"LANG": "C.UTF-8"}))
         self.info = {"id": "C1", "name": "lab", "is_member": True, "is_ext_shared": False}
@@ -377,9 +378,9 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn("12以上", result["messages"][-2]["text"])
         self.assertIn("合計を確認して", result["messages"][-1]["text"])
         self.assertNotIn("途中の相談", str(result["messages"]))
-        self.assertNotIn("12以上", threadstate.THREADS_FILE.read_text())
-        with closing(sqlite3.connect(self.notebook)) as db:
-            self.assertNotIn("12以上", "".join(db.iterdump()))
+        for path in (threadstate.THREADS_FILE, self.notebook):
+            with self.subTest(db=path.name), closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                self.assertNotIn("12以上", "".join(db.iterdump()))
 
     def test_report_can_page_through_measurements_with_shared_memory(self):
         self.require_reader()
@@ -901,7 +902,7 @@ class ExperimentTest(unittest.TestCase):
             # 別の書き込み中は終了記録を保留し、解除後に測定値だけを取り込む。
             db.execute("BEGIN IMMEDIATE")
             connect = sqlite3.connect
-            with mock.patch.object(sqlite3, "connect", side_effect=lambda *a, **kw: connect(*a, timeout=0, **kw)):
+            with mock.patch.object(sqlite3, "connect", side_effect=lambda *a, **kw: connect(*a, **(kw | {"timeout": 0}))):
                 self.poll()
             self.turn.assert_not_called()
             self.post.assert_not_called()

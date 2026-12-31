@@ -26,7 +26,7 @@ class ResearchReviewTest(unittest.TestCase):
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "threads.json"))
+        self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "threads.sqlite3"))
         self.enterContext(patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, ADMIN_USER_IDS={"U1"},
                                          ADMIN_CHANNEL_ID="C9", RUNTIME_DIR=root, RESEARCH_ROOT=root / "research"))
         self.work = registry.create("C1", "lab")
@@ -260,7 +260,7 @@ class ResearchReviewTest(unittest.TestCase):
         with closing(sqlite3.connect(notebook)) as db:
             db.execute("BEGIN EXCLUSIVE")
             connect = sqlite3.connect
-            with (patch.object(sqlite3, "connect", side_effect=lambda *a, **kw: connect(*a, timeout=0, **kw)),
+            with (patch.object(sqlite3, "connect", side_effect=lambda *a, **kw: connect(*a, **(kw | {"timeout": 0}))),
                   self.assertLogs(experiment_records.logger, "WARNING")):
                 self.assertLess(self.night()["through"], MIDNIGHT - 60)
             self.turn.assert_not_called()

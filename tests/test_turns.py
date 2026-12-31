@@ -272,14 +272,16 @@ class DeliveryTest(BotTestCase):
         client = mock.Mock()
         client.chat_postMessage.return_value = {"ts": "200.1"}
         client.files_upload_v2.side_effect = [{"ok": True}, {"ok": False}, TimeoutError()]
+        outbox = self.folder / "outbox"
+        outbox.mkdir()
         for name in ["a", "b", "c", "d"]:
-            (self.folder / name).write_text(name * (2 if name == "d" else 1))
+            (outbox / name).write_text(name * (2 if name == "d" else 1))
         with mock.patch.object(self.bot, "MAX_ATTACHMENT_BYTES", 1):
-            self.bot.upload_outbox(client, "C1", "100.1", self.folder)
-            self.bot.upload_outbox(client, "C1", "100.1", self.folder)
+            self.bot.upload_outbox(client, "C1", "100.1", outbox)
+            self.bot.upload_outbox(client, "C1", "100.1", outbox)
         self.assertEqual(client.files_upload_v2.call_count, 3)
-        self.assertEqual(sorted(p.name for p in (self.folder / "sent").iterdir()), ["a"])
-        self.assertEqual(sorted(p.name for p in (self.folder / "held").iterdir()), ["b", "c", "d"])
+        self.assertEqual(sorted(p.name for p in (outbox / "sent").iterdir()), ["a"])
+        self.assertEqual(sorted(p.name for p in (outbox / "held").iterdir()), ["b", "c", "d"])
         client.chat_postMessage.assert_called_once()
         self.assertIn("d は容量", client.chat_postMessage.call_args.kwargs["text"])
 

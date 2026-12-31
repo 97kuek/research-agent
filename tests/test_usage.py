@@ -14,7 +14,7 @@ from src.usage import Usage, thread_usage
 class UsageTest(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "runtime" / "threads.json"))
+        self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "runtime" / "threads.sqlite3"))
         self.path = threadstate.THREADS_FILE.with_name("usage.jsonl")
 
     def records(self):

@@ -24,7 +24,7 @@ class OnboardingTest(unittest.TestCase):
         self.enterContext(patch.multiple(
             config, RUNTIME_DIR=runtime, RESEARCH_ROOT=self.research, WORK_DIR=runtime / "workspace",
             ENV_FILE=self.root / "unused", NOTION_TOKENS={},
-            THREADS_FILE=runtime / "threads.json", SESSIONS_FILE=runtime / "sessions.json",
+            THREADS_FILE=runtime / "threads.sqlite3", SESSIONS_FILE=runtime / "sessions.json",
             CHANNELS_FILE=self.root / "channels.toml", ADMIN_CHANNEL_ID="",
             ADMIN_USER_IDS={"U1"}, ALLOWED_USER_IDS={"U1", "U2"},
         ))

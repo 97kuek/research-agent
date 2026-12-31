@@ -20,7 +20,7 @@ METRIC = 'METRIC {"name": "accuracy", "value": 91.20, "unit": "%"}'
 class ExperimentRecordsTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(threadstate, "THREADS_FILE", self.root / "runtime/threads.json"))
+        self.enterContext(patch.object(threadstate, "THREADS_FILE", self.root / "runtime/threads.sqlite3"))
         self.work = self.root / "work"
         self.work.mkdir()
         self.db = self.work / "EXPERIMENTS.sqlite3"

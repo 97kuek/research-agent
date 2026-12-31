@@ -170,7 +170,7 @@ def _finish_estimate(run):
     fields = ("owner", "channel", "scope", "digest", "gpu_index", "uuid")
     commands = {run["command"], shlex.join(experiment_command.recorded_argv(shlex.split(run["command"])))}
     durations = []
-    for past in threadstate.experiments().values():
+    for past in threadstate.experiments(run["channel"]).values():
         if past.get("code") != 0 or past.get("command") not in commands:
             continue
         if any(past.get(field) != run[field] for field in fields):

@@ -32,6 +32,8 @@ def init_and_die(on_event):
 class RestartTestCase(BotTestCase):
     """状態は一時的なフォルダに置き、Claude の実行と投稿はファイルに残す（子プロセスの分も読めるように）。"""
 
+    starts_bot = True
+
     def setUp(self):
         super().setUp()
         self.client = mock.MagicMock()

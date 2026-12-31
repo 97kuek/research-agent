@@ -63,7 +63,7 @@ def materials(run, *, scheduled=False):
     start = end - 7 * 86400
     zone = ZoneInfo(run["timezone"])
     experiments = {}
-    for key, item in threadstate.experiments().items():
+    for key, item in threadstate.experiments(channel).items():
         if (key.startswith(channel + ":") and item.get("id") and item.get("code") is not None
                 and start <= (item.get("ended") or 0) < end
                 and controls.readable_experiment(item, channel, config.ALLOWED_USER_IDS, run["scope"])):

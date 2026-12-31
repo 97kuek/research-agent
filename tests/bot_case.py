@@ -31,6 +31,7 @@ class BotTestCase(unittest.TestCase):
     """状態は一時的なフォルダに置く。"""
 
     KEY = "C1:100.1"
+    starts_bot = False
 
     @classmethod
     def setUpClass(cls):
@@ -48,5 +49,7 @@ class BotTestCase(unittest.TestCase):
         self.enterContext(mock.patch.multiple(config, RUNTIME_DIR=self.folder, ENV_FILE=self.folder / ".env",
                                               NOTION_TOKENS={}))
         self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.folder / "sessions.json"))
-        self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.folder / "threads.json"))
+        self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.folder / "threads.sqlite3"))
+        if not self.starts_bot:
+            self.enterContext(threadstate.running())
         self.enterContext(approval_files(self.folder))

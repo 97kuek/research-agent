@@ -384,7 +384,7 @@ def nightly_evidence(work_dir: Path, channel: str, *, after: float, until: float
         return [], after
     stale_before = until - 86400
     pending = []
-    for key, run in threadstate.experiments().items():
+    for key, run in threadstate.experiments(channel).items():
         if not key.startswith(channel + ":") or not controls.readable_experiment(run, channel, allowed, scope):
             continue
         rid = run.get("id")

@@ -18,7 +18,7 @@ class ReviewCardTest(unittest.TestCase):
         self.work.mkdir()
         self.agents = self.work / "AGENTS.md"
         self.agents.write_text("既存の原則")
-        self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "threads.json"))
+        self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "threads.sqlite3"))
         self.enterContext(patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, ADMIN_CHANNEL_ID="C9",
                                          ADMIN_USER_IDS={"U2"}, RUNTIME_DIR=root))
         self.enterContext(patch.object(profiles, "entries", return_value=[

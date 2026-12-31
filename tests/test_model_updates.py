@@ -1,4 +1,4 @@
-"""モデル変更の提案と承認。公式情報、CLI、Slack を差し替え、一時的な threads.json だけを使う。"""
+"""モデル変更の提案と承認。公式情報、CLI、Slack を差し替え、一時的な threads.sqlite3 だけを使う。"""
 
 import json
 import subprocess
@@ -22,7 +22,7 @@ CODEX_REPLY = '{"type":"item.completed","item":{"type":"agent_message","text":"O
 class ModelUpdateTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(threadstate, "THREADS_FILE", self.root / "threads.json"))
+        self.enterContext(patch.object(threadstate, "THREADS_FILE", self.root / "threads.sqlite3"))
         self.enterContext(patch.dict(config.MODELS))
         self.enterContext(patch.multiple(config, ADMIN_USER_IDS={"U9"}, ADMIN_CHANNEL_ID="C9", CLI_ENV={}))
         self.profile = profiles.Profile("research", "private", "{}", self.root / "work",

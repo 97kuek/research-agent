@@ -1346,6 +1346,11 @@ def main():
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     log.info("starting Research Agent")
+    with threadstate.running():
+        _start()
+
+
+def _start():
     # 新しいターンが動き出す前に、前の bot の後始末をする（新しいターンの CLI と記録を巻き込まないため）
     stop_leftovers()
     memory.start(app.client)

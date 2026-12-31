@@ -8,7 +8,7 @@ AI の説明が積み重なると、以前の推測を次の実験で事実と�
 
 ## 招待して研究を始める
 
-1. **最初は管理用。** `ADMIN_CHANNEL_ID` が空なら、利用を許可した管理者が最初に招待したチャンネルを管理先にする。承認者が未設定なら許可利用者の招待で管理先だけを決める。承認する人は [ADMIN_USER_IDS](operations.md#改善案を管理する) で別途指定する。チャンネル ID は `runtime/threads.json` に残り、再起動しても変わらない。
+1. **最初は管理用。** `ADMIN_CHANNEL_ID` が空なら、利用を許可した管理者が最初に招待したチャンネルを管理先にする。承認者が未設定なら許可利用者の招待で管理先だけを決める。承認する人は [ADMIN_USER_IDS](operations.md#改善案を管理する) で別途指定する。管理先の ID は [`runtime/threads.sqlite3`](database.md#スレッドと管理設定) に保存し、再起動後も引き継ぐ。
 2. **次の招待先は研究用。** 許可利用者が `#paper-review` に招待すると、`~/research/paper-review` に [AGENTS.md](../.agents/templates/research/AGENTS.md) と [CLAUDE.md](../.agents/templates/research/CLAUDE.md) を用意する。場所を変える場合は導入時に `RESEARCH_ROOT` を指定する。社外と共有中のチャンネルや DM は対象外。
 3. **最初の質問に返信する。** 管理用も研究用も、招待時に「▶︎オンボーディング」のスレッドを一つ作る。「使い方を見る」を押すと、本人だけに具体的な依頼例が出る。返信にメンションは不要。
 

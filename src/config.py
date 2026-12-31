@@ -75,7 +75,7 @@ CLI_ENV["PATH"] = f"{AGENTS_DIR / 'bin'}:{CLI_ENV.get('PATH', '')}"
 TIMEOUT_SEC = int(os.environ.get("CLAUDE_TIMEOUT_SEC", "1800"))
 SESSIONS_FILE = RUNTIME_DIR / "sessions.json"
 # スレッドごとの状態（題、終わっていない依頼、承認待ちの投稿）。threadstate.py
-THREADS_FILE = RUNTIME_DIR / "threads.json"
+THREADS_FILE = RUNTIME_DIR / "threads.sqlite3"
 # 時間切れになったら、同じセッションでこの回数だけ続きをさせる（作業はセッションに残っている）
 TIMEOUT_CONTINUES = 1
 TIMEOUT_NOTICE = "{minutes}分経過。処理を続けます。"

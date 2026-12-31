@@ -27,7 +27,7 @@ def content(result):
 class SlackReaderTest(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", root / "threads.json"))
+        self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", root / "threads.sqlite3"))
         self.client = mock.MagicMock()
         self.client.auth_test.return_value = {"user_id": "UBOT", "bot_id": "BBOT"}
         self.client.conversations_info.return_value = {
