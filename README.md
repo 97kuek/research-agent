@@ -4,7 +4,7 @@
 
 Slack で研究の問いを相談し、実験を始め、結果を確かめるための常駐 Bot です。**1チャンネルに1研究、1スレッドに1実験**。Claude Code と Codex を途中で切り替えても、同じスレッドで続きを頼めます。
 
-**[初めて導入する](#初回セットアップ)**　·　[すでに招待済み](#呼び出し方)　·　[全機能と使える場所](docs/features.md)　·　[ドキュメント一覧](docs/README.md)
+**[初めて導入する](#初回セットアップ)**　·　[招待済みのチャンネルで頼む](#呼び出し方)　·　[機能と使い方](docs/features.md)　·　[運用とトラブル対応](docs/operations.md)
 
 ## 呼び出し方
 
@@ -149,6 +149,6 @@ Slack のチャンネルで `@Research Agent` を候補から選んで送信し�
 
 画面例は Slack 公式の[アプリ作成と接続用トークン](https://docs.slack.dev/tools/bolt-js/tutorials/custom-steps-workflow-builder-new/#create-app)、[Bot 用トークン](https://docs.slack.dev/tools/bolt-python/creating-an-app/)、[インストールと招待](https://docs.slack.dev/tools/python-slack-sdk/tutorial/uploading-files/#installing)から該当箇所を撮影しました。言語や表示形式でボタン名が異なる場合があります。
 
-[要件定義](docs/requirements.md) · [システム設計](docs/architecture.md) · [DB 設計](docs/database.md) · [設計思想](AGENTS.md) · [スキルの追加方法](.agents/skills/README.md#スキルを追加するとき) · [プロンプトとスキル](.agents/README.md) · [開発・動作環境](CONTRIBUTING.md)
+[設計・運用のドキュメント一覧](docs/README.md) · [スキルを追加する](.agents/skills/README.md#スキルを追加するとき) · [開発と動作確認](CONTRIBUTING.md)
 
 [slack-app]: https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Research%20Agent%22%2C%22description%22%3A%22Claude%20Code%20%E3%81%BE%E3%81%9F%E3%81%AF%20Codex%20%E3%81%AB%E7%A0%94%E7%A9%B6%E3%82%BF%E3%82%B9%E3%82%AF%E3%82%92%E4%BE%9D%E9%A0%BC%E3%81%99%E3%82%8B%22%2C%22background_color%22%3A%22%232c2d30%22%7D%2C%22features%22%3A%7B%22bot_user%22%3A%7B%22display_name%22%3A%22Research%20Agent%22%2C%22always_online%22%3Atrue%7D%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22bot%22%3A%5B%22app_mentions%3Aread%22%2C%22chat%3Awrite%22%2C%22files%3Awrite%22%2C%22files%3Aread%22%2C%22channels%3Ahistory%22%2C%22groups%3Ahistory%22%2C%22channels%3Aread%22%2C%22groups%3Aread%22%5D%7D%7D%2C%22settings%22%3A%7B%22event_subscriptions%22%3A%7B%22bot_events%22%3A%5B%22app_mention%22%2C%22member_joined_channel%22%2C%22message.channels%22%2C%22message.groups%22%5D%7D%2C%22interactivity%22%3A%7B%22is_enabled%22%3Atrue%7D%2C%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Atrue%2C%22token_rotation_enabled%22%3Afalse%7D%7D

@@ -21,27 +21,24 @@
 uv run python -c 'import json, yaml, urllib.parse as u; print(u.quote(json.dumps(yaml.safe_load(open("config/slack-manifest.yaml")), ensure_ascii=False, separators=(",", ":")), safe=""))'
 ```
 
-## コードの構成
+## 変更箇所を決める
 
-変更する箇所は[処理ごとの担当コード](docs/architecture.md#どこを変更するか)で確認する。指示やスキルの変更で足りる場合は[エージェントの設定](.agents/README.md)を参照する。
+まず[既存の指示やスキル](.agents/README.md)で対応できるかを確かめる。本体の変更が必要なら[処理ごとの担当コード](docs/architecture.md#どこを変更するか)を調べる。
 
-## 研究の記録
+| 変更するもの | 併せて確認すること |
+| --- | --- |
+| 研究フォルダ・実験ノート | [研究の記録の使い分け](docs/research-memory.md)と[保存形式・照合条件](docs/database.md) |
+| モデルや CLI | [会話の引き継ぎ](docs/architecture.md#会話と記録の引き継ぎ)と[利用量の計測](docs/architecture.md#モデルの利用量) |
+| 利用者に見える挙動 | [要件と確認例](docs/requirements.md)と[使い方](docs/features.md) |
 
-研究者が扱うファイルの使い分けは[研究ごとの記録](docs/research-memory.md)、テーブルの定義や照合条件は[DB 設計書](docs/database.md)にまとめる。
-
-## セッションと計測
-
-モデルを変更するときは[引き継ぐ会話の範囲](docs/architecture.md#会話と記録の引き継ぎ)と[利用量の計測方法](docs/architecture.md#モデルの利用量)を確認する。
+影響する文書を更新し、実装途中の差は[既知の問題](docs/known-issues.md)に分ける。
 
 ## 動作確認と更新
 
-- 挙動を変えるときは、[要件と確認例](docs/requirements.md)、[担当コード](docs/architecture.md)、[保存形式](docs/database.md)、[使い方](docs/features.md)のうち影響する文書を更新する。実装途中の差は[既知の問題](docs/known-issues.md)に分ける。
-- 本番の再起動は進行中の依頼や実験を中断し得る。稼働状況を確かめてから更新する。実行中の `scripts/run.sh` を変更する際は別ファイルを用意して `mv` で置き換える。
 - 普段は変更した機能だけを試す。例えば招待から最初の会話までは `uv run python -m unittest discover -s tests -k test_onboarding -k test_invite_events`、定期実行は `-k test_jobs -k test_scheduler -k test_notion_schedule` で絞れる。
 - 反映前は `uv run python -m unittest discover -s tests --durations 5` で全件を確認する。Slack とモデル API は呼ばない。ローカルソケットが使えない環境では連携の一部がスキップされる。CLI の更新時は再開、権限、利用量の形式も確認する。
 - 同じ操作で入力だけが異なる場合は `subTest` で失敗した条件を示す。実際のファイル生成や通信はその動作を確かめるテストに絞り、権限、二重実行、中断後の復旧はそれぞれ失敗を再現できる形で残す。
-- `src/`、`scripts/`、依存関係、環境変数の変更は再起動で反映する。`.agents/profiles/` とチャンネル設定の内容は依頼ごとに読む。旧形式の実験カードとセッション ID は[起動時に移行する](docs/operations.md#更新時の注意)。
-- 再起動で停止した通常の依頼は、次回起動時に1回だけ続行を試みる。承認した操作の途中なら実行許可を失効させ、再実行せずに知らせる。定期実行は保存済みの配信待ちを引き継ぐ。実行中や送信中に停止して結果が不明な回は再試行しない。
+- 本番への反映前に[更新時の注意](docs/operations.md#更新時の注意)で再起動の要否と移行手順を確認する。中断後は[実行記録と配信状況](docs/operations.md#終了報告が届かないとき)を照合する。
 
 ## 機能ごとのテスト
 

@@ -43,9 +43,9 @@
 | 共通の改善・コード修正 | `propose_improvement` | [improvements.py](../src/improvements.py) が承認と適用範囲、[feedback.py](../src/feedback.py) が別の作業コピーと差分の照合を担当 |
 | 既定モデルの変更 | `propose_default_model` | [model_catalog.py](../src/model_catalog.py) が候補を探し、[model_updates.py](../src/model_updates.py) が利用確認と管理者の選択を扱う |
 
-[request_tools.py](../src/request_tools.py) は、27種類のツールのうち、その回に許されたものと使い方を両 CLI に渡す。Notion を閲覧するだけの予定には読み取り用の操作だけを案内する。実験開始を提案できるときだけ、[実験の準備](../.agents/skills/experiment-setup/SKILL.md)をスキル一覧に含める。終了分析では `read_thread` の対象がその実験に限られる。定期実行は毎回新しいセッションで始まり、通常の会話の添付や実行許可を持ち込まない。
+[request_tools.py](../src/request_tools.py) がその回に許されたツールを両 CLI に渡し、Bot が引数と権限を照合する。定期実行は毎回新しいセッションで始まり、通常の会話の添付や実行許可を引き継がない。Notion を閲覧するだけの予定には読み取り用の操作だけを案内する。終了分析の `read_thread` はその実験が対象になる。
 
-スキルを開くときは、同じ呼び出しで作った一覧を引数の確認と資料の読み取りに使う。ほかのツールの実行時には一覧を作り直さない。Bot 側でも引数と権限を確認し、次の依頼ではスキルを改めて探す。
+[skills.py](../src/skills.py) は依頼ごとにスキルを探す。たとえば[実験の準備](../.agents/skills/experiment-setup/SKILL.md)は実験を提案できるときに案内する。読める資料の一覧は `read_research_guide` の引数検査と読み取りで共用する。
 
 ## メモリーの参照と配信
 
