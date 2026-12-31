@@ -28,6 +28,24 @@ class StateTests(unittest.TestCase):
         path = threadstate.THREADS_FILE
         self.assertEqual(list(path.parent.iterdir()), [path])
 
+    def test_poll_reuses_unchanged_records_but_rechecks_deadlines_and_replacements(self):
+        retry = {"phase": "sent", "result_card": {"retry_at": 20}}
+        threadstate.update(self.key, experiment=retry, replies={"101.1": {"retry_at": 20}})
+        threadstate.update("C2:200.1", experiment={"phase": "unconfirmed"}, replies={"201.1": None})
+        with patch.object(state_file, "read", wraps=state_file.read) as read, self.assertLogs("src.threadstate"):
+            self.assertFalse(threadstate.due_replies(19))
+            active = threadstate.experiment_threads()
+            self.assertEqual(list(active), [self.key])
+            active[self.key]["experiment"]["result_card"].clear()
+            self.assertEqual(threadstate.due_replies(20), [(self.key, "101.1")])
+            self.assertEqual(threadstate.experiment_threads()[self.key]["experiment"], retry)
+            read.assert_called_once()
+        sent = {"phase": "sent"}
+        state_file.write(threadstate.THREADS_FILE, {self.key: {"experiment": sent}})
+        self.assertFalse(threadstate.experiment_threads())
+        self.assertFalse(threadstate.due_replies(21))
+        self.assertEqual(threadstate.experiments(), {self.key: sent})
+
     def test_damaged_records_are_never_overwritten(self):
         for path, save in [(sessions.SESSIONS_FILE, sessions.register), (threadstate.THREADS_FILE, threadstate.update)]:
             with self.subTest(path=path.name):

@@ -10,15 +10,19 @@
 """
 
 import json
+import logging
 import threading
 from contextlib import contextmanager
+from copy import deepcopy
 from decimal import Decimal
+from functools import lru_cache
 
 from . import state_file
 from .config import THREADS_FILE
 from .prompts import render
 
 _lock = threading.Lock()
+log = logging.getLogger(__name__)
 
 
 def _load():
@@ -82,14 +86,61 @@ def set_watch(key, ts, *, enabled):
         return True
 
 
-def experiment_threads():
-    """実行記録と、開始を待っているカードを一度に読み込む。"""
+def _needs_poll(run):
+    phase = run.get("phase")
+    if phase == "sent":
+        return bool(run.get("result_card") or run.get("followup"))
+    if phase == "not_started":
+        return "cancel_pending" in run
+    return phase != "unconfirmed"
+
+
+@lru_cache(maxsize=1)
+def _pending(path, revision):
+    """同じ版の監視に使う情報だけを残す。会話や配信済みの実験は保持しない。"""
+    runs, replies = {}, []
+    for key, state in state_file.read(path).items():
+        if not isinstance(state, dict):
+            log.warning("invalid thread record for %s", key)
+            continue
+        run = state.get("experiment")
+        cards = state.get("experiment_cards")
+        if run and isinstance(run, dict) and not _needs_poll(run):
+            run = None
+        if run or cards:
+            runs[key] = {"experiment": run, "experiment_cards": cards or {}}
+        queued = state.get("replies", {})
+        if not isinstance(queued, dict):
+            log.warning("invalid reply queue for %s", key)
+            continue
+        for ts, reply in queued.items():
+            if isinstance(reply, dict) and isinstance(reply.get("retry_at", 0), (int, float)):
+                replies.append((key, ts, reply.get("retry_at", 0)))
+            else:
+                log.warning("invalid reply deadline for %s", key)
+    return runs, replies
+
+
+def _poll_snapshot():
+    # ファイルの置き換えと外部での編集の両方を検出する。更新・承認時は常に _load で読み直す。
     with _lock:
-        return {key: state for key, state in _load().items() if state.get("experiment") or state.get("experiment_cards")}
+        try:
+            info = THREADS_FILE.stat()
+        except FileNotFoundError:
+            return {}, []
+        return _pending(THREADS_FILE, (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+
+
+def experiment_threads():
+    """監視側が記録を書き換えても、次の確認には未保存の変更を渡さない。"""
+    runs, _ = _poll_snapshot()
+    return deepcopy(runs)
 
 
 def experiments():
-    return {key: run for key, state in experiment_threads().items() if (run := state.get("experiment"))}
+    """週報や実験ノートの照合には、配信済みを含む全履歴を返す。"""
+    with _lock:
+        return {key: run for key, state in _load().items() if (run := state.get("experiment"))}
 
 
 def update(key, **fields):
@@ -122,9 +173,8 @@ def end_turn(key, ts):
 
 
 def due_replies(now):
-    with _lock:
-        return [(key, ts) for key, row in _load().items() for ts, reply in row.get("replies", {}).items()
-                if reply.get("retry_at", 0) <= now]
+    _, replies = _poll_snapshot()
+    return [(key, ts) for key, ts, retry_at in replies if retry_at <= now]
 
 
 def take_unfinished_turns():

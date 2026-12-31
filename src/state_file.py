@@ -19,7 +19,7 @@ def write(path, state):
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
-            file.write(json.dumps(state, ensure_ascii=False, indent=2))
+            file.write(json.dumps(state, ensure_ascii=False, separators=(",", ":")))
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
