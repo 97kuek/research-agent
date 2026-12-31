@@ -76,7 +76,7 @@ def send_chunk(client, channel, thread, report, post_reply, save):
     metadata = {"event_type": "research_agent_report", "event_payload": {"receipt": report["receipt"]}}
     ts = None
     if not check:
-        final = {} if rest else {"footer": report["footer"], "reply_id": report.get("reply_id")}
+        final = {} if rest else {"reply_id": report.get("reply_id")}
         try:
             ts = post_reply(client, channel, thread, chunk, metadata=metadata, **final)
         except Exception as exc:

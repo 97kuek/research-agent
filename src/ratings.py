@@ -26,13 +26,19 @@ def _db():
         yield db
 
 
-def register(channel, thread, ts, reply_id=None):
-    """本文を保存せず、回答の最後の投稿と実行記録の ID を照合できるようにする。"""
+def register(channel, thread, ts, reply_id=None, *, updated_card=False):
+    """本文は残さず、返信または確認カードの現在の内容と実行記録を対応付ける。"""
     try:
         with _db() as db:
+            # 同じ投稿に対する配信確認は既存の対応を維持し、カードの修正だけを差し替える。
+            if updated_card and reply_id is None:
+                return db.execute("DELETE FROM replies WHERE channel=? AND thread_ts=? AND message_ts=?",
+                                  (channel, thread, ts)).rowcount == 1
             return db.execute(
-                "INSERT OR IGNORE INTO replies (channel, thread_ts, message_ts, reply_id) VALUES (?, ?, ?, ?)",
-                (channel, thread or ts, ts, reply_id),
+                """INSERT INTO replies (channel, thread_ts, message_ts, reply_id) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(channel, message_ts) DO UPDATE SET reply_id=excluded.reply_id
+                   WHERE ? AND replies.thread_ts=excluded.thread_ts""",
+                (channel, thread or ts, ts, reply_id, updated_card),
             ).rowcount == 1
     except (OSError, sqlite3.Error):
         # 返信は既に届いている。記録の失敗で配信や実験をやり直さない。

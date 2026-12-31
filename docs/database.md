@@ -115,7 +115,7 @@ ORDER BY j.next_at, j.id;
 | `replies` | `channel`、`message_ts` | `thread_ts`?、`reply_id`? |
 | `ratings` | `channel`、`message_ts`、`user_id` | `value`?、`action_ts`?、`reviewed_ts`? |
 
-回答の最後の投稿を `replies` に登録する。`reply_id` は実行ログの同名の ID に対応する。旧記録に欠ける ID は空欄のままにする。登録失敗時も、すでに届いた返信を再送しない。
+回答の最後の投稿を `replies` に登録する。確認カードだけを投稿した場合は、最初のカードに対応付ける。カードを修正すると対応を最新版に替え、本文も届いた場合は本文を優先する。`reply_id` は実行ログの同名の ID に対応する。旧記録に欠ける ID は空欄のままにする。登録失敗時も、すでに届いた返信を再送しない。
 
 評価ボタンの受付と票の集計は終了した。過去の `ratings` はそのまま保管し、新規環境では `replies` だけを作る。
 

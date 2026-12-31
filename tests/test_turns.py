@@ -296,8 +296,8 @@ class DeliveryTest(BotTestCase):
             self.assertEqual(client.chat_postMessage.call_count, 1)
         rejected = self.bot.SlackApiError("Slack", {"error": "invalid_blocks"})
         client.chat_postMessage.side_effect = [rejected, {"ts": "200.1"}]
-        self.bot.post_reply(client, "C1", "100.1", "本文", footer="1s / usage")
-        client.chat_postMessage.assert_called_with(channel="C1", thread_ts="100.1", text="本文\n\n1s / usage")
+        self.bot.post_reply(client, "C1", "100.1", "本文")
+        client.chat_postMessage.assert_called_with(channel="C1", thread_ts="100.1", text="本文")
         self.assertFalse((self.folder / "ratings.sqlite3").exists())
 
     def test_only_confirmed_files_are_sent_and_uncertain_uploads_are_not_retried(self):

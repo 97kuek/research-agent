@@ -62,7 +62,7 @@ class InvitationTest(BotTestCase):
         greeting = self.client.chat_postMessage.call_args.kwargs
         self.assertIn(self.opening, greeting["text"])
         self.assertEqual(greeting["thread_ts"], "100.1")
-        self.assertEqual([b["type"] for b in greeting["blocks"]], ["section", "section", "context"])
+        self.assertEqual([b["type"] for b in greeting["blocks"]], ["section", "section"])
         self.assertTrue(threadstate.get(self.KEY)["research_intro"])
         for suffix, engine, model in [(2, "run_claude", "sonnet"), (3, "run_codex", "astra")]:
             threadstate.update(self.KEY, model=model)
@@ -148,10 +148,10 @@ class InvitationTest(BotTestCase):
                                            ("長" * 241, False, "応答がありました")]:
                 with self.subTest(failed=failed, expected=expected):
                     self.claude.return_value = (text, None, failed)
-                    message, footer, reply_id = onboarding._opening(self.client, info, self.KEY, False, self.bot.run_turn)
+                    message, reply_id = onboarding._opening(self.client, info, self.KEY, False, self.bot.run_turn)
                     self.assertIn(expected, message)
                     self.assertNotIn(text, message)
-                    self.assertEqual((footer, reply_id), (None, None))
+                    self.assertIsNone(reply_id)
 
     def test_do_not_greet_if_channel_became_external_during_generation(self):
         def share(*args):

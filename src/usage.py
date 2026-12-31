@@ -1,4 +1,4 @@
-"""Slack には実行時間・モデル・合計トークン数を表示し、内訳は実行ログに残す。"""
+"""モデルの利用量を記録し、求められたときだけ同じスレッドの明細を返す。"""
 
 import json
 import logging
@@ -9,18 +9,17 @@ import subprocess
 import time
 from datetime import UTC, datetime
 
-from . import model_catalog, threadstate
+from . import model_catalog, threadstate, usage_report
 from .config import MODELS
 
 log = logging.getLogger(__name__)
 
 
-def _short(n):
-    if n >= 1_000_000:
-        return f"{n / 1_000_000:.2f}M"
-    if n >= 1_000:
-        return f"{n / 1_000:.1f}K"
-    return str(n)
+def thread_usage(key, *, before=None):
+    """対象は Bot が確認した現在のスレッドに固定する。"""
+    channel, thread = key.split(":", 1)
+    result = usage_report.thread_records(threadstate.THREADS_FILE.parent, channel, thread, before)
+    return json.dumps(result, ensure_ascii=False)
 
 
 def model_name(model_id):
@@ -170,8 +169,3 @@ class Usage:
         else:
             log.info("usage saved reply_id=%s outcome=%s tokens=%s", self.reply_id, record["failure"] or "ok",
                      missing or total)
-
-        minutes, seconds = divmod(int(elapsed), 60)
-        duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
-        tokens = "tokens 未取得" if total is None else f"{_short(total)} tokens"
-        return f"{duration} / {model_name(self.model)} ({self.effort}) / {tokens}"

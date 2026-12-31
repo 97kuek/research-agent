@@ -59,6 +59,28 @@ class ControlsTest(BotTestCase):
     def tasks(self):
         return controls.store().list("U1", "C1", "100.1")
 
+    def test_reply_usage_reads_the_last_confirmed_card_revision_in_this_thread(self):
+        self.request("schedule_task", self.schedule)
+        self.request("schedule_task", {"cron": "0 10 * * *"}, "100.2", "opus")
+        scope = controls.scope(self.profile)
+        context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", scope)
+        env = {}
+        with (mock.patch.object(profiles, "current", return_value=self.profile),
+              controls.reader(self.client, "C1", self.owner, {"U1"}, scope, self.folder, context, env)):
+            if not (self.folder / "reader.sock").is_socket():
+                self.skipTest("ローカルソケットが必要です")
+            key = env[request_tools.READER_KEY]
+            result = request_tools._call(self.folder, context, "read_reply_usage", {}, key)
+            row, = json.loads(result["content"][0]["text"])["replies"]
+            self.assertEqual((row["message_ts"], row["model"]), ("200.1", config.MODELS["opus"]["id"]))
+            with self.assertRaises(ValueError):
+                request_tools._call(self.folder, context, "read_reply_usage", {"thread": "C2:100.2"}, key)
+        self.request("schedule_task", {"cron": "0 11 * * *", "include_answer": True}, "100.3")
+        from src.usage import thread_usage
+
+        current, = json.loads(thread_usage(self.KEY))["replies"]
+        self.assertEqual(current["message_ts"], "200.2")
+
     def connect_notion(self):
         self.experiment_args()
         self.enterContext(mock.patch.multiple(config, RUNTIME_DIR=self.folder, NOTION_TOKENS={"U1": "example"}))
@@ -669,7 +691,7 @@ class ControlsTest(BotTestCase):
                 self.assertEqual([b["type"] for b in card["blocks"]], ["section", "actions"])
                 self.assertEqual([b["action_id"] for b in card["blocks"][1]["elements"]],
                                  ["experiment_start", "experiment_dismiss", "experiment_details"])
-                rate.assert_not_called()
+                rate.assert_called_once_with("C1", "100.1", "200.1", mock.ANY, updated_card=ts == "100.2")
                 state = threadstate.get(self.KEY)
                 self.assertEqual(state["experiment_cards"][self.owner]["values"]["title"], args["title"])
                 self.assertEqual(state["turns"], {})

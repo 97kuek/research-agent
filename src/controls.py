@@ -69,8 +69,10 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
         "jobs": [{k: row[k] for k in ("id", "active", *fields)} for row in rows],
         "timezone": config.SCHEDULE_TIMEZONE,
     }
-    if memories and not external:
-        context.update(memories.tools())
+    if not external:
+        context["activity"] = thread
+        if memories:
+            context.update(memories.tools())
     if notion_access is not None:
         # 保存先の名前は必要なときにだけ検索し、予定には登録された1件だけを渡す。
         context["notion"] = {}
@@ -141,6 +143,13 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *, 
     def read(name, args):
         if owner not in allowed:
             raise ValueError("依頼者の権限を確認できません。")
+        if name == "read_reply_usage":
+            from .usage import thread_usage
+
+            profile = profiles.current(client, channel)
+            if not profile or profile.external or scope(profile) != target:
+                raise ValueError("このスレッドの参照範囲を確認できません。")
+            return thread_usage(f"{channel}:{context['activity']}", **args)
         if name == "read_shared_memory" and memories:
             return memories.read(client, **args)
         if name in ("read_usage_report", "read_paper_history"):

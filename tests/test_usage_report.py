@@ -7,7 +7,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from src.usage_report import report, weekly_models
+from src.usage_report import report, thread_records, weekly_models
 
 
 class UsageReportTest(unittest.TestCase):
@@ -79,3 +79,29 @@ class UsageReportTest(unittest.TestCase):
             self.assertIn(part, result)
         for private in ("ボタン評価", "票なし", "👍", "👎", "first", "second", "third", "非公開", "C123", "U123", "U456"):
             self.assertNotIn(private, result)
+
+    def test_missing_or_ambiguous_usage_keeps_the_original_place_in_the_thread(self):
+        self.assertTrue(thread_records(self.root, "C1", "9.1")["incomplete"])
+        self.assertFalse(self.db.exists())
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("CREATE TABLE replies(channel, thread_ts, message_ts, reply_id)")
+            db.executemany("INSERT INTO replies VALUES ('C1','9.1',?,?)", [(f"{i}.1", str(i)) for i in range(9, 21)])
+            db.execute("INSERT INTO replies VALUES ('C2','9.1','17.1','17')")
+        with self.usage.open("ab") as out:
+            out.write(b"null\n{\n")
+        for i in range(9, 19):
+            self.log(reply_id=str(i), text="private")
+        self.log(reply_id="18", total_tokens=999, input_tokens=946)
+        self.log(reply_id="19", channel="C2")
+        first = thread_records(self.root, "C1", "9.1")
+        self.assertTrue(first["incomplete"])
+        self.assertEqual(len(first["replies"]), 10)
+        self.assertEqual(first["replies"][:4],
+                         [{"message_ts": f"{i}.1", "unavailable": True} for i in (20, 19, 18, 17)])
+        self.assertNotIn("private", str(first))
+        self.assertEqual(first["replies"][4]["total_tokens"], 63)
+        last = thread_records(self.root, "C1", "9.1", before=first["next_before"])
+        self.assertEqual([r["message_ts"] for r in last["replies"]], ["10.1", "9.1"])
+        self.assertNotIn("next_before", last)
+        with self.assertRaises(ValueError):
+            thread_records(self.root, "C1", "9.1", before="C2:10.1")

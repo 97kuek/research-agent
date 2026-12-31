@@ -602,7 +602,7 @@ class ModelSelectionTest(BotTestCase):
         self.codex.assert_not_called()
         self.assertIn("再開しませんでした", self.bot.post_reply.call_args.args[3])
 
-    def test_both_providers_attach_usage_to_final_reply(self):
+    def test_both_providers_record_usage_without_changing_the_reply(self):
         def claude(prompt, resume, model, profile, on_event, env):
             on_event({"type": "result", "usage": {"input_tokens": 10, "cache_creation_input_tokens": 5,
                       "cache_read_input_tokens": 40, "output_tokens": 2}})
@@ -615,10 +615,12 @@ class ModelSelectionTest(BotTestCase):
 
         self.claude.side_effect = claude
         self.codex.side_effect = codex
-        for ts, selection, name in [("100.1", "sonnet", "Sonnet"), ("100.2", "astra", "Astra 6.3")]:
+        for ts, selection in [("100.1", "sonnet"), ("100.2", "astra")]:
             self.mention(ts, selection + " high 調査")
-            footer = self.bot.post_reply.call_args.kwargs["footer"]
-            self.assertTrue(footer.endswith(f" / {name} (high) / 57 tokens"))
+            self.assertEqual(self.bot.post_reply.call_args.args[3], "回答")
+            self.assertNotIn("footer", self.bot.post_reply.call_args.kwargs)
+            record = json.loads((self.folder / "usage.jsonl").read_text().splitlines()[-1])
+            self.assertEqual((record["effort"], record["total_tokens"]), ("high", 57))
         ids = [json.loads(line)["reply_id"] for line in (self.folder / "usage.jsonl").read_text().splitlines()]
         self.assertEqual(len(set(ids)), 2)
         self.assertEqual(ids, [call.kwargs["reply_id"] for call in self.bot.post_reply.call_args_list])

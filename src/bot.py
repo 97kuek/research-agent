@@ -106,7 +106,7 @@ def pick_effort(prompt, *, after_model=False):
     return None, prompt
 
 
-def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *, metadata=None, nickname=""):
+def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=None, nickname=""):
     """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
 
     last_blocks は最後のメッセージに足すブロック（ボタンなど）。
@@ -127,9 +127,6 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
         last = not text
         if last:
             blocks.extend(last_blocks)
-            if footer:
-                blocks.append({"type": "context", "elements": [{"type": "plain_text", "text": footer}]})
-                chunk += "\n\n" + footer  # 通知、読み上げ、プレーンテキストでの再送にも残す
         try:
             res = client.chat_postMessage(**destination, text=chunk, blocks=blocks)
         except SlackApiError as exc:
@@ -146,10 +143,10 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), footer=None, *
             return posted
 
 
-def post_reply(client, channel, thread_ts, text, footer=None, *, reply_id=None, metadata=None, nickname=""):
+def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None, nickname=""):
     """最後の投稿と実行記録を結び付ける。通知には reply_id を渡さない。"""
     try:
-        ts = post_chunks(client, channel, thread_ts, text, footer=footer, metadata=metadata, nickname=nickname)[-1]
+        ts = post_chunks(client, channel, thread_ts, text, metadata=metadata, nickname=nickname)[-1]
     except Exception:
         if reply_id:
             log.warning("reply unconfirmed reply_id=%s", reply_id)
@@ -817,7 +814,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                                         notion_access=bool(linked) if use_notion else None, external=profile.external,
                                         paper=experiments.can_publish(run, event["user"], channel, target))
             tool_context = prepared[0]
-            if tool_context["research"] or use_notion or memories.interactive or memories.shared:
+            if tool_context.get("activity") or use_notion or memories.interactive or memories.shared:
                 reader = controls.reader(client, channel, event["user"], ALLOWED_USER_IDS, target,
                                          Path(directory), tool_context, env, connection=linked, memories=memories)
             profile = replace(profile, request_dir=Path(directory),
@@ -928,7 +925,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 result = reason + "このスレッドで「どこまで進んだ？」と聞くと、続きから確認できます。"
         if prepared and prepared[0].get("weekly_read"):
             usage.weekly = True
-        footer = usage.finish(is_error)
+        usage.finish(is_error)
         if memories.interactive and (Path(directory) / "memory.json").exists():
             # 個人の設定を含む依頼は、結果だけを本人に返す。
             status.clear()
@@ -958,7 +955,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         try:
             through = ts if not resumed and complete else None
             if not requests and not feedback_mode:
-                reply = dict(text=result, footer=footer, reply_id=usage.reply_id, error=is_error,
+                reply = dict(text=result, reply_id=usage.reply_id, error=is_error,
                              owner=owner, scope=scope, target=target, members=members, linked=linked,
                              research=bool(research), provider=provider, request=request[:1000], summary=result[:3000],
                              files=list(map(str, files)), review=review, through=through, memory=memories.refs)
@@ -967,12 +964,12 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 return
             if feedback_mode:
                 try:
-                    post_reply(client, channel, thread_ts, result, footer=footer, reply_id=usage.reply_id)
+                    post_reply(client, channel, thread_ts, result, reply_id=usage.reply_id)
                 finally:
                     post_proposal(client, channel, thread_ts, is_error)
                 return
             result, figure = _deliver_answer(
-                client, key, ts, result, requests, footer, usage, status,
+                client, key, ts, result, requests, usage, status,
                 owner=owner, model=model, schedule_selection=schedule_selection,
                 target=target, rows=prepared[1] if prepared else {},
             )
@@ -1022,14 +1019,14 @@ def retry_replies(client):
             lock.release()
 
 
-def _deliver_answer(client, key, ts, answer, requests, footer, usage, status, *, owner, model, schedule_selection,
+def _deliver_answer(client, key, ts, answer, requests, usage, status, *, owner, model, schedule_selection,
                     target, rows):
     """実際に表示した回答と、回答後に送る論文用の図の指定を返す。"""
     channel, thread = key.split(":", 1)
     shown = []
 
     def send_answer():
-        post_reply(client, channel, thread, answer, footer=footer, reply_id=usage.reply_id)
+        post_reply(client, channel, thread, answer, reply_id=usage.reply_id)
         shown.append(answer)
 
     cards, admin = [], []
@@ -1063,8 +1060,16 @@ def _deliver_answer(client, key, ts, answer, requests, footer, usage, status, *,
         log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id, "not_confirmed" if notice else "sent")
         if notice:
             post_reply(client, channel, thread, notice)
-        elif answer is None and owner in current.get(f"{kind}_cards", {}):
-            status.clear()
+        else:
+            previous = current.get(f"{kind}_cards", {}).get(owner, {})
+            if previous and answer is None:
+                status.clear()
+            card = threadstate.get(key).get(f"{kind}_cards", {}).get(owner, {})
+            if card.get("token") and card.get("ts") and card["token"] != previous.get("token"):
+                # 本文も届いた回は本文だけを参照し、更新したカードの旧記録を明細から外す。
+                updated = previous.get("ts") == card["ts"]
+                if not shown or updated:
+                    ratings.register(channel, thread, card["ts"], None if shown else usage.reply_id, updated_card=updated)
         shown.append(notice or text)
     return "\n".join(shown), figure
 

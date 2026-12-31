@@ -497,7 +497,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
             failed = True
         if failed:
             result = _ANALYSIS_FAILED
-        footer = usage.finish(failed)
+        usage.finish(failed)
         try:
             requests = [] if failed else request_tools.read_requests(root, ctx)
         except (OSError, ValueError):
@@ -513,7 +513,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
             except (OSError, ValueError):
                 log.exception("could not save reviewed figure")
                 result += "\n図を保存できませんでした。"
-        return result, footer, usage.reply_id, proposals
+        return result, usage.reply_id, proposals
 
 
 def _send_figure(client, key, run, content, *, paper=None):
@@ -688,7 +688,7 @@ def _deliver(client, key, run, post_reply):
             except (PermissionError, ValueError):
                 # 共有解除後は残りの文章や図、次の提案を取り下げる。測定を繰り返さない。
                 report = run["report"] = dict(text="共有事項が変わったため、古い分析の送信を止めました。"
-                                                   "実験の終了記録は実験ノートで確認できます。", footer=None)
+                                                   "実験の終了記録は実験ノートで確認できます。")
                 save()
     try:
         if channel != run["channel"]:
@@ -787,7 +787,7 @@ def _finish(client, key, run, code, run_turn, post_reply):
             parts.append("終了状態を確認できません。再実行は保留しました。")
         elif code != 0:
             parts.append("実験に失敗しました。")
-        footer, reply_id, proposals = None, None, {}
+        reply_id, proposals = None, {}
         if code is not None and tail is not None:
             candidates = {}
             if code == 0:
@@ -799,15 +799,15 @@ def _finish(client, key, run, code, run_turn, post_reply):
             try:
                 groups = figures.series(points)
                 del points
-                result, footer, reply_id, proposals = _analyze(client, key, run, profile, code, tail, run_turn,
-                                                               groups, candidates)
+                result, reply_id, proposals = _analyze(client, key, run, profile, code, tail, run_turn,
+                                                       groups, candidates)
                 parts.append(result or _ANALYSIS_FAILED)
             except Exception:
                 log.exception("experiment analysis failed")
                 parts.append(_ANALYSIS_FAILED)
         if tail is None:
             parts.append("実験ノートまたはログを確認できず、自動分析を保留しました。")
-        report = dict(text="\n".join(parts), footer=footer, reply_id=reply_id, followup=proposals.get("propose_experiment"))
+        report = dict(text="\n".join(parts), reply_id=reply_id, followup=proposals.get("propose_experiment"))
         if "image" in proposals:
             report["image"] = proposals["image"]
         if "memory" in proposals:

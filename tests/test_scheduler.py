@@ -195,7 +195,7 @@ class SchedulerTest(SchedulerCase):
         self.deliver(self.store.take_ready(self.due))
         self.info["is_ext_shared"] = False
         self.post.assert_called_once_with(self.client, "C1", "100.1", "集計結果", metadata=mock.ANY,
-                                          footer=mock.ANY, reply_id=mock.ANY)
+                                          reply_id=mock.ANY)
         self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, can_share=mock.ANY)
         self.assertEqual(sessions.load()[key]["codex"]["id"], "manual-session")
         self.prepare(offset=86400)

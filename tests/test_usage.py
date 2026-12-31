@@ -1,4 +1,4 @@
-"""実行単位の表示、累計からの差分と記録内容を確かめる。"""
+"""実行単位の明細、累計からの差分と記録内容を確かめる。"""
 
 import json
 import tempfile
@@ -7,7 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bot_case import threadstate
-from src.usage import Usage
+from src import ratings
+from src.usage import Usage, thread_usage
 
 
 class UsageTest(unittest.TestCase):
@@ -35,7 +36,7 @@ class UsageTest(unittest.TestCase):
         usage.on_event({"type": "assistant", "message": {"usage": counts, "text": "private prompt"}})
         usage.on_event({"type": "result", "result": "private response", "usage": counts,
                         "modelUsage": {"claude-opus-4-8": {"inputTokens": 1_000_000}}})
-        self.assertIn("181 tokens", usage.finish(True))
+        self.assertIsNone(usage.finish(True))
         record, = self.records()
         self.assertEqual(record["total_tokens"], 181)
         self.assertEqual((record["input_tokens"], record["output_tokens"], record["cache_tokens"]), (50, 31, 100))
@@ -81,8 +82,32 @@ class UsageTest(unittest.TestCase):
         usage.start_attempt()
         usage.on_event({"type": "turn.completed", "usage": {
             "input_tokens": 100, "cached_input_tokens": 80, "output_tokens": 10}})
-        self.assertIn("未取得", usage.finish(False))
-        self.assertIn("6 tokens", self.codex(105, 82, 11, resume="session-a"))
-        first = self.records()[0]
+        usage.finish(False)
+        self.codex(105, 82, 11, resume="session-a")
+        first, second = self.records()
+        self.assertIsNone(first["total_tokens"])
+        self.assertEqual(second["total_tokens"], 6)
         self.assertEqual((first["attempts"], first["timeouts"], first["failure"]), (2, 1, None))
         self.assertNotIn("private", self.path.read_text())
+
+    def test_on_demand_only_includes_answers_delivered_in_this_thread(self):
+        key = "C1:100.1"
+        for i, (channel, thread) in enumerate([("C1", None), ("C1", "100.1"), ("C1", "100.1"),
+                                               ("C2", "100.1"), ("C1", "100.2"), ("C1", "100.1")]):
+            usage = Usage("scheduled:task" if not thread else f"{channel}:{thread}", "opus", "high",
+                          None, False, scheduled=not thread, channel=channel, experiment=i == 1)
+            if i:
+                usage.on_event({"type": "result", "usage": {"input_tokens": i, "output_tokens": 2,
+                                "cache_read_input_tokens": 3, "cache_creation_input_tokens": 1}})
+            usage.finish(False)
+            if i != 5:
+                ratings.register(channel, thread, f"10{i}.1", usage.reply_id)
+        result = json.loads(thread_usage(key))
+        self.assertEqual([r["task"] for r in result["replies"]], ["normal", "experiment", "scheduled"])
+        self.assertEqual([r["total_tokens"] for r in result["replies"]], [8, 7, None])
+        latest = result["replies"][0]
+        self.assertEqual(latest["message_ts"], "102.1")
+        self.assertEqual(latest["model"], self.records()[2]["model"])
+        self.assertEqual(latest["effort"], "high")
+        self.assertNotIn("reply_id", str(result))
+        self.assertNotIn("channel", str(result))

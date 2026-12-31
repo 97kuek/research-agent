@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
 FIGURE_TOOLS = ("render_figure", "view_figure", "attach_figure")
 READERS = ("search_slack", "read_thread", "read_paper_history", "read_metrics", "read_research_note", "read_usage_report",
-           "read_shared_memory",
+           "read_shared_memory", "read_reply_usage",
            *FIGURE_TOOLS, *NOTION_TOOLS)
 READER_KEY = "AGENT_READER_KEY"
 CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
@@ -219,6 +219,12 @@ def _report_tools(context):
 
 def _interactive_tools(context):
     tools = []
+    if context.get("activity"):
+        tools.extend([
+            _tool("read_reply_usage", "このスレッドの過去の回答ごとのモデル、エフォート、生成時間、トークンの内訳。"
+                  "新しい順。続きは next_before を before に指定。未取得は null。",
+                  {"before": _text(24)}, []),
+        ])
     if context.get("memory"):
         tools.append(_tool(
             "manage_memory", "本人だけに回答。メモリー全体は overview、自分の設定だけは personal、共有申請の確認は pending。"

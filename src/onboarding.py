@@ -66,7 +66,7 @@ def _opening(client, info, key, admin, run_turn):
     try:
         profile = profiles.from_info(info)
         if not profile or not run_turn:
-            return _connection_help(admin), None, None
+            return _connection_help(admin), None
         model, effort = model_updates.defaults_for(channel, profile)
         details = {"用途": "管理" if admin else "研究", "チャンネル名": info["name"]}
         if not admin:
@@ -86,21 +86,22 @@ def _opening(client, info, key, admin, run_turn):
         if len(text) > 240 or slack_reader.contains_private_text(text):
             usage.finish(True)
             question = "ここが管理チャンネルです。何を試しますか？" if admin else "この研究で何を確かめたいですか？"
-            return f"{config.MODELS[model]['label']} から応答がありました。\n{question}", None, None
-        return text, usage.finish(False), usage.reply_id
+            return f"{config.MODELS[model]['label']} から応答がありました。\n{question}", None
+        usage.finish(False)
+        return text, usage.reply_id
     except Exception as exc:
         log.warning("welcome generation failed (%s)", type(exc).__name__)
         if usage:
             if not usage.failure:
                 usage.failed(exc)
             usage.finish(True)
-        return _connection_help(admin, model, usage.failure if usage else None), None, None
+        return _connection_help(admin, model, usage.failure if usage else None), None
 
 
 def _greet(client, info, ts, inviter, admin, run_turn):
     channel = info["id"]
     key = sessions.thread_key(channel, ts)
-    message, footer, reply_id = _opening(client, info, key, admin, run_turn)
+    message, reply_id = _opening(client, info, key, admin, run_turn)
     latest = slack_reader.internal_channel(client, channel)
     if (not latest or inviter not in config.ALLOWED_USER_IDS
             or admin != (channel == config.ADMIN_CHANNEL_ID) or profiles.from_info(latest) != profiles.from_info(info)):
@@ -108,10 +109,8 @@ def _greet(client, info, ts, inviter, admin, run_turn):
     state = threadstate.get(key)
     if state.get("turns") or state.get("context") or state.get("mentions_only"):
         return
-    hello = f"こんにちは、<@{inviter}> さん！" if footer else f"<@{inviter}> さん、Slack に接続しました。"
+    hello = f"こんにちは、<@{inviter}> さん！" if reply_id else f"<@{inviter}> さん、Slack に接続しました。"
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": hello, "verbatim": True}}, plain(message)]
-    if footer:
-        blocks.append({"type": "context", "elements": [{"type": "plain_text", "text": footer}]})
     client = slack_delivery.without_retries(client)
     response = client.chat_postMessage(channel=channel, thread_ts=ts, text=hello + "\n" + message, mrkdwn=False,
                                        unfurl_links=False, unfurl_media=False, blocks=blocks)

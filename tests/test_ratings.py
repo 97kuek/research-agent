@@ -20,14 +20,14 @@ class RatingsTest(BotTestCase):
         with closing(sqlite3.connect(self.db)) as db:
             return db.execute(query).fetchall()
 
-    def test_only_the_last_chunk_has_usage_and_no_rating_buttons_are_sent(self):
+    def test_only_the_last_chunk_is_linked_to_usage_and_no_buttons_or_footer_are_sent(self):
         self.bot.post_reply(self.client, "C1", "100.1", "通知")
         ts = self.bot.post_reply(self.client, "C1", "100.1", "x" * (self.bot.SLACK_CHUNK + 1),
-                                 footer="1s", reply_id="example")
+                                 reply_id="example")
         notice, first, last = self.client.chat_postMessage.call_args_list
         for call in (notice, first):
             self.assertEqual([b["type"] for b in call.kwargs["blocks"]], ["markdown"])
-        self.assertEqual([b["type"] for b in last.kwargs["blocks"]], ["markdown", "context"])
+        self.assertEqual([b["type"] for b in last.kwargs["blocks"]], ["markdown"])
         self.assertEqual(self.rows("SELECT channel,thread_ts,message_ts,reply_id FROM replies"),
                          [("C1", "100.1", ts, "example")])
         self.assertEqual(self.rows("SELECT name FROM sqlite_master WHERE name='ratings'"), [])
@@ -45,12 +45,12 @@ class RatingsTest(BotTestCase):
             self.bot.SlackApiError("Slack", {"error": "invalid_blocks"}), {"ts": "200.1"}]
         usage = self.bot.Usage("C1:100.1", "opus", "high", None, False)
         text = "本文" * 1700
-        footer = usage.finish(False)
-        self.bot.post_reply(self.client, "C1", "100.1", text, footer=footer, reply_id=usage.reply_id)
+        usage.finish(False)
+        self.bot.post_reply(self.client, "C1", "100.1", text, reply_id=usage.reply_id)
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         last = self.client.chat_postMessage.call_args.kwargs
         self.assertNotIn(usage.reply_id, str(last))
-        self.assertEqual(last["text"], text + "\n\n" + footer)
+        self.assertEqual(last["text"], text)
         self.assertNotIn("blocks", last)
         record = json.loads((self.folder / "usage.jsonl").read_text())
         self.assertEqual(self.rows("SELECT reply_id FROM replies"), [(record["reply_id"],)])

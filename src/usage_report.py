@@ -7,6 +7,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 TASKS = {"probe": "モデル確認", "review": "夜間の棚卸し", "feedback": "改善", "weekly": "週報", "scheduled": "定期実行",
@@ -14,6 +15,7 @@ TASKS = {"probe": "モデル確認", "review": "夜間の棚卸し", "feedback":
 FAILURES = {"timeout": "時間切れ", "unavailable": "CLI なし", "execution": "実行例外", "cli": "CLI エラー"}
 TOKENS = ("input_tokens", "output_tokens", "cache_tokens", "total_tokens")
 _MODEL_ID = re.compile(r"[a-z0-9._+\[\]:-]{1,100}")
+_POST_TS = re.compile(r"[0-9]{1,16}\.[0-9]{1,6}")
 
 
 def _reply_ids(path):
@@ -90,7 +92,8 @@ def weekly_models(runtime, channel, start, end):
     return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
 
 
-def _add(groups, record, posted):
+def _metrics(record):
+    """表示できる項目だけに絞る。本文、エラーの詳細、照合用 ID は含めない。"""
     provider, model, effort = (record[key] for key in ("provider", "model", "effort"))
     duration, success = record["duration_seconds"], record["success"]
     task = next((key for key in TASKS if record.get(key) is True), "normal")
@@ -101,21 +104,88 @@ def _add(groups, record, posted):
     counts = [record.get(key) for key in TOKENS]
     if any(n is not None for n in counts) and (not all(map(_number, counts)) or sum(counts[:3]) != counts[3]):
         raise ValueError
+    metrics = dict(task=task, provider=provider, model=model, effort=effort, duration_seconds=duration,
+                   success=success, **dict(zip(TOKENS, counts)))
+    if _number(record.get("attempts")) and _number(record.get("timeouts")):
+        metrics.update(attempts=record["attempts"], timeouts=record["timeouts"])
+    return metrics
+
+
+def _matching_records(runtime, channel, wanted):
+    """指定した返信の明細だけを保持し、重複する記録が食い違うときは未取得とする。"""
+    records = {}
+    if not wanted:
+        return records
+    try:
+        with (runtime / "usage.jsonl").open("rb") as source:
+            for line in source:
+                try:
+                    row = json.loads(line)
+                    rid = row["reply_id"]
+                    if rid not in wanted:
+                        continue
+                    metrics = _metrics(row) if row.get("channel", channel) == channel else None
+                    if records.setdefault(rid, metrics) != metrics:
+                        records[rid] = None
+                except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+                    continue
+    except OSError:
+        return {}
+    return records
+
+
+def thread_records(runtime, channel, thread, before=None):
+    """Slack に届いた順に10件ずつさかのぼる。欠けた明細を別の回答で埋めない。"""
+    if not _POST_TS.fullmatch(thread) or (before is not None and not _POST_TS.fullmatch(before)):
+        raise ValueError("Slack の投稿時刻を確認してください。")
+    path = runtime / "ratings.sqlite3"
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            # 複数の投稿に結び付いた実行の明細は公開しない。
+            rows = db.execute("""
+                WITH posted AS (
+                    SELECT channel, thread_ts, message_ts, reply_id, COUNT(*) OVER (PARTITION BY reply_id) AS n
+                    FROM replies
+                )
+                SELECT message_ts, CASE WHEN n = 1 THEN reply_id END FROM posted
+                WHERE channel = ? AND thread_ts = ?
+            """, (channel, thread))
+            posts = [(ts, rid) for ts, rid in rows if isinstance(ts, str) and _POST_TS.fullmatch(ts)
+                     and (before is None or Decimal(ts) < Decimal(before))]
+    except sqlite3.Error:
+        return {"replies": [], "incomplete": True}
+    posts.sort(key=lambda post: Decimal(post[0]), reverse=True)
+    result = {"replies": []}
+    if len(posts) > 10:
+        posts = posts[:10]
+        result["next_before"] = posts[-1][0]
+    records = _matching_records(runtime, channel, {rid for _, rid in posts if rid})
+    for ts, rid in posts:
+        details = records.get(rid)
+        if details is None:
+            result["incomplete"] = True
+            details = {"unavailable": True}
+        result["replies"].append({"message_ts": ts, **details})
+    return result
+
+
+def _add(groups, record, posted):
+    metrics = _metrics(record)
     reply_id = record.get("reply_id")
     matched = reply_id in posted
-    stats = groups[task, provider, model, effort]
+    stats = groups[metrics["task"], metrics["provider"], metrics["model"], metrics["effort"]]
     stats["runs"] += 1
-    stats["seconds"] += duration
-    if not success:
+    stats["seconds"] += metrics["duration_seconds"]
+    if not metrics["success"]:
         failure = record.get("failure")
         stats[failure if failure in tuple(FAILURES) else "unknown"] += 1
-    if _number(record.get("attempts")) and _number(record.get("timeouts")):
+    if "attempts" in metrics:
         stats["tracked"] += 1
-        stats["attempts"] += record["attempts"]
-        stats["timeouts"] += record["timeouts"]
-    if counts[-1] is not None:
+        stats["attempts"] += metrics["attempts"]
+        stats["timeouts"] += metrics["timeouts"]
+    if metrics["total_tokens"] is not None:
         stats["measured"] += 1
-        stats.update(dict(zip(TOKENS, counts)))
+        stats.update({key: metrics[key] for key in TOKENS})
     if matched:
         posted.remove(reply_id)
     else:
