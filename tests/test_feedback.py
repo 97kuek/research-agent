@@ -181,7 +181,7 @@ class FeedbackTest(unittest.TestCase):
             feedback.proposal()
         self.assertNotIn("review", feedback.pending())
         self.write(assets / "template.html", 'API_KEY="example_private_value"')
-        with self.assertRaisesRegex(RuntimeError, "認証情報"):
+        with self.assertRaisesRegex(feedback.UnsupportedChange, "認証情報"):
             feedback.proposal()
 
     def test_existing_test_values_are_allowed_only_outside_the_displayed_diff(self):
@@ -204,7 +204,7 @@ class FeedbackTest(unittest.TestCase):
         ):
             with self.subTest(case=case):
                 self.write(name, text)
-                with self.assertRaisesRegex(RuntimeError, "認証情報"):
+                with self.assertRaisesRegex(feedback.UnsupportedChange, "認証情報"):
                     feedback.proposal()
                 self.assertNotIn("review", feedback.pending())
 

@@ -175,7 +175,7 @@ def _snapshot(p):
         path = worktree / name
         if (entry.startswith("!!") or _SECRET.search(name) or path.is_symlink()
                 or not path.resolve().is_relative_to(worktree.resolve())):
-            raise RuntimeError("許可範囲外のファイルまたはリンクが含まれています。")
+            raise UnsupportedChange("許可範囲外のファイルまたはリンクを変更から外してください。")
         if not _allowed(name, modified=entry.startswith(" M ")):
             # 任意のパスやファイルの内容は Slack に載せない。
             if Path(name).parent == _SLIDE_ASSETS and path.name in _SLIDE_FILES:
@@ -188,16 +188,16 @@ def _snapshot(p):
         if not path.exists():
             continue
         if not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 1_000_000:
-            raise RuntimeError("通常のテキストファイルだけを変更できます。")
+            raise UnsupportedChange("通常のテキストファイルだけを変更できます。")
         try:
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
-            raise RuntimeError("バイナリファイルは送れません。") from None
+            raise UnsupportedChange("バイナリファイルを変更から外してください。") from None
         # 既存テストのダミー値は、後段で追加・削除・前後の行を含む差分全体を検査する。
         # 認証情報の形式そのものは常にファイル全体で検査する。
         check = _CREDENTIAL if entry.startswith(" M tests/") else _SECRET
         if re.search(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]", text) or check.search(text):
-            raise RuntimeError("バイナリまたは認証情報の疑いがある変更を除いてください。")
+            raise UnsupportedChange("バイナリまたは認証情報の疑いがある変更を除いてください。")
         try:
             if name.endswith(".json"):
                 json.loads(text)
@@ -212,7 +212,7 @@ def _snapshot(p):
     tree = _git(worktree, "write-tree")
     diff = _git(worktree, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", p["base"], tree)
     if _SECRET.search(diff) or re.search(r"^Binary files ", diff, re.M):
-        raise RuntimeError("認証情報の疑いがある差分やバイナリを掲示できません。")
+        raise UnsupportedChange("差分から認証情報の疑いがある箇所やバイナリを除いてください。")
     return tree, diff, broken
 
 
