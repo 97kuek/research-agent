@@ -75,13 +75,13 @@ def channels(runtime):
         return {}
 
 
-def thread_posts(runtime, channel, thread):
+def posts(runtime, channel, thread=None):
     """複数の投稿に結び付いた実行の明細は公開しない。"""
     return _rows(runtime, """
         WITH posted AS (
             SELECT channel, thread_ts, message_ts, reply_id, COUNT(*) OVER (PARTITION BY reply_id) AS n
             FROM replies
         )
-        SELECT message_ts, CASE WHEN n = 1 THEN reply_id END FROM posted
-        WHERE channel = ? AND thread_ts = ?
-    """, (channel, thread))
+        SELECT thread_ts, message_ts, CASE WHEN n = 1 THEN reply_id END FROM posted
+        WHERE channel = ? AND (? IS NULL OR thread_ts = ?)
+    """, (channel, thread, thread))

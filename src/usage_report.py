@@ -9,7 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-from . import reply_records
+from . import model_catalog, reply_records
 
 TASKS = {"probe": "モデル確認", "review": "夜間の棚卸し", "feedback": "改善", "weekly": "週報", "scheduled": "定期実行",
          "experiment": "実験分析", "onboarding": "初回案内"}
@@ -119,13 +119,32 @@ def _matching_records(runtime, channel, wanted):
     return records
 
 
+def experiment_post_times(runtime, channel, threads, model, effort):
+    """分析が成功し、同じ実験スレッドに届いた報告の投稿時刻だけを返す。"""
+    if not threads:
+        return {}
+    try:
+        posts = {rid: (thread, float(ts)) for thread, ts, rid in reply_records.posts(runtime, channel)
+                 if rid and thread in threads and isinstance(ts, str) and _POST_TS.fullmatch(ts)}
+    except sqlite3.Error:
+        return {}
+    records = _matching_records(runtime, channel, posts)
+    times = {}
+    for rid, (thread, ts) in posts.items():
+        record = records.get(rid)
+        if (record and record["task"] == "experiment" and record["success"] and record["effort"] == effort
+                and model in (record["model"], model_catalog.family(record["model"]))):
+            times[thread] = ts
+    return times
+
+
 def thread_records(runtime, channel, thread, before=None):
     """Slack に届いた順に10件ずつさかのぼる。欠けた明細を別の回答で埋めない。"""
     if not _POST_TS.fullmatch(thread) or (before is not None and not _POST_TS.fullmatch(before)):
         raise ValueError("Slack の投稿時刻を確認してください。")
     try:
-        rows = reply_records.thread_posts(runtime, channel, thread)
-        posts = [(ts, rid) for ts, rid in rows if isinstance(ts, str) and _POST_TS.fullmatch(ts)
+        rows = reply_records.posts(runtime, channel, thread)
+        posts = [(ts, rid) for _, ts, rid in rows if isinstance(ts, str) and _POST_TS.fullmatch(ts)
                  and (before is None or Decimal(ts) < Decimal(before))]
     except sqlite3.Error:
         return {"replies": [], "incomplete": True}

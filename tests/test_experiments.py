@@ -22,7 +22,7 @@ from slack_sdk.errors import SlackApiError
 
 from bot_case import config
 from src import controls, experiment_records, experiment_runner, experiments, figures, gpu
-from src import memory, model_updates, profiles, registry, request_tools, sessions, threadstate
+from src import memory, model_updates, profiles, registry, reply_records, request_tools, sessions, threadstate
 
 
 class ExperimentTest(unittest.TestCase):
@@ -161,11 +161,48 @@ class ExperimentTest(unittest.TestCase):
         self.assertFalse((self.root / "experiments").exists())
         self.assertFalse((self.work / "started.txt").exists())
 
-    def assert_parent(self, number, expected):
-        parent = self.client.chat_postMessage.call_args_list[number - 1].kwargs
+    def assert_started(self, number, expected):
+        """実験名だけの親投稿と、そのスレッドに届いた1行の見込みを確認する。"""
+        posts = self.client.chat_postMessage.call_args_list
+        self.assertEqual(len(posts), number + 1)
+        parent, estimate = (call.kwargs for call in posts[number - 1:])
         self.assertNotIn("thread_ts", parent)
         self.assertEqual(parent["text"], expected)
-        self.assertEqual(self.client.chat_postMessage.call_count, number)
+        self.assertEqual((estimate["channel"], estimate["thread_ts"]), ("C1", f"200.{number}"))
+        self.assertRegex(estimate["text"], r"\A結果の報告見込み　[^\r\n]+\Z")
+        self.assertNotIn("見込み", str(self.updated_card()))
+        return estimate["text"]
+
+    def test_report_estimate_uses_the_current_model_and_time_to_slack(self):
+        self.enterContext(mock.patch.object(config, "SCHEDULE_TIMEZONE", "UTC"))
+        now = self.enterContext(mock.patch.object(time, "time", return_value=86340))  # 23:59
+        run = dict(started=now(), owner="U1", channel="C1", scope=self.scope, command="python sum.py 5",
+                   digest="script", gpu_index=-1, uuid=None, estimated_seconds=190, model="sol", effort="medium")
+        past = dict(run, started=100, ended=150, phase="sent", code=0)
+        threadstate.update("C1:99.1", experiment=past)
+        threadstate.update("C1:98.1", experiment=dict(past, owner="U2", ended=390))
+        threadstate.update("C1:97.1", experiment=dict(past, code=1, ended=400))
+        threadstate.update(self.run_key, model="opus", effort="high")
+
+        def estimate(**changes):
+            return experiments.experiment_run.report_estimate(self.run_key, run | changes)
+
+        self.assertIsNone(estimate())  # 測定だけの時刻は出さない。
+        record = dict(provider="claude", model="claude-opus-4-8", effort="high", duration_seconds=40,
+                      experiment=True, success=True, channel="C1")
+        with (self.root / "usage.jsonl").open("w") as log:
+            for ts, changes in [("220.0", {}), ("500.0", {"experiment": False}), ("600.0", {"success": False})]:
+                reply_records.register("C1", "99.1", ts, ts)
+                print(json.dumps(record | changes | {"reply_id": ts}), file=log)
+        self.assertEqual(estimate(), "01/02 00:01ごろ")  # 測定50秒 + 分析から投稿まで70秒
+        self.assertEqual(estimate(digest="another"), "01/02 00:03ごろ")  # 初条件は提案の190秒 + 70秒
+        now.return_value += 90
+        self.assertEqual(estimate(), "1分以内")
+        now.return_value += 60
+        self.assertIsNone(estimate())
+        now.return_value = run["started"]
+        threadstate.update(self.run_key, effort="low")
+        self.assertIsNone(estimate())
 
     def test_disabling_new_experiments_blocks_pending_cards_and_keeps_the_current_report(self):
         with self.running_experiment():
@@ -186,6 +223,8 @@ class ExperimentTest(unittest.TestCase):
         update = self.client.chat_update
         update.side_effect = [TimeoutError(), {"ts": "200.1"}, {"ts": "200.1"}]
         with self.running_experiment():
+            # 元カードの更新を待たず、新しいスレッドに見込みが届く。
+            self.assert_started(2, "▶︎合計を確認")
             self.press()
             self.poll(recover=True)
             self.assertEqual(update.call_count, 1)
@@ -195,10 +234,49 @@ class ExperimentTest(unittest.TestCase):
                 self.poll()
             self.assertEqual(update.call_count, 2)
             self.assertEqual(update.call_args_list[0], update.call_args_list[1])
-            self.assert_parent(2, "▶︎合計を確認")
+            self.assertEqual(self.client.chat_postMessage.call_count, 3)
             self.assertNotIn("start_card", self.current_run())
         self.poll()
         self.assertIn("結果を見る", update.call_args.kwargs["text"])
+        self.post.assert_called_once()
+
+    def test_estimate_timeout_never_reposts_or_interrupts_the_report(self):
+        self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, {"ts": "200.2"}, TimeoutError()]
+        with self.running_experiment():
+            self.press()
+            self.poll(recover=True)
+            self.poll()
+            self.assert_started(2, "▶︎合計を確認")
+        self.poll(recover=True)
+        self.poll()
+        self.assertEqual(self.client.chat_postMessage.call_count, 3)
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.2"))
+        self.assertIn("結果を見る", self.updated_card()["text"])
+
+    def test_rate_limited_estimate_retries_the_reply_without_restarting(self):
+        posts = self.client.chat_postMessage
+        posts.side_effect = [{"ts": "200.1"}, {"ts": "200.2"},
+                             SlackApiError("limit", {"error": "ratelimited"}), {"ts": "200.3"}]
+        with (mock.patch.object(experiment_runner, "launch", wraps=experiment_runner.launch) as launch,
+              self.running_experiment()):
+            self.client.chat_update.assert_called_once()
+            self.assertEqual(self.updated_card()["ts"], "200.1")
+            self.assertIn("/p2002|▶︎合計を確認>", self.updated_card()["text"])
+            self.press()
+            self.poll(recover=True)
+            self.assertEqual(posts.call_count, 3)
+            due = self.current_run()["start_card"]["retry_at"]
+            with mock.patch.object(experiments.time, "time", return_value=due + 1):
+                self.poll(recover=True)
+                self.poll()
+            launch.assert_called_once()
+            self.client.chat_update.assert_called_once()
+            self.assertEqual(posts.call_count, 4)
+            self.assertEqual(posts.call_args_list[2], posts.call_args_list[3])
+            self.assertEqual(posts.call_args.kwargs["thread_ts"], "200.2")
+            self.assertNotIn("start_card", self.current_run())
+        self.poll()
         self.post.assert_called_once()
 
     def test_queued_start_card_retry_cannot_replace_a_result(self):
@@ -213,6 +291,7 @@ class ExperimentTest(unittest.TestCase):
         fn, *args = queued.call_args.args
         fn(*args)
         self.assertEqual(self.client.chat_update.call_count, 2)
+        self.assertEqual(self.client.chat_postMessage.call_count, 3)
         self.assertIn("結果を見る", self.updated_card()["text"])
 
     def test_restart_during_result_card_update_retains_the_unsent_proposal(self):
@@ -226,12 +305,14 @@ class ExperimentTest(unittest.TestCase):
         self.poll(recover=True)
         self.turn.assert_called_once()
         self.post.assert_called_once()
-        self.assertEqual(self.client.chat_postMessage.call_count, 3)
+        self.assertEqual(self.client.chat_postMessage.call_count, 4)
         self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "次の実験案\n再測定\nCPUのみ")
         self.assertNotIn("followup", self.current_run())
 
     def test_access_revoked_after_report_stops_followup_and_error_notice(self):
         self.simulate_exit()
+        estimate = self.assert_started(2, "▶︎合計を確認")
+        self.assertEqual(estimate, "結果の報告見込み　まだ見積もれません。")
 
         def revoke(*args, **kwargs):
             config.ALLOWED_USER_IDS.remove("U1")
@@ -242,7 +323,7 @@ class ExperimentTest(unittest.TestCase):
         with self.assertLogs(experiments.log):
             self.poll()
         self.post.assert_called_once()
-        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.assertEqual(self.client.chat_postMessage.call_count, 3)
 
     def test_preview_launch_and_notebook_use_the_same_argv(self):
         python = self.install_venv()
@@ -541,7 +622,7 @@ class ExperimentTest(unittest.TestCase):
         self.press(nonce=token)
         self.press(nonce=token)
         self.wait_for_exit("C1:200.3")
-        self.assert_parent(3, "▶︎条件を変更")
+        self.assert_started(3, "▶︎条件を変更")
         self.assertEqual(list(threadstate.experiments()), ["C1:200.3"])
         self.idle.assert_not_called()
         self.assertEqual((self.work / "started.txt").read_text(), "6\n")
@@ -655,7 +736,8 @@ class ExperimentTest(unittest.TestCase):
         with mock.patch.object(experiment_records, "record", side_effect=take_gpu):
             self.press(action_ts="201.1")
         self.assert_not_started()
-        self.assert_parent(2, "▶︎合計を確認")
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "▶︎合計を確認")
         with closing(sqlite3.connect(self.notebook)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM experiments").fetchone(), (0,))
         self.idle.side_effect = None
@@ -666,7 +748,7 @@ class ExperimentTest(unittest.TestCase):
             list(pool.map(lambda t: self.press(action_ts=t), ["202.1", "202.2"]))
         self.wait_for_exit()
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
-        self.assert_parent(2, "▶︎合計を確認")
+        self.assert_started(2, "▶︎合計を確認")
 
     def test_transient_access_checks_only_allow_a_fresh_click_on_the_same_card(self):
         self.preview()
@@ -683,7 +765,7 @@ class ExperimentTest(unittest.TestCase):
         self.assert_not_started()
         self.press(action_ts="201.4")
         self.wait_for_exit()
-        self.assert_parent(2, "▶︎合計を確認")
+        self.assert_started(2, "▶︎合計を確認")
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
 
     def test_recovery_registers_an_already_launched_experiment_without_restarting_it(self):
@@ -875,9 +957,11 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(experiments.research_context(self.work), "")
         research.write_text("暫定の基準")
         self.assertIn("暫定の基準", experiments.research_context(self.work))
-        folder = self.run_to_exit(estimated_seconds=120)
+        with mock.patch.object(experiments.experiment_run, "report_estimate", return_value="15:20ごろ"):
+            folder = self.run_to_exit(estimated_seconds=120)
+        estimate = self.assert_started(2, "▶︎合計を確認")
+        self.assertEqual(estimate, "結果の報告見込み　15:20ごろ")
         research.write_text("# 研究の問い\n合計の下限を決める\n" + "詳細\n" * 9000 + "\n# 現在地\n合意した下限は12")
-        self.assertIn("終了見込み", self.updated_card()["text"])
         self.poll(recover=True)
         self.poll()
         self.turn.assert_called_once()
@@ -889,7 +973,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn("合意した下限は12", material)
         self.assertLess(len(material), len(research.read_text()))
         self.assertIn("結果を見る", self.updated_card()["text"])
-        self.assertNotIn("終了見込み", self.updated_card()["text"])
+        self.assertNotIn("見込み", self.updated_card()["text"])
         profile = self.turn.call_args.args[6]
         self.assertTrue({"Bash", "Edit", "Write"}.issubset(json.loads(profile.settings)["permissions"]["deny"]))
         self.assertEqual(sessions.load()[self.key]["claude"]["id"], "manual-session")
@@ -900,13 +984,13 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
         self.turn.side_effect = None
         self.press()
-        new_key = "C1:200.4"
+        new_key = "C1:200.5"
         self.assertTrue(sessions.is_registered(new_key))
         self.assertNotEqual(folder, self.wait_for_exit(new_key))
-        self.assert_parent(4, "▶︎範囲を変更")
+        self.assert_started(5, "▶︎範囲を変更")
         self.poll()
         self.assertEqual(json.loads(self.turn.call_args.args[3].rsplit("\n", 1)[1])["確かめたいこと"], question)
-        self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.4"))
+        self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.5"))
         self.assertEqual((self.work / "started.txt").read_text(), "5\n6\n")
         self.assertEqual(self.current_run()["id"], folder.name)
 

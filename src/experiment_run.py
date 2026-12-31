@@ -3,9 +3,12 @@
 import logging
 import shlex
 import time
+from datetime import datetime
+from statistics import median
+from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_command, experiment_records, experiment_runner, gpu
-from . import profiles, sessions, slack_delivery, slack_reader, thread_store, threadstate
+from . import profiles, sessions, slack_delivery, slack_reader, thread_store, threadstate, usage_report
 from .slack_blocks import plain, posted_ts
 
 log = logging.getLogger(__name__)
@@ -156,7 +159,7 @@ def start(client, card):
     run.pop("parent_ts")
     run.update(id=card["token"], card=card["ts"], phase="starting", started=time.time(),
                command=run.pop("execution"), output_variables=list(experiment_runner.OUTPUT_DIRS))
-    threadstate.update(key, experiment={**run, "start_card": {}})
+    threadstate.update(key, experiment={**run, "start_card": {"announce": True}})
     try:
         experiment_records.record(profile.work_dir, key, run, folder)
     except Exception:
@@ -183,6 +186,48 @@ def start(client, card):
         run["phase"] = "running"
     register_started(key)
     return key, run
+
+
+def report_estimate(key, run):
+    """測定時間に、測定終了から Slack に報告が届くまでの実績を加える。"""
+    started = run["started"]
+    channel = run["channel"]
+    commands = {run["command"], shlex.join(experiment_command.recorded_argv(shlex.split(run["command"])))}
+    measurements, ends = [], {}
+    for past_key, past in threadstate.experiments(channel).items():
+        if past.get("code") != 0 or any(past.get(k) != run[k] for k in ("owner", "channel", "scope")):
+            continue
+        start, end = past.get("started"), past.get("ended")
+        if not (isinstance(start, (int, float)) and isinstance(end, (int, float)) and 0 < start < end <= started):
+            continue
+        if past.get("command") in commands and all(past.get(k) == run[k] for k in ("digest", "gpu_index", "uuid")):
+            measurements.append((end, end - start))
+        if past.get("phase") == "sent":
+            ends[past_key.split(":", 1)[1]] = end
+    seconds = median(d for _, d in sorted(measurements)[-3:]) if measurements else run.get("estimated_seconds")
+    if not seconds:
+        return None
+
+    # 提案後に既定モデルが変わっていれば、実験スレッドで選ばれた設定を使う。
+    thread = threadstate.get(key)
+    model = thread.get("model") or run["model"]
+    posts = usage_report.experiment_post_times(
+        threadstate.THREADS_FILE.parent, channel, ends, config.MODELS.get(model, {}).get("id", model),
+        thread.get("effort") or run["effort"],
+    )
+    delays = sorted((ts, ts - ends[t]) for t, ts in posts.items() if ends[t] < ts <= started)
+    if not delays:
+        return None
+    expected = started + seconds + median(d for _, d in delays[-3:])
+    remaining = expected - time.time()
+    if remaining <= 0:
+        return None
+    if remaining < 60:
+        return "1分以内"
+    zone = ZoneInfo(config.SCHEDULE_TIMEZONE)
+    finish = datetime.fromtimestamp(expected + 30, zone)  # 表示は最寄りの分に丸める。
+    same_day = datetime.fromtimestamp(started, zone).date() == finish.date()
+    return finish.strftime("%H:%Mごろ" if same_day else "%m/%d %H:%Mごろ")
 
 
 def register_started(key):

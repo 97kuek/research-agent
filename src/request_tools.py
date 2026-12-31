@@ -185,8 +185,9 @@ def _tools(context, *, topics=None):
     if context.get("scheduled_research") or context.get("notion") or context.get("scheduled_memory"):
         return tools
     if context.get("experiments"):
-        experiment = {"title": _text(50), "question": _text(180), "command": _text(1000),
-                      "estimated_seconds": _integer(1, 365 * 86400), "gpu_index": _integer(-1, 999)}
+        experiment = {"title": _text(50), "question": _text(180), "command": _text(1000), "gpu_index": _integer(-1, 999),
+                      "estimated_seconds": {**_integer(1, 365 * 86400), "description":
+                          "実測や処理速度から見積もれる場合に、測定だけの秒数を渡す。分析と投稿の時間は Bot が加える。"}}
         tools.append(_tool(
             "propose_experiment",
             "実験の開始カードを作る。title は短い実験名。question はチャンネルに示す一文。"

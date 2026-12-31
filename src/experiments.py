@@ -1,15 +1,11 @@
 """実験の確認カード、開始と終了の監視、Slack への結果配信をスレッド単位で管理する。"""
 
 import logging
-import shlex
 import threading
 import time
-from datetime import datetime
 from decimal import Decimal
-from statistics import median
-from zoneinfo import ZoneInfo
 
-from . import config, controls, experiment_command, experiment_records, experiment_report, experiment_run
+from . import config, controls, experiment_records, experiment_report, experiment_run
 from . import experiment_runner, figures, memory, sessions, slack_delivery, slack_reader, threadstate
 from .experiment_report import can_publish, context, research_context
 from .experiment_run import current_profile as _profile, output_folder as _folder
@@ -110,29 +106,28 @@ def preview(client, key, owner, model, effort, target, args, *, before_card=None
         return text
 
 
-def _finish_estimate(run):
-    """同じ条件で成功した直近3回の中央値を優先し、実績がなければ提案時の見積もりを使う。"""
-    fields = ("owner", "channel", "scope", "digest", "gpu_index", "uuid")
-    commands = {run["command"], shlex.join(experiment_command.recorded_argv(shlex.split(run["command"])))}
-    durations = []
-    for past in threadstate.experiments(run["channel"]).values():
-        if past.get("code") != 0 or past.get("command") not in commands:
-            continue
-        if any(past.get(field) != run[field] for field in fields):
-            continue
-        start, end = past.get("started"), past.get("ended")
-        if (isinstance(start, (int, float)) and isinstance(end, (int, float))
-                and start < end <= run["started"]):
-            durations.append((end, end - start))
-    seconds = median(d for _, d in sorted(durations)[-3:]) if durations else run.get("estimated_seconds")
-    if not seconds:
-        return ""
-    if seconds < 60:
-        return "1分以内"
-    zone = ZoneInfo(config.SCHEDULE_TIMEZONE)
-    started = datetime.fromtimestamp(run["started"], zone)
-    finish = datetime.fromtimestamp(run["started"] + seconds, zone)
-    return finish.strftime("%H:%Mごろ" if started.date() == finish.date() else "%m/%d %H:%Mごろ")
+def _announce_estimate(client, key, run):
+    """最初の返信は一度だけ。受領が不明な場合は、カードの更新だけを続ける。"""
+    channel, thread = key.split(":", 1)
+    try:
+        estimate = experiment_run.report_estimate(key, run)
+    except Exception:
+        log.warning("could not estimate experiment report time", exc_info=True)
+        estimate = None
+    text = "結果の報告見込み　" + (estimate or "まだ見積もれません。")
+    # 送信直後の再起動でも、同じ予告を二度投稿しない。
+    with threadstate.edit(key) as state:
+        current = state["experiment"]
+        if current["id"] != run["id"] or not current["start_card"].pop("announce", False):
+            return
+    try:
+        response = slack_delivery.without_retries(client).chat_postMessage(
+            channel=channel, thread_ts=thread, text=text, mrkdwn=False)
+        posted_ts(response, channel)
+    except Exception as exc:
+        if slack_delivery.not_sent(exc):
+            return exc
+        log.warning("experiment estimate unconfirmed (%s)", type(exc).__name__)
 
 
 def _linked_card(text):
@@ -140,20 +135,10 @@ def _linked_card(text):
 
 
 def _started_card(run):
-    """見積もりが取れなくても、起動済みの実験へのリンクは残す。"""
-    try:
-        estimate = _finish_estimate(run)
-    except Exception:
-        log.warning("could not estimate experiment duration", exc_info=True)
-        estimate = ""
-    timing = f"終了見込み　{estimate}" if estimate else ""
     if link := run.get("permalink"):
         title = run["title"].replace("&", "&amp;")
-        text = f"<{link}|▶︎{title}>"
-        if timing:
-            text += "\n" + timing
-        return _linked_card(text)
-    text = run["title"] + "\n" + (timing or "開始しました。")
+        return _linked_card(f"<{link}|▶︎{title}>")
+    text = run["title"] + "\n開始しました。"
     return text, plain(text)
 
 
@@ -203,7 +188,7 @@ def respond(client, key, owner, message_ts, action):
             log.exception("experiment start unconfirmed")
             notice = "開始を確認できませんでした。実行記録を確認してください。"
         else:
-            # 起動済み。以後はこの投稿の表示だけ再試行する。
+            # 起動後の通知やカード更新に失敗しても、実験は再実行しない。
             _update_card(client, run_key, run, just_started=True)
             return
         _close_parent(client, run)
@@ -311,21 +296,30 @@ def _update_card(client, key, run, *, just_started=False):
     pending = run[field]
     channel, thread = key.split(":", 1)
     can_retry = pending.get("retries", 0) < 3
+    retry = None
     try:
         if (channel != run["channel"] or not run["source_thread"].startswith(channel + ":")
                 or run["card"] in (thread, pending.get("ts"))):
             raise ValueError("開始カードの更新先を確認できません。")
         if not just_started:
             _profile(client, run)
-        text, block = _result_card(client, run, can_retry) if finished else _started_card(run)
-        updated = client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[block])
-        posted_ts(updated, channel, expected=run["card"])
+        if not finished and pending.pop("announce", False):
+            retry = _announce_estimate(client, key, run)
+            if retry:
+                pending["announce"] = True
+        # 予告の送信制限中も使用済みの開始ボタンを閉じる。
+        if not pending.get("displayed"):
+            text, block = _result_card(client, run, can_retry) if finished else _started_card(run)
+            updated = client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[block])
+            posted_ts(updated, channel, expected=run["card"])
+            pending["displayed"] = True
     except Exception as exc:
         if slack_delivery.temporary(exc) and can_retry:
-            slack_delivery.defer(pending, exc)
+            retry = retry or exc
         else:
             log.warning("experiment %s unconfirmed (%s)", field, type(exc).__name__)
-            del run[field]
+    if retry and can_retry:
+        slack_delivery.defer(pending, retry)
     else:
         del run[field]
     # 更新中に記録された終了時のモデル選択を上書きしない。
