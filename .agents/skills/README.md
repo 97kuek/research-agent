@@ -110,7 +110,13 @@ K-Dense の [scientific-visualization](https://github.com/K-Dense-AI/scientific-
 
 ## スキルを追加するとき
 
-**共通スキルは `.agents/skills/<名前>/SKILL.md` を置くだけで追加できる。** このリポジトリから動かす Bot は次の依頼から検出する。Python の登録、研究フォルダへのコピー、再起動は不要。リポジトリを直接開く場合も、Codex と Claude Code が同じフォルダを読む。Claude Code 用の `.claude/skills` はこのフォルダへのリンク。
+**共通スキルは `.agents/skills/<名前>/SKILL.md` を置くだけで追加できる。** このリポジトリから動かす Bot は次の依頼から検出する。Python の登録、研究フォルダへのコピー、再起動は不要。
+
+| 利用する場所 | 読み込み方 |
+| --- | --- |
+| Slack の Research Agent | 両 CLI が共通のスキル一覧から必要な項目を選ぶ。 |
+| Codex でリポジトリを直接開く | `.agents/skills/` を自動で読み込む。 |
+| Claude Code でリポジトリを直接開く | ルートで `claude --plugin-dir .agents` を実行する。コマンド名は `/.agents:slides` のように表示される。[Claude Code の公式仕様](https://code.claude.com/docs/en/plugins/manifest-reference) |
 
 最小構成は、[スライドの例](slides/SKILL.md)のように名前と説明を冒頭の YAML に、手順を本文に書く。
 
