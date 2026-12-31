@@ -26,9 +26,7 @@ def remember_inviter(channel, owner, scope):
 def register(store, channel, owner, profile):
     if owner not in config.ALLOWED_USER_IDS or not profile or not profile.research:
         return False
-    return store.ensure_weekly(owner=owner, channel=channel, task=render("weekly_task").strip(),
-                               timezone=jobs.WEEKLY_ZONE,
-                               scope=controls.scope(profile), now=time.time())
+    return store.ensure_weekly(owner=owner, channel=channel, scope=controls.scope(profile), now=time.time())
 
 
 def sync(client, store):
@@ -49,12 +47,12 @@ def sync(client, store):
 def on_demand(store, owner, channel, scope):
     """依頼者自身の週報を、次回の配信や実行履歴を動かさずに読み直す。"""
     for job in store.list(owner, channel, ""):
-        if job["id"] == jobs.weekly_id(channel) and job["scope"] == scope:
+        if jobs.is_weekly(job) and job["scope"] == scope:
             break
     else:
         if store.deleted_weekly(owner, channel, scope) is None:
             raise ValueError("この研究の週報を確認できません。")
-        job = dict(channel=channel, scope=scope, task=render("weekly_task").strip(), timezone=jobs.WEEKLY_ZONE)
+        job = dict(channel=channel, scope=scope, **jobs.weekly_settings())
     return render("weekly_now", task=job["task"]) + "\n\n" + materials({**job, "due_at": time.time()})
 
 
@@ -75,12 +73,10 @@ def materials(run, *, scheduled=False):
     succeeded = sum(item["成功"] for item in experiments.values())
     models = usage_report.weekly_models(threadstate.THREADS_FILE.parent, channel, start, end)
     changes = controls.improvements().applied_since(channel, start, end)
-    standard = render("weekly_task").strip()
-    if scheduled and not experiments and models == [] and not changes:
-        defaults = dict(task=standard, cron=jobs.WEEKLY_CRON, timezone=jobs.WEEKLY_ZONE,
-                        lead_minutes=0, model=None, effort=None)
-        if jobs.same_schedule(run, defaults):
-            return None
+    defaults = jobs.weekly_settings()
+    if (scheduled and not experiments and models == [] and not changes
+            and jobs.same_schedule(run, dict(defaults, model=None, effort=None))):
+        return None
     data = {
         "期間": [datetime.fromtimestamp(t, zone).isoformat(timespec="minutes") for t in (start, end)],
         "終了した実験": dict(合計=count, 成功=succeeded, 失敗=count - succeeded),
@@ -90,6 +86,6 @@ def materials(run, *, scheduled=False):
         "今週反映した改善": changes,
     }
     summary = render("weekly_data", data=json.dumps(data, ensure_ascii=False))
-    if run["task"] == standard:
+    if run["task"] == defaults["task"]:
         return render("weekly_format").strip() + "\n\n" + summary
     return summary

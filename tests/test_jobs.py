@@ -46,13 +46,15 @@ class ScheduleTest(unittest.TestCase):
     def test_only_unedited_weekly_defaults_migrate_without_changing_next_delivery(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
         store = Store(path)
-        params = dict(owner="U1", task="研究の週報", timezone="Asia/Tokyo", model="sonnet",
-                      effort="medium", scope="study", now=0)
+        params = dict(owner="U1", scope="study", now=0)
         for channel in ("C1", "C2"):
             store.ensure_weekly(channel=channel, **params)
+        with store._db(write=True) as db:
+            db.execute("UPDATE jobs SET model='sonnet', effort='medium'")
         weekly, = store.list("U1", "C1", "any")
         store.save(**dict(params, channel="C2", thread="1.2", job_id=weekly_id("C2"), revision=1,
-                          cron="0 19 * * 5", model="haiku"))
+                          task=weekly["task"], cron=weekly["cron"], timezone=weekly["timezone"],
+                          model="haiku", effort="medium"))
         store = Store(path)
         current, = store.list("U1", "C1", "any")
         edited, = store.list("U1", "C2", "any")
@@ -63,8 +65,7 @@ class ScheduleTest(unittest.TestCase):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
         store = Store(path)
         friday = at("2026-01-09T19:00:00+09:00")
-        params = dict(owner="U1", channel="C1", task="研究の週報", timezone="Asia/Tokyo", model="sol",
-                      effort="medium", scope="study", now=friday - 60)
+        params = dict(owner="U1", channel="C1", scope="study", now=friday - 60)
         with ThreadPoolExecutor(max_workers=2) as pool:
             self.assertEqual(sum(pool.map(lambda _: store.ensure_weekly(**params), range(2))), 1)
         self.assertIsNone(store.claim(friday - 1))
@@ -73,7 +74,8 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual((run["id"], run["thread"], run["due_at"], run["lead_minutes"]), (job_id, "", friday, 0))
         store.finish(run["run_id"], "sent")
 
-        edit = dict(params, task="今週の成果", now=friday, cron="0 18 * * 5", thread="10.1")
+        edit = dict(params, task="今週の成果", now=friday, cron="0 18 * * 5", thread="10.1",
+                    timezone="Asia/Tokyo", model="sol", effort="medium")
         row = store.save(**edit, job_id=job_id, revision=1)
         self.assertEqual((row["thread"], row["next_at"]), ("", friday + 7 * 86400 - 3600))
         store.change(job_id, 2, "U1", "C1", "10.2", "pause", friday)
@@ -131,7 +133,7 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.list(*self.identity), [self.job])
 
     def test_channel_listing_includes_only_the_owners_tasks_and_weekly(self):
-        defaults = {k: v for k, v in self.params.items() if k not in ("thread", "cron", "lead_minutes")}
+        defaults = {k: self.params[k] for k in ("owner", "channel", "scope", "now")}
         self.store.ensure_weekly(**defaults)
         self.assertFalse(self.store.ensure_weekly(**dict(defaults, owner="U2")))
         self.store.sync_review(owner="U1", channel="C1", timezone="UTC", now=self.start)

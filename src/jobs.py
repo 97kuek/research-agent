@@ -14,13 +14,14 @@ from croniter import croniter
 from .prompts import render
 
 REVIEW_JOB = "rating-review"  # 登録済みの予定と停止中の実行を引き継ぐ固定 ID
-WEEKLY_CRON = "0 19 * * 5"
-WEEKLY_ZONE = "Asia/Tokyo"
 _PART = re.compile(r"(?:\*|[0-9]{1,2}(?:-[0-9]{1,2})?)(?:/[0-9]{1,2})?")
 _CURRENT = """
     FROM runs r JOIN jobs j ON r.job_id=j.id AND r.revision=j.revision
     WHERE j.active=1
 """
+# 実行中に設定が変わっても、同じ予定の次の回は重ねない。
+_PENDING = "status IN ('waiting','running','ready','sending')"
+_ACTIVE_RUN = "SELECT 1 " + _CURRENT + " AND run_id=? AND status IN ('running','ready','sending')"
 
 
 class PendingDelivery(ValueError):
@@ -32,19 +33,28 @@ def weekly_id(channel):
     return "weekly-" + uuid5(NAMESPACE_URL, f"slack://channel?id={channel}").hex
 
 
+def is_weekly(job):
+    return job["thread"] == "" and job["id"] == weekly_id(job["channel"])
+
+
+def weekly_settings():
+    """初回登録・再登録・手動集計で同じ標準の依頼と配信時刻を使う。"""
+    return dict(task=render("weekly_task").strip(), cron="0 19 * * 5", timezone="Asia/Tokyo", lead_minutes=0)
+
+
 def _weekly_task(task):
     # 書式を丸ごと保存していた旧標準2版だけを読み替える。個別編集と配信中の版は保つ。
     if hashlib.sha256(task.encode()).hexdigest() in {
         "d4155bad496eb844b907234815140a20dd160d38ff81bc005319866b5ea915e3",
         "0eac78ab2bc52e11f88ce385167ac0ba01bb86ad81460bee4531a4c89c214d83",
     }:
-        return render("weekly_task").strip()
+        return weekly_settings()["task"]
     return task
 
 
 def _job(row):
     job = dict(row)
-    if job["thread"] == "" and job["id"] == weekly_id(job["channel"]):
+    if is_weekly(job):
         job["task"] = _weekly_task(job["task"])
     return job
 
@@ -58,7 +68,7 @@ def selection(job, defaults):
 def same_schedule(job, values):
     """本人・対象・版の照合後に、実行条件と外部連携を比較する。"""
     # 更新前に出した確認カードも、旧書式との差だけで配信を取り消さない。
-    task = _weekly_task(values["task"]) if not job["thread"] else values["task"]
+    task = _weekly_task(values["task"]) if is_weekly(job) else values["task"]
     fields = ("cron", "timezone", "lead_minutes", "model", "effort")
     return (job["task"] == task and all(job[k] == values[k] for k in fields)
             and job["notion"] == values.get("notion", ""))
@@ -127,7 +137,7 @@ class Store:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as db:
-            db.executescript("""
+            db.executescript(f"""
                 CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY, revision INTEGER NOT NULL, active INTEGER NOT NULL,
                     owner TEXT NOT NULL, channel TEXT NOT NULL, thread TEXT NOT NULL,
@@ -144,8 +154,7 @@ class Store:
                     due_at REAL NOT NULL, started_at REAL NOT NULL, ready_at REAL,
                     status TEXT NOT NULL, result TEXT, UNIQUE(job_id, revision, due_at)
                 );
-                CREATE UNIQUE INDEX IF NOT EXISTS one_pending_run ON runs(job_id)
-                    WHERE status IN ('waiting','running','ready','sending');
+                CREATE UNIQUE INDEX IF NOT EXISTS one_pending_run ON runs(job_id) WHERE {_PENDING};
                 DROP INDEX IF EXISTS one_active_run;
             """)
             if not db.execute("SELECT 1 FROM pragma_table_info('jobs') WHERE name='notion'").fetchone():
@@ -158,10 +167,9 @@ class Store:
                                 WHERE thread='' AND revision=1 AND (model IS NOT NULL OR effort IS NOT NULL)""")
             for row in legacy.fetchall():
                 if row["id"] == weekly_id(row["channel"]):
-                    db.execute("""UPDATE jobs SET model=NULL, effort=NULL, revision=revision+1
+                    db.execute(f"""UPDATE jobs SET model=NULL, effort=NULL, revision=revision+1
                                   WHERE id=? AND revision=1 AND NOT EXISTS (
-                                    SELECT 1 FROM runs WHERE job_id=jobs.id
-                                      AND status IN ('waiting','running','ready','sending'))""", (row["id"],))
+                                    SELECT 1 FROM runs WHERE job_id=jobs.id AND {_PENDING})""", (row["id"],))
 
     @contextmanager
     def _db(self, *, write=False):
@@ -193,18 +201,19 @@ class Store:
         with self._db() as db:
             return {row["channel"] for row in db.execute("SELECT channel FROM weekly_defaults")}
 
-    def ensure_weekly(self, *, owner, channel, task, timezone, model=None, effort=None, scope, now):
+    def ensure_weekly(self, *, owner, channel, scope, now):
         """チャンネルに週報を一度だけ登録する。以降の変更・停止・削除は本人の設定を保つ。"""
-        if not all(isinstance(v, str) and v.strip() for v in (owner, channel, task, scope)):
+        settings = weekly_settings()
+        if not all(isinstance(v, str) and v.strip() for v in (owner, channel, settings["task"], scope)):
             raise ValueError("週報の内容、依頼者、チャンネル、作業場を確認してください。")
         with self._db(write=True) as db:
             # 予定を削除しても初期登録した事実だけは残す。登録に失敗すれば両方をロールバックする。
             if not db.execute("INSERT INTO weekly_defaults VALUES (?) ON CONFLICT DO NOTHING", (channel,)).rowcount:
                 return False
-            cron = WEEKLY_CRON
-            due = next_time(cron, timezone, 0, now)
-            db.execute("INSERT INTO jobs VALUES (?,1,1,?,?,'',?,?,?,0,?,?,?,?,'')",
-                       (weekly_id(channel), owner, channel, task, cron, timezone, model, effort, scope, due))
+            due = next_time(settings["cron"], settings["timezone"], settings["lead_minutes"], now)
+            db.execute("""INSERT INTO jobs VALUES (:id,1,1,:owner,:channel,'',:task,:cron,:timezone,
+                          :lead_minutes,NULL,NULL,:scope,:due,'')""",
+                       dict(settings, id=weekly_id(channel), owner=owner, channel=channel, scope=scope, due=due))
             return True
 
     def deleted_weekly(self, owner, channel, scope):
@@ -248,8 +257,8 @@ class Store:
     @staticmethod
     def _cancel_pending(db, job_id, revision, cancel_due_at):
         # 同じ回の準備が終わっても確認は有効。送信に入ったら途中で打ち切らない。
-        pending = db.execute("""SELECT due_at, status FROM runs WHERE job_id=? AND revision=?
-                                AND status IN ('waiting','running','ready','sending')""", (job_id, revision)).fetchone()
+        pending = db.execute(f"SELECT due_at, status FROM runs WHERE job_id=? AND revision=? AND {_PENDING}",
+                             (job_id, revision)).fetchone()
         if pending:
             if pending["status"] == "sending" or pending["due_at"] != cancel_due_at:
                 raise PendingDelivery("今回の配信を確認してください。予定は変更していません。")
@@ -323,9 +332,9 @@ class Store:
                            ("running" if retry else "skipped", waiting["run_id"]))
                 if retry:
                     return _job(waiting)
-            row = db.execute("""
+            row = db.execute(f"""
                 SELECT * FROM jobs WHERE active=1 AND next_at - lead_minutes*60 <= ?
-                AND NOT EXISTS (SELECT 1 FROM runs WHERE job_id=jobs.id AND status IN ('waiting','running','ready','sending'))
+                AND NOT EXISTS (SELECT 1 FROM runs WHERE job_id=jobs.id AND {_PENDING})
                 ORDER BY next_at, id LIMIT 1
             """, (now,)).fetchone()
             if row is None:
@@ -346,14 +355,13 @@ class Store:
 
     def current(self, run_id):
         with self._db() as db:
-            return bool(db.execute("SELECT 1 " + _CURRENT +
-                                   " AND run_id=? AND status IN ('running','ready','sending')", (run_id,)).fetchone())
+            return bool(db.execute(_ACTIVE_RUN, (run_id,)).fetchone())
 
     def complete(self, run_id, result, now, *, retry_start=False):
         """開始前の再確認時刻か、実行済みの配信本文を保存する。"""
         with self._db(write=True) as db:
             # 実行中の変更は準備終了まで待ち、古い結果を配信しない。
-            if not db.execute("SELECT 1 " + _CURRENT + " AND run_id=?", (run_id,)).fetchone():
+            if not db.execute(_ACTIVE_RUN, (run_id,)).fetchone():
                 db.execute("UPDATE runs SET status='cancelled' WHERE run_id=? AND status='running'", (run_id,))
                 return
             db.execute("UPDATE runs SET status=?, result=?, ready_at=? WHERE run_id=? AND status='running'",
@@ -376,7 +384,7 @@ class Store:
     def save_delivery(self, run_id, result, *, retry=False):
         """送信前に照合用の情報を確定する。配信中に変更された予定は待ち行列に戻さない。"""
         with self._db(write=True) as db:
-            if not db.execute("SELECT 1 " + _CURRENT + " AND run_id=?", (run_id,)).fetchone():
+            if not db.execute(_ACTIVE_RUN, (run_id,)).fetchone():
                 db.execute("UPDATE runs SET status='cancelled', result=NULL WHERE run_id=? AND status='sending'",
                            (run_id,))
                 return False

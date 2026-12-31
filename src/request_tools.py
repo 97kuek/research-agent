@@ -20,7 +20,6 @@ from .guarded_shell import _result, mcp_response, serve
 from .improvements import validate_improvement
 from .model_catalog import EFFORTS
 from .notion_api import NotionError
-from .prompts import render
 
 log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
@@ -364,7 +363,7 @@ def _schedule_args(args, context):
     if args.get("restore_weekly"):
         if "job_id" in args:
             raise ValueError("週報の再登録は、登録済みの予定と分けて依頼してください。")
-        defaults.update(task=render("weekly_task").strip(), cron=jobs.WEEKLY_CRON, timezone=jobs.WEEKLY_ZONE)
+        defaults.update(jobs.weekly_settings())
     for key in ("task", "cron", "timezone", "lead_minutes"):
         if key in previous:
             defaults[key] = previous[key]

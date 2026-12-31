@@ -81,9 +81,10 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
     deleted = None
     if research:
         context["paper_thread"] = thread
-        if jobs.weekly_id(channel) not in by_id:
+        weekly = jobs.weekly_id(channel) in by_id
+        if not weekly:
             deleted = schedules.deleted_weekly(owner, channel, target)
-        if jobs.weekly_id(channel) in by_id or deleted:
+        if weekly or deleted:
             context["weekly_report"] = True
         if deleted:
             context["restore_weekly"] = True

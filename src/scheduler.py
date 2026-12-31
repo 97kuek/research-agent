@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 def _current(store, run, profile):
     if profile is None or controls.scope(profile) != run["scope"] or not store.current(run["run_id"]):
         return False
-    return bool(run["thread"]) or (run["id"] == jobs.weekly_id(run["channel"]) and profile.research)
+    return bool(run["thread"]) or (jobs.is_weekly(run) and profile.research)
 
 
 def _target(client, store, run, *, delivering=False):
@@ -61,12 +61,12 @@ def _scheduled_tools(client, store, run, profile, env, memories=None):
         return
 
     def call(name, args):
-        if name == "read_shared_memory" and memories and _target(client, store, run):
-            return memories.read(client, **args)
-        if name == "read_paper_history":
+        if name in ("read_shared_memory", "read_paper_history"):
             if _target(client, store, run) is None:
                 raise ValueError("予定や権限を確認できません。")
-            return slack_reader.paper_history(client, channel, run["thread"], **args)
+            if name == "read_paper_history":
+                return slack_reader.paper_history(client, channel, run["thread"], **args)
+            return memories.read(client, **args)
         if not grant:
             raise notion.NotionError("この予定には Notion の操作が登録されていません。")
         if name == "add_notion_page" and memories and memories.refs.get("shared"):
@@ -106,7 +106,7 @@ def execute(client, store, run, run_turn):
     if profile is None:
         store.finish(rid, "access_changed")
         return
-    weekly = run["id"] == jobs.weekly_id(run["channel"])
+    weekly = jobs.is_weekly(run)
     model, effort = jobs.selection(run, model_updates.defaults_for(run["channel"], profile))
     profile = controls.improved(profile, run["channel"])
     outbox = _outbox(profile, run)
@@ -160,15 +160,20 @@ def deliver(client, store, run, post_reply, upload_outbox):
         if not store.save_delivery(rid, json.dumps(payload, ensure_ascii=False), retry=retry):
             raise ValueError("定期実行の設定が変わりました。")
 
-    try:
-        while True:
-            profile = _target(client, store, run, delivering=True)
-            if profile is None:
-                store.finish(rid, "access_changed")
-                return
+    def destination():
+        """本文の各投稿と添付の直前に、同じ配信先とメモリーの版を確かめる。"""
+        profile = _target(client, store, run, delivering=True)
+        if profile is not None:
             try:
                 memory.check(client, run["owner"], run["channel"], run["scope"], payload.get("memory"))
             except (PermissionError, ValueError):
+                return None
+        return profile
+
+    try:
+        while True:
+            profile = destination()
+            if profile is None:
                 store.finish(rid, "access_changed")
                 return
             if slack_delivery.send_chunk(client, run["channel"], run["thread"] or None, payload, post_reply, save):
@@ -186,17 +191,14 @@ def deliver(client, store, run, post_reply, upload_outbox):
         sessions.register(sessions.thread_key(run["channel"], thread))
     # 本文を確定してから添付する。添付中の中断で本文やファイルを二重に送らない。
     if not payload["error"] and store.save_delivery(rid, None):
-        def can_share():
-            memory.check(client, run["owner"], run["channel"], run["scope"], payload.get("memory"))
-            return _target(client, store, run, delivering=True) is not None
-
-        upload_outbox(client, run["channel"], thread, _outbox(profile, run), can_share=can_share)
+        upload_outbox(client, run["channel"], thread, _outbox(profile, run),
+                      can_share=lambda: destination() is not None)
     store.finish(rid, "failed" if payload["error"] else "sent")
 
 
 def sync_review(store):
     store.sync_review(owner=min(config.ADMIN_USER_IDS, default=""), channel=config.ADMIN_CHANNEL_ID,
-                             timezone=config.SCHEDULE_TIMEZONE, now=time.time())
+                      timezone=config.SCHEDULE_TIMEZONE, now=time.time())
 
 
 def start(client, run_turn, post_reply, upload_outbox, retry_replies):

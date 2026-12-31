@@ -188,6 +188,8 @@ class SchedulerTest(SchedulerCase):
         def check_files(*args, can_share):
             self.post.assert_called_once()
             self.assertTrue(can_share())
+            with mock.patch.object(scheduler.memory, "check", side_effect=PermissionError):
+                self.assertFalse(can_share())
             self.info["is_ext_shared"] = True
             self.assertFalse(can_share())
 
