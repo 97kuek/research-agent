@@ -128,12 +128,6 @@ def _notify(client, item):
     return notified
 
 
-def _personal(view, store):
-    return [i for i in store.own(view.team, view.owner)
-            if i["kind"] in ("nickname", "preference")
-            and (not i["targets"] or i["targets"] == {view.channel: view.scope})]
-
-
 def _shared(view, store):
     """申請者は依頼元でも取り消せる。管理者は共有先と管理チャンネルの承認待ちを扱える。"""
     rows = {i["id"]: i for i in store.own(view.team, view.owner) if i["kind"] == "shared"
@@ -182,43 +176,6 @@ def _pending(client, view, store):
         view.post(client, "ここで確認できる承認待ちの共有案はありません。")
 
 
-def _settings(client, view, store, *, overview):
-    """この研究で有効なものを本人だけに表示する。共有先の別チャンネル名は伏せる。"""
-    personal = _personal(view, store)
-    groups = {
-        "呼び名（このチャンネル）": [i for i in personal if i["kind"] == "nickname"],
-        "返信の好み（このチャンネル）": [i for i in personal if i["kind"] == "preference" and i["targets"]],
-        "返信の好み（全研究）": [i for i in personal if not i["targets"]],
-    }
-    shared = store.shared(view.team, view.channel, view.scope) if overview else []
-    groups["このチャンネルの共有事項"] = shared
-    if not any(groups.values()):
-        return view.post(client, "ここで使うメモリーはまだありません。" if overview else
-                         "ここで使う呼び名と返信の好みはまだ設定されていません。")
-
-    def send(page):
-        blocks = []
-        for title, lines in page.items():
-            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*"}})
-            blocks.append(plain("\n".join(lines)))
-        text = "\n\n".join("\n".join([title, *lines]) for title, lines in page.items())
-        return view.post(client, text, *blocks)
-
-    # Slack の本文上限を超えるときは、次の投稿にも適用範囲を添える。
-    page, size = {}, 0
-    for title, entries in groups.items():
-        for item in entries:
-            line = f"• {item['text']}{_until(item) or '（期限なし）'}"
-            if size + len(title) + len(line) + 3 > 3000:
-                send(page)
-                page, size = {}, 0
-            if title not in page:
-                size += len(title) + 2
-            page.setdefault(title, []).append(line)
-            size += len(line) + 1
-    return send(page)
-
-
 def _destinations(client, view, item, channels):
     targets = {}
     for channel in dict.fromkeys(c.strip() for c in channels.split(",")):
@@ -237,7 +194,8 @@ def _destinations(client, view, item, channels):
 
 def _matches(view, store, kind, previous, *, audience, remove, pending, shared, forget):
     """モデルが指定した文と範囲を、本人が操作できる最新の項目と照合する。"""
-    rows = _shared(view, store) if kind == "shared" else _personal(view, store)
+    rows = (_shared(view, store) if kind == "shared"
+            else memory.settings(store, view.team, view.owner, view.channel, view.scope))
     matches = [i for i in rows if i["kind"] == kind and (not previous or i["text"] == previous)]
     if pending:
         matches = [i for i in matches if i["status"] == "pending"]
@@ -275,12 +233,12 @@ def show(client, owner, channel, *, kind, thread="", ts="", text="", previous=""
     view, store = _open(client, owner, channel, "" if thread == ts else thread)
     if (target and target != view.scope) or (refs and refs["team"] != view.team):
         return view.post(client, "研究フォルダが変わりました。もう一度依頼してください。")
-    if kind in ("personal", "overview"):
-        return _settings(client, view, store, overview=kind == "overview")
     pending = kind == "pending"
     if pending and action != "forget":
         return _pending(client, view, store)
     shared = (refs or {}).get("shared")
+    if (refs or {}).get("settings") and kind == "share" and action != "forget":
+        return view.post(client, "共有する文は、本人の設定の確認と分けて依頼してください。")
     if shared and (kind != "share" or not previous.strip() or (channels and action != "forget")):
         return view.post(client, "メモリーは変更していません。共有事項を読んだ後は、その文だけを変更できます。")
     if pending:

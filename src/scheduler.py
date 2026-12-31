@@ -60,7 +60,7 @@ def _scheduled_tools(client, store, run, profile, env, memories=None):
         return
 
     def call(name, args):
-        if name in ("read_shared_memory", "read_paper_history"):
+        if name in ("read_memory", "read_paper_history"):
             if _target(client, store, run) is None:
                 raise ValueError("予定や権限を確認できません。")
             if name == "read_paper_history":
@@ -68,7 +68,7 @@ def _scheduled_tools(client, store, run, profile, env, memories=None):
             return memories.read(client, **args)
         if not grant:
             raise notion.NotionError("この予定には Notion の操作が登録されていません。")
-        if name == "add_notion_page" and memories and memories.refs.get("shared"):
+        if name == "add_notion_page" and memories and memories.restricted:
             raise notion.NotionError("共有先を限定したメモリーの参照後は、Notion に書き込めません。")
         return notion.tool(client, owner, channel, name, args, scheduled=grant,
                            current=lambda profile: _current(store, run, profile))

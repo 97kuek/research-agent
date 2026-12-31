@@ -31,7 +31,7 @@ from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
 from . import memory, memory_ui, notion, onboarding, profiles, reply_records, request_tools, research_review, review_card
-from . import pending_actions, replies, scheduler, sessions, slack_reader, threadstate, workspace
+from . import replies, scheduler, sessions, slack_reader, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
@@ -811,7 +811,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             tool_context = prepared[0]
             if tool_context.get("activity") or use_notion or memories.interactive or memories.shared:
                 reader = controls.reader(client, channel, event["user"], ALLOWED_USER_IDS, target,
-                                         Path(directory), tool_context, env, connection=linked, memories=memories)
+                                         Path(directory), tool_context, env, connection=linked, memories=memories,
+                                         pending_scope=lambda selected: operation_scope(scope, selected or defaults[0]))
             profile = replace(profile, request_dir=Path(directory),
                               prompt=profile.prompt + "\n\n" + interactive(tool_context))
         review = None
@@ -893,12 +894,12 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     result, session_id, is_error = execute(None)
             if not is_error and prepared and owner in ALLOWED_USER_IDS:
                 result, requests = controls.prepare_reply(key, ts, directory, prepared[0], result, can_share=can_share)
-                if memories.refs.get("shared"):
-                    # 共有文を別の宛先に転記しない。メモリーの変更は参照した版と照合する。
+                if memories.restricted:
+                    # メモリーの内容は別の宛先に転記しない。メモリーの変更は参照した版と照合する。
                     safe = [row for row in requests if row["name"] not in (
                         *request_tools.ADMIN_REQUESTS, "propose_notion_change", "schedule_task")]
                     if len(safe) != len(requests):
-                        result = "設定の変更や外部への書き込みは、共有事項の参照と分けて依頼してください。"
+                        result = "設定の変更や外部への書き込みは、メモリーの参照と分けて依頼してください。"
                         requests = safe
                 # 管理者への依頼など、同時に頼まれた別の操作が先に失敗する場合もある。
                 if any(item["name"] == "propose_experiment" for item in requests):
@@ -933,13 +934,12 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             draft = next((r["arguments"] for r in requests if r["name"] == "manage_memory"), {})
             _show_memory(client, event, memories, **draft)
             return
-        show_pending = bool(prepared and prepared[0].get("show_pending"))
-        if (requests or feedback_mode or show_pending) and not can_share():
+        if (requests or feedback_mode) and not can_share():
             status.clear()
             if outbox:
                 workspace.hold(outbox)
             return
-        if memories.refs.get("shared"):
+        if memories.restricted:
             # 参照の機会があっただけの回は通常どおり再開する。実際に読んだ回は共有解除に備える。
             sessions.detach(key, provider)
         elif session_id:
@@ -949,10 +949,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 save_session(session_id, confirmed=not is_error)
 
         try:
-            if show_pending and not requests and result is None:
-                status.clear()
-                workspace.hold(outbox)
-                return
             through = ts if not resumed and complete else None
             if not requests and not feedback_mode:
                 reply = dict(text=result, reply_id=usage.reply_id, error=is_error,
@@ -978,7 +974,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if is_error:
                 workspace.hold(outbox)
                 return
-            if owner in ALLOWED_USER_IDS and not memories.refs.get("shared"):
+            if owner in ALLOWED_USER_IDS and not memories.restricted:
                 if research:
                     research_review.track(channel, owner, target, thread_ts, request_ts=ts)
                 threadstate.remember(key, scope, provider, owner, request, result, files, review=review,
@@ -1001,13 +997,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                     post_approval_requests(client, channel, thread_ts, key, can_share=can_share)
                 except Exception:
                     log.exception("failed to post approval requests")
-                if show_pending and can_share():
-                    try:
-                        pending_actions.show(client, channel, thread_ts, owner, target,
-                                             experiments_enabled=prepared[0]["experiments"],
-                                             scope_for=lambda selected: operation_scope(scope, selected or defaults[0]))
-                    except Exception as exc:
-                        log.warning("pending actions delivery unconfirmed (%s)", type(exc).__name__)
 
 
 def retry_replies(client):

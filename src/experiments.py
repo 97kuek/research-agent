@@ -464,7 +464,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
         def read(name, args):
             if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, controls.scope(base_profile)):
                 raise ValueError("この実験を参照できません。")
-            if name == "read_shared_memory":
+            if name == "read_memory":
                 return memories.read(client, **args)
             if name in request_tools.FIGURE_TOOLS:
                 return plots.call(name, args)

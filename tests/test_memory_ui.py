@@ -1,5 +1,6 @@
 """本人への返信と、共有時だけ管理者に届く承認ボタンを Slack 接続なしで確かめる。"""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,25 +43,23 @@ class MemoryUITest(unittest.TestCase):
         ui.on_action(Mock(), {"user": {"id": user}, "channel": {"id": channel}, "team": {"id": "T1"},
                               "actions": [button]}, self.client)
 
-    def test_only_owner_sees_personal_settings_and_updates_them_in_conversation(self):
+    def settings(self, user="U1", channel="C1", offset=0):
+        context = ui.memory.Context(channel, user, "folder-" + channel, interactive=True)
+        return json.loads(context.read(self.client, scope="settings", offset=offset))
+
+    def test_only_the_current_owners_active_settings_can_be_read_and_updated(self):
         card = self.show("nickname", text="アオさん", thread="1.2", ts="1.2", audience="here")
         self.assertIsNone(card["thread_ts"])
         self.show("nickname", text="ユウさん", expires="2100-03-31")
         self.show("preference", text="比較は表", audience="all", expires="2100-03-31")
         self.show("preference", previous="比較は表", text="比較は箇条書き")
-        card = self.show("personal", thread="1.2", ts="1.3")
-        self.assertEqual(card["thread_ts"], "1.2")
-        self.assertNotIn("アオさん", card["text"])
-        self.assertIn("ユウさん", card["text"])
-        self.assertIn("比較は箇条書き", card["text"])
-        self.assertNotIn("比較は表", card["text"])
-        self.assertEqual(card["text"].count("2100-03-31"), 2)
-        self.assertNotIn("比較は箇条書き", self.show("personal", user="U9")["text"])
-        other = self.show("personal", channel="C2")["text"]
-        self.assertNotIn("ユウさん", other)
-        self.assertIn("全研究", other)
+        items = self.settings()["items"]
+        self.assertEqual([(x["text"], x["audience"]) for x in items], [("ユウさん", "here"), ("比較は箇条書き", "all")])
+        self.assertEqual([x["expires_on"] for x in items], ["2100-03-31"] * 2)
+        self.assertFalse(self.settings(user="U9")["items"])
+        self.assertEqual(self.settings(channel="C2")["items"], [items[1]])
         self.show("preference", previous="比較は箇条書き", audience="here", expires="none")
-        self.assertNotIn("比較は箇条書き", self.show("personal", channel="C2")["text"])
+        self.assertFalse(self.settings(channel="C2")["items"])
         self.assertEqual(self.store.own("T1", "U1")[-1]["expires"], 0)
         self.show("preference", previous="比較は箇条書き", action="forget")
         self.show("nickname", action="forget")
@@ -82,23 +81,17 @@ class MemoryUITest(unittest.TestCase):
         remaining, = self.store.own("T1", "U1")
         self.assertEqual(remaining["targets"], {})
 
-    def test_overview_repeats_scope_and_keeps_long_preferences_intact(self):
-        entries = [f"{i}. <@U9> " + "例" * 980 for i in range(4)]
+    def test_read_settings_keeps_text_intact_across_pages_and_only_returns_public_fields(self):
+        entries = [f"{i}. <@U9> " + "例" * 980 for i in range(13)]
         for text in entries:
             self.show("preference", text=text, audience="all")
-        self.client.chat_postEphemeral.reset_mock()
-        self.show("overview")
-        pages = [call.kwargs for call in self.client.chat_postEphemeral.call_args_list]
-        self.assertGreater(len(pages), 1)
-        for page in pages:
-            self.assertLessEqual(len(page["text"]), 3000)
-            self.assertIn("全研究", page["text"])
-            self.assertNotIn("button", str(page["blocks"]))
-            for block in page["blocks"]:
-                if "<@U9>" in str(block):
-                    self.assertEqual(block["text"]["type"], "plain_text")
-        for text in entries:
-            self.assertEqual(sum(text in page["text"] for page in pages), 1)
+        first = self.settings()
+        last = self.settings(offset=first["next_offset"])
+        self.assertNotIn("next_offset", last)
+        items = first["items"] + last["items"]
+        self.assertEqual([item["text"] for item in items], entries)
+        for item in items:
+            self.assertEqual(set(item), {"text", "kind", "confirmed_at", "expires_on", "audience"})
 
     def test_shared_destinations_and_source_are_checked_again_before_approval(self):
         card = self.show("share", text="予約は佐藤さん", channels="C2,C3")
@@ -118,7 +111,7 @@ class MemoryUITest(unittest.TestCase):
         self.show("pending", user="U9", channel="C9")
         self.click(self.button())
         self.assertEqual(ui.pending_count(self.client, "U9", "C9"), 0)
-        self.assertNotIn("予約は佐藤さん", str(self.show("personal")))
+        self.assertNotIn("予約は佐藤さん", str(self.settings()))
         self.show("share", channel="C2", previous="予約は佐藤さん", text="予約は田中さん")
         card = str(self.show("pending", user="U9", channel="C9"))
         self.assertLess(card.index("佐藤さん"), card.index("田中さん"))

@@ -47,12 +47,12 @@ class MemoryTurnsTest(BotTestCase):
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
-            reply = request_tools._call(root, ctx, "read_shared_memory", {}, env[request_tools.READER_KEY])
+            reply = request_tools._call(root, ctx, "read_memory", {}, env[request_tools.READER_KEY])
             items = json.loads(reply["content"][0]["text"])["items"]
             seen.append([item["text"] for item in items])
             return (seen[-1][0] if items else "共有中のメモリーはありません。"), "session", False
 
-        self.ask("U1", "101.1", "このチャンネルでのメモリーってどうなってる？", run)
+        self.ask("U1", "101.1", "今のメモリにはなんて書いてある", run)
         self.assertIn("共有中のメモリーはありません", self.client.chat_postMessage.call_args.kwargs["text"])
         self.share("機器の担当は南さん")
         self.ask("U1", "102.1", "このチャンネルで共有してることは？", run)
@@ -67,7 +67,7 @@ class MemoryTurnsTest(BotTestCase):
             self.bot.on_mention(event, self.client)
             self.assertEqual(route.call_args.args[2], "メモリー")
 
-    def test_memory_overview_is_private_and_limited_to_current_settings_and_approved_shares(self):
+    def test_model_answers_settings_and_shared_memory_in_thread_with_only_current_records(self):
         self.store.save("T1", "U1", "nickname", "ユウさん", targets={"C1": self.target})
         self.store.save("T1", "U1", "preference", "比較は表で")
         self.store.save("T1", "U2", "preference", "他の人の設定")
@@ -77,24 +77,38 @@ class MemoryTurnsTest(BotTestCase):
                                    expires=memory_ui._expiry("2099-12-31", 0))
         self.store.decide("T1", "U2", proposal["id"], proposal["version"], True)
 
-        def run(client, channel, thread, prompt, resume, model, profile, *args, **options):
+        seen = {}
+        answer = "ユウさんとお呼びします。比較は表でまとめます。ゼミは金曜日です。"
+
+        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
-            request_tools._call(root, ctx, "manage_memory", {"kind": "overview"})
-            return "公開用の回答", "session", False
+            for scope in ("shared", "settings"):
+                reply = request_tools._call(root, ctx, "read_memory", {"scope": scope}, env[request_tools.READER_KEY])
+                seen[scope] = json.loads(reply["content"][0]["text"])["items"]
+            return answer, "session", False
 
-        self.ask("U1", "101.1", "何を覚えてる？", run)
-        self.client.chat_postMessage.assert_not_called()
-        card = self.client.chat_postEphemeral.call_args.kwargs
-        self.assertEqual(card["user"], "U1")
-        for text in ("ユウさん", "全研究", "比較は表で", "期限なし", "このチャンネルの共有事項", "ゼミは金曜", "2099-12-31"):
-            self.assertIn(text, card["text"])
+        self.ask("U1", "101.1", "僕の呼び名と返信の好み、ゼミの曜日は？", run, model="astra")
+        self.client.chat_postEphemeral.assert_not_called()
+        card = self.client.chat_postMessage.call_args.kwargs
+        self.assertEqual(card["thread_ts"], "100.1")
+        self.assertIn(answer, card["text"])
+        self.assertEqual([(i["kind"], i["text"], i["audience"]) for i in seen["settings"]],
+                         [("nickname", "ユウさん", "here"), ("preference", "比較は表で", "all")])
+        self.assertEqual([(i["text"], i["expires_on"]) for i in seen["shared"]], [("ゼミは金曜", "2099-12-31")])
         for text in ("C2", "承認待ち", "他の人の設定", "他の研究の設定", "button"):
-            self.assertNotIn(text, str(card))
-        self.assertTrue(memory.excluded("C1", "101.1"))
-        read = memory.prepare(self.client, "U1", "C1", self.target).read(self.client)
-        self.assertEqual(json.loads(read)["items"][0]["expires_on"], "2099-12-31")
-        self.assertNotIn("C2", read)
+            self.assertNotIn(text, str((card, seen)))
+        self.assertNotIn(answer, str(threadstate.get(self.KEY)))
+        self.assertNotIn("session", str(sessions.load().get(self.KEY, {})))
+        scheduled = memory.prepare(self.client, "U1", "C1", self.target)
+        with self.assertRaises(ValueError):
+            scheduled.read(self.client, scope="settings")
+        ctx = memory.prepare(self.client, "U1", "C1", self.target, interactive=True)
+        ctx.read(self.client, scope="settings")
+        nickname = next(i for i in self.store.own("T1", "U1") if i["kind"] == "nickname")
+        self.store.delete("T1", "U1", nickname["id"], nickname["version"])
+        with self.assertRaises(PermissionError):
+            memory.check(self.client, "U1", "C1", self.target, ctx.refs)
 
     def test_multiline_setting_from_the_old_editor_can_be_forgotten(self):
         text = "表で比較する。\n結論は先に。"
@@ -162,7 +176,7 @@ class MemoryTurnsTest(BotTestCase):
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
             root = profile.request_dir
             context = json.loads((root / "context.json").read_text())
-            reply = request_tools._call(root, context, "read_shared_memory", {}, env[request_tools.READER_KEY])
+            reply = request_tools._call(root, context, "read_memory", {}, env[request_tools.READER_KEY])
             read.append(reply["content"][0]["text"])
             self.store.delete("T1", "U1", item["id"], item["version"])
             return "佐藤さん", "old", False
@@ -187,7 +201,7 @@ class MemoryTurnsTest(BotTestCase):
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
             root = profile.request_dir
             context = json.loads((root / "context.json").read_text())
-            request_tools._call(root, context, "read_shared_memory", {}, env[request_tools.READER_KEY])
+            request_tools._call(root, context, "read_memory", {}, env[request_tools.READER_KEY])
             request_tools._call(root, context, "manage_memory", {"kind": "preference", "text": item["text"]})
             self.store.delete("T1", "U1", item["id"], item["version"])
             return item["text"], "session", False
@@ -204,7 +218,7 @@ class MemoryTurnsTest(BotTestCase):
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
-            reply = request_tools._call(root, ctx, "read_shared_memory", {}, env[request_tools.READER_KEY])
+            reply = request_tools._call(root, ctx, "read_memory", {}, env[request_tools.READER_KEY])
             previous = json.loads(reply["content"][0]["text"])["items"][0]["text"]
             request_tools._call(root, ctx, "manage_memory", {
                 "kind": "share", "previous": previous, "text": "機器の予約は田中さん"})

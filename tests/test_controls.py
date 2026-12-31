@@ -69,6 +69,38 @@ class ControlsTest(BotTestCase):
         job, = self.tasks()
         return job
 
+    def pending(self, ts, *, revise=None, offset=0, lookup=None):
+        results = []
+
+        def run(prompt, session, model, profile, on_event, env):
+            directory = profile.request_dir
+            if not (directory / "reader.sock").is_socket():
+                results.append(None)
+                return "", None, True
+            context = json.loads((directory / "context.json").read_text())
+            if revise:
+                request_tools._call(directory, context, "propose_experiment", revise)
+            results.append(request_tools._call(directory, context, "read_pending_actions", {"offset": offset},
+                                               env[request_tools.READER_KEY]))
+            return "モデルの回答", None, False
+
+        def link(channel, message_ts):
+            return {"channel": channel,
+                    "permalink": f"https://example.slack.com/archives/{channel}/p{message_ts.replace('.', '')}"}
+
+        self.client.chat_getPermalink.side_effect = lookup or link
+        with (mock.patch.object(self.bot, "run_codex", run),
+              mock.patch.object(self.bot, "thread_brief", return_value=""),
+              mock.patch.object(profiles, "current", return_value=profiles.for_channel.return_value)):
+            self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts, "thread_ts": "100.1",
+                                 "text": "<@BOT> astra 今、僕が決めることある？"}, self.client)
+        reply, = results
+        if reply is None:
+            self.skipTest("ローカルソケットが必要です")
+        self.assertFalse(reply["isError"], reply)
+        self.client.chat_postEphemeral.assert_not_called()
+        return json.loads(reply["content"][0]["text"])
+
     def test_pending_actions_only_links_live_cards_for_this_person_and_channel(self):
         self.profile = profiles.load("research", {"work_dir": str(self.folder)})
         profiles.for_channel.return_value = self.profile
@@ -85,24 +117,27 @@ class ControlsTest(BotTestCase):
         threadstate.update("C1:102.0", experiment_cards={"U1": experiment("204.0", at=now-3601)})
         threadstate.update("C1:103.0", experiment_cards={"U1": experiment("205.0", scope="other")})
         threadstate.update("C2:104.0", experiment_cards={"U1": experiment("206.0")})
-        self.client.chat_getPermalink.side_effect = lambda channel, message_ts: {
-            "channel": channel, "permalink": f"https://example.slack.com/archives/{channel}/{message_ts}"}
         self.client.chat_postMessage.reset_mock()
-        self.request("show_pending_actions", {}, "110.0", thread="110.0")
-        self.client.chat_postMessage.assert_not_called()
-        view = self.client.chat_postEphemeral.call_args.kwargs
-        self.assertEqual((view["user"], view["channel"]), ("U1", "C1"))
-        self.assertIn("2件", view["text"])
-        self.assertEqual(len(view["blocks"]), 3)
-        self.assertNotIn("<!here>", str(view["blocks"]))
-        self.assertIn("/201.0|実験の開始", str(view["blocks"]))
-        self.assertIn("検索件数", str(view["blocks"]))
-        self.assertIn("定期実行の登録", str(view["blocks"]))
-        self.assertNotIn("private", str(view))
-        self.assertNotIn("actions", str(view["blocks"]))
+        view = self.pending("110.0")
+        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual(self.posted_card()["text"], "モデルの回答")
+        self.assertFalse(view["incomplete"])
+        self.assertEqual(len(view["items"]), 2)
+        for text in ("検索件数", "<!here>", self.schedule["task"], "private"):
+            self.assertNotIn(text, str(view))
+        self.assertIn("/p2010", str(view))
+        self.assertIn("実験の開始", str(view))
+        self.assertIn("定期実行の登録", str(view))
         self.assertEqual({call.kwargs["message_ts"] for call in self.client.chat_getPermalink.call_args_list},
                          {"200.1", "201.0"})
         self.assertTrue(threadstate.get(self.KEY)["schedule_cards"]["U1"]["token"])
+        for n in range(11):
+            threadstate.update(f"C1:12{n}.0", experiment_cards={"U1": experiment(f"30{n}.0")})
+        first = self.pending("110.1")
+        self.assertEqual(len(first["items"]), 12)
+        second = self.pending("110.2", offset=first["next_offset"])
+        self.assertNotIn("next_offset", second)
+        self.assertEqual(len({x["url"] for x in first["items"] + second["items"]}), 13)
 
     def test_pending_commands_are_filtered_in_one_read_without_granting_or_withdrawing(self):
         from src import approvals, pending_actions, state_file
@@ -135,6 +170,11 @@ class ControlsTest(BotTestCase):
             self.assertEqual((row["message_ts"], row["model"]), ("200.1", config.MODELS["opus"]["id"]))
             with self.assertRaises(ValueError):
                 request_tools._call(self.folder, context, "read_reply_usage", {"thread": "C2:100.2"}, key)
+            for args in ({"owner": "U2"}, {"channel": "C2"}, {"offset": -1}):
+                with self.assertRaises(ValueError):
+                    request_tools._call(self.folder, context, "read_pending_actions", args, key)
+            with mock.patch.object(profiles, "current", return_value=replace(self.profile, external=True)):
+                self.assertTrue(request_tools._call(self.folder, context, "read_pending_actions", {}, key)["isError"])
         self.request("schedule_task", {"cron": "0 11 * * *", "include_answer": True}, "100.3")
         from src.usage import thread_usage
 
@@ -145,16 +185,19 @@ class ControlsTest(BotTestCase):
         args = self.experiment_args()
         self.request("propose_experiment", args)
         previous = threadstate.get(self.KEY)["experiment_cards"][self.owner]
-        requests = [{"name": "show_pending_actions", "arguments": {}},
-                    {"name": "propose_experiment", "arguments": {**args, "title": "別の条件で比較"}}]
-        with mock.patch.object(request_tools, "read_requests", return_value=requests):
-            self.request(None, {}, "100.2")
+        view = self.pending("100.2", revise={**args, "title": "別の条件で比較"})
+        self.assertTrue(view["incomplete"])
+        self.assertEqual(view["items"], [])
         next_card = threadstate.get(self.KEY)["experiment_cards"][self.owner]
         self.assertNotEqual(previous["token"], next_card["token"])
-        self.assertIn("別の条件で比較", str(self.client.chat_postEphemeral.call_args))
-        self.client.chat_getPermalink.side_effect = self.bot.SlackApiError("削除済み", {"error": "message_not_found"})
-        self.request("show_pending_actions", {}, "100.3")
-        self.assertIn("ありません", self.client.chat_postEphemeral.call_args.kwargs["text"])
+        self.assertEqual(len(self.pending("100.3")["items"]), 1)
+        deleted = self.bot.SlackApiError("削除済み", {"error": "message_not_found"})
+        self.assertEqual(self.pending("100.4", lookup=deleted), {"items": [], "incomplete": False})
+        for n, url in enumerate(("https://example.invalid/archives/C1/p2001",
+                                 "https://example.slack.com/archives/C2/p2001",
+                                 "https://example.slack.com/archives/C1/p9999"), 5):
+            view = self.pending(f"100.{n}", lookup=lambda **kw: {"permalink": url})
+            self.assertEqual(view, {"items": [], "incomplete": True})
 
     def test_pending_admin_sees_one_item_per_model_card_and_only_unanswered_improvements(self):
         from src import model_updates
@@ -166,14 +209,12 @@ class ControlsTest(BotTestCase):
         with (mock.patch.object(config, "ADMIN_CHANNEL_ID", "C1"),
               mock.patch.object(controls.Improvements, "pending_cards", return_value=[("204.1", "pending")]),
               mock.patch.object(feedback, "pending", return_value=draft)):
-            self.request("show_pending_actions", {})
-            self.assertIn("ありません", self.client.chat_postEphemeral.call_args.kwargs["text"])
+            self.assertEqual(self.pending("100.1")["items"], [])
             with mock.patch.object(config, "ADMIN_USER_IDS", {self.owner}):
-                self.request("show_pending_actions", {}, "100.2")
-                posted = self.client.chat_postEphemeral.call_args.kwargs
-                self.assertIn("2件", posted["text"])
-                self.assertIn("既定モデル", str(posted["blocks"]))
-                self.assertIn("改善", str(posted["blocks"]))
+                view = self.pending("100.2")
+                self.assertEqual(len(view["items"]), 2)
+                self.assertIn("既定モデル", str(view))
+                self.assertIn("改善", str(view))
 
     def connect_notion(self):
         research = self.research_profile()

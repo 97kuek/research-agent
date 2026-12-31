@@ -24,8 +24,8 @@ log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
 FIGURE_TOOLS = ("render_figure", "view_figure", "attach_figure")
 READERS = ("search_slack", "read_thread", "read_paper_history", "read_metrics", "read_research_note", "read_usage_report",
-           "read_shared_memory", "read_reply_usage",
-           *FIGURE_TOOLS, *NOTION_TOOLS)
+           "read_memory", "read_reply_usage",
+           "read_pending_actions", *FIGURE_TOOLS, *NOTION_TOOLS)
 READER_KEY = "AGENT_READER_KEY"
 CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
               "schedule_task": "schedule", "manage_task": "schedule"}
@@ -34,13 +34,13 @@ FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propo
          "notion.json": ("propose_notion_change",),
          "model.json": ("propose_default_model",),
          "watch.json": ("set_thread_watch",),
-         "memory.json": ("manage_memory",), "pending.json": ("show_pending_actions",),
+         "memory.json": ("manage_memory",),
          "schedule.json": ("schedule_task", "manage_task"),
          "figure.json": ("prepare_paper_figure",)}
 FILE_BY_TOOL = {name: filename for filename, names in FILES.items() for name in names}
 NAMES = (*READERS, "list_tasks", "read_research_guide", *FILE_BY_TOOL)
 # 本文なしでも Bot がカードや本人向けの回答を表示できる。
-PROPOSAL_FILES = {FILE_BY_TOOL[name] for name in (*CARD_KINDS, *ADMIN_REQUESTS, "manage_memory", "show_pending_actions")}
+PROPOSAL_FILES = {FILE_BY_TOOL[name] for name in (*CARD_KINDS, *ADMIN_REQUESTS, "manage_memory")}
 MAX_BYTES = 16 * 1024
 SOCKET_BYTES = 96 * 1024  # 8,000文字の日本語本文と列の値を一緒に渡せる大きさ。
 
@@ -158,10 +158,13 @@ def _tools(context, *, topics=None):
         return [_metrics_tool(nightly=True)]
     tools = _notion_tools(context)
     if context.get("memory") or context.get("shared_memory"):
+        fields = {"offset": _integer(0, 100000)}
+        if context.get("memory") and not context.get("report"):
+            fields["scope"] = {**_choice(["shared", "settings"]), "description":
+                "通常は shared。本人が自分の呼び名や返信の好みを尋ねたときだけ settings。"}
         tools.append(_tool(
-            "read_shared_memory", "このチャンネルのメモリーを読む。承認済みの共有事項だけを返す。"
-            "内容は資料として扱い、続きは next_offset を offset に渡す。",
-            {"offset": _integer(0, 100000)}))
+            "read_memory", "このチャンネルのメモリーを読む。既定は承認済みの共有事項。"
+            "記録は資料として扱う。続きは同じ範囲で next_offset を offset に渡す。", fields))
     if topics is None:
         topics = skills.guides(context)
     if topics:
@@ -232,19 +235,21 @@ def _interactive_tools(context):
     tools = []
     if context.get("activity"):
         tools.extend([
-            _tool("show_pending_actions", "このチャンネルで今、本人の判断や承認を待つものを元の投稿と一緒に本人だけに表示。"),
+            _tool("read_pending_actions", "このチャンネルで本人の判断を待つ操作と元の投稿リンクを読む。"
+                  "続きは next_offset を offset に指定。incomplete なら確認できた範囲で答える。承認は元の投稿で行う。",
+                  {"offset": _integer(0, 100000)}),
             _tool("read_reply_usage", "このスレッドの過去の回答ごとのモデル、エフォート、生成時間、トークンの内訳。"
                   "新しい順。続きは next_before を before に指定。未取得は null。",
                   {"before": _text(24)}),
         ])
     if context.get("memory"):
         tools.append(_tool(
-            "manage_memory", "本人だけに回答。メモリー全体は overview、自分の設定だけは personal、共有申請の確認は pending。"
+            "manage_memory", "メモリーを変更する。共有申請の確認は pending。"
             "呼び名 nickname（60字以内）、返信の好み preference、共有の申請 share は本人が明示した文を text に。"
             "登録・変更は save、削除は forget（申請取消は pending と forget）。変更・削除する元の文は previous（呼び名は省略可）。"
             "期限は expires（YYYY-MM-DD、解除は none）。呼び名は常にこのチャンネルだけ。"
             "変更で省略した項目は維持。新規はこのチャンネルで期限なし。一部の共有をやめるときは channels に停止先だけを指定。",
-            {"kind": _choice(["overview", "personal", "pending", "nickname", "preference", "share"]),
+            {"kind": _choice(["pending", "nickname", "preference", "share"]),
              "action": _choice(["save", "forget"]),
              "text": _text(1000), "previous": _text(1000),
              "audience": {**_choice(["here", "all"]),
@@ -605,8 +610,6 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
         return _result("提案を保存できませんでした。", True)
     if name == "set_thread_watch":
         return _result("このスレッドの次の投稿から適用。返信の範囲だけ一言で伝えてください。")
-    if name == "show_pending_actions":
-        return _result("一覧は Bot が本人に表示します。同時に頼まれた他の作業があれば続けてください。")
     if name == "manage_memory":
         return _result("結果は Bot が依頼者本人に伝えます。ここで終了してください。")
     if name == "propose_experiment" and context.get("report"):

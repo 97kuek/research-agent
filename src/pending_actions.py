@@ -1,26 +1,29 @@
 """依頼者がこのチャンネルで回答できる確認待ちを、元の投稿に案内する。"""
 
+import json
 import logging
+import re
 import time
 from datetime import datetime
-from itertools import batched
+from itertools import islice
 from zoneinfo import ZoneInfo
 
 from slack_sdk.errors import SlackApiError
 
 from . import approvals, config, controls, feedback, memory_ui, model_updates
-from . import profiles, review_card, slack_delivery, slack_reader, threadstate
-from .slack_blocks import plain
+from . import review_card, slack_reader, threadstate
 
 log = logging.getLogger(__name__)
 
 
-def _cards(states, owner, channel, target, scope_for, experiments_enabled):
+def _cards(states, owner, channel, target, scope_for, experiments_enabled, *, replacing=()):
     now = time.time()
     schedules = None
     pending = None
     for key, state in states.items():
         for kind in ("experiment", "notion", "schedule"):
+            if (key, kind) in replacing:
+                continue
             card = state.get(f"{kind}_cards", {}).get(owner, {})
             values = card.get("values", {})
             if (not card.get("token") or not card.get("ts") or "result" in card
@@ -38,8 +41,6 @@ def _cards(states, owner, channel, target, scope_for, experiments_enabled):
                         owner, channel, target):
                     continue
                 label = "定期実行の" + controls._ACTIONS[card["action"]]
-                if task := values.get("task"):
-                    label += "　" + task.splitlines()[0][:70]
             else:
                 experiment = kind == "experiment"
                 if experiment and not experiments_enabled:
@@ -47,7 +48,7 @@ def _cards(states, owner, channel, target, scope_for, experiments_enabled):
                 until = values["at"] + controls.CARD_TTL
                 if until < now:
                     continue
-                label = "実験の開始　" + values["title"] if experiment else "Notion のページ更新"
+                label = "実験の開始" if experiment else "Notion のページ更新"
                 deadline = datetime.fromtimestamp(until, ZoneInfo(config.SCHEDULE_TIMEZONE))
                 label += f"（{deadline:%m/%d %H:%M %Z} まで）"
             yield card["ts"], label
@@ -62,10 +63,7 @@ def _cards(states, owner, channel, target, scope_for, experiments_enabled):
                     yield message["ts"][-1], "コマンドの実行"
 
 
-def _admin_cards(client, states, owner, channel):
-    for ts, state in controls.improvements().pending_cards(channel, owner):
-        if slack_reader.card_exists(client, channel, ts) is not False:
-            yield ts, "Bot の修正案" if state == "proposed" else "返信や研究手順の改善"
+def _admin_cards(states, owner, channel):
     models = threadstate.get(model_updates.KEY)
     for group, label in (("cards", "既定モデルの変更"), ("effort_cards", "エフォートの変更")):
         for card in models.get(group, {}).values():
@@ -79,48 +77,51 @@ def _admin_cards(client, states, owner, channel):
             yield card["ts"], "Bot の修正内容の確認"
 
 
-def _link(client, channel, ts, label):
-    try:
-        url = slack_reader.permalink(client, channel, ts)
-    except Exception as exc:
-        if isinstance(exc, SlackApiError) and exc.response.get("error") in ("message_not_found", "thread_not_found"):
-            return None
-        log.warning("pending action link unavailable (%s)", type(exc).__name__)
-        return plain(f"{label}\n元の投稿へのリンクを取得できませんでした。")
-    # 依頼文に含まれる記号でリンクを閉じたり、メンションを作ったりできないようにする。
-    title = label.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "｜")
-    return {"type": "section", "text": {"type": "mrkdwn", "verbatim": True, "text": f"<{url}|{title}>"}}
+def _link(client, channel, ts):
+    url = slack_reader.permalink(client, channel, ts)
+    # 指定した投稿のリンクと、返信先を開くための情報だけを渡す。
+    post = re.escape(ts.replace(".", ""))
+    base, _, query = url.partition("?")
+    if len(url) > 2048 or not re.fullmatch(
+            rf"https://[a-zA-Z0-9-]+\.slack(?:-gov)?\.com/archives/{re.escape(channel)}/p{post}/?", base):
+        raise ValueError("判断待ちの元の投稿を確認できません。")
+    return url if re.fullmatch(rf"thread_ts=[0-9]+\.[0-9]+(?:&cid={re.escape(channel)})?", query) else base
 
 
-def show(client, channel, thread, owner, target, *, scope_for, experiments_enabled):
-    """一覧は本人だけに届け、操作時の照合と承認は元のボタンに任せる。"""
-    def post(text, *blocks):
-        slack_delivery.without_retries(client).chat_postEphemeral(
-            channel=channel, thread_ts=thread, user=owner, text=text, blocks=[plain(text), *blocks])
+def read(client, channel, owner, target, profile, *, scope_for, replacing=(), offset=0):
+    """閲覧と承認を分け、依頼文や承認用トークンを含めずに現在の状況だけを返す。"""
+    states = threadstate.channel_threads(channel)
+    cards = dict(_cards(states, owner, channel, target, scope_for, profile.research and profile.experiments,
+                        replacing=replacing))
+    review = threadstate.get("_research_review:" + channel).get("pending") or {}
+    if (review.get("owner") == owner and review.get("scope") == target and review.get("shown")
+            and review_card._current(profile, review)):
+        cards[review["shown"]] = "研究の決まりの見直し（元のスレッドで確認）"
 
-    try:
-        states = threadstate.channel_threads(channel)
-        cards = dict(_cards(states, owner, channel, target, scope_for, experiments_enabled))
-        review = threadstate.get("_research_review:" + channel).get("pending") or {}
-        if (review.get("owner") == owner and review.get("scope") == target and review.get("shown")
-                and review_card._current(profiles.current(client, channel), review)):
-            cards[review["shown"]] = "研究の決まりの見直し（元のスレッドで確認）"
-        shared = 0
-        if channel == config.ADMIN_CHANNEL_ID and owner in config.ADMIN_USER_IDS:
-            cards.update(_admin_cards(client, states, owner, channel))
-            shared = memory_ui.pending_count(client, owner, channel)
-        visible = [link for ts, label in cards.items() if (link := _link(client, channel, ts, label))]
-    except Exception as exc:
-        log.warning("pending actions unavailable (%s)", type(exc).__name__)
-        return post("判断待ちの一覧を確認できませんでした。少し待って、もう一度お尋ねください。")
+    result = {"items": [], "incomplete": bool(replacing)}
+    improvements = {}
+    if channel == config.ADMIN_CHANNEL_ID and owner in config.ADMIN_USER_IDS:
+        cards.update(_admin_cards(states, owner, channel))
+        improvements = dict(controls.improvements().pending_cards(channel, owner))
+        for ts, state in improvements.items():
+            cards[ts] = "Bot の修正案" if state == "proposed" else "返信や研究手順の改善"
+        if not offset:
+            result["pending_memory_shares"] = memory_ui.pending_count(client, owner, channel)
 
-    if not visible and not shared:
-        return post("このチャンネルで、今あなたの判断を待っているものはありません。")
-    title = f"このチャンネルであなたの判断待ち　{len(visible) + shared}件"
-    if shared:
-        title += f"\nメモリーの共有が{shared}件あります。「承認待ちの共有案を見せて」で確認できます。"
-    if not visible:
-        return post(title)
-    for page in batched(visible, 40):
-        post(title, *page)
-        title = "判断待ちの続き"
+    # ページごとに Slack への問い合わせと返却量を抑える。削除済みと照合失敗は区別する。
+    end = offset + 12
+    for ts, label in islice(cards.items(), offset, end):
+        try:
+            if ts in improvements and slack_reader.card_exists(client, channel, ts) is False:
+                continue
+            url = _link(client, channel, ts)
+        except Exception as exc:
+            if isinstance(exc, SlackApiError) and exc.response.get("error") in ("message_not_found", "thread_not_found"):
+                continue
+            log.warning("pending action link unavailable (%s)", type(exc).__name__)
+            result["incomplete"] = True
+            continue
+        result["items"].append({"action": label, "url": url})
+    if end < len(cards):
+        result["next_offset"] = end
+    return json.dumps(result, ensure_ascii=False)

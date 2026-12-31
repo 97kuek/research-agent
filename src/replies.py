@@ -85,7 +85,7 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
     else:
         status = "sent"
 
-    if status == "sent" and not reply["error"] and not (refs or {}).get("shared"):
+    if status == "sent" and not reply["error"] and not memory.consulted(refs):
         current = threadstate.remember(key, reply["scope"], reply["provider"], owner, reply["request"], reply["summary"],
                                        reply["files"], review=reply["review"], attachments_through=reply["through"], ts=ts)
         if current and reply["research"]:

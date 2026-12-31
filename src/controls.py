@@ -133,7 +133,8 @@ def readable_experiment(run, channel, allowed, target):
                 and run.get("scope") == target)
 
 
-def reader(client, channel, owner, allowed, target, directory, context, env, *, connection=None, memories=None):
+def reader(client, channel, owner, allowed, target, directory, context, env, *,
+           connection=None, memories=None, pending_scope=None):
     """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
     def experiment(key):
         run = threadstate.get(key).get("experiment")
@@ -143,14 +144,23 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *, 
     def read(name, args):
         if owner not in allowed:
             raise ValueError("依頼者の権限を確認できません。")
-        if name == "read_reply_usage":
-            from .usage import thread_usage
-
+        if name in ("read_reply_usage", "read_pending_actions"):
             profile = profiles.current(client, channel)
             if not profile or profile.external or scope(profile) != target:
                 raise ValueError("このスレッドの参照範囲を確認できません。")
-            return thread_usage(f"{channel}:{context['activity']}", **args)
-        if name == "read_shared_memory" and memories:
+            key = f"{channel}:{context['activity']}"
+            if name == "read_reply_usage":
+                from .usage import thread_usage
+
+                return thread_usage(key, **args)
+            from . import pending_actions
+
+            # 同じ依頼で差し替える予定のカードは、古いリンクを案内しない。
+            replacing = {(key, kind) for tool, kind in request_tools.CARD_KINDS.items()
+                         if (directory / request_tools.FILE_BY_TOOL[tool]).is_file()}
+            return pending_actions.read(client, channel, owner, target, profile, scope_for=pending_scope,
+                                        replacing=replacing, **args)
+        if name == "read_memory" and memories:
             return memories.read(client, **args)
         if name in ("read_usage_report", "read_paper_history"):
             profile = profiles.current(client, channel)
@@ -164,7 +174,7 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *, 
             context["weekly_read"] = True
             return report
         if name in request_tools.NOTION_TOOLS:
-            if name == "add_notion_page" and ((memories and memories.refs.get("shared"))
+            if name == "add_notion_page" and ((memories and memories.restricted)
                                               or (directory / "memory.json").exists()):
                 raise ValueError("メモリーの処理と Notion への書き込みを別々に依頼してください。")
 
@@ -542,11 +552,6 @@ def prepare_reply(key, ts, directory, context, answer, *, can_share):
         return "提案の内容を読み取れなかったため、設定は変更していません。", []
     if draft := requests.get("manage_memory"):
         return None, [draft] if len(requests) == 1 else []
-    if requests.pop("show_pending_actions", None):
-        # 同時に頼まれた変更を先に反映してから、最新の一覧を本人にだけ表示する。
-        context["show_pending"] = True
-        if not requests:
-            return None, []
     include = [item["arguments"].pop("include_answer", False) for name, item in requests.items()
                if name in request_tools.CARD_KINDS or name in request_tools.ADMIN_REQUESTS]
     if include and len(include) == len(requests) and not any(include):
