@@ -37,12 +37,7 @@ class ExperimentRecordsTest(unittest.TestCase):
     def test_failed_experiment_cannot_supply_a_figure(self):
         self.log.write_text(METRIC)
         record(self.work, KEY, self.run, self.folder, code=7, finished=True)
-        with self.assertRaises(ValueError):
-            figure_data(self.work, KEY, self.run, self.folder)
-
-    def test_figure_never_displays_a_partial_series_with_invalid_metrics(self):
-        self.log.write_text(METRIC + "\nMETRIC {\n" + METRIC)
-        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        self.assertEqual(self.rows("SELECT status, exit_code FROM experiments"), [("failed", 7)])
         with self.assertRaises(ValueError):
             figure_data(self.work, KEY, self.run, self.folder)
 
@@ -81,8 +76,9 @@ class ExperimentRecordsTest(unittest.TestCase):
         self.assertEqual(tail, raw[-12000:].decode("utf-8", errors="replace"))
         self.assertEqual(self.rows("SELECT output_sha256 FROM experiments"), [(hashlib.sha256(raw).hexdigest(),)])
 
-    def test_invalid_values_do_not_become_measurements_or_zeroes(self):
+    def test_invalid_rows_are_excluded_and_prevent_plotting_a_partial_series(self):
         bad = [
+            b"METRIC {",
             b'METRIC {"name":"n","value":null,"unit":"1"}',
             b'METRIC {"name":"n","value":true,"unit":"1"}',
             b'METRIC {"name":"n","value":NaN,"unit":"1"}',
@@ -91,9 +87,11 @@ class ExperimentRecordsTest(unittest.TestCase):
         ]
         # 巨大な通常行の途中にある JSON は取り込まない。
         self.log.write_bytes(b'\n'.join([*bad, b'x' * 4097 + METRIC.encode(), METRIC.encode(), METRIC.encode()]))
-        record(self.work, KEY, self.run, self.folder, code=7, finished=True)
+        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
         self.assertEqual(self.rows("SELECT status, exit_code, invalid_metrics FROM experiments"),
-                         [("failed", 7, len(bad))])
+                         [("succeeded", 0, len(bad))])
+        with self.assertRaisesRegex(ValueError, "測定行"):
+            figure_data(self.work, KEY, self.run, self.folder)
         self.assertEqual(self.rows("SELECT line_no FROM metrics ORDER BY line_no"), [(len(bad)+2,), (len(bad)+3,)])
 
     def test_interrupted_first_record_does_not_block_the_next_experiment(self):

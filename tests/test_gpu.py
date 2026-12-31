@@ -27,20 +27,17 @@ class IdleGPUTest(unittest.TestCase):
         self.assertIn("--id=2", device.args[0])
         self.assertIn(f"--id={UUID}", apps.args[0])
 
-    def test_busy_metrics_identify_the_device_without_exposing_its_id(self):
-        for metrics in ("1, 0, 32, 8192", "0, 1, 32, 8192", "0, 0, 33, 8192"):
-            with self.subTest(metrics=metrics), self.assertRaises(Busy) as err:
-                self.run_smi.side_effect = [result(IDLE.replace("0, 0, 32, 8192", metrics))]
-                idle_gpu(2)
-            self.assertEqual(err.exception.uuid, UUID)
-            self.assertNotIn(UUID, str(err.exception))
-
-    def test_an_idle_sample_does_not_override_a_compute_process(self):
-        self.run_smi.side_effect = [result(IDLE), result(f"gpu_uuid\n{UUID}\n")]
-        with self.assertRaises(Busy) as err:
-            idle_gpu(2)
-        self.assertEqual(err.exception.uuid, UUID)
-        self.assertNotIn(UUID, str(err.exception))
+    def test_metrics_and_compute_processes_block_a_busy_gpu_without_exposing_its_id(self):
+        cases = {metrics: [result(IDLE.replace("0, 0, 32, 8192", metrics))]
+                 for metrics in ("1, 0, 32, 8192", "0, 1, 32, 8192", "0, 0, 33, 8192")}
+        cases["idle_with_process"] = [result(IDLE), result(f"gpu_uuid\n{UUID}\n")]
+        for condition, responses in cases.items():
+            with self.subTest(condition=condition):
+                self.run_smi.side_effect = responses
+                with self.assertRaises(Busy) as err:
+                    idle_gpu(2)
+                self.assertEqual(err.exception.uuid, UUID)
+                self.assertNotIn(UUID, str(err.exception))
 
     def test_unknown_devices_missing_output_and_warnings_stop_the_check(self):
         for responses in ([result(IDLE.replace("2,", "3,", 1))], [result(IDLE.replace("Disabled", "Enabled"))],

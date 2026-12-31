@@ -74,20 +74,18 @@ class ExperimentCommandTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.prepare()
 
-    def test_rejects_nonlocal_scripts_modules_and_argument_paths(self):
+    def test_only_local_python_commands_without_unsafe_arguments_are_accepted(self):
         outside = self.base / "outside.py"
         outside.write_text("pass\n")
         (self.work / "linked.py").symlink_to(self.script)
         (self.work / "alias").symlink_to(self.base)
         (self.work / "hard.py").hardlink_to(outside)
-        for args in ("linked.py", "hard.py", "../outside.py", str(outside), "-m http.server",
-                     "train.py --config alias/secret", "train.py --data .env", "train.py --out=foo,../bad"):
-            with self.subTest(args=args), self.assertRaises(ValueError):
-                self.prepare("python " + args)
-
-    def test_no_inline_commands_shell_or_dangerous_options(self):
-        for command in ("python -cdata.py", "bash run.sh", "uv run python train.py", "python train.py --overwrite",
-                        "python train.py && echo done", "python train.py --name s'u'do"):
+        for command in (
+            "python linked.py", "python hard.py", "python ../outside.py", f"python {outside}", "python -m http.server",
+            "python train.py --config alias/secret", "python train.py --data .env", "python train.py --out=foo,../bad",
+            "python -cdata.py", "bash run.sh", "uv run python train.py", "python train.py --overwrite",
+            "python train.py && echo done", "python train.py --name s'u'do",
+        ):
             with self.subTest(command=command), self.assertRaises(ValueError):
                 self.prepare(command)
 
