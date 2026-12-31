@@ -11,13 +11,12 @@ import stat
 import sys
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from uuid import UUID
 
-from . import jobs, skills
+from . import skills
 from .guarded_shell import _result, mcp_response, serve
-from .improvements import validate_improvement
 from .model_catalog import EFFORTS
 from .notion_api import NotionError
 
@@ -358,9 +357,11 @@ def _schedule_args(args, context):
     previous = next((job for job in context.get("jobs", []) if job["id"] == args.get("job_id")), {})
     defaults = {"timezone": context["timezone"], "lead_minutes": 0}
     if args.get("restore_weekly"):
+        from .jobs import weekly_settings
+
         if "job_id" in args:
             raise ValueError("週報の再登録は、登録済みの予定と分けて依頼してください。")
-        defaults.update(jobs.weekly_settings())
+        defaults.update(weekly_settings())
     for key in ("task", "cron", "timezone", "lead_minutes"):
         if key in previous:
             defaults[key] = previous[key]
@@ -418,6 +419,9 @@ def _validate(name, args, context, schemas):
     if name == "propose_default_model" and not ("model" in args or "effort" in args):
         raise ValueError("変更するモデルかエフォートを指定してください。")
     if name == "propose_improvement":
+        # CLI が依頼ごとに起動するため、Slack SDK や croniter は使う操作で読み込む。
+        from .improvements import validate_improvement
+
         args["reason"], args["instruction"] = validate_improvement(args["reason"], args["instruction"])
     if name == "manage_memory":
         if args["kind"] == "nickname" and len(args.get("text", "")) > 60:
@@ -438,7 +442,9 @@ def _validate(name, args, context, schemas):
                                       or "title" in args and "unique_by" in args):
         raise ValueError("親ページには title、DB には properties と必要に応じて unique_by を指定してください。")
     if name == "schedule_task":
-        jobs.next_time(args["cron"], args["timezone"], args["lead_minutes"], time.time())
+        from .jobs import next_time
+
+        next_time(args["cron"], args["timezone"], args["lead_minutes"], time.time())
     return {"name": name, "arguments": args}
 
 
@@ -543,12 +549,15 @@ def serve_reader(directory, context, env, read):
             yield
             return
         server.daemon_threads = True
-        worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
             yield
         finally:
             stopped.set()
+            # Linux の待受を起こし、次のポーリングまで返信を待たせない。
+            with suppress(OSError):
+                server.socket.shutdown(socket.SHUT_RDWR)
             server.shutdown()
             worker.join()
 

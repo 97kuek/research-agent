@@ -4,6 +4,7 @@ import logging
 import re
 import stat
 import sys
+from functools import lru_cache
 
 import yaml
 
@@ -36,8 +37,14 @@ def _metadata(path):
     match = _HEADER.match(header)
     if not match:
         raise ValueError
-    data = yaml.safe_load(match[1])
-    if not isinstance(data, dict) or data.get("name") != path.parent.name:
+    return _parse_metadata(path.parent.name, match[1])
+
+
+@lru_cache(maxsize=32)
+def _parse_metadata(name, header):
+    """読み取った見出しだけを再利用し、ファイルの安全性と利用範囲は毎回確かめる。"""
+    data = yaml.safe_load(header)
+    if not isinstance(data, dict) or data.get("name") != name:
         raise ValueError
     description = data.get("description")
     meta = data.get("metadata", {})

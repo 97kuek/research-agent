@@ -2,6 +2,7 @@
 
 import json
 import tomllib
+from functools import lru_cache
 from pathlib import Path
 
 # wheel はパッケージの中に、チェックアウトではリポジトリ直下に .agents がある。
@@ -12,8 +13,12 @@ if not PACKAGED:
 PROFILES_DIR = AGENTS_DIR / "profiles"
 
 
+# 内容が同じ間だけ解析結果を使う。テンプレートの修正は次の読み出しで反映する。
+_parse_templates = lru_cache(maxsize=1)(tomllib.loads)
+
+
 def _templates():
-    return tomllib.loads((PROFILES_DIR / "turns.toml").read_text())
+    return _parse_templates((PROFILES_DIR / "turns.toml").read_text())
 
 
 def render(name, **values):
