@@ -248,9 +248,10 @@ class InvitationTest(BotTestCase):
 
     def test_bolt_passes_own_joins_but_filters_own_replies(self):
         manifest = yaml.safe_load((config.CONFIG_DIR / "slack-manifest.yaml").read_text())
-        # README のリンクから作成したアプリでも、手動設定と同じイベントと権限を使う。
-        readme = (config.ROOT_DIR / "README.md").read_text()
-        link = readme.split("[slack-app]: ", 1)[1].splitlines()[0]
+        # 導入ガイドから作成したアプリでも、手動設定と同じイベントと権限を使う。
+        self.assertIn("](docs/setup.md)", (config.ROOT_DIR / "README.md").read_text())
+        guide = (config.ROOT_DIR / "docs/setup.md").read_text()
+        link = guide.split("[slack-app]: ", 1)[1].splitlines()[0]
         params = parse_qs(urlsplit(link).query)
         self.assertEqual(params["new_app"], ["1"])
         self.assertEqual(json.loads(params["manifest_json"][0]), manifest)

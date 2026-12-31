@@ -1,38 +1,28 @@
 # Research Agent のドキュメント
 
-初めて使う人は [Slack に導入する](../README.md#初回セットアップ) か [招待済みのチャンネルで頼む](features.md) から始めてください。
+**初めての方へ**　[Slack に導入する](setup.md) · [招待済みのチャンネルで頼む](features.md)
 
-## どこを読めばいいか
+## 研究する
 
-| 知りたいこと | 読む文書 |
+| やりたいこと | 読むページ |
 | --- | --- |
-| 導入を試す・試用に参加する | [セットアップ](../README.md#初回セットアップ)・[公開前の確認項目と試し方](release.md) |
-| 研究室で役に立った改善をほかの人にも紹介する | [改善を共有する](../CONTRIBUTING.md#改善を共有する) |
-| 研究者と管理者が決めること、機能が満たすべき条件 | [要件定義書](requirements.md) |
-| Slack での頼み方とボタンの意味 | [機能と使い方](features.md)・[自分の判断待ちを確認する](features.md#判断待ちと実行情報) |
-| 会話から覚えること、個人の記録の訂正と研究室での共有 | [メモリー](memory-design.md) |
-| 研究の問い、実験ノート、教訓の残し方 | [研究ごとの記録](research-memory.md) |
-| Notion の接続、共有範囲と書き込み | [Notion の設定](notion.md) |
-| ボタンが残る、実験結果や定期配信が届かない | [ボタンの表示と対処](operations.md#ボタンを押しても反応がないとき)・[配信の復旧](operations.md#終了報告が届かないとき) |
-| 運用と保守 | [実験・予定・改善の承認](operations.md)・[容量の確認と整理](operations.md#容量の確認と整理)・[更新時の注意](operations.md#更新時の注意) |
-| どの処理を変更するか、モデルに何が渡るか | [システム設計と担当コード](architecture.md) |
-| 何をどの表に保存し、どう照合するか | [DB 設計書](database.md) |
-| 要件と実際の動作の差、修正後の確認方法 | [既知の問題](known-issues.md) |
-| [機能ごとのテスト](validation.md#テストを整理した記録)、処理時間、過去のモデル比較 | [検証の記録](validation.md) |
-| コードを変更し、動作を確かめる手順 | [開発ガイド](../CONTRIBUTING.md) |
+| 論文を探す、実験する、図やスライドを作る | [Slack での頼み方](features.md) |
+| 以前の実験を調べる | [研究の問いと方針](research-memory.md) · [実験ノート](research-memory.md#実験ノートの使い方) |
+| 呼び名や返信の好みを変える | [個人のメモリーと研究室の共有事項](memory-design.md) |
+| 論文や議事録を Notion で管理する | [Notion の接続と使い方](notion.md) |
 
-## 一つの実験をたどる
+## 運用する
 
-「検索結果を5件から10件に増やすか」を例にします。
+- **設定**　[既定モデル](setup.md#チャンネルの既定モデルを変更する) · [定期実行](operations.md#繰り返す作業を頼む) · [改善案の承認](operations.md#改善案を管理する)
+- **トラブル**　[接続できない](setup.md#接続できないとき) · [ボタンが反応しない](operations.md#ボタンを押しても反応がないとき) · [結果が届かない](operations.md#終了報告が届かないとき)
+- **保守**　[容量の確認](operations.md#容量の確認と整理) · [更新と復旧](operations.md#更新時の注意) · [既知の問題](known-issues.md)
 
-1. **採用条件を決める**　[研究の問いに立ち返り](research-memory.md#研究の問いに立ち返る)、何問多く正解すれば待ち時間の増加を受け入れるかを決めます。
-2. **開始する**　[実験カード](operations.md#実験を開始する)で本人が条件を確認します。開始すると実験専用の親投稿ができます。
-3. **根拠を確認する**　[実験ノートの使い方](research-memory.md#実験ノートの使い方)にある例で、親投稿から実行条件と測定値をたどれます。
-4. **届かなければ切り分ける**　[終了報告の確認](operations.md#終了報告が届かないとき)で、実験の終了、記録、Slack 配信のどこまで済んだかを確認します。
+## 開発する
 
-## 変更を考えるとき
+| 確認したいこと | 読むページ |
+| --- | --- |
+| 何を満たすか | [要件定義書](requirements.md) · [設計方針](../AGENTS.md) |
+| どこを変えるか | [スキルの追加](../.agents/skills/README.md#スキルを追加するとき) · [担当コード](architecture.md#どこを変更するか) · [データベース](database.md) |
+| どう確かめるか | [開発手順](../CONTRIBUTING.md) · [検証結果](validation.md) · [公開前の確認](release.md) |
 
-- [実験ノートの再設計案](experiment-notebook-design.md)で、記録の重複と SQLite を残す理由を確認できます。
-- [設計思想](../AGENTS.md)に沿って、[モデルに渡す指示](../.agents/README.md)や[既存のスキル](../.agents/skills/README.md)で対応できるかを確かめます。
-- 仕様を変えるときは要件と確認条件を先に揃え、影響する設計・保存形式・操作手順を更新します。再現した不具合は、修正を確認した時点で既知の問題から外します。
-- [常駐型エージェントの調査](always-on-research.md)は設計の参考資料です。[Meta Muse](meta-muse.md)、[Claude Duet](claude-duet.md)、[OpenAI Dots](openai-dots.md) の事例と、検討中の案を収録しています。
+設計の参考資料　[常駐型エージェントの比較](always-on-research.md) · [実験ノートの再設計案](experiment-notebook-design.md)
