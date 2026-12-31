@@ -130,22 +130,6 @@ class SlackReaderTest(unittest.TestCase):
             earlier={"1.1": ["3.1", "4.1"]})
         self.assertEqual([p["本文"] for p in chats[0]["会話"]], ["［省略］ 比較して", "再開後の相談"])
 
-    def test_search_can_find_a_reply_and_identify_its_parent(self):
-        parent = message(PARENT, "▶︎設定の比較", reply_count=2)
-        self.client.conversations_history.return_value = {"messages": [parent]}
-        replies = self.client.conversations_replies
-        replies.return_value = {"messages": [
-            parent,
-            message("1700000001.000001", "正解率を優先する", thread_ts=PARENT, user="U9"),
-            message("1700000002.000001", "正解率の下限は92%", thread_ts=PARENT, user="U2"),
-        ]}
-        result = content(slack_reader.search_slack(self.client, "C1", self.allowed, "正解率"))
-        self.assertIn("正解率の下限は92%", result)
-        self.assertIn(PARENT, result)
-        self.assertNotIn("正解率を優先する", result)
-        self.assertEqual(replies.call_args.kwargs["channel"], "C1")
-        self.assertEqual(replies.call_args.kwargs["ts"], PARENT)
-
     def test_memory_operations_are_hidden_in_search_history_and_experiment_reports(self):
         parent = message(PARENT, "架空のメモ", reply_count=3)
         self.client.conversations_history.return_value = {"messages": [parent]}
@@ -165,7 +149,14 @@ class SlackReaderTest(unittest.TestCase):
                 self.assertNotIn("設定", result)
                 self.assertNotIn("本人画面", result)
 
-    def test_thread_accepts_parent_timestamp_notebook_key_and_slack_link(self):
+    def test_thread_reads_only_local_timestamps_keys_and_slack_links(self):
+        for thread in (f"C2:{PARENT}", "C1:invalid", "", f"C1:{PARENT}:extra",
+                       "https://workspace.slack.com/archives/C2/p1700000000000001"):
+            with self.subTest(thread=thread), self.assertRaises(ValueError):
+                slack_reader.read_thread(self.client, "C1", self.allowed, thread)
+        self.client.conversations_replies.assert_not_called()
+        self.client.conversations_history.assert_not_called()
+
         replies = self.client.conversations_replies
         replies.return_value = {"messages": [
             message(PARENT, "▶︎精度と速度の比較", user="UBOT", bot_id="BBOT"),
@@ -323,14 +314,6 @@ class SlackReaderTest(unittest.TestCase):
             self.assertNotIn("next_after", data)
             self.assertNotIn("内部メモ", str(data))
 
-    def test_invalid_or_foreign_thread_never_reads_messages(self):
-        for thread in (f"C2:{PARENT}", "C1:invalid", "", f"C1:{PARENT}:extra",
-                       "https://workspace.slack.com/archives/C2/p1700000000000001"):
-            with self.subTest(thread=thread), self.assertRaises(ValueError):
-                slack_reader.read_thread(self.client, "C1", self.allowed, thread)
-        self.client.conversations_replies.assert_not_called()
-        self.client.conversations_history.assert_not_called()
-
     def test_inaccessible_or_mismatched_channel_stops_before_reading_messages(self):
         channel = self.client.conversations_info.return_value["channel"]
         for changes in ({"id": "C2"}, {"is_member": False}, {"is_archived": True}):
@@ -341,22 +324,24 @@ class SlackReaderTest(unittest.TestCase):
         self.client.conversations_replies.assert_not_called()
         self.client.conversations_history.assert_not_called()
 
-    def test_search_and_thread_exclude_unapproved_authors_and_private_fields(self):
-        page = {"messages": [
-            message(PARENT, "比較の条件", files=[{"url_private": "https://example.org/private-file"}],
-                    metadata={"event_payload": {"note": "内部メモ"}}),
-            message("1700000001.000001", "比較の依頼", user="U9"),
-            message("1700000002.000001", "比較した別アプリ", bot_id="BOTHER"),
-            message("1700000003.000001", "比較の結果", user="UBOT", bot_id="BBOT"),
+    def test_search_and_thread_keep_visible_replies_and_strip_private_fields(self):
+        parent = message(PARENT, "比較の条件", reply_count=4, files=[{"url_private": "https://example.org/private-file"}],
+                         metadata={"event_payload": {"note": "内部メモ"}})
+        self.client.conversations_history.return_value = {"messages": [parent]}
+        replies = self.client.conversations_replies
+        replies.return_value = {"messages": [
+            parent, message("1700000001.000001", "比較の依頼", user="U9", thread_ts=PARENT),
+            message("1700000002.000001", "比較した別アプリ", bot_id="BOTHER", thread_ts=PARENT),
+            message("1700000003.000001", "比較の結果", user="UBOT", bot_id="BBOT", thread_ts=PARENT),
+            message("1700000004.000001", "比較した回答の精度は92%", user="U2", thread_ts=PARENT),
         ]}
-        self.client.conversations_history.return_value = page
-        self.client.conversations_replies.return_value = {
-            "messages": [{**post, "thread_ts": PARENT} for post in page["messages"]],
-        }
         for tool, argument in ((slack_reader.search_slack, "比較"), (slack_reader.read_thread, PARENT)):
             with self.subTest(tool=tool.__name__):
+                replies.reset_mock()
                 result = content(tool(self.client, "C1", self.allowed, argument))
-                self.assertIn("比較の条件", result)
-                self.assertIn("比較の結果", result)
+                self.assertEqual(replies.call_args.kwargs["channel"], "C1")
+                self.assertEqual(replies.call_args.kwargs["ts"], PARENT)
+                for visible in ("比較の条件", "比較の結果", "精度は92%", f"C1:{PARENT}"):
+                    self.assertIn(visible, result)
                 for hidden in ("比較の依頼", "比較した別アプリ", "private-file", "内部メモ"):
                     self.assertNotIn(hidden, result)

@@ -49,20 +49,18 @@ class ModelCatalogTest(unittest.TestCase):
         self.path.write_text(json.dumps({"models": models + list(extra), "fetched_at": FETCHED}))
 
     def test_only_current_official_models_and_visible_codex_ids_are_offered(self):
+        self.assertNotIn("luna", catalog.discover(now=NOW))
         self.cache("gpt-7-sol", "gpt-6.2-sol-preview", "gpt-6-luna", extra=[
             {"slug": "gpt-6.3-astra", "visibility": "hide"}, {"slug": "gpt-6.1-terra"},
         ])
+        for now in (NOW - 1, NOW + 86401):
+            with self.subTest(cache_age=now - NOW):
+                self.assertNotIn("luna", catalog.discover(now=now))
         latest = catalog.discover(now=NOW)
         self.assertEqual({alias: model["id"] for alias, model in latest.items()}, {
             "luna": "gpt-6-luna", "opus": "claude-opus-5-6",
             "haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-6",
         })
-
-    def test_codex_visibility_requires_a_fresh_cache(self):
-        self.assertNotIn("sol", catalog.discover(now=NOW))
-        self.cache("gpt-6.2-sol")
-        for now in (NOW - 1, NOW + 86401):
-            self.assertNotIn("sol", catalog.discover(now=now))
 
     def test_missing_official_sources_do_not_produce_candidates_or_follow_redirects(self):
         self.cache("gpt-6.2-sol")

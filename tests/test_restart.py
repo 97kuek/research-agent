@@ -1,129 +1,34 @@
-"""bot の再起動で止まったターンの続き（threadstate.turn、bot.resume_thread、cli.stop_leftovers）を確かめる。
+"""返信・会話・コマンドの途中で Bot が停止した場合の復旧。"""
 
-再起動で bot が死ぬと finally は走らないので、依頼を子プロセスで動かして本当に SIGKILL で殺し、そのあとに bot.main を動かす。
-
-実行: uv run python -m unittest discover -s tests
-"""
-
-import json
 import logging
 import os
 import signal
 import tempfile
 import threading
 import time
-import traceback
 import unittest
-import warnings
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from bot_case import BotTestCase
+from restart_case import REPLY, SESSION, RestartTestCase, die, init, init_and_die
 from src import approvals, cli, profiles, threadstate  # noqa: E402
 from src.config import RESTART_GIVE_UP, RESTART_NOTICE  # noqa: E402
 
 KEY = "C1:100.1"
-SESSION = "session-1"
-REPLY = "返答"
-
-
-def init(on_event):
-    """claude は最初のイベントでセッション ID を出す。"""
-    on_event({"type": "system", "subtype": "init", "session_id": SESSION})
-
-
-def die(on_event=None):
-    os.kill(os.getpid(), signal.SIGKILL)
-
-
-def init_and_die(on_event):
-    init(on_event)
-    die()
-
-
-class RestartTestCase(BotTestCase):
-    """状態は一時的なフォルダに置き、Claude の実行と投稿はファイルに残す（子プロセスの分も読めるように）。"""
-
-    def setUp(self):
-        super().setUp()
-        self.client = mock.MagicMock()
-        self.client.chat_postMessage.return_value = {"ts": "300.1"}
-        self.profile = profiles.Profile("default", "指示", "{}", self.folder / "work")
-        self.during_claude = init
-        self.mocks = {name: mock.Mock() for name in ("stop_leftovers", "socket")}
-        patches = (
-            (profiles, "for_channel", lambda client, channel: self.profile),
-            (self.bot, "ALLOWED_USER_IDS", {"U1"}),
-            (self.bot, "WORK_DIR", self.folder / "work"),
-            (self.bot, "run_claude", self.fake_claude),
-            (self.bot, "post_reply", self.fake_post),
-            (self.bot, "stop_leftovers", self.mocks["stop_leftovers"]),
-            (self.bot.memory, "start", mock.Mock()),
-            (self.bot.scheduler, "start", mock.Mock()),
-            (self.bot.app, "client", self.client),
-        )
-        for target, attr, value in patches:
-            self.enterContext(mock.patch.object(target, attr, value))
-
-    def fake_claude(self, prompt, session, model, profile, on_event, env=None):
-        run = {"prompt": prompt, "session": session, "model": model, "effort": profile.effort, "system": profile.prompt}
-        self._append("claude.jsonl", run)
-        self.during_claude(on_event)
-        return REPLY, SESSION, False
-
-    def fake_post(self, client, channel, thread_ts, text, *, reply_id=None, metadata=None):
-        self._append("posts.jsonl", text)
-        return "300.1"
-
-    def _append(self, name, item):
-        with open(self.folder / name, "a") as f:
-            f.write(json.dumps(item, ensure_ascii=False) + "\n")
-
-    def _read(self, name):
-        path = self.folder / name
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-
-    def runs(self):
-        return self._read("claude.jsonl")
-
-    def posts(self):
-        return self._read("posts.jsonl")
-
-    def request(self, prompt="元の依頼", ts="200.1", model="opus", user="U1", **kwargs):
-        event = {"channel": "C1", "ts": ts, "thread_ts": "100.1", "user": user}
-        self.bot.handle_request(self.client, event, prompt, model, **kwargs)
-
-    def start_bot(self):
-        """bot を起動して、続きのターンが終わるのを待つ。"""
-        with mock.patch.object(self.bot, "_serve_slack", self.mocks["socket"]):
-            self.bot.main()
-        for thread in threading.enumerate():
-            if thread.name.startswith("resume-"):
-                thread.join(30)
-
-    def in_bot_process(self, work):
-        """work を別のプロセスで動かして、終わるのを待つ。プロセスの終わり方（waitpid の status）を返す。"""
-        with warnings.catch_warnings():
-            # ほかのテストのスレッドが残っていると警告が出る。子プロセスは固まったら SIGALRM で死ぬので、テストは止まらない
-            warnings.simplefilter("ignore", DeprecationWarning)
-            pid = os.fork()
-        if pid == 0:
-            signal.alarm(30)
-            try:
-                work()
-                os._exit(0)
-            except BaseException:
-                traceback.print_exc()
-                os._exit(1)
-        return os.waitpid(pid, 0)[1]
-
-    def killed_in(self, work):
-        status = self.in_bot_process(work)
-        self.assertTrue(os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, f"not killed: {status}")
 
 
 class ResumeTest(RestartTestCase):
+    def defer_reply(self):
+        with mock.patch.object(self.bot, "post_reply", side_effect=ConnectionRefusedError()):
+            self.request()
+        return threadstate.get(KEY)["replies"]["200.1"]
+
+    def interrupt_turn(self):
+        self.during_claude = init_and_die
+        self.killed_in(self.request)
+        self.during_claude = init
+
     def test_reconnect_only_sends_the_saved_answer_and_its_attachments(self):
         def prepare(_):
             outbox = self.profile.work_dir / "outbox/reply-C1-200.1"
@@ -132,9 +37,7 @@ class ResumeTest(RestartTestCase):
 
         self.during_claude = prepare
         self.client.files_upload_v2.return_value = {"ok": True}
-        with mock.patch.object(self.bot, "post_reply", side_effect=ConnectionRefusedError()):
-            self.request()
-        pending = threadstate.get(KEY)["replies"]["200.1"]
+        pending = self.defer_reply()
         self.assertNotIn("receipt", pending)
         self.start_bot()
         self.assertFalse(self.bot.accept({"user": "U1", "channel": "C1", "thread_ts": "100.1", "ts": "200.1"}))
@@ -188,23 +91,19 @@ class ResumeTest(RestartTestCase):
         self.assertEqual(len(self.runs()), 1)
 
     def test_a_deferred_reply_never_follows_a_changed_workspace(self):
-        with mock.patch.object(self.bot, "post_reply", side_effect=ConnectionRefusedError()):
-            self.request()
-        later = threadstate.get(KEY)["replies"]["200.1"]["retry_at"] + 1
+        pending = self.defer_reply()
         with (mock.patch.object(profiles, "current", return_value=replace(self.profile, work_dir=self.folder)),
-              mock.patch("time.time", return_value=later)):
+              mock.patch("time.time", return_value=pending["retry_at"] + 1)):
             self.bot.retry_replies(self.client)
         self.assertEqual(self.posts(), [])
         self.assertEqual(threadstate.get(KEY)["deliveries"]["200.1"]["status"], "access_changed")
         self.assertNotIn("replies", threadstate.get(KEY))
 
     def test_late_delivery_does_not_reopen_a_later_request_on_restart(self):
-        with mock.patch.object(self.bot, "post_reply", side_effect=ConnectionRefusedError()):
-            self.request()
+        pending = self.defer_reply()
         self.request("次の依頼", ts="200.2")
-        later = threadstate.get(KEY)["replies"]["200.1"]["retry_at"] + 1
         with (mock.patch.object(profiles, "current", return_value=self.profile),
-              mock.patch("time.time", return_value=later)):
+              mock.patch("time.time", return_value=pending["retry_at"] + 1)):
             self.bot.retry_replies(self.client)
         self.start_bot()
         for ts in ("200.1", "200.2"):
@@ -212,9 +111,7 @@ class ResumeTest(RestartTestCase):
         self.assertEqual(threadstate.get(KEY)["context"]["last_ts"], "200.2")
 
     def test_killed_turn_continues_once_in_the_same_session(self):
-        self.during_claude = init_and_die
-        self.killed_in(self.request)
-        self.during_claude = init
+        self.interrupt_turn()
         self.start_bot()
         first, second = self.runs()
         self.assertIsNone(first["session"])
@@ -238,19 +135,15 @@ class ResumeTest(RestartTestCase):
         self.assertEqual(threadstate.take_unfinished_turns(), {})
 
     def test_revoked_user_is_not_resumed_or_notified(self):
-        self.during_claude = init_and_die
-        self.killed_in(self.request)
-        self.during_claude = init
+        self.interrupt_turn()
         with mock.patch.object(self.bot, "ALLOWED_USER_IDS", set()):
             self.start_bot()
         self.assertEqual(len(self.runs()), 1)
         self.assertFalse(self.posts())
 
     def test_changed_workspace_is_not_resumed(self):
-        self.during_claude = init_and_die
-        self.killed_in(self.request)
+        self.interrupt_turn()
         self.profile = replace(self.profile, work_dir=self.folder / "other")
-        self.during_claude = init
         self.start_bot()
         self.assertEqual(len(self.runs()), 1)
         self.assertIn("作業場", self.posts()[-1])

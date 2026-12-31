@@ -65,6 +65,10 @@ class ModelUpdateTest(unittest.TestCase):
     def default(self, channel="C1"):
         return updates.defaults_for(channel, self.profile)[0]
 
+    def offer_to_both_channels(self):
+        self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
+        updates.scan(self.client)
+
     def test_initial_models_respect_installed_clis_explicit_settings_and_previous_approvals(self):
         study = replace(self.profile, model=None, effort="medium")
         threadstate.update(updates.KEY, channels={"C2": dict(id="haiku", base="sonnet",
@@ -110,9 +114,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual(updates.defaults_for("C2", self.profile), ("sonnet", "medium"))
 
     def test_reclick_only_redisplays_the_saved_selection_to_the_original_admin(self):
-        self.default()
-        self.default("C2")
-        updates.scan(self.client)
+        self.offer_to_both_channels()
         with patch.object(self.client, "chat_update", side_effect=TimeoutError) as first:
             self.press(select=["C1"])
         self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
@@ -135,9 +137,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.run.assert_called_once()
 
     def test_stale_result_cannot_replace_a_new_offer_for_part_of_the_group(self):
-        self.default()
-        self.default("C2")
-        updates.scan(self.client)
+        self.offer_to_both_channels()
         with patch.object(self.client, "chat_update", return_value={"ts": "200.1", "channel": "C8"}):
             self.press(apply=False)
         self.client.chat_postEphemeral.assert_called_once()
@@ -192,8 +192,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual(updates.defaults_for("C1", self.profile), (SOL["id"], "low"))
 
     def test_daily_scan_batches_checks_and_does_not_repeat_pending_or_dismissed_offers(self):
-        self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
-        updates.scan(self.client)
+        self.offer_to_both_channels()
         updates.scan(self.client)
         self.discover.assert_called_once()
         self.run.assert_called_once()
@@ -265,15 +264,12 @@ class ModelUpdateTest(unittest.TestCase):
             self.assertEqual(self.default(channel), SOL["id"] if channel in chosen else "sol")
 
     def test_missing_wrong_or_unauthorized_selection_never_changes_defaults(self):
-        self.default()
-        self.default("C2")
-        updates.scan(self.client)
+        self.offer_to_both_channels()
         self.press()
-        self.press(state={})
-        self.press(select=["C1"], user="U1")
-        self.press(select=["C1"], ts="100.1")
-        self.press(select=["C1"], token="wrong")
-        self.press(select=["C1"], channel="C1")
+        for change in (dict(state={}), dict(user="U1"), dict(ts="100.1"), dict(token="wrong"), dict(channel="C1")):
+            with self.subTest(change=change):
+                self.press(select=["C1"], **change)
+                self.client.chat_update.assert_not_called()
         with patch.dict(self.admin, is_ext_shared=True):
             self.press(select=["C1"])
         block = self.client.chat_postMessage.call_args.kwargs["blocks"][1]["block_id"]
@@ -285,9 +281,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
 
     def test_workspace_change_during_probe_blocks_the_whole_batch_but_not_a_valid_subset(self):
-        self.default()
-        self.default("C2")
-        updates.scan(self.client)
+        self.offer_to_both_channels()
         self.clock.time.return_value += updates.DAY + 1
 
         def move_workspace(candidate, effort):
@@ -302,11 +296,12 @@ class ModelUpdateTest(unittest.TestCase):
         self.press(select=["C1"])
         self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
 
-    def test_old_or_unknown_versions_are_never_replaced_by_an_available_version(self):
+    def test_codex_checks_requested_version_and_rejects_replaced_button(self):
         for model in ("gpt-6.1-sol", "gpt-6.3-sol-preview", "Sol 6.30", "Claude Sol 6.3"):
-            updates.request(self.client, "C1", model)
-        self.run.assert_not_called()
-        self.client.chat_postMessage.assert_not_called()
+            with self.subTest(model=model):
+                updates.request(self.client, "C1", model)
+                self.run.assert_not_called()
+                self.client.chat_postMessage.assert_not_called()
         updates.request(self.client, "C1", SOL["id"].upper())
         argv = self.run.call_args.args[0]
         self.assertEqual(argv[argv.index("--model") + 1], SOL["id"])
@@ -314,9 +309,6 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertIn("read-only", argv)
         self.assertNotIn("private", str(self.run.call_args))
         self.assertEqual(self.default(), "sol")
-
-    def test_replacing_pending_proposal_disables_the_old_button(self):
-        updates.request(self.client, "C1", "sol")
         self.discover.return_value = {"sol": {**SOL, "id": "gpt-7-sol"}}
         updates.request(self.client, "C1", "sol")
         self.press(number=1)
@@ -328,9 +320,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertNotIn(SOL["id"], config.MODELS)
 
     def test_manual_request_replaces_only_its_channel_and_requires_new_approval(self):
-        self.default()
-        self.default("C2")
-        updates.scan(self.client)
+        self.offer_to_both_channels()
         # 旧版には自動通知かどうかの記録がなくても、明示的な変更依頼を優先する。
         with threadstate.edit(updates.KEY) as state:
             state["cards"]["C1"].pop("automatic")
@@ -388,9 +378,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual((self.default(), self.default("C2")), (config.MODELS["astra"]["id"], "sol"))
 
     def test_failed_group_refresh_is_retried_without_applying_the_stale_selection(self):
-        self.default()
-        self.default("C2")
-        updates.scan(self.client)
+        self.offer_to_both_channels()
         with patch.object(self.client, "chat_update", side_effect=TimeoutError):
             updates.request(self.client, "C1", "astra")
         self.press(select=["C1", "C2"])

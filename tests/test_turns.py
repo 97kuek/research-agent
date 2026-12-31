@@ -11,16 +11,20 @@ from src import approvals, profiles, threadstate
 
 
 class TurnsInAThreadTest(BotTestCase):
-    def test_public_error_has_a_next_step_without_provider_output(self):
+    def request(self, runner):
         profile = profiles.load(profiles.DEFAULT_PROFILE, {"work_dir": str(self.folder)})
         with (mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"test"}),
-              mock.patch.object(self.bot, "run_claude", return_value=("CLI error: /private", None, True)),
+              mock.patch.object(self.bot, "run_claude", side_effect=runner),
               mock.patch.object(self.bot, "post_reply", return_value="300.1") as post,
               mock.patch.object(profiles, "for_channel", return_value=profile)):
             self.bot.handle_request(mock.MagicMock(), {"channel": "C1", "ts": "100.1", "user": "test"}, "調査", "sonnet")
-        self.assertNotIn("private", post.call_args.args[3])
-        self.assertIn("このスレッド", post.call_args.args[3])
-        self.assertEqual(json.loads((self.folder / "usage.jsonl").read_text())["failure"], "cli")
+        return post.call_args.args[3], json.loads((self.folder / "usage.jsonl").read_text())
+
+    def test_public_error_has_a_next_step_without_provider_output(self):
+        text, record = self.request([("CLI error: /private", None, True)])
+        self.assertNotIn("private", text)
+        self.assertIn("このスレッド", text)
+        self.assertEqual(record["failure"], "cli")
 
     def test_a_timeout_continues_once_in_the_same_session(self):
         calls = []
@@ -32,17 +36,9 @@ class TurnsInAThreadTest(BotTestCase):
                 raise subprocess.TimeoutExpired("claude", 1800)
             return "返答", "session-1", False
 
-        profile = profiles.load(profiles.DEFAULT_PROFILE, {"work_dir": str(self.folder)})
-        with (
-            mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"test"}),
-            mock.patch.object(self.bot, "run_claude", side_effect=claude),
-            mock.patch.object(self.bot, "post_reply", return_value="300.1") as post,
-            mock.patch.object(profiles, "for_channel", return_value=profile),
-        ):
-            self.bot.handle_request(mock.MagicMock(), {"channel": "C1", "ts": "100.1", "user": "test"}, "長い依頼", "sonnet")
+        text, record = self.request(claude)
         self.assertEqual(calls, [None, "session-1"])
-        self.assertEqual(post.call_args.args[3], "返答")
-        record = json.loads((self.folder / "usage.jsonl").read_text())
+        self.assertEqual(text, "返答")
         self.assertEqual((record["attempts"], record["timeouts"], record["failure"]), (2, 1, None))
 
 
@@ -109,25 +105,7 @@ class ApprovalMessagesTest(BotTestCase):
             self.press(self.bot.APPROVE_ACTION, message_ts, **kwargs)
         self.assertEqual(used, [[True, False]])
 
-    def test_a_text_reply_cannot_approve_a_push_and_the_button_stays_available(self):
-        self.ask("git push origin topic")
-        self.reply("承認")
-        self.runner.assert_not_called()
-        self.client.chat_delete.assert_not_called()
-        self.assertFalse(approvals.consume(self.KEY, "git push origin topic"))
-        self.assertEqual(len(approvals.pending(self.KEY)), 1)
-        self.approve_and_run("201.1", "git push origin topic")
-        self.assertEqual(self.deleted(), ["201.1"])
-        self.assertTrue(self.runner.call_args.args[0].startswith("【承認】"))
-        self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [])
-
-    def test_unused_permission_expires_when_the_approved_turn_ends(self):
-        self.ask()
-        self.press(self.bot.APPROVE_ACTION, "201.1")
-        self.runner.assert_called_once()
-        self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
-
-    def test_stale_group_button_cannot_approve_the_remaining_subset(self):
+    def test_partial_withdrawal_invalidates_old_button_and_reposts_remaining_commands(self):
         first = approvals.request(self.KEY, "bash a.sh", "GPU を使う実行")
         second = approvals.request(self.KEY, "bash b.sh", "GPU を使う実行")
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
@@ -136,6 +114,20 @@ class ApprovalMessagesTest(BotTestCase):
         self.runner.assert_not_called()
         self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
         self.assertEqual([item["id"] for item in approvals.pending(self.KEY)], [second])
+        approvals.request(self.KEY, "bash c.sh", "GPU を使う実行")
+        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        self.assertEqual(self.deleted(), ["201.1"])
+        text = self.posted()["text"]
+        self.assertNotIn("bash a.sh", text)
+        self.assertIn("bash b.sh", text)
+        self.assertIn("bash c.sh", text)
+        buttons = self.posted()["blocks"][-1]["elements"]
+        self.assertEqual([b["text"]["text"] for b in buttons], ["全2件を承認", "全2件を却下"])
+        self.press(self.bot.APPROVE_ACTION, "202.1")
+        prompt = self.runner.call_args.args[0]
+        self.assertIn("bash b.sh", prompt)
+        self.assertIn("bash c.sh", prompt)
+        self.assertNotIn("bash a.sh", prompt)
 
     def test_one_long_command_is_shown_in_full_before_approval(self):
         command = "bash train.sh " + "x" * (2 * self.bot.SLACK_CHUNK) + " --last-argument"
@@ -163,28 +155,7 @@ class ApprovalMessagesTest(BotTestCase):
         self.approve_and_run("206.1", command, ids=request_id)
         self.assertEqual(self.deleted(), ["205.1", "206.1"])
 
-    def test_the_rest_of_a_partly_withdrawn_request_is_posted_again(self):
-        approvals.request(self.KEY, "bash a.sh", "GPU を使う実行")
-        approvals.request(self.KEY, "bash b.sh", "GPU を使う実行")
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
-        withdrawn = approvals.pending(self.KEY)[0]
-        approvals.withdraw(self.KEY, [withdrawn["id"]])
-        approvals.request(self.KEY, "bash c.sh", "GPU を使う実行")
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
-        self.assertEqual(self.deleted(), ["201.1"])
-        text = self.posted()["text"]
-        self.assertNotIn("bash a.sh", text)
-        self.assertIn("bash b.sh", text)
-        self.assertIn("bash c.sh", text)
-        buttons = self.posted()["blocks"][-1]["elements"]
-        self.assertEqual([b["text"]["text"] for b in buttons], ["全2件を承認", "全2件を却下"])
-        self.press(self.bot.APPROVE_ACTION, "202.1")
-        prompt = self.runner.call_args.args[0]
-        self.assertIn("bash b.sh", prompt)
-        self.assertIn("bash c.sh", prompt)
-        self.assertNotIn("bash a.sh", prompt)
-
-    def test_pending_card_is_shown_once_with_confirmation_only_on_approval(self):
+    def test_preview_shows_the_card_once_and_expires_unused_permission(self):
         self.ask()
         self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
         self.client.chat_delete.assert_not_called()
@@ -201,6 +172,9 @@ class ApprovalMessagesTest(BotTestCase):
         # 承認だけ、触っただけで走らないよう確認を挟む
         self.assertIn("confirm", approve)
         self.assertNotIn("confirm", reject)
+        self.press(self.bot.APPROVE_ACTION, "201.1")
+        self.runner.assert_called_once()
+        self.assertFalse(approvals.consume(self.KEY, "bash train.sh"))
 
     def test_rejection_survives_delivery_of_the_earlier_answer(self):
         scope = threadstate.get(self.KEY)["context"]["scope"]
@@ -257,7 +231,7 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertEqual(self.deleted(), ["201.1"])
         self.assertFalse(approvals.pending(self.KEY))
 
-    def test_only_requester_can_approve_or_reject(self):
+    def test_only_requesters_button_can_authorize_a_push(self):
         self.ask("git push")
         for user in ("U9", "peer"):
             for action in (self.bot.APPROVE_ACTION, self.bot.REJECT_ACTION):
@@ -265,11 +239,17 @@ class ApprovalMessagesTest(BotTestCase):
                     self.press(action, "201.1", user=user)
                     self.runner.assert_not_called()
                     self.assertTrue(approvals.pending(self.KEY))
-        self.reply("承認", user="peer")
-        self.runner.assert_not_called()
-        self.client.chat_delete.assert_not_called()
-        self.assertFalse(approvals.consume(self.KEY, "git push"))
+        for user in ("test", "peer"):
+            with self.subTest(text_approval=user):
+                self.reply("承認", ts="300.1" if user == "test" else "300.2", user=user)
+                self.runner.assert_not_called()
+                self.client.chat_delete.assert_not_called()
+                self.assertFalse(approvals.consume(self.KEY, "git push"))
+                self.assertEqual(len(approvals.pending(self.KEY)), 1)
         self.approve_and_run("201.1", "git push")
+        self.assertEqual(self.deleted(), ["201.1"])
+        self.assertTrue(self.runner.call_args.args[0].startswith("【承認】"))
+        self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [])
 
     def test_same_command_by_two_requesters_gets_independent_buttons(self):
         first = approvals.request(self.KEY, "git push", "push")
@@ -288,20 +268,6 @@ class ApprovalMessagesTest(BotTestCase):
 
 
 class DeliveryTest(BotTestCase):
-    def test_only_a_rejected_block_is_sent_again_as_text(self):
-        client = mock.Mock()
-        for failure in [TimeoutError(), self.bot.SlackApiError("Slack", {"error": "ratelimited"})]:
-            client.chat_postMessage.reset_mock()
-            client.chat_postMessage.side_effect = failure
-            with self.assertRaises(type(failure)):
-                self.bot.post_reply(client, "C1", "100.1", "本文")
-            self.assertEqual(client.chat_postMessage.call_count, 1)
-        rejected = self.bot.SlackApiError("Slack", {"error": "invalid_blocks"})
-        client.chat_postMessage.side_effect = [rejected, {"ts": "200.1"}]
-        self.bot.post_reply(client, "C1", "100.1", "本文")
-        client.chat_postMessage.assert_called_with(channel="C1", thread_ts="100.1", text="本文")
-        self.assertFalse((self.folder / "ratings.sqlite3").exists())
-
     def test_only_confirmed_files_are_sent_and_uncertain_uploads_are_not_retried(self):
         client = mock.Mock()
         client.chat_postMessage.return_value = {"ts": "200.1"}

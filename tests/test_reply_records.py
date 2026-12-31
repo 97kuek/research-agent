@@ -6,12 +6,14 @@ from contextlib import closing
 from unittest import mock
 
 from bot_case import BotTestCase
+from src import slack_delivery
 
 
 class ReplyRecordsTest(BotTestCase):
     def setUp(self):
         super().setUp()
         self.db = self.folder / "ratings.sqlite3"
+        self.saved = []
         self.client = mock.Mock()
         self.client.chat_postMessage.side_effect = lambda **kw: {
             "ok": True, "channel": kw["channel"], "ts": f"200.{self.client.chat_postMessage.call_count}"}
@@ -22,12 +24,12 @@ class ReplyRecordsTest(BotTestCase):
 
     def test_only_the_last_chunk_is_linked_to_usage_and_no_buttons_or_footer_are_sent(self):
         self.bot.post_reply(self.client, "C1", "100.1", "通知")
+        self.assertFalse(self.db.exists())
         ts = self.bot.post_reply(self.client, "C1", "100.1", "x" * (self.bot.SLACK_CHUNK + 1),
                                  reply_id="example")
-        notice, first, last = self.client.chat_postMessage.call_args_list
-        for call in (notice, first):
+        self.assertEqual(self.client.chat_postMessage.call_count, 3)
+        for call in self.client.chat_postMessage.call_args_list:
             self.assertEqual([b["type"] for b in call.kwargs["blocks"]], ["markdown"])
-        self.assertEqual([b["type"] for b in last.kwargs["blocks"]], ["markdown"])
         self.assertEqual(self.rows("SELECT channel,thread_ts,message_ts,reply_id FROM replies"),
                          [("C1", "100.1", ts, "example")])
         self.assertEqual(self.rows("SELECT name FROM sqlite_master WHERE name='ratings'"), [])
@@ -40,7 +42,15 @@ class ReplyRecordsTest(BotTestCase):
         ack.assert_called_once_with()
         database.assert_not_called()
 
-    def test_plain_fallback_links_reply_to_usage_without_storing_text(self):
+    def test_only_rejected_blocks_are_resent_as_plain_text_and_linked_to_usage(self):
+        for failure in (TimeoutError(), self.bot.SlackApiError("Slack", {"error": "ratelimited"})):
+            with self.subTest(failure=type(failure).__name__):
+                self.client.chat_postMessage.side_effect = failure
+                with self.assertRaises(type(failure)):
+                    self.bot.post_reply(self.client, "C1", "100.1", "本文")
+                self.client.chat_postMessage.assert_called_once()
+                self.client.reset_mock()
+        self.assertFalse(self.db.exists())
         self.client.chat_postMessage.side_effect = [
             self.bot.SlackApiError("Slack", {"error": "invalid_blocks"}), {"ts": "200.1"}]
         usage = self.bot.Usage("C1:100.1", "opus", "high", None, False)
@@ -50,8 +60,7 @@ class ReplyRecordsTest(BotTestCase):
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         last = self.client.chat_postMessage.call_args.kwargs
         self.assertNotIn(usage.reply_id, str(last))
-        self.assertEqual(last["text"], text)
-        self.assertNotIn("blocks", last)
+        self.assertEqual(last, dict(channel="C1", thread_ts="100.1", text=text))
         record = json.loads((self.folder / "usage.jsonl").read_text())
         self.assertEqual(self.rows("SELECT reply_id FROM replies"), [(record["reply_id"],)])
         self.assertNotIn("本文", str(record))
@@ -84,61 +93,48 @@ class ReplyRecordsTest(BotTestCase):
         self.assertEqual(threadstate.get(self.KEY)["experiment"]["phase"], "sent")
         self.assertEqual(self.rows("SELECT message_ts,reply_id FROM replies"), [("200.1", "internal")])
 
-    def test_split_channel_post_resumes_only_in_its_first_thread(self):
-        from src import slack_delivery
-
+    def send_chunk(self, report, thread=None):
         self.client.auth_test.return_value = {"bot_id": "B1"}
+        return slack_delivery.send_chunk(self.client, "C1", thread, report, self.bot.post_reply,
+                                         lambda: self.saved.append(json.dumps(report)))
+
+    def test_split_channel_post_resumes_only_in_its_first_thread(self):
         self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, TimeoutError()]
         self.client.conversations_replies.return_value = {"messages": []}
         report = dict(text="x" * self.bot.SLACK_CHUNK + "続き", reply_id="weekly")
-        saved = []
-
-        def send():
-            return slack_delivery.send_chunk(self.client, "C1", None, report, self.bot.post_reply,
-                                             lambda: saved.append(json.dumps(report)))
-
-        self.assertFalse(send())
-        report = json.loads(saved[-1])
+        self.assertFalse(self.send_chunk(report))
+        report = json.loads(self.saved[-1])
         with self.assertRaises(slack_delivery.ReceiptPending):
-            send()
+            self.send_chunk(report)
         first, last = self.client.chat_postMessage.call_args_list
         self.assertIsNone(first.kwargs["thread_ts"])
         self.assertEqual(last.kwargs["thread_ts"], "200.1")
         self.client.conversations_replies.return_value = {"messages": [
             {**last.kwargs, "bot_id": "B1", "ts": "201.1"}]}
-        report = json.loads(saved[-1])
-        self.assertTrue(send())
+        report = json.loads(self.saved[-1])
+        self.assertTrue(self.send_chunk(report))
         self.assertEqual(report["first_ts"], "200.1")
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.client.conversations_history.assert_not_called()
         self.assertEqual(self.rows("SELECT thread_ts,message_ts,reply_id FROM replies"), [("200.1", "201.1", "weekly")])
 
     def test_report_recovery_consumes_the_confirmed_length_across_splitter_changes(self):
-        from src import slack_delivery
-
-        self.client.auth_test.return_value = {"bot_id": "B1"}
         prefix = "文" * (self.bot.SLACK_CHUNK - len(" 10.1234/abc")) + " "
         text = prefix + "10.1234/abc.test-123"
         report = dict(text=text)
         self.client.chat_postMessage.side_effect = KeyboardInterrupt()
-        saved = []
-
-        def send():
-            return slack_delivery.send_chunk(self.client, "C1", "100.1", report, self.bot.post_reply,
-                                             lambda: saved.append(json.dumps(report)))
-
         with self.assertRaises(KeyboardInterrupt):
-            send()
+            self.send_chunk(report, "100.1")
         first = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(first["text"], prefix)
         for sent in (prefix, text[:self.bot.SLACK_CHUNK]):
-            report = json.loads(saved[0])
+            report = json.loads(self.saved[0])
             if sent != prefix:
                 # 旧版は文献 ID の途中まで送信済み。保存済みの文字数を優先する。
                 report["chunk_size"] = len(sent)
             self.client.conversations_replies.return_value = {"messages": [
                 {**first, "text": sent, "bot_id": "B1", "ts": "200.1"}]}
-            self.assertFalse(send())
+            self.assertFalse(self.send_chunk(report, "100.1"))
             self.assertEqual(sent + report["text"], text)
         self.client.chat_postMessage.assert_called_once()
 

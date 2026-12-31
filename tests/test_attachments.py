@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from test_restart import RestartTestCase, init, init_and_die
+from restart_case import RestartTestCase, init, init_and_die
 from src import attachments, config, memory
 
 
@@ -21,58 +21,6 @@ def fake_urlopen():
     return mock.Mock(return_value=response)
 
 
-class ConvertTest(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
-
-    def run_download(self, to_pdf):
-        response = mock.MagicMock()
-        response.__enter__.return_value = response
-        response.headers.get_content_type.return_value = "application/vnd.ms-powerpoint"
-        response.read.return_value = b"deck"
-        event = {"channel": "C1", "ts": "1.2", "files": [{"id": "F1", "name": "資料.pptx", "size": 4, "url_private": "https://files.slack.com/x", "mimetype": "application/pptx"}]}
-        with mock.patch.object(attachments, "ATTACHMENTS_DIR", self.dir), mock.patch.object(attachments, "to_pdf", to_pdf), mock.patch("urllib.request.urlopen", return_value=response):
-            return attachments.download(event)
-
-    def test_original_is_kept_when_conversion_fails(self):
-        saved = self.run_download(lambda path: None)
-        self.assertEqual(saved[0][1], "application/pptx")
-        self.assertEqual(saved[0][0].suffix, ".pptx")
-        self.assertIn("原本のみ", attachments.describe(saved))
-        self.assertIn("原本のみ", attachments.describe_earlier([("", saved)]))
-
-    def test_spreadsheets_keep_values_and_formulas_even_with_an_old_preview(self):
-        with (mock.patch.object(attachments, "ATTACHMENTS_DIR", self.dir),
-              mock.patch.object(attachments, "to_pdf") as convert,
-              mock.patch("urllib.request.urlopen", fake_urlopen())):
-            for ext in (".xlsx", ".XLS", ".ods"):
-                source = file("測定値" + ext)
-                saved, = attachments.fetch("C1", "1.2", [source])
-                path = attachments.saved_path("C1", "1.2", source)
-                self.assertEqual(saved[0], path)
-                path.with_suffix(".pdf").touch()
-                self.assertEqual(attachments.saved_entry(path, saved[1]), saved)
-                self.assertNotIn("変換に失敗", attachments.describe([saved]))
-            convert.assert_not_called()
-
-    def test_unreported_size_is_checked_during_download(self):
-        notices = []
-        urlopen = fake_urlopen()
-        read = urlopen.return_value.__enter__.return_value.read
-        read.return_value = mock.MagicMock()
-        read.return_value.__len__.return_value = attachments.MAX_ATTACHMENT_BYTES + 1
-        with (mock.patch.object(attachments, "ATTACHMENTS_DIR", self.dir),
-              mock.patch("urllib.request.urlopen", urlopen)):
-            files = [{"id": "F1", "name": "log.txt", "url_private": "https://files.slack.com/x"}]
-            saved = attachments.fetch("C1", "101.1", files, notices)
-        read.assert_called_once_with(attachments.MAX_ATTACHMENT_BYTES + 1)
-        self.assertEqual(saved, [])
-        self.assertIn("容量", notices[0])
-        self.assertFalse((self.dir / "C1").exists())
-
-
 def message(ts, user="U1", text="", files=(), **fields):
     return {"ts": ts, "user": user, "text": text, "files": [file(name) for name in files], **fields}
 
@@ -81,46 +29,60 @@ def file(name, url="https://files.slack.com/files-pri/T1-F1/download/x"):
     return {"id": f"F_{name}", "name": name, "size": 4, "url_private_download": url, "mimetype": "text/plain"}
 
 
-class EarlierTest(unittest.TestCase):
-    """スレッドの前の投稿（attachments.earlier）を確かめる。"""
-
+class AttachmentTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
-        self.client = mock.MagicMock()
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.urlopen = fake_urlopen()
-        for target, attr, value in (
-            (attachments, "ATTACHMENTS_DIR", self.dir),
-            (attachments, "ALLOWED_USER_IDS", {"U1"}),
-            (attachments, "to_pdf", lambda path: None),
-            (urllib.request, "urlopen", self.urlopen),
-        ):
-            patcher = mock.patch.object(target, attr, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.convert = mock.Mock(return_value=None)
+        self.enterContext(mock.patch.multiple(
+            attachments, ATTACHMENTS_DIR=self.dir, ALLOWED_USER_IDS={"U1"}, to_pdf=self.convert))
+        self.enterContext(mock.patch("urllib.request.urlopen", self.urlopen))
 
-    def thread(self, *messages):
-        """conversations_replies を回すと出てくるページ。"""
-        self.client.conversations_replies.return_value = [{"messages": list(messages)}]
+    def test_original_is_kept_when_conversion_fails(self):
+        source = {**file("資料.pptx"), "mimetype": "application/pptx"}
+        saved = attachments.download({"channel": "C1", "ts": "1.2", "files": [source]})
+        self.convert.assert_called_once()
+        self.assertEqual(saved[0][1], "application/pptx")
+        self.assertEqual(saved[0][0].suffix, ".pptx")
+        self.assertIn("原本のみ", attachments.describe(saved))
+        self.assertIn("原本のみ", attachments.describe_earlier([("", saved)]))
 
-    def earlier(self):
-        return attachments.earlier(self.client, "C1", "100.1", "200.1", False)
+    def test_spreadsheets_keep_values_and_formulas_even_with_an_old_preview(self):
+        for ext in (".xlsx", ".XLS", ".ods"):
+            source = file("測定値" + ext)
+            saved, = attachments.fetch("C1", "1.2", [source])
+            path = attachments.saved_path("C1", "1.2", source)
+            self.assertEqual(saved[0], path)
+            path.with_suffix(".pdf").touch()
+            self.assertEqual(attachments.saved_entry(path, saved[1]), saved)
+            self.assertNotIn("変換に失敗", attachments.describe([saved]))
+        self.convert.assert_not_called()
 
-    def test_files_of_others_and_of_the_bot_are_not_passed(self):
-        self.thread(
+    def test_unreported_size_is_checked_during_download(self):
+        notices = []
+        read = self.urlopen.return_value.__enter__.return_value.read
+        read.return_value = mock.MagicMock()
+        read.return_value.__len__.return_value = attachments.MAX_ATTACHMENT_BYTES + 1
+        source = {"id": "F1", "name": "log.txt", "url_private": "https://files.slack.com/x"}
+        saved = attachments.fetch("C1", "101.1", [source], notices)
+        read.assert_called_once_with(attachments.MAX_ATTACHMENT_BYTES + 1)
+        self.assertEqual(saved, [])
+        self.assertIn("容量", notices[0])
+        self.assertFalse((self.dir / "C1").exists())
+
+    def test_disallowed_uploads_never_receive_a_slack_token(self):
+        outside = file("drive.md", url="https://docs.google.com/document/d/x")
+        client = mock.MagicMock()
+        for post in (
             message("101.1", user="U9", files=["other.md"]),
             message("102.1", user=None, bot_id="B1", files=["bot.html"]),
             message("103.1", user="U1", bot_id="B1", files=["app.html"]),
-        )
-        self.assertEqual(self.earlier(), [])
-        self.urlopen.assert_not_called()
-
-    def test_the_token_is_not_sent_outside_slack(self):
-        outside = file("drive.md", url="https://docs.google.com/document/d/x")
-        self.thread({**message("101.1"), "files": [outside]})
-        self.assertEqual(self.earlier(), [])
-        self.urlopen.assert_not_called()
+            {**message("104.1"), "files": [outside]},
+        ):
+            with self.subTest(ts=post["ts"]):
+                client.conversations_replies.return_value = [{"messages": [post]}]
+                self.assertEqual(attachments.earlier(client, "C1", "100.1", "200.1", False), [])
+                self.urlopen.assert_not_called()
 
 
 class TurnTest(RestartTestCase):
@@ -128,14 +90,9 @@ class TurnTest(RestartTestCase):
 
     def setUp(self):
         super().setUp()
-        for target, attr, value in (
-            (attachments, "ATTACHMENTS_DIR", self.folder / "attachments"),
-            (attachments, "ALLOWED_USER_IDS", {"U1"}),
-            (urllib.request, "urlopen", fake_urlopen()),
-        ):
-            patcher = mock.patch.object(target, attr, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.enterContext(mock.patch.multiple(
+            attachments, ATTACHMENTS_DIR=self.folder / "attachments", ALLOWED_USER_IDS={"U1"}))
+        self.enterContext(mock.patch("urllib.request.urlopen", fake_urlopen()))
         self.client.conversations_replies.return_value = [{"messages": [
             message("100.1", text="図の見直し"),
             message("101.1", files=["draft.md"]),
