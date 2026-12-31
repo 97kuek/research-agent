@@ -811,7 +811,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                                         notion_access=bool(linked) if use_notion else None, external=profile.external,
                                         paper=experiments.can_publish(run, event["user"], channel, target))
             tool_context = prepared[0]
-            if tool_context["research"] or use_notion or memories.shared:
+            if tool_context["research"] or use_notion or memories.interactive or memories.shared:
                 reader = controls.reader(client, channel, event["user"], ALLOWED_USER_IDS, target,
                                          Path(directory), tool_context, env, connection=linked, memories=memories)
             profile = replace(profile, request_dir=Path(directory),
@@ -896,9 +896,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if not is_error and prepared and owner in ALLOWED_USER_IDS:
                 result, requests = controls.prepare_reply(key, ts, directory, prepared[0], result, can_share=can_share)
                 if memories.refs.get("shared"):
-                    # 共有文を本人の設定や別の宛先に転記しない。設定画面は最新の一覧から開く。
+                    # 共有文を別の宛先に転記しない。メモリーの変更は参照した版と照合する。
                     safe = [row for row in requests if row["name"] not in (
-                        *request_tools.ADMIN_REQUESTS, "propose_notion_change", "schedule_task", "manage_memory")]
+                        *request_tools.ADMIN_REQUESTS, "propose_notion_change", "schedule_task")]
                     if len(safe) != len(requests):
                         result = "設定の変更や外部への書き込みは、共有事項の参照と分けて依頼してください。"
                         requests = safe
@@ -915,7 +915,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             usage.weekly = True
         footer = usage.finish(is_error)
         if memories.interactive and (Path(directory) / "memory.json").exists():
-            # 個人の設定を含む依頼の出力は公開しない。複数の操作が混ざった回も確認画面だけに絞る。
+            # 個人の設定を含む依頼は、結果だけを本人に返す。
             status.clear()
             sessions.detach(key, provider)
             if ts == thread_ts:
@@ -924,7 +924,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if outbox:
                 workspace.hold(outbox)
             draft = next((r["arguments"] for r in requests if r["name"] == "manage_memory"), {})
-            _show_memory(client, event, **draft)
+            _show_memory(client, event, memories, **draft)
             return
         if (requests or feedback_mode) and not can_share():
             status.clear()
@@ -1211,32 +1211,27 @@ def on_join(event, client, context):
     onboarding.joined(client, event, context.bot_user_id, run_turn=run_turn)
 
 
-@app.action(re.compile(r"^setup_(guide|files|notion|admin|research|memory)$"))
+@app.action(re.compile(r"^setup_(guide|files|notion|admin|research)$"))
 def on_setup(ack, body, client):
     ack()
-    action = body["actions"][0]
-    if action["action_id"] == "setup_memory":
-        owner, channel = body["user"]["id"], body["channel"]["id"]
-        if action.get("value") == channel and owner in ALLOWED_USER_IDS:
-            try:
-                memory_ui.show(client, owner, channel)
-            except Exception as exc:
-                log.warning("memory menu unavailable (%s)", type(exc).__name__)
-                client.chat_postEphemeral(channel=channel, user=owner, text="メモリーの利用権限を確認できませんでした。")
-        return
     onboarding.respond(client, body, run_turn=run_turn)
 
 
-def _show_memory(client, event, **options):
+def _show_memory(client, event, memories, **options):
     channel, owner, ts = event["channel"], event["user"], event["ts"]
     try:
         if memory.enabled():
             memory.exclude(channel, ts)
-        memory_ui.show(client, owner, channel, thread=event.get("thread_ts") or ts, ts=ts, **options)
+        if not options:
+            client.chat_postEphemeral(channel=channel, user=owner,
+                                      text="メモリーは変更していません。設定の依頼を一つずつ送ってください。")
+            return
+        memory_ui.show(client, owner, channel, thread=event.get("thread_ts") or ts, ts=ts,
+                       target=memories.target, refs=memories.refs, **options)
     except Exception as exc:
-        log.warning("memory menu unavailable (%s)", type(exc).__name__)
+        log.warning("memory operation unconfirmed (%s)", type(exc).__name__)
         client.chat_postEphemeral(channel=channel, user=owner,
-                                  text="メモリーを開けませんでした。参加中の管理・研究チャンネルでお試しください。")
+                                  text="メモリーの処理結果を確認できませんでした。今の設定をもう一度確認してください。")
 
 
 @app.event("app_mention")
@@ -1255,8 +1250,6 @@ def on_mention(event, client, context=None):
     else:
         model, prompt = None, re.sub(mention, "", text).strip()
     effort, prompt = pick_effort(prompt, after_model=bool(model)) if prefix else (None, prompt)
-    if not model and not effort and not event.get("files") and prompt == "メモリー":
-        return _show_memory(client, event)
     defaults = None
     if model or effort:
         # 承認待ちの間に別の CLI へ切り替えて、同じ承認を使わせない。

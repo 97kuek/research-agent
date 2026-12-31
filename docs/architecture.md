@@ -32,7 +32,7 @@
 | --- | --- | --- |
 | 回答の文章・研究手順 | `read_research_guide` | [共通指示とスキル](../.agents/README.md)を選び、必要な手順だけを渡す。[スライド](../.agents/skills/slides/SKILL.md)もこの仕組みで雛形と点検手順を案内 |
 | Slack の参照と返信の停止 | `search_slack`、`read_thread`、`set_thread_watch` | [slack_reader.py](../src/slack_reader.py) が閲覧範囲を絞り、[threadstate.py](../src/threadstate.py) が設定を保存 |
-| 個人の設定と研究室の共有事項 | `manage_memory`、`read_shared_memory` | [memory.py](../src/memory.py) が閲覧範囲と版を検査。[memory_ui.py](../src/memory_ui.py) が本人用の画面と管理者の承認、[memory_store.py](../src/memory_store.py) が保存を担当 |
+| 個人の設定と研究室の共有事項 | `manage_memory`、`read_shared_memory` | [memory.py](../src/memory.py) が閲覧範囲と版を検査。[memory_ui.py](../src/memory_ui.py) が本人向けの返答と管理者の承認、[memory_store.py](../src/memory_store.py) が保存を担当 |
 | 実験の提案・起動 | `propose_experiment` | [experiments.py](../src/experiments.py) が開始カードを管理。[experiment_command.py](../src/experiment_command.py) と [gpu.py](../src/gpu.py) が条件を照合し、[experiment_runner.py](../src/experiment_runner.py) が実行 |
 | 研究資料と測定値 | `read_research_note`、`read_metrics` | [research_memory.py](../src/research_memory.py) が終了分析で省略した研究フォルダの `AGENTS.md` の原文を返す。[experiment_records.py](../src/experiment_records.py) が実験ノートと元ログを照合する |
 | 論文図 | `render_figure`、`view_figure`、`attach_figure`、`prepare_paper_figure` | [作図スキル](../.agents/skills/scientific-figures/SKILL.md) に沿ってモデルが表現と仕上げ方を決める。[figures.py](../src/figures.py) と [figure_candidates.py](../src/figure_candidates.py) が描画と選択した画像の再検査を担当 |
@@ -49,7 +49,7 @@
 
 ## メモリーの参照と配信
 
-1. **開く**　`@Research Agent メモリー` と使い方の案内からは、モデルを経由せずに一覧を開く。通常の会話ではモデルが `manage_memory` で本人用の確認画面を開ける。保存と変更は Slack の画面で権限を持つ人が確定する。メモリー操作として扱った依頼の投稿 ID を記録し、過去の添付取得、Slack 検索、夜間の棚卸しから外す。
+1. **依頼を読み分ける**　モデルがチャンネルのメモリーに関する質問には `read_shared_memory` で答え、本人の設定や共有申請には `manage_memory` を使う。後者は本人向けに処理し、投稿 ID を記録して過去の添付取得、Slack 検索、夜間の棚卸しから外す。共有案の公開には管理者の承認が必要。
 2. **回答を作る**　本人が選んだ返信の好みは依頼ごとにモデルへ渡す。承認済みの共有事項があれば `read_shared_memory` で今のチャンネルの本文と確認日時を最大12件ずつ読める。定期実行と実験の終了分析でも同じ参照処理を使う。
 3. **送信する**　対象のワークスペース、本人と Bot の参加、外部共有の有無、作業場と権限、参照した項目の ID・版・期限を照合する。呼び名は Bot が通常の返信の先頭に表示する。配信待ちに共有が解除されたら旧回答の送信を止め、実験や外部操作を繰り返さない。
 
@@ -58,7 +58,7 @@
 ## 会話と記録の引き継ぎ
 
 - **同じスレッド**　[sessions.py](../src/sessions.py) が CLI ごとにセッションを保存する。同じ CLI のモデル変更なら、設定の一致を確認して再開する。利用者の範囲、作業場、外部共有、権限、本人の Notion 接続などが変われば履歴の利用範囲を見直す。
-- **メモリーを使う回**　返信の好みを使った会話は本人、ワークスペース、作業場、設定の ID と版が一致する場合に再開する。共有事項を読んだ回は共有の取り消しに備え、CLI の再開用 ID と次の会話への要約を残さない。共有事項を登録しただけなら会話を継続する。すでに届いた投稿や各 CLI の履歴は別に残る。
+- **メモリーを使う回**　返信の好みを使った会話は本人、ワークスペース、作業場、設定の ID と版が一致する場合に再開する。共有事項を読んだ回は共有の取り消しに備え、CLI の再開用 ID と次の会話への要約を残さない。本人の設定や共有申請を扱った回も CLI のセッションを切り離す。すでに届いた投稿や各 CLI の履歴は別に残る。
 - **CLI の切り替え**　直近6件のやり取りを保持し、再開した CLI には前回の回答後のやり取りを補う。1往復につき依頼の先頭1,000文字、回答の先頭3,000文字まで。入力添付の参照は直近20件。本人にだけ表示した相談は本人と研究を照合して渡す。
 - **初回の相談**　初回の指示は会話が始まるときだけ渡す。決めていない条件があれば、モデルを切り替えても直前の質問から相談を続けられる。
 - **操作の却下**　承認待ちから取り下げ、同じ作業場と権限の会話に却下した操作を記録する。CLI を呼ぶのは次の依頼が届いてから。

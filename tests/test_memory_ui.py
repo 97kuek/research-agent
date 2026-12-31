@@ -1,11 +1,9 @@
-"""Slack に接続せず、本人だけの画面と管理者の確認を通して保存先を調べる。"""
+"""本人への返信と、共有時だけ管理者に届く承認ボタンを Slack 接続なしで確かめる。"""
 
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
-
-from slack_sdk.models.views import View
 
 from bot_case import config
 from src import memory_ui as ui
@@ -15,9 +13,7 @@ from src.memory_store import Store
 class MemoryUITest(unittest.TestCase):
     def setUp(self):
         self.store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())), bytes(32))
-        self.client = Mock(spec=["chat_postEphemeral", "views_open", "views_update"])
-        self.client.views_open.return_value = {"view": {"id": "V1"}}
-        self.client.chat_postEphemeral.return_value = {"ok": True}
+        self.client = Mock(spec=["chat_postEphemeral"])
         self.blocked = set()
 
         def access(client, owner, channel):
@@ -29,107 +25,126 @@ class MemoryUITest(unittest.TestCase):
         self.enterContext(patch.dict(ui._buttons, clear=True))
         self.enterContext(patch.object(config, "SCHEDULE_TIMEZONE", "Asia/Tokyo"))
 
-    def card(self, user="U1"):
+    def show(self, kind, user="U1", channel="C1", **options):
+        ui.show(self.client, user, channel, kind=kind, **options)
         return next(c.kwargs for c in reversed(self.client.chat_postEphemeral.call_args_list)
                     if c.kwargs["user"] == user)
 
-    def button(self, action, user="U1"):
-        return next(b for block in self.card(user)["blocks"] for b in block.get("elements", [])
-                    if b["action_id"] == "memory_" + action)
+    def button(self, action="approve"):
+        card = next(c.kwargs for c in reversed(self.client.chat_postEphemeral.call_args_list)
+                    if c.kwargs["user"] == "U9" and c.kwargs["channel"] == "C9")
+        buttons = {b["action_id"]: b for block in card["blocks"] for b in block.get("elements", [])}
+        self.assertEqual(set(buttons), {"memory_approve", "memory_reject"})
+        return buttons["memory_" + action]
 
-    def click(self, button, user="U1", channel="C1"):
+    def click(self, button, user="U9", channel="C9"):
         ui.on_action(Mock(), {"user": {"id": user}, "channel": {"id": channel}, "team": {"id": "T1"},
-                              "trigger_id": "trigger", "actions": [button]}, self.client)
+                              "actions": [button]}, self.client)
 
-    def modal(self, action, user="U1", channel="C1"):
-        self.click(self.button(action, user), user, channel)
-        modal = self.client.views_update.call_args.kwargs["view"]
-        View(**modal).to_dict()
-        return modal
-
-    def submit(self, modal, text, user="U1", **fields):
-        values = {"text": {"text": {"value": text}}, **{key: {key: value} for key, value in fields.items()}}
-        ui.on_submit(Mock(), {"user": {"id": user}, "team": {"id": "T1"},
-                              "view": {**modal, "state": {"values": values}}}, self.client)
-
-    def test_modal_is_owner_only_and_old_buttons_cannot_delete_an_edited_setting(self):
-        ui.show(self.client, "U1", "C1", thread="1.2", ts="1.2")
-        self.assertIsNone(self.card()["thread_ts"])
-        buttons = [b["action_id"] for block in self.card()["blocks"] for b in block.get("elements", [])]
-        self.assertEqual(buttons, ["memory_nickname", "memory_preference", "memory_shared"])
-        modal = self.modal("nickname")
-        secret = "アオさん"
-        self.submit(modal, secret, user="U9")
-        self.assertEqual(self.store.own("T1", "U9"), [])
-        self.submit(modal, secret)
-        self.submit(modal, "再送")
-        ui.show(self.client, "U1", "C1")
-        old = self.button("forget")
-        self.assertNotIn(secret, str(old))
-        self.assertIn(secret, str(self.card()))
-        self.submit(self.modal("edit"), "変更後")
-        with self.assertLogs(ui.log, level="WARNING"):
-            self.click(old)
-        self.assertEqual([i["text"] for i in self.store.own("T1", "U1")], ["変更後"])
-        ui.show(self.client, "U9", "C1")
-        self.assertNotIn("変更後", str(self.card("U9")))
-        ui.show(self.client, "U1", "C1")
-        self.click(self.button("forget"))
+    def test_only_owner_sees_personal_settings_and_updates_them_in_conversation(self):
+        card = self.show("nickname", text="アオさん", thread="1.2", ts="1.2", audience="here")
+        self.assertIsNone(card["thread_ts"])
+        self.show("nickname", text="ユウさん", expires="2100-03-31")
+        self.show("preference", text="比較は表", audience="all", expires="2100-03-31")
+        self.show("preference", previous="比較は表", text="比較は箇条書き")
+        card = self.show("personal", thread="1.2", ts="1.3")
+        self.assertEqual(card["thread_ts"], "1.2")
+        self.assertNotIn("アオさん", card["text"])
+        self.assertIn("ユウさん", card["text"])
+        self.assertIn("比較は箇条書き", card["text"])
+        self.assertNotIn("比較は表", card["text"])
+        self.assertEqual(card["text"].count("2100-03-31"), 2)
+        self.assertNotIn("比較は箇条書き", self.show("personal", user="U9")["text"])
+        other = self.show("personal", channel="C2")["text"]
+        self.assertNotIn("ユウさん", other)
+        self.assertIn("全研究", other)
+        self.show("preference", previous="比較は箇条書き", audience="here", expires="none")
+        self.assertNotIn("比較は箇条書き", self.show("personal", channel="C2")["text"])
+        self.assertEqual(self.store.own("T1", "U1")[-1]["expires"], 0)
+        self.show("preference", previous="比較は箇条書き", action="forget")
+        self.show("nickname", action="forget")
         self.assertEqual(self.store.own("T1", "U1"), [])
+        self.assertNotIn("button", str(self.client.chat_postEphemeral.call_args_list))
+
+    def test_ambiguous_or_stale_requests_leave_settings_unchanged(self):
+        self.show("preference", text="表で比較", audience="all")
+        self.show("preference", text="表で比較")
+        original = self.store.own("T1", "U1")
+        self.assertEqual(len(original), 2)
+        self.assertIn("？", self.show("preference", previous="表で比較", action="forget")["text"])
+        self.show("preference", previous="表で", text="文章で")
+        self.show("nickname", target="old-folder", text="ユウ")
+        self.show("nickname", text="ユウ", expires="2000-01-01")
+        self.assertEqual(self.store.own("T1", "U1"), original)
+        self.show("preference", previous="表で比較", action="forget", audience="here")
+        self.show("preference", previous="表で比較", action="forget", audience="here")
+        remaining, = self.store.own("T1", "U1")
+        self.assertEqual(remaining["targets"], {})
 
     def test_shared_destinations_and_source_are_checked_again_before_approval(self):
-        ui.show(self.client, "U1", "C1", kind="share", text="機器の予約担当")
-        self.submit(self.modal("edit"), "予約は佐藤さん", channels={"selected_conversations": ["C2", "C3"]})
-        self.assertFalse(self.store.shared("T1", "C2", "folder-C2"))
-        self.assertEqual(self.card("U9")["channel"], "C9")
+        card = self.show("share", text="予約は佐藤さん", channels="C2,C3")
+        self.assertIn("承認", card["text"])
+        self.assertNotIn("button", str(card))
+        self.assertNotIn("予約は佐藤さん", str(self.button()))
         self.blocked.add(("U9", "C1"))
         with self.assertLogs(ui.log, level="WARNING"):
-            self.click(self.button("approve", "U9"), "U9", "C9")
+            self.click(self.button())
         self.assertFalse(self.store.shared("T1", "C2", "folder-C2"))
         self.blocked.clear()
-        ui.show(self.client, "U9", "C9")
-        self.click(self.button("approve", "U9"), "U9", "C9")
-        ui.show(self.client, "U2", "C2")
-        self.assertIn("予約は佐藤さん", str(self.card("U2")))
-        self.assertNotIn("C3", str(self.card("U2")))
-        self.assertNotIn("memory_forget", str(self.card("U2")))
-        ui.show(self.client, "U1", "C2")
-        self.submit(self.modal("edit", channel="C2"), "予約は田中さん", channels={"selected_conversations": ["C2"]})
-        before = str(self.card("U9"))
-        self.assertLess(before.index("佐藤さん"), before.index("田中さん"))
-        self.click(self.button("reject", "U9"), "U9", "C9")
+        self.assertNotIn("予約は佐藤さん", str(self.show("pending", user="U2")))
+        self.show("pending", user="U9", channel="C9")
+        self.click(self.button())
+        self.assertNotIn("予約は佐藤さん", str(self.show("personal")))
+        self.show("share", channel="C2", previous="予約は佐藤さん", text="予約は田中さん")
+        card = str(self.show("pending", user="U9", channel="C9"))
+        self.assertLess(card.index("佐藤さん"), card.index("田中さん"))
+        self.assertEqual(self.store.pending("T1")[0]["targets"], {"C2": "folder-C2", "C3": "folder-C3"})
+        self.click(self.button("reject"))
+        self.assertEqual(self.store.shared("T1", "C3", "folder-C3")[0]["text"], "予約は佐藤さん")
+        self.show("share", channel="C2", user="U2", previous="予約は佐藤さん", action="forget")
         self.assertTrue(self.store.shared("T1", "C3", "folder-C3"))
-        ui.show(self.client, "U1", "C2")
-        self.click(self.button("forget"), channel="C2")
+        self.show("share", channel="C2", previous="予約は佐藤さん", channels="C2")
         self.assertFalse(self.store.shared("T1", "C3", "folder-C3"))
+        self.assertTrue(self.store.shared("T1", "C2", "folder-C2"))
+        self.show("share", previous="予約は佐藤さん", action="forget")
+        self.assertFalse(self.store.shared("T1", "C2", "folder-C2"))
 
-    def test_admin_confirms_share_once_and_inaccessible_target_prevents_all_writes(self):
-        channels = {"selected_conversations": ["C1", "C2"]}
-        ui.show(self.client, "U9", "C1")
-        modal = self.modal("shared", "U9")
+    def test_admin_has_to_approve_own_share_and_only_the_latest_version(self):
         self.blocked.add(("U9", "C2"))
-        with self.assertLogs(ui.log, level="WARNING"):
-            self.submit(modal, "予約担当", "U9", channels=channels)
+        with self.assertRaises(ValueError):
+            self.show("share", user="U9", text="予約担当", channels="C1,C2")
         self.assertFalse(self.store.own("T1", "U9"))
         self.blocked.clear()
-        ui.show(self.client, "U9", "C1")
-        self.submit(self.modal("shared", "U9"), "予約担当", "U9", channels=channels,
-                    expires={"selected_date": "2100-03-31"})
+        self.show("share", user="U9", channel="C9", text="予約担当", channels="C1,C2", expires="2100-03-31")
+        self.assertEqual(self.client.chat_postEphemeral.call_count, 1)
+        old = self.button()
+        self.show("share", user="U9", channel="C9", previous="予約担当", text="担当は田中さん")
+        latest = self.button()
+        with self.assertLogs(ui.log, level="WARNING"):
+            self.click(old)
+        self.click(latest, channel="C1")
+        self.click(latest, user="U1")
+        self.assertFalse(self.store.shared("T1", "C1", "folder-C1"))
+        self.click(latest)
+        self.click(latest)
         active, = self.store.shared("T1", "C2", "folder-C2")
-        self.assertEqual(ui._date(active["expires"]), "2100-03-31")
         self.assertEqual(active["approver"], "U9")
+        self.assertEqual(active["text"], "担当は田中さん")
+        self.assertIn("2100-03-31", ui._until(active))
         self.assertFalse(self.store.pending("T1"))
 
-    def test_reply_settings_follow_only_the_scope_confirmed_by_the_owner(self):
-        ui.show(self.client, "U1", "C1", kind="preference", text="比較は表")
-        self.submit(self.modal("edit"), "比較は表", scope={"selected_option": {"value": "all"}})
-        ui.show(self.client, "U1", "C2")
-        self.assertIn("全研究", str(self.card()))
-        ui.show(self.client, "U1", "C1", kind="nickname", text="ユウ")
-        button = self.button("save")
-        self.click(button, channel="C2")
-        self.click(button)
-        self.assertEqual(self.store.own("T1", "U1")[-1]["targets"], {"C1": "folder-C1"})
-        ui.show(self.client, "U1", "C1", kind="nickname", text="ミナ")
-        self.click(self.button("save"))
-        self.assertEqual(self.store.own("T1", "U1")[-1]["text"], "ミナ")
+    def test_admin_changes_to_another_owners_share_also_require_approval(self):
+        self.show("share", text="提出は金曜")
+        self.click(self.button())
+        self.show("share", user="U9", previous="提出は金曜", text="提出は木曜", channels="C1,C2")
+        self.assertFalse(self.store.shared("T1", "C2", "folder-C2"))
+        self.assertEqual(self.store.shared("T1", "C1", "folder-C1")[0]["text"], "提出は金曜")
+        self.click(self.button())
+        self.assertEqual(self.store.shared("T1", "C2", "folder-C2")[0]["text"], "提出は木曜")
+        self.show("share", previous="提出は木曜", action="forget", channels="C2")
+        self.assertFalse(self.store.shared("T1", "C2", "folder-C2"))
+        self.assertEqual(self.store.shared("T1", "C1", "folder-C1")[0]["owner"], "U1")
+        self.show("share", previous="提出は木曜", channels="C1,C2")
+        self.show("pending", previous="提出は木曜", action="forget")
+        self.assertFalse(self.store.pending("T1"))
+        self.assertTrue(self.store.shared("T1", "C1", "folder-C1"))

@@ -133,13 +133,15 @@ class Context:
                          "preferences": self.refs["personal"]}]
 
     def read(self, client, *, offset=0):
-        if not self.shared:
+        if not (self.interactive or self.shared):
             raise ValueError("この依頼で参照できる共有事項はありません。")
         store, team, target = access(client, self.owner, self.channel)
         if target != self.target:
             raise ValueError("研究フォルダが変わりました。")
         items = store.shared(team, self.channel, target)
         page = items[offset:offset + 12]
+        if not page:
+            return json.dumps({"items": []})
         self.refs["team"] = team
         used = self.refs.setdefault("shared", [])
         for item in page:

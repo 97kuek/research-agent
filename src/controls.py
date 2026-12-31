@@ -535,7 +535,7 @@ def prepare_reply(key, ts, directory, context, answer, *, can_share):
     except ValueError:
         return "提案の内容を読み取れなかったため、設定は変更していません。", []
     if draft := requests.get("manage_memory"):
-        return None, [draft]
+        return None, [draft] if len(requests) == 1 else []
     include = [item["arguments"].pop("include_answer", False) for name, item in requests.items()
                if name in request_tools.CARD_KINDS or name in request_tools.ADMIN_REQUESTS]
     if include and len(include) == len(requests) and not any(include):

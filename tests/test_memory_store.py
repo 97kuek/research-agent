@@ -78,9 +78,12 @@ class MemoryStoreTest(unittest.TestCase):
 
     def test_expiry_stops_pending_approval_and_active_reply(self):
         with patch("src.memory_store.time.time", return_value=10):
-            for admin in (True, False):
-                item = self.store.save("T", "U1", "shared", f"確認 {admin}", targets={"C": "青葉"},
-                                       expires=11, admin=admin)
+            for approve in (True, False):
+                item = self.store.save("T", "U1", "shared", f"確認 {approve}", targets={"C": "青葉"},
+                                       expires=11, admin=True)
+                self.assertEqual(item["status"], "pending")
+                if approve:
+                    self.store.decide("T", "U1", **revision(item), approve=True)
         with self.assertRaises(ValueError):
             self.store.decide("T", "U2", **revision(item), approve=True)
         self.assertFalse(self.store.pending("T"))

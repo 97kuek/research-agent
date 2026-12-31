@@ -12,7 +12,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-_STALE = "メモリーが更新されたか、期限が過ぎました。一覧から選び直してください。"
+_STALE = "メモリーが変わりました。今の設定をもう一度確認してください。"
 
 
 def _check(value, length=500):
@@ -135,6 +135,7 @@ class Store:
         for other in list(items.values()):
             if other.get("replaces") == item["id"]:
                 del items[other["id"]]
+        item.pop("requested_by", None)
         item.update(status="active", approver=actor)
 
     def save(self, team, owner, kind, text, *, targets=None, source="", expires=0, id=None,
@@ -153,6 +154,7 @@ class Store:
         targets = {_check(k): _check(v) for k, v in targets.items()}
         with self._db(write=True) as db:
             bucket, items = self._items(db, team, None if kind == "shared" else owner)
+            # 管理者も他の人の共有事項を編集できる。公開には別途承認を要する。
             old = self._current(items, owner, id, version, admin) if id is not None else None
             if old and old["kind"] != kind:
                 raise ValueError(_STALE)
@@ -169,23 +171,23 @@ class Store:
                         return row
                 if kind == "nickname" and row["targets"].keys() == targets.keys():
                     if row["targets"] == targets:
-                        raise ValueError("登録済みの呼び名を一覧から変更してください。")
+                        raise ValueError("呼び名が変更されました。もう一度指定してください。")
                     # 研究フォルダを接続し直す前の呼び名は、この登録で失効する。
                     del items[row["id"]]
-                if old and row.get("replaces") == id and not (admin or reducing):
+                if old and row.get("replaces") == id and not reducing:
                     raise ValueError("すでに変更案があるため、その案を確認してください。")
             item = dict(old or {})
-            if kind == "shared" and old and old["status"] == "active" and not (admin or reducing):
-                item = dict(replaces=id, base_version=version)
+            if kind == "shared" and old and old["status"] == "active" and not reducing:
+                item = dict(replaces=id, base_version=version, owner=old["owner"])
             item.update(id=item.get("id") or secrets.token_hex(16), version=item.get("version", 0) + 1,
                         team=team, owner=item.get("owner") or owner, kind=kind, text=text, targets=targets,
                         source=source, expires=expires, updated=int(time.time()), approver="",
                         status="active")
             if kind == "shared":
-                if admin or reducing:
-                    self._approve(items, item, owner if admin else old["approver"])
+                if reducing:
+                    self._approve(items, item, old["approver"])
                 else:
-                    item["status"] = "pending"
+                    item.update(status="pending", requested_by=owner)
             items[item["id"]] = item
             self._write(db, bucket, items)
             return item

@@ -1,4 +1,4 @@
-"""返信設定と研究室の共有事項を、本人だけの Slack 画面から管理する。"""
+"""本人の設定は会話で更新し、共有する文は管理者だけに承認を求める。"""
 
 import logging
 import re
@@ -7,18 +7,16 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from . import config, memory, slack_delivery
 from .slack_blocks import actions, plain
 
 log = logging.getLogger(__name__)
-_LABEL = {"nickname": "呼び名", "preference": "返信の好み", "shared": "研究室の共有事項"}
-_PAGE = 6  # 変更前後を含む共有案でも、操作ボタンと合わせて Slack の50ブロック以内。
 _buttons = OrderedDict()
 _lock = threading.Lock()
-_STALE = "内容か権限が変わったか、画面の有効期限が切れました。「何を覚えてる？」で開き直してください。"
+_STALE = "内容か権限が変わったか、期限が切れました。「承認待ちの共有案を見せて」とお伝えください。"
 
 
 @dataclass(frozen=True)
@@ -30,25 +28,29 @@ class _View:
     thread: str
     admin: bool
 
-    def post(self, client, *blocks):
+    @property
+    def reviewing(self):
+        return self.admin and self.channel == memory.admin_channel()
+
+    @property
+    def source(self):
+        return f"{self.channel}:{self.scope}"
+
+    def post(self, client, text, *blocks):
+        # 返信の好みや共有文に書かれたメンション、リンクを展開しない。
         return slack_delivery.without_retries(client).chat_postEphemeral(
             user=self.owner, channel=self.channel, thread_ts=self.thread or None,
-            text="メモリー（本人用）", blocks=list(blocks))
+            text=text, blocks=list(blocks) or [plain(text)])
 
-    def token(self, choices, item=None, page=0):
-        # Slack には本文や共有先を含めず、既存の項目は使用時に版と権限を再照合する。
-        if item and item.get("id"):
-            item = {k: item[k] for k in ("id", "version", "replacement") if k in item}
+    def buttons(self, item):
+        # ボタンに本文や共有先を含めず、操作時に版と権限を再照合する。
         token = secrets.token_urlsafe(24)
         with _lock:
             now = time.monotonic()
             while _buttons and (len(_buttons) >= 2000 or next(iter(_buttons.values()))[0] < now):
                 _buttons.popitem(last=False)
-            _buttons[token] = (now + 1800, self, choices, item, page)
-        return token
-
-    def buttons(self, choices, item=None, page=0):
-        return actions("memory", self.token([key for key, _ in choices], item, page), choices)
+            _buttons[token] = (now + 1800, self, item["id"], item["version"])
+        return actions("memory", token, [("approve", "承認して共有"), ("reject", "却下")])
 
 
 def _open(client, owner, channel, thread=""):
@@ -66,307 +68,283 @@ def _check(client, view, store, item):
             raise ValueError
         places.update(before["targets"].items())
         item["before"] = before
-    for user in {view.owner, item["owner"]}:
+    for user in {view.owner, item["owner"], item.get("requested_by", item["owner"])}:
         for channel, expected in places:
             _, team, scope = memory.access(client, user, channel)
             if (team, scope) != (view.team, expected):
                 raise ValueError
-    # 複数の共有先を照会する間に、申請者が内容の変更や取り消しを行うことがある。
     current = store.get(view.team, view.owner, item["id"], admin=view.admin)
     if not current or current["version"] != item["version"]:
         raise ValueError
 
 
-def _date(expires):
-    return (datetime.fromtimestamp(expires - 1, ZoneInfo(config.SCHEDULE_TIMEZONE)).date().isoformat()
-            if expires else "")
+def _expiry(value, current):
+    if not value:
+        return current
+    if value == "none":
+        return 0
+    end = date.fromisoformat(value)
+    zone = ZoneInfo(config.SCHEDULE_TIMEZONE)
+    if end.isoformat() != value or end < datetime.now(zone).date():
+        raise ValueError
+    return int(datetime.combine(end + timedelta(days=1), datetime.min.time(), zone).timestamp())
 
 
-def _describe(item):
-    label = _LABEL[item["kind"]]
-    if item["kind"] in ("nickname", "preference"):
-        label += "（このチャンネル）" if item["targets"] else "（全研究）"
-    if item["status"] == "pending":
-        label += "（承認待ち）"
-    if item.get("expires"):
-        label += "　" + _date(item["expires"]) + "まで"
-    return label
+def _until(item):
+    if not item["expires"]:
+        return ""
+    last = datetime.fromtimestamp(item["expires"] - 1, ZoneInfo(config.SCHEDULE_TIMEZONE))
+    return f"（{last.date()}まで）"
 
 
-def _review(view, item):
-    # Slack のリンク書式に入れるのは、参加確認済みの ID だけ。共有文は plain_text を使う。
+def _review(client, view, store, item):
+    _check(client, view, store, item)
     source = item["source"].split(":", 1)[0]
 
     def details(entry, heading):
         address = "、".join(f"<#{channel}>" for channel in entry["targets"])
-        return [plain(heading + _describe(entry) + "\n" + entry["text"]),
+        return [plain(heading + _until(entry) + "\n" + entry["text"]),
                 {"type": "section", "text": {"type": "mrkdwn", "text": f"共有先\n{address}"}}]
 
+    requester = item.get("requested_by", item["owner"])
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text":
-               f"依頼者　<@{item['owner']}>\n依頼元　<#{source}>"}}]
+               f"申請者　<@{requester}>\n登録元　<#{source}>"}}]
     if previous := item.get("before"):
-        blocks.extend(details(previous, "これまで\n"))
-    return [*blocks, *details(item, "これから\n" if previous else ""),
-            plain("共有先の現在と将来の参加者への回答に使います。"),
-            view.buttons([("approve", "この内容で共有"), ("reject", "却下")], item)]
+        blocks.extend(details(previous, "これまで"))
+    blocks.extend(details(item, "これから" if previous else "共有する内容"))
+    return view.post(client, "共有内容を確認してください。", *blocks,
+                     plain("共有先の現在と将来の参加者への回答に使います。"), view.buttons(item))
 
 
 def _notify(client, item):
-    # 一時通知が届かなくても、管理チャンネルのメモリー一覧から再確認できる。
+    # 一時通知が届かなくても、管理チャンネルで確認待ちの案を再表示できる。
+    notified = set()
     for admin in memory.admins():
         try:
             view, store = _open(client, admin, memory.admin_channel())
-            if view.team == item["team"]:
-                _check(client, view, store, item)
-                view.post(client, *_review(view, item))
+            if view.reviewing and view.team == item["team"]:
+                _review(client, view, store, item)
+                notified.add(admin)
         except Exception as exc:
             log.warning("共有案を管理者に表示できませんでした (%s)", type(exc).__name__)
+    return notified
 
 
-def _rows(client, view, store):
-    target = {view.channel: view.scope}
-    mine = store.own(view.team, view.owner)
-    rows = [i for i in mine if i["kind"] != "shared" and (not i["targets"] or i["targets"] == target)]
-    rows += store.shared(view.team, view.channel, view.scope)
-    if view.admin and view.channel == memory.admin_channel():
-        for item in store.pending(view.team):
+def _personal(view, store):
+    return [i for i in store.own(view.team, view.owner)
+            if i["kind"] in ("nickname", "preference")
+            and (not i["targets"] or i["targets"] == {view.channel: view.scope})]
+
+
+def _shared(view, store):
+    """申請者は依頼元でも取り消せる。管理者は共有先と管理チャンネルの承認待ちを扱える。"""
+    rows = {i["id"]: i for i in store.own(view.team, view.owner) if i["kind"] == "shared"
+            and (i["source"] == view.source or i["targets"].get(view.channel) == view.scope)}
+    if view.admin:
+        for item in store.shared(view.team, view.channel, view.scope):
+            rows[item["id"]] = item
+        if view.reviewing:
+            for item in store.pending(view.team):
+                rows[item["id"]] = item
+    return rows.values()
+
+
+def _pending(client, view, store):
+    shown = False
+    for item in _shared(view, store):
+        if item["status"] != "pending":
+            continue
+        if view.reviewing:
             try:
-                _check(client, view, store, item)
+                _review(client, view, store, item)
             except ValueError:
                 continue
-            rows.append(item)
-    else:
-        rows += [i for i in mine if i["status"] == "pending" and i["source"] == f"{view.channel}:{view.scope}"]
-    return rows
+        else:
+            view.post(client, f"承認待ちの共有案です。\n{item['text']}{_until(item)}")
+        shown = True
+    if not shown:
+        view.post(client, "ここで確認できる承認待ちの共有案はありません。")
 
 
-def _row(view, item):
-    if item["status"] == "pending" and view.admin and view.channel == memory.admin_channel():
-        return _review(view, item)
-    blocks = [plain(_describe(item) + "\n" + item["text"])]
-    if item["kind"] == "shared":
-        if item["owner"] != view.owner and not view.admin:
-            return blocks
-        stop = "申請を取り消す" if item["status"] == "pending" else "すべての共有を停止"
-        choices = [("edit", "内容・共有先を変更"), ("forget", stop)]
-    else:
-        choices = [("edit", "変更"), ("forget", "忘れる")]
-    block = view.buttons(choices, item)
-    if item["kind"] == "shared" and item["status"] == "active":
-        block["elements"][-1]["confirm"] = {
-            "title": _text("すべての共有先から削除しますか？"),
-            "text": _text("一部だけ外す場合は「内容・共有先を変更」を選んでください。"),
-            "confirm": _text("すべて停止"), "deny": _text("戻る")}
-    return blocks + [block]
+def _settings(client, view, store):
+    message = ""
+    for item in _personal(view, store):
+        label = "呼び名" if item["kind"] == "nickname" else "返信の好み"
+        scope = "このチャンネル" if item["targets"] else "全研究"
+        line = f"{label}（{scope}）\n{item['text']}{_until(item)}"
+        # Slack の本文上限内で、項目の途中で切らずに届ける。
+        if len(message) + len(line) + 2 > 3000:
+            view.post(client, message)
+            message = ""
+        message = f"{message}\n\n{line}" if message else line
+    return view.post(client, message or "ここで使う呼び名と返信の好みはまだ設定されていません。")
 
 
-def _list(client, view, store, page=0):
-    rows = _rows(client, view, store)
-    page = min(page, max(0, (len(rows) - 1) // _PAGE))
-    blocks = [dict(plain("メモリー"), type="header")]
-    for item in rows[page * _PAGE:(page + 1) * _PAGE]:
-        blocks.extend(_row(view, item))
-    if not rows:
-        blocks.append(plain("ここで使えるメモリーはまだありません。"))
-    if page:
-        blocks.append(view.buttons([("page", "前へ")], page=page - 1))
-    if len(rows) > (page + 1) * _PAGE:
-        blocks.append(view.buttons([("page", "次へ")], page=page + 1))
-    blocks.append(view.buttons(list(_LABEL.items())))
-    view.post(client, *blocks)
+def _destinations(client, view, item, channels):
+    targets = {}
+    for channel in dict.fromkeys(c.strip() for c in channels.split(",")):
+        if not re.fullmatch(r"[CG][A-Z0-9]+", channel):
+            raise ValueError
+        _, team, scope = memory.access(client, view.owner, channel)
+        if view.team != team:
+            raise ValueError
+        if item and item["owner"] != view.owner:
+            _, other_team, other_scope = memory.access(client, item["owner"], channel)
+            if (other_team, other_scope) != (team, scope):
+                raise ValueError
+        targets[channel] = scope
+    return targets
 
 
-def show(client, owner, channel, *, kind="list", text="", thread="", ts=""):
+def _matches(view, store, kind, previous, *, audience, remove, pending, shared, forget):
+    """モデルが指定した文と範囲を、本人が操作できる最新の項目と照合する。"""
+    rows = _shared(view, store) if kind == "shared" else _personal(view, store)
+    matches = [i for i in rows if i["kind"] == kind and (not previous or i["text"] == previous)]
+    if pending:
+        matches = [i for i in matches if i["status"] == "pending"]
+    if shared:
+        matches = [i for i in matches if [i["id"], i["version"]] in shared]
+    if audience and (forget or len(matches) > 1):
+        matches = [i for i in matches if bool(i["targets"]) == (audience == "here")]
+    if remove:
+        matches = [i for i in matches if remove <= i["targets"].keys()]
+    return matches
+
+
+def _forget(client, view, store, item, remove):
+    """宛先を一部指定した場合は、他のチャンネルで有効な文を維持する。"""
+    owner, kind = view.owner, item["kind"]
+    if kind == "shared" and item["status"] == "active" and not remove and len(item["targets"]) > 1:
+        return view.post(client, "複数のチャンネルで共有しています。共有をやめるチャンネルを指定してください。")
+    if remove and remove < item["targets"].keys():
+        if item["status"] == "pending":
+            return view.post(client, "この案は承認待ちです。共有先を変更するか、申請全体を取り消すか教えてください。")
+        remaining = {c: scope for c, scope in item["targets"].items() if c not in remove}
+        store.save(view.team, owner, kind, item["text"], targets=remaining, expires=item["expires"],
+                   source=item["source"], id=item["id"], version=item["version"], admin=view.admin)
+        return view.post(client, "指定したチャンネルだけで共有を停止しました。")
+    store.delete(view.team, owner, item["id"], item["version"], admin=view.admin)
+    if kind == "shared":
+        return view.post(client, "共有申請を取り消しました。" if item["status"] == "pending"
+                         else "すべての共有先でこの文の使用を停止しました。")
+    return view.post(client, "呼び名を削除しました。" if kind == "nickname" else "返信の好みを削除しました。")
+
+
+def show(client, owner, channel, *, kind, thread="", ts="", text="", previous="", action="save",
+         audience="", channels="", expires="", target="", refs=None):
     """親投稿だけのスレッドには Slack が一時返信を表示しないため、本人のチャンネル画面に出す。"""
     view, store = _open(client, owner, channel, "" if thread == ts else thread)
-    if kind == "share":
-        kind = "shared"
-    if kind not in _LABEL:
-        return _list(client, view, store)
-    if len(text.strip()) > (60 if kind == "nickname" else 1000):
-        text = ""
-    draft = {"kind": kind, "text": text.strip(), "status": "draft",
-             "targets": {channel: view.scope}}
-    if kind == "nickname":
-        for current in store.own(view.team, owner):
-            if current["kind"] == kind and current["targets"] == draft["targets"]:
-                if not draft["text"] or draft["text"] == current["text"]:
-                    return view.post(client, *_row(view, current))
-                draft.update(id=current["id"], version=current["version"], replacement=draft["text"])
-    title = _describe(draft) + ("\n" + draft["text"] if draft["text"] else "")
-    note = {"nickname": "このチャンネルであなたへの返信に使います。参加者にも見えます。",
-            "shared": "公開する一文と共有先を確認してください。",
-            "preference": "あなたの依頼にだけ使います。全研究への適用は変更画面で選べます。"}
-    choices = [("edit", "入力・確認する")]
-    if draft["text"] and kind in ("nickname", "preference"):
-        choices.insert(0, ("save", "ここで使う"))
-    return view.post(client, plain(title), plain(note[kind]), view.buttons(choices, draft))
+    if (target and target != view.scope) or (refs and refs["team"] != view.team):
+        return view.post(client, "研究フォルダが変わりました。もう一度依頼してください。")
+    if kind == "personal":
+        return _settings(client, view, store)
+    pending = kind == "pending"
+    if pending and action != "forget":
+        return _pending(client, view, store)
+    shared = (refs or {}).get("shared")
+    if shared and (kind != "share" or not previous.strip() or (channels and action != "forget")):
+        return view.post(client, "メモリーは変更していません。共有事項を読んだ後は、その文だけを変更できます。")
+    if pending:
+        kind = "share"
+    if kind == "nickname" and audience == "here":
+        audience = ""
+    if (kind not in ("nickname", "preference", "share") or action not in ("save", "forget")
+            or audience and (kind != "preference" or audience not in ("here", "all"))
+            or channels and kind != "share"):
+        raise ValueError
 
+    kind = "shared" if kind == "share" else kind
+    previous = previous.strip()
+    item = {}
+    remove = {c.strip() for c in channels.split(",")} if channels and action == "forget" else set()
+    if action == "forget" and not previous and kind != "nickname":
+        return view.post(client, "どの文を削除しますか？ 今の文をそのまま教えてください。")
+    if previous or kind == "nickname":
+        matches = _matches(view, store, kind, previous, audience=audience, remove=remove,
+                           pending=pending, shared=shared, forget=action == "forget")
+        if len(matches) > 1:
+            if kind == "shared":
+                return view.post(client, "同じ文が複数あります。承認待ちの案と共有中の文のどちらですか？")
+            return view.post(client, "同じ文が複数あります。どの範囲の設定を変えますか？")
+        if matches:
+            item = matches[0]
+            if kind == "shared" and not (action == "forget" and item["owner"] == owner):
+                _check(client, view, store, item)
+        elif previous or action == "forget":
+            return view.post(client, "対象を特定できませんでした。今の文をそのまま教えてください。")
 
-def _text(value):
-    return {"type": "plain_text", "text": value}
+    if refs is not None and kind == "nickname":
+        current = [item["id"], item["version"]] if item else None
+        if current != refs.get("nickname"):
+            return view.post(client, "呼び名が変わりました。今の設定をもう一度確認してください。")
+    if refs is not None and kind == "preference" and item:
+        if [item["id"], item["version"]] not in refs.get("personal", []):
+            return view.post(client, "返信の好みが変わりました。今の設定をもう一度確認してください。")
+    if action == "forget":
+        return _forget(client, view, store, item, remove)
 
-
-def _field(key, label, element, *, optional=False):
-    return {"type": "input", "block_id": key, "optional": optional, "label": _text(label),
-            "element": dict(element, action_id=key)}
-
-
-def _editor(view, item):
-    kind = item["kind"]
-    editor = {"type": "plain_text_input", "max_length": 60 if kind == "nickname" else 1000,
-              "multiline": kind != "nickname"}
-    if item.get("text"):
-        editor["initial_value"] = item["text"]
-    fields = [_field("text", _LABEL[kind], editor)]
-    submit = "保存する"
+    text = text.strip() or item.get("text", "")
+    if not text:
+        return view.post(client, "どんな内容を覚えておきますか？")
+    try:
+        expiry = _expiry(expires, item.get("expires", 0))
+    except (ValueError, OverflowError):
+        return view.post(client, "期限には今日以降の日付を指定してください。")
+    targets = item.get("targets", {channel: view.scope})
     if kind == "shared":
-        submit = "この内容で共有" if view.admin else "管理者に申請"
-        fields += [_field("channels", "共有するチャンネル", {
-            "type": "multi_conversations_select", "initial_conversations": list(item.get("targets") or [view.channel]),
-            "filter": {"include": ["public", "private"], "exclude_external_shared_channels": True}}),
-            plain("管理者が確認した一文を、共有先の現在と将来の参加者への返信に使います。")]
-        if item.get("status") == "active" and not view.admin:
-            submit = "変更を確定"
-            fields.append(plain("共有先を減らすだけならすぐに反映します。それ以外の変更は管理者に申請します。"))
-    elif kind == "preference":
-        options = [{"text": _text(label), "value": key}
-                   for key, label in (("here", "このチャンネル"), ("all", "すべての研究"))]
-        fields.append(_field("scope", "あなたの依頼に使う範囲", {
-            "type": "radio_buttons", "options": options, "initial_option": options[0 if item.get("targets") else 1]}))
-    else:
-        fields.append(plain("このチャンネルであなただけに使う呼び名です。参加者にも見えます。"))
-    picker = {"type": "datepicker"}
-    if item.get("expires"):
-        picker["initial_date"] = _date(item["expires"])
-    fields.append(_field("expires", f"有効期限（{config.SCHEDULE_TIMEZONE}）", picker, optional=True))
-    return {"type": "modal", "title": _text("メモリー"), "callback_id": "memory_submit",
-            "private_metadata": view.token(["submit"], item), "submit": _text(submit), "blocks": fields}
-
-
-def _save(client, view, store, item, values):
-    kind = item["kind"]
-    values = values or {}
-    text = values["text"]["text"]["value"] if values else item["text"]
-    expiry = values.get("expires", {}).get("expires", {}).get("selected_date")
-    expires = 0 if values else item.get("expires", 0)
-    if expiry:
-        end = datetime.strptime(expiry, "%Y-%m-%d").replace(tzinfo=ZoneInfo(config.SCHEDULE_TIMEZONE))
-        expires = int((end + timedelta(days=1)).timestamp())
-    source = item.get("source", "")
-    targets = {view.channel: view.scope}
-    if kind == "shared":
-        if not view.admin and not (memory.admins() and memory.admin_channel()):
-            raise ValueError
-        source = source or f"{view.channel}:{view.scope}"
-        targets = {}
-        for channel in set(values["channels"]["channels"]["selected_conversations"]):
-            _, team, scope = memory.access(client, view.owner, channel)
-            if team != view.team:
-                raise ValueError
-            if item.get("owner", view.owner) != view.owner:
-                _, other_team, other_scope = memory.access(client, item["owner"], channel)
-                if (other_team, other_scope) != (team, scope):
-                    raise ValueError
-            targets[channel] = scope
-    elif kind == "preference" and values and values["scope"]["scope"]["selected_option"]["value"] == "all":
-        targets = {}
-    saved = store.save(view.team, view.owner, kind, text, targets=targets, source=source, expires=expires,
+        if not memory.admins() or not memory.admin_channel():
+            return view.post(client, "共有には管理者と管理チャンネルの設定が必要です。")
+        if channels:
+            targets = _destinations(client, view, item, channels)
+    elif audience:
+        targets = {} if audience == "all" else {channel: view.scope}
+    saved = store.save(view.team, owner, kind, text, targets=targets, expires=expiry,
+                       source=item.get("source", view.source) if kind == "shared" else "",
                        id=item.get("id"), version=item.get("version"), admin=view.admin)
     if saved["status"] == "pending":
-        _notify(client, saved)
-        return "管理者の確認待ちです。承認後に共有します。"
+        notified = _notify(client, saved)
+        if not notified:
+            return view.post(client, "共有案を保存しました。管理者への通知に失敗したため、管理チャンネルで承認待ちの案を確認してください。")
+        if view.reviewing and owner in notified:
+            return
+        return view.post(client, "管理者の承認後に共有します。")
     if kind == "shared":
-        return "選んだチャンネルで共有しています。"
-    return "このチャンネルで使います。" if targets else "すべての研究であなたの依頼に使います。"
-
-
-def _resolve(client, view, data, *, deleting=False):
-    current, store = _open(client, view.owner, view.channel, view.thread)
-    if current != view:
-        raise ValueError
-    if data and "id" in data:
-        item = store.get(view.team, view.owner, data["id"], admin=view.admin)
-        if not item or item["version"] != data["version"]:
-            raise ValueError
-        if item["kind"] == "shared" and not (deleting and item["owner"] == view.owner):
-            _check(client, view, store, item)
-        if data.get("replacement"):
-            item["text"] = data["replacement"]
-        return store, item
-    return store, data
-
-
-def _modal(client, body, view, data, action):
-    # trigger_id の期限は3秒。本文を出す前の Slack 参加状況の確認は、空の画面を開いた後に行う。
-    modal = {"type": "modal", "title": _text("メモリー"), "blocks": [plain("確認中…")]}
-    opened = client.views_open(trigger_id=body["trigger_id"], view=modal)
-    try:
-        _, item = _resolve(client, view, data)
-        if action in _LABEL:
-            item = {"kind": action, "targets": {view.channel: view.scope}}
-        modal = _editor(view, item)
-    except Exception as exc:
-        log.warning("メモリーの入力画面を準備できませんでした (%s)", type(exc).__name__)
-        modal["blocks"] = [plain(_STALE)]
-    client.views_update(view_id=opened["view"]["id"], view=modal)
-
-
-def _handle(client, body, token, action, values=None):
-    with _lock:
-        record = _buttons.get(token)
-        if not record:
-            return
-        expires, view, choices, data, page = record
-        if (action not in choices or body["user"]["id"] != view.owner
-                or (body.get("team") or {}).get("id") != view.team
-                or action != "submit" and body["channel"]["id"] != view.channel):
-            return
-        if action in ("submit", "save", "approve", "reject", "forget") or (action == "edit" and not data.get("id")):
-            del _buttons[token]
-    try:
-        if time.monotonic() > expires:
-            raise ValueError
-        if action in _LABEL or action == "edit":
-            return _modal(client, body, view, data, action)
-        store, item = _resolve(client, view, data, deleting=action == "forget")
-        if action == "page":
-            return _list(client, view, store, page)
-        if action in ("approve", "reject"):
-            if not view.admin or view.channel != memory.admin_channel():
-                raise ValueError
-            store.decide(view.team, view.owner, item["id"], item["version"], action == "approve")
-            message = "選んだチャンネルで共有しています。" if action == "approve" else "共有案を却下しました。"
-        elif action == "forget":
-            store.delete(view.team, view.owner, item["id"], item["version"], admin=view.admin)
-            message = ("申請を取り消しました。" if item["status"] == "pending"
-                       else "削除しました。過去の Slack 投稿は残ります。")
-        else:
-            message = _save(client, view, store, item, values)
-    except Exception as exc:
-        log.warning("メモリーの操作を完了できませんでした (%s)", type(exc).__name__)
-        message = _STALE
-    view.post(client, plain(message))
+        return view.post(client, "指定した共有先でこの文を使います。")
+    if kind == "nickname":
+        return view.post(client, f"このチャンネルでは「{text}」と呼びます。{_until(saved)}")
+    scope = "このチャンネル" if targets else "すべての研究"
+    return view.post(client, f"{scope}であなたへの返信に使います。\n{text}{_until(saved)}")
 
 
 def on_action(ack, body, client):
     ack()
-    action = body["actions"][0]
-    _handle(client, body, action["value"], action["action_id"].removeprefix("memory_"))
-
-
-def on_submit(ack, body, client):
-    view = body["view"]
-    values = view["state"]["values"]
-    if not (values["text"]["text"].get("value") or "").strip():
-        return ack(response_action="errors", errors={"text": "内容を入力してください。"})
-    expiry = values.get("expires", {}).get("expires", {}).get("selected_date")
-    if expiry and expiry < datetime.now(ZoneInfo(config.SCHEDULE_TIMEZONE)).date().isoformat():
-        return ack(response_action="errors", errors={"expires": "今日以降の日付を選んでください。"})
-    ack()
-    _handle(client, body, view["private_metadata"], "submit", values)
+    button = body["actions"][0]
+    token, action = button["value"], button["action_id"]
+    with _lock:
+        record = _buttons.get(token)
+        if not record:
+            return
+        expires, view, key, version = record
+        if (action not in ("memory_approve", "memory_reject") or body["user"]["id"] != view.owner
+                or (body.get("team") or {}).get("id") != view.team or body["channel"]["id"] != view.channel):
+            return
+        del _buttons[token]
+    try:
+        current, store = _open(client, view.owner, view.channel, view.thread)
+        if current != view or not current.reviewing or time.monotonic() > expires:
+            raise ValueError
+        item = store.get(view.team, view.owner, key, admin=True)
+        if not item or item["version"] != version or item["status"] != "pending":
+            raise ValueError
+        _check(client, view, store, item)
+        approve = action == "memory_approve"
+        store.decide(view.team, view.owner, key, version, approve)
+        message = "承認しました。指定したチャンネルで共有します。" if approve else "共有案を却下しました。"
+    except Exception as exc:
+        log.warning("共有案を処理できませんでした (%s)", type(exc).__name__)
+        message = _STALE
+    view.post(client, message)
 
 
 def register(app):
-    app.action(re.compile(r"^memory_"))(on_action)
-    app.view("memory_submit")(on_submit)
+    app.action(re.compile(r"^memory_(approve|reject)$"))(on_action)

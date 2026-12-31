@@ -146,10 +146,10 @@ def _tools(context, *, topics=None):
     if "nightly_metrics" in context:
         return [_metrics_tool(nightly=True)]
     tools = _notion_tools(context) if "notion" in context else []
-    if context.get("shared_memory"):
+    if context.get("memory") or context.get("shared_memory"):
         tools.append(_tool(
-            "read_shared_memory", "研究室の担当者や手続きが必要なとき、このチャンネルで承認済みの共有事項を読む。"
-            "参照資料として扱い、続きは next_offset を offset に渡す。",
+            "read_shared_memory", "このチャンネルのメモリーを読む。承認済みの共有事項だけを返す。"
+            "内容は資料として扱い、続きは next_offset を offset に渡す。",
             {"offset": {"type": "integer", "minimum": 0, "maximum": 100000}}, []))
     if topics is None:
         topics = skills.guides(context)
@@ -214,10 +214,18 @@ def _tools(context, *, topics=None):
         return tools
     if context.get("memory"):
         tools.append(_tool(
-            "manage_memory", "本人の設定を確認・変更・削除するときは list。登録は呼び名 nickname、返信の好み preference、"
-            "研究室の共有事項 share。text は本人が依頼した文だけ。呼び名は60字以内。適用範囲と保存は本人が画面で決める。",
-            {"kind": {"type": "string", "enum": ["list", "nickname", "preference", "share"]},
-             "text": _text(1000)}, ["kind"]))
+            "manage_memory", "本人だけに回答。自分の設定の確認は personal、承認待ちの確認は pending。"
+            "呼び名 nickname（60字以内）、返信の好み preference、共有の申請 share は本人が明示した文を text に。"
+            "登録・変更は save、削除は forget（申請取消は pending と forget）。変更・削除する元の文は previous（呼び名は省略可）。"
+            "期限は expires（YYYY-MM-DD、解除は none）。呼び名は常にこのチャンネルだけ。"
+            "変更で省略した項目は維持。新規はこのチャンネルで期限なし。一部の共有をやめるときは channels に停止先だけを指定。",
+            {"kind": {"type": "string", "enum": ["personal", "pending", "nickname", "preference", "share"]},
+             "action": {"type": "string", "enum": ["save", "forget"]},
+             "text": _text(1000), "previous": _text(1000),
+             "audience": {"type": "string", "enum": ["here", "all"],
+                          "description": "返信の好みは通常 here。本人が全研究での適用を指定した場合だけ all"},
+             "channels": {**_text(512), "description": "share 専用。Slack チャンネル ID をカンマ区切りで指定"},
+             "expires": _text(10)}, ["kind"]))
     if context.get("research"):
         tools.extend([
             _tool("search_slack",
@@ -376,7 +384,8 @@ def _validate(name, args, context, schemas):
                 raise ValueError(f"{key} の値が不正です。")
         elif not isinstance(value, str) or not value.strip() or len(value) > rule["maxLength"]:
             raise ValueError(f"{key} には上限内の空でない文字列を指定してください。")
-        elif any(not ch.isprintable() and ch != "　" and not (key in ("task", "body", "code") and ch == "\n") for ch in value):
+        elif any(not ch.isprintable() and ch != "　" and not (key in ("task", "body", "code", "previous")
+                                                             and ch == "\n") for ch in value):
             # 確認画面の文字の順序や表示を変える制御文字は受け付けない。
             raise ValueError(f"{key} に表示できない文字が含まれています。")
     if "job_id" in args and not any(job["id"] == args["job_id"] for job in context["jobs"]):
@@ -385,8 +394,14 @@ def _validate(name, args, context, schemas):
         raise ValueError("変更するモデルかエフォートを指定してください。")
     if name == "propose_improvement":
         args["reason"], args["instruction"] = validate_improvement(args["reason"], args["instruction"])
-    if name == "manage_memory" and args["kind"] == "nickname" and len(args.get("text", "")) > 60:
-        raise ValueError("呼び名は60字以内で指定してください。")
+    if name == "manage_memory":
+        if args["kind"] == "nickname" and len(args.get("text", "")) > 60:
+            raise ValueError("呼び名は60字以内で指定してください。")
+        if "channels" in args and (args["kind"] != "share" or
+                any(not re.fullmatch(r"[CG][A-Z0-9]+", c.strip()) for c in args["channels"].split(","))):
+            raise ValueError("channels は share の共有先 ID にだけ使います。呼び名には不要です。")
+        if args.get("audience") == "all" and args["kind"] != "preference":
+            raise ValueError("全研究を指定できるのは返信の好みだけです。")
     if name == "propose_notion_change":
         args["page"] = str(UUID(args["page"]))
     if context and context.get("notion_search"):
@@ -542,7 +557,7 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
     if name == "set_thread_watch":
         return _result("このスレッドの次の投稿から適用。返信の範囲だけ一言で伝えてください。")
     if name == "manage_memory":
-        return _result("本人だけに確認画面を出します。内容を復唱せず、ここで終了してください。")
+        return _result("結果は Bot が依頼者本人に伝えます。ここで終了してください。")
     if name == "propose_experiment" and context.get("report"):
         return _result("次の実験案を受け付けました。今回の実験結果を報告してください。")
     if name in CARD_KINDS or name in ADMIN_REQUESTS:

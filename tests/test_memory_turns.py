@@ -35,6 +35,54 @@ class MemoryTurnsTest(BotTestCase):
         with patch.object(self.bot, "run_turn", side_effect=run):
             self.bot.handle_request(self.client, event, text, model)
 
+    def share(self, text):
+        proposal = self.store.save("T1", "U1", "shared", text, targets={"C1": self.target}, source=f"C1:{self.target}")
+        return self.store.decide("T1", "U2", proposal["id"], proposal["version"], True)
+
+    def test_channel_memory_is_an_ordinary_question_even_when_empty(self):
+        self.store.save("T1", "U1", "shared", "承認待ち", targets={"C1": self.target})
+        self.store.save("T1", "U2", "preference", "個別の好み")
+        seen = []
+
+        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
+            root = profile.request_dir
+            ctx = json.loads((root / "context.json").read_text())
+            reply = request_tools._call(root, ctx, "read_shared_memory", {}, env[request_tools.READER_KEY])
+            items = json.loads(reply["content"][0]["text"])["items"]
+            seen.append([item["text"] for item in items])
+            return (seen[-1][0] if items else "共有中のメモリーはありません。"), "session", False
+
+        self.ask("U1", "101.1", "このチャンネルでのメモリーってどうなってる？", run)
+        self.assertIn("共有中のメモリーはありません", self.client.chat_postMessage.call_args.kwargs["text"])
+        self.share("機器の担当は南さん")
+        self.ask("U1", "102.1", "何を覚えてる？", run)
+        self.assertEqual(seen, [[], ["機器の担当は南さん"]])
+        posted = self.client.chat_postMessage.call_args.kwargs
+        self.assertEqual(posted["thread_ts"], "100.1")
+        self.assertIn("機器の担当は南さん", posted["text"])
+        self.assertNotIn("button", str(posted.get("blocks")))
+        self.client.chat_postEphemeral.assert_not_called()
+        event = {"channel": "C1", "user": "U1", "text": "<@UBOT> メモリー", "ts": "103.1"}
+        with patch.object(self.bot, "accept", return_value=True), patch.object(self.bot, "route") as route:
+            self.bot.on_mention(event, self.client)
+            self.assertEqual(route.call_args.args[2], "メモリー")
+
+    def test_multiline_setting_from_the_old_editor_can_be_forgotten(self):
+        text = "表で比較する。\n結論は先に。"
+        self.store.save("T1", "U1", "preference", text)
+
+        def run(client, channel, thread, prompt, resume, model, profile, *args, **options):
+            root = profile.request_dir
+            ctx = json.loads((root / "context.json").read_text())
+            request_tools._call(root, ctx, "manage_memory", {
+                "kind": "preference", "action": "forget", "previous": text})
+            return text, "session", False
+
+        self.ask("U1", "101.1", "この好みを忘れて", run)
+        self.assertEqual(self.store.own("T1", "U1"), [])
+        self.client.chat_postMessage.assert_not_called()
+        self.assertNotIn("button", str(self.client.chat_postEphemeral.call_args))
+
     def test_memory_operations_never_become_public_answers_or_other_actions(self):
         def run(client, channel, thread, prompt, resume, model, profile, *args, **options):
             root = profile.request_dir
@@ -45,7 +93,7 @@ class MemoryTurnsTest(BotTestCase):
 
         self.ask("U1", "100.1", "ユウさんと呼んで", run)
         self.client.chat_postMessage.assert_not_called()
-        self.assertIn("ユウさん", str(self.client.chat_postEphemeral.call_args))
+        self.assertIn("変更していません", str(self.client.chat_postEphemeral.call_args))
         self.assertEqual(self.client.chat_postEphemeral.call_args.kwargs["user"], "U1")
         self.assertTrue(memory.excluded("C1", "100.1"))
         self.assertNotIn("ユウ", str(threadstate.get(self.KEY)))
@@ -79,7 +127,7 @@ class MemoryTurnsTest(BotTestCase):
         self.assertNotIn("ユウさん", str(threadstate.get(self.KEY)))
 
     def test_revocation_during_a_turn_stops_the_old_answer(self):
-        item = self.store.save("T1", "U1", "shared", "予約は佐藤さん", targets={"C1": self.target}, admin=True)
+        item = self.share("予約は佐藤さん")
         read = []
 
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
@@ -105,7 +153,7 @@ class MemoryTurnsTest(BotTestCase):
         self.assertIn("止めました", str(self.client.chat_postEphemeral.call_args))
 
     def test_revoked_shared_text_never_becomes_a_personal_draft(self):
-        item = self.store.save("T1", "U1", "shared", "機器の予約は佐藤さん", targets={"C1": self.target}, admin=True)
+        item = self.share("機器の予約は佐藤さん")
 
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
             root = profile.request_dir
@@ -119,9 +167,29 @@ class MemoryTurnsTest(BotTestCase):
         self.client.chat_postMessage.assert_not_called()
         self.assertIn("メモリー", str(self.client.chat_postEphemeral.call_args))
         self.assertNotIn(item["text"], str(self.client.chat_postEphemeral.call_args))
+        self.assertFalse(self.store.own("T1", "U2"))
+
+    def test_model_can_identify_the_shared_item_to_revise_but_cannot_publish_it(self):
+        self.share("機器の予約は佐藤さん")
+
+        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
+            root = profile.request_dir
+            ctx = json.loads((root / "context.json").read_text())
+            reply = request_tools._call(root, ctx, "read_shared_memory", {}, env[request_tools.READER_KEY])
+            previous = json.loads(reply["content"][0]["text"])["items"][0]["text"]
+            request_tools._call(root, ctx, "manage_memory", {
+                "kind": "share", "previous": previous, "text": "機器の予約は田中さん"})
+            return "申請します", "session", False
+
+        self.ask("U2", "103.1", "機器の担当を田中さんに変更して", run)
+        self.assertEqual(self.store.shared("T1", "C1", self.target)[0]["text"], "機器の予約は佐藤さん")
+        proposal, = self.store.pending("T1")
+        self.assertEqual((proposal["owner"], proposal["requested_by"]), ("U1", "U2"))
+        self.assertEqual(proposal["text"], "機器の予約は田中さん")
+        self.client.chat_postMessage.assert_not_called()
 
     def test_membership_workspace_and_scope_must_still_match(self):
-        self.store.save("T1", "U1", "shared", "共通事項", targets={"C1": self.target}, admin=True)
+        self.share("共通事項")
         self.store.save("T1", "U1", "preference", "表で比較する")
         context = memory.prepare(self.client, "U1", "C1", self.target)
         self.assertFalse(context.preferences)
