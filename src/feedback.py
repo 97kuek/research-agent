@@ -15,7 +15,7 @@ import threading
 import tomllib
 from pathlib import Path
 
-from . import state_file
+from . import config, state_file
 from .config import CLI_ENV, FEEDBACK_DIR, GIT_AUTHOR, GITHUB_REPO, GITHUB_TOKEN, PROFILES_DIR, ROOT_DIR
 from .profiles import Profile, base_settings, persona
 
@@ -39,6 +39,20 @@ def enabled():
     return bool(GITHUB_TOKEN and GITHUB_REPO)
 
 
+def _paths():
+    """管理先を替えても古い作業を保持し、元のチャンネルに戻したときだけ再開する。"""
+    channel = config.ADMIN_CHANNEL_ID
+    if not channel:
+        return STATE_FILE, WORKTREE
+    if not re.fullmatch(r"[CG][A-Z0-9]+", channel):
+        raise ValueError("管理チャンネル ID を確認してください。")
+    # 旧版で開始した作業は Git の登録先を動かさずに引き継ぐ。
+    previous = state_file.read(STATE_FILE).get("pending")
+    if previous and previous["thread"].startswith(channel + ":"):
+        return STATE_FILE, WORKTREE
+    return STATE_FILE.with_stem(f"state-{channel}"), WORKTREE.with_name(f"worktree-{channel}")
+
+
 def pending():
     return _load().get("pending")
 
@@ -46,15 +60,18 @@ def pending():
 def start(thread, permalink):
     """収集するのはコミット済みのファイルだけ。Slack の本文を Git に渡さない。"""
     with _lock:
+        if config.ADMIN_CHANNEL_ID and not thread.startswith(config.ADMIN_CHANNEL_ID + ":"):
+            raise ValueError("現在の管理チャンネルから依頼してください。")
+        _, worktree = _paths()
         if current := pending():
             return current
         base = _git(ROOT_DIR, "rev-parse", "HEAD")
         if not REPOSITORY.exists():
             _git(ROOT_DIR, "init", "--bare", "-q", str(REPOSITORY))
-        if WORKTREE.exists() or WORKTREE.is_symlink():
-            _remove()
+        if worktree.exists() or worktree.is_symlink():
+            _remove(worktree)
         _git(REPOSITORY, "fetch", "-q", "--no-tags", str(ROOT_DIR), base)
-        _git(REPOSITORY, "worktree", "add", "-q", "--detach", str(WORKTREE), base)
+        _git(REPOSITORY, "worktree", "add", "-q", "--detach", str(worktree), base)
         _save({"pending": {
             "thread": thread, "permalink": permalink, "base": base, "branch": f"feedback/{secrets.token_hex(8)}",
             "destination": GITHUB_REPO, "remote": enabled(), "session": None,
@@ -78,16 +95,17 @@ def set_session(session_id, model, effort):
 
 
 def profile(base):
+    _, worktree = _paths()
     settings = base_settings()
     settings["autoMemoryEnabled"] = False
     permissions = settings.setdefault("permissions", {})
-    permissions["allow"] = ["Read", "Grep", "Glob", f"Edit(/{WORKTREE}/**)"]
+    permissions["allow"] = ["Read", "Grep", "Glob", f"Edit(/{worktree}/**)"]
     permissions.setdefault("deny", []).extend(["Bash", "Edit(~/.claude/**)", "Edit(./.git)", "Edit(./.git/**)",
                                               "Edit(./config/.env)", "Read(./config/.env)"])
     template = (PROFILES_DIR / "feedback.md").read_text()
-    prompt = persona() + "\n\n" + template.format(root=WORKTREE)
+    prompt = persona() + "\n\n" + template.format(root=worktree)
     return Profile(f"{base.name}+feedback", prompt, json.dumps(settings, ensure_ascii=False),
-                   work_dir=WORKTREE, edit_dir=WORKTREE, effort=base.effort)
+                   work_dir=worktree, edit_dir=worktree, effort=base.effort)
 
 
 def _allowed(name):
@@ -113,33 +131,34 @@ def _allowed(name):
     )
 
 
-def _check_worktree():
-    metadata = WORKTREE / ".git"
-    if (WORKTREE.is_symlink() or metadata.is_symlink() or not metadata.is_file()
-            or metadata.read_text().strip() != f"gitdir: {REPOSITORY}/worktrees/{WORKTREE.name}"):
+def _check_worktree(worktree):
+    metadata = worktree / ".git"
+    if (worktree.is_symlink() or metadata.is_symlink() or not metadata.is_file()
+            or metadata.read_text().strip() != f"gitdir: {REPOSITORY}/worktrees/{worktree.name}"):
         raise RuntimeError("フィードバックの作業コピーを確認できません。")
 
 
-def _remove():
-    _check_worktree()
-    _git(REPOSITORY, "worktree", "remove", "--force", str(WORKTREE))
+def _remove(worktree):
+    _check_worktree(worktree)
+    _git(REPOSITORY, "worktree", "remove", "--force", str(worktree))
 
 
 def _snapshot(p):
     """作業コピーの全変更を点検して、固定したツリーから表示する差分を作る。"""
-    _check_worktree()
-    if _git(WORKTREE, "rev-parse", "HEAD") != p["base"]:
+    _, worktree = _paths()
+    _check_worktree(worktree)
+    if _git(worktree, "rev-parse", "HEAD") != p["base"]:
         raise RuntimeError("変更の基点が変わりました。破棄してやり直してください。")
-    _git(WORKTREE, "read-tree", "--reset", p["base"])
-    status = _git(WORKTREE, "status", "--porcelain", "-z", "--no-renames", "--ignored", "--untracked-files=all")
+    _git(worktree, "read-tree", "--reset", p["base"])
+    status = _git(worktree, "status", "--porcelain", "-z", "--no-renames", "--ignored", "--untracked-files=all")
     broken, paths = [], []
     for entry in status.split("\0"):
         if not entry:
             continue
         name = entry[3:]
-        path = WORKTREE / name
+        path = worktree / name
         if (entry.startswith("!!") or not _allowed(name) or _SECRET.search(name) or path.is_symlink()
-                or not path.resolve().is_relative_to(WORKTREE.resolve())):
+                or not path.resolve().is_relative_to(worktree.resolve())):
             raise RuntimeError("許可範囲外のファイルまたはリンクが含まれています。")
         paths.append(name)
         if not path.exists():
@@ -165,9 +184,9 @@ def _snapshot(p):
         except (json.JSONDecodeError, tomllib.TOMLDecodeError, SyntaxError):
             broken.append(name)
     if paths:
-        _git(WORKTREE, "--literal-pathspecs", "add", "-A", "--", *paths)
-    tree = _git(WORKTREE, "write-tree")
-    diff = _git(WORKTREE, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", p["base"], tree)
+        _git(worktree, "--literal-pathspecs", "add", "-A", "--", *paths)
+    tree = _git(worktree, "write-tree")
+    diff = _git(worktree, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", p["base"], tree)
     if _SECRET.search(diff) or re.search(r"^Binary files ", diff, re.M):
         raise RuntimeError("認証情報の疑いがある差分やバイナリを掲示できません。")
     return tree, diff, broken
@@ -234,8 +253,9 @@ def approve(*, owner=None):
         result = {"branch": p["branch"], "commit": p["commit"], "diff": diff}
         if enabled():
             result.update(_publish(p))
+        _, worktree = _paths()
         _save({})
-        _remove()
+        _remove(worktree)
         return result
 
 
@@ -274,8 +294,9 @@ def discard(*, reviewed=False):
             raise RuntimeError("破棄できる修正案を確認できません。")
         if reviewed:
             _reviewed(p)
-        if WORKTREE.exists():
-            _remove()
+        _, worktree = _paths()
+        if worktree.exists():
+            _remove(worktree)
         _save({})
 
 
@@ -287,17 +308,20 @@ def close_saved(commit, owner):
                 or p.get("approved_by") not in (None, owner)
                 or _git(REPOSITORY, "rev-parse", "--verify", f"refs/heads/{p['branch']}") != commit):
             raise RuntimeError("保存したブランチか承認者を確認できません。")
-        if WORKTREE.exists():
-            _remove()
+        _, worktree = _paths()
+        if worktree.exists():
+            _remove(worktree)
         _save({})
 
 
 def _load():
-    return state_file.read(STATE_FILE)
+    path, _ = _paths()
+    return state_file.read(path)
 
 
 def _save(state):
-    state_file.write(STATE_FILE, state)
+    path, _ = _paths()
+    state_file.write(path, state)
 
 
 def _git(cwd, *args):

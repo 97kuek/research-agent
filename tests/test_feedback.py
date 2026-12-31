@@ -96,6 +96,27 @@ class FeedbackTest(unittest.TestCase):
         self.assertFalse(profile.guard or profile.request_dir)
         self.assertIn("Bash", json.loads(profile.settings)["permissions"]["deny"])
 
+    def test_changing_admin_channel_keeps_previous_work_separate(self):
+        self.start()  # 旧版の共通フォルダで確認中の修正案
+        self.write(text="previous = 1\n")
+        self.show()
+        original = feedback.pending()
+        with patch.object(feedback.config, "ADMIN_CHANNEL_ID", "C2"):
+            self.assertIsNone(feedback.pending())
+            self.assertIsNone(feedback.start("C2:2", ""))
+            current = feedback.profile(profiles.Profile("base", "", "{}")).work_dir
+            self.assertFalse((current / "src/tool.py").exists())
+            (current / "README.md").write_text("new draft")
+            self.assertNotIn("previous", self.show())
+            self.assertEqual(feedback.start("C2:3", "")["thread"], "C2:2")
+            feedback.discard(reviewed=True)
+            self.assertFalse(current.exists())
+        with patch.object(feedback.config, "ADMIN_CHANNEL_ID", "C1"):
+            self.assertEqual(feedback.pending(), original)
+            self.assertIn("previous = 1", feedback.approve()["diff"])
+            self.assertFalse(self.work.exists())
+            self.assertIsNone(feedback.pending())
+
     def test_no_approval_without_showing_exact_diff(self):
         self.start()
         self.write(text="return 42\n")
