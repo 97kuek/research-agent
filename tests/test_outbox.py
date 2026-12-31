@@ -25,25 +25,43 @@ class OwnRepositoryTest(unittest.TestCase):
 
 
 class DeliveryTest(BotTestCase):
-    def test_excess_and_uncertain_files_stay_with_their_run(self):
-        outbox = workspace.outbox_dir(self.folder, "100.1")
-        outbox.mkdir(parents=True)
-        for i in range(12):
-            (outbox / f"{i:02}.csv").write_text("result")
-        client = mock.Mock()
-        client.files_upload_v2.side_effect = [TimeoutError(), *[{"ok": True}] * 9]
-        with mock.patch.object(self.bot, "post_reply", side_effect=TimeoutError) as post:
-            self.bot.upload_outbox(client, "C1", "100.1", outbox)
-            self.bot.upload_outbox(client, "C1", "100.1", outbox)
-        self.assertEqual(client.files_upload_v2.call_count, 10)
-        self.assertEqual(workspace.unsent(outbox), [])
-        self.assertEqual(sorted(p.name for p in (outbox / "held").iterdir()), ["00.csv", "10.csv", "11.csv"])
-        post.assert_called_once()
-        text = post.call_args.args[3]
-        for name in ("00.csv", "10.csv", "11.csv"):
-            self.assertIn(name, text)
-        self.assertNotIn("次の返信", text)
-        self.assertNotIn("09.csv", text)
+    def test_only_confirmed_uploads_are_sent_and_held_files_are_not_retried(self):
+        cases = (
+            ("容量", 4, [{"ok": True}, {"ok": False}, TimeoutError()], [0]),
+            ("添付上限", 12, [TimeoutError(), *[{"ok": True}] * 9], range(1, 10)),
+        )
+        for limit, count, responses, confirmed in cases:
+            with self.subTest(limit=limit), mock.patch.object(self.bot, "MAX_ATTACHMENT_BYTES", 1):
+                outbox = workspace.outbox_dir(self.folder, limit)
+                outbox.mkdir(parents=True)
+                names = [f"{i:02}.csv" for i in range(count)]
+                for name in names:
+                    (outbox / name).write_text("x")
+                client = mock.Mock()
+                client.files_upload_v2.side_effect = responses
+                if limit == "容量":
+                    (outbox / names[-1]).write_text("xx")
+                    client.chat_postMessage.return_value = {"ts": "200.1"}
+                else:
+                    client.chat_postMessage.side_effect = TimeoutError()
+
+                self.bot.upload_outbox(client, "C1", "100.1", outbox)
+                self.bot.upload_outbox(client, "C1", "100.1", outbox)
+                attempted = [call.kwargs["filename"] for call in client.files_upload_v2.call_args_list]
+                self.assertEqual(attempted, names[:len(responses)])
+                sent = [names[i] for i in confirmed]
+                held = [name for name in names if name not in sent]
+                self.assertEqual(workspace.unsent(outbox), [])
+                self.assertEqual(sorted(p.name for p in (outbox / "sent").iterdir()), sent)
+                self.assertEqual(sorted(p.name for p in (outbox / "held").iterdir()), held)
+                client.chat_postMessage.assert_called_once()
+                text = client.chat_postMessage.call_args.kwargs["text"]
+                self.assertIn(f"{names[-1]} は容量" if limit == "容量" else limit, text)
+                self.assertNotIn("次の返信", text)
+                for name in held:
+                    self.assertIn(name, text)
+                for name in sent:
+                    self.assertNotIn(name, text)
 
     def test_access_lost_during_upload_holds_remaining_files_without_disclosing_names(self):
         outbox = workspace.outbox_dir(self.folder, "job-1")
@@ -78,32 +96,30 @@ class UploadTest(unittest.TestCase):
         self.assertEqual(workspace.unsent(self.outbox), [])
         self.assertEqual((self.outbox / "sent/report").read_text(), "report")
 
-    def test_parent_or_thread_directory_cannot_redirect_the_upload(self):
-        for folder in (self.outbox.parent, self.outbox):
-            with self.subTest(folder=folder):
-                original = folder.with_name("original")
-                folder.rename(original)
-                folder.symlink_to(original)
-                self.assertEqual(workspace.unsent(self.outbox), [])
-                with self.assertRaises(ValueError):
-                    workspace.archive(self.report, sent=True)
-                folder.unlink()
-                original.rename(folder)
-
-    def test_sent_directory_and_destination_cannot_be_links(self):
+    def test_links_cannot_redirect_upload_or_archive(self):
         sent = self.outbox / "sent"
-        sent.symlink_to(self.outside.parent)
-        self.assertEqual(workspace.unsent(self.outbox), [])
-        with self.assertRaises(ValueError):
-            workspace.archive(self.report, sent=True)
-        sent.unlink()
         sent.mkdir()
-        (sent / self.report.name).symlink_to(self.outside)
-        self.assertEqual(workspace.unsent(self.outbox), [])
-        with self.assertRaises(ValueError):
-            workspace.archive(self.report, sent=True)
-        self.assertEqual(self.outside.read_text(), "outside")
-        self.assertTrue(self.report.exists())
+        cases = (
+            (self.outbox.parent, None), (self.outbox, None),
+            (sent, self.outside.parent), (sent / self.report.name, self.outside),
+        )
+        for link, target in cases:
+            with self.subTest(link=link):
+                # 上位フォルダは元の実体を指し、送信済みの保存先は外部を指す。
+                original = link.with_name("original")
+                if link.exists():
+                    link.rename(original)
+                link.symlink_to(target or original)
+                try:
+                    self.assertEqual(workspace.unsent(self.outbox), [])
+                    with self.assertRaises(ValueError):
+                        workspace.archive(self.report, sent=True)
+                finally:
+                    link.unlink()
+                    if original.exists():
+                        original.rename(link)
+                self.assertEqual(self.outside.read_text(), "outside")
+                self.assertTrue(self.report.exists())
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Slack の承認、時間切れ後の再開、回答やファイルの配信を模擬する。"""
+"""Slack の承認、時間切れ後の再開、回答の配信を模擬する。"""
 
 import json
 import os
@@ -265,25 +265,6 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertEqual(self.deleted(), ["202.1"])
         self.assertEqual([item["id"] for item in approvals.pending(self.KEY)], [first])
         self.approve_and_run("201.1", "git push")
-
-
-class DeliveryTest(BotTestCase):
-    def test_only_confirmed_files_are_sent_and_uncertain_uploads_are_not_retried(self):
-        client = mock.Mock()
-        client.chat_postMessage.return_value = {"ts": "200.1"}
-        client.files_upload_v2.side_effect = [{"ok": True}, {"ok": False}, TimeoutError()]
-        outbox = self.folder / "outbox"
-        outbox.mkdir()
-        for name in ["a", "b", "c", "d"]:
-            (outbox / name).write_text(name * (2 if name == "d" else 1))
-        with mock.patch.object(self.bot, "MAX_ATTACHMENT_BYTES", 1):
-            self.bot.upload_outbox(client, "C1", "100.1", outbox)
-            self.bot.upload_outbox(client, "C1", "100.1", outbox)
-        self.assertEqual(client.files_upload_v2.call_count, 3)
-        self.assertEqual(sorted(p.name for p in (outbox / "sent").iterdir()), ["a"])
-        self.assertEqual(sorted(p.name for p in (outbox / "held").iterdir()), ["b", "c", "d"])
-        client.chat_postMessage.assert_called_once()
-        self.assertIn("d は容量", client.chat_postMessage.call_args.kwargs["text"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,269 @@
+"""Slack の依頼1件から、両 CLI で共通の入力と、再開・配信に必要な記録を作る。"""
+
+import json
+import logging
+from contextlib import nullcontext
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+
+from . import approvals, attachments, config, controls, experiments, feedback, memory, model_updates, notion
+from . import onboarding, profiles, replies, request_tools, review_card, sessions, threadstate, workspace
+from .config import MODELS
+from .prompts import interactive, render
+
+log = logging.getLogger(__name__)
+
+
+def thread_settings(defaults, profile, selected):
+    """既存の会話は開始時の設定を使う。以前の記録で省略された effort は設定ファイルの値。"""
+    if selected.get("model"):
+        return selected["model"], selected.get("effort") or profile.effort
+    model, effort = defaults
+    return model, selected.get("effort") or effort
+
+
+class Turn:
+    """受付時に実行範囲を固定し、スレッドの順番が来てから会話とメモリーを取り込む。"""
+
+    def __init__(self, client, event, allowed, profile, selected, model, effort, *, feedback_mode,
+                 approval, resumed, schedule_selection):
+        self.client = client
+        self.event = event
+        self.allowed = allowed
+        self.owner = event.get("user")
+        self.channel = event["channel"]
+        self.ts = event["ts"]
+        self.thread = event.get("thread_ts") or self.ts
+        self.key = sessions.thread_key(self.channel, self.thread)
+        self.feedback = feedback_mode
+        self.approval_ids = [item["id"] for item in approval]
+        self.resumed = resumed
+
+        # 利用者の範囲や本人の Notion 接続が変わったら、以前の CLI の履歴を再開しない。
+        self.members = replies.members(allowed)
+        self.base_scope = [*profiles.workspace_key(profile), profile.guard, self.members]
+        self.use_notion = not feedback_mode and not profile.external and notion.supported(profile, self.channel)
+        self.linked = notion.connection(self.owner) if self.use_notion else None
+        self.scope = self._session_scope(self.owner, self.linked)
+        self.target = controls.scope(profile)
+        self.use_memory = (not feedback_mode and not approval and not profile.external and memory.enabled()
+                           and (profile.research or self.channel == config.ADMIN_CHANNEL_ID) and self.owner in allowed)
+
+        # 予定に引き継ぐのは今回の明示指定だけ。会話の既定値を補う前に残す。
+        self.schedule_selection = schedule_selection or (model, effort)
+        self.defaults = model_updates.defaults_for(self.channel, profile)
+        if feedback_mode:
+            # 提案を話し合ったスレッドの一時指定は、管理者が始める修正に持ち込まない。
+            model, effort, self.resume = feedback.session(*self.defaults)
+        else:
+            default_model, default_effort = thread_settings(self.defaults, profile, selected)
+            model, effort = model or default_model, effort or default_effort
+        self.model = model
+        self.provider = MODELS[model]["provider"]
+        self.profile = replace(profile, effort=effort)
+        self.approval_scope = self._operation_scope(self.scope, model)
+        self.env = {"AGENT_THREAD": self.key, "AGENT_SCOPE": self.approval_scope, "AGENT_OWNER": self.owner or ""}
+
+    def _session_scope(self, user, connection):
+        return [*self.base_scope, [user, connection]] if connection else self.base_scope
+
+    def _operation_scope(self, scope, model):
+        # モデル名が同じでも、実際のモデル ID や許可設定が変われば再承認する。
+        return json.dumps([*scope, model, MODELS[model]["id"], self.target])
+
+    def _scope_for(self, user):
+        """別の人から質問が届いても、本人の接続に紐づく承認を取り消さない。"""
+        if user == self.owner:
+            return self.approval_scope
+        connection = notion.connection(user) if self.use_notion else None
+        return self._operation_scope(self._session_scope(user, connection), self.model)
+
+    def can_share(self):
+        if self.owner and self.owner not in self.allowed:
+            return False
+        try:
+            memory.check(self.client, self.owner, self.channel, self.target, self.memories.refs)
+            return replies.destination(self.client, self.channel, self.owner, self.linked, self.target)
+        except Exception as exc:
+            log.warning("reply destination unconfirmed (%s)", type(exc).__name__)
+            return False
+
+    def prepare_message(self, prompt, selected, *, automatic, saved_files, deferred_history, followups):
+        """ロックを待つ前に自分の添付を取得する。再開時も履歴を取り込むタイミングを保つ。"""
+        self.request = prompt
+        self.parent = {}
+        self.followups = list(followups)
+        self.latest = self.followups[-1] if self.followups else self.ts
+        if deferred_history is None:
+            deferred_history = self.ts != self.thread and (self.use_memory or bool(automatic and selected.get("turns")))
+        self.deferred_history = deferred_history
+        self.prompt, self.files, self.complete = attachments.prepare(
+            self.client, self.event, prompt, state=selected, scope=self.scope, saved_files=saved_files,
+            include_history=not (self.feedback or self.resumed or self.use_memory or deferred_history), parent=self.parent,
+        )
+        if self.feedback:
+            profile = feedback.profile(self.profile)
+            self.outbox = None
+        else:
+            profile = controls.improved(self.profile, self.channel)
+            # 再起動から同じ依頼を再開するときだけ、作成済みの資料を引き継ぐ。
+            self.outbox = workspace.outbox_dir(profile.work_dir, f"reply-{self.channel}-{self.ts}")
+            profile = profiles.with_outbox(profile, self.outbox)
+        settings = render("model_settings", default=MODELS[self.defaults[0]]["id"], default_effort=self.defaults[1],
+                          model=MODELS[self.model]["id"], effort=profile.effort)
+        self.profile = replace(profile, turn_hint="\n".join(filter(None, (profile.turn_hint, settings))))
+
+    def record(self, automatic):
+        """再開する前に必要な値だけ保存する。メモリーとセッションはロック取得後に照合する。"""
+        return dict(user=self.owner, prompt=self.prompt, model=self.model, effort=self.profile.effort,
+                    schedule_selection=self.schedule_selection, deferred_history=self.deferred_history,
+                    automatic=automatic, resumed=self.resumed, approved=bool(self.approval_ids),
+                    scope=self.scope, target=self.target, files=list(map(str, self.files)), complete=self.complete,
+                    followups=self.followups)
+
+    def prepare_context(self, current, directory, thread_brief):
+        """先の依頼で変わった履歴、メモリー、実験の記録を実行直前に照合する。"""
+        self.directory = directory
+        if self.deferred_history:
+            self.prompt, prior, complete = attachments.prepare(
+                self.client, {**self.event, "files": []}, self.prompt, state=current, scope=self.scope, parent=self.parent)
+            self.files = list(dict.fromkeys([*self.files, *prior]))
+            self.complete = self.complete and complete
+        if self.use_memory:
+            self.memories = memory.prepare(self.client, self.owner, self.channel, self.target, interactive=True)
+            self.profile = self.memories.profile(self.profile)
+        else:
+            self.memories = memory.Context(self.channel, self.owner, self.target)
+        self.memories.followups.extend(self.followups)
+        self.tools, self.rows = {}, {}
+        self.extra = ""
+        self.pending = {}
+        self.review = self.after = None
+        if self.feedback:
+            return nullcontext()
+        run = current.get("experiment")
+        reader = self._prepare_tools(current, run)
+        self._prepare_session(current)
+        self._add_context(current, run, thread_brief)
+        if not self.approval_ids:
+            commands = approvals.pending(self.key, scope_for=self._scope_for)
+            self.pending = {item["id"]: item["command"] for item in commands if item["owner"] == self.owner}
+            if self.pending:
+                self.extra += "\n\n" + render("pending_review", commands=json.dumps(self.pending, ensure_ascii=False))
+        return reader
+
+    def _prepare_tools(self, current, run):
+        if self.approval_ids or self.owner not in self.allowed:
+            return nullcontext()
+        self.tools, self.rows = controls.prepare(
+            self.directory, self.owner, self.channel, self.thread, self.target, memories=self.memories, defaults=self.defaults,
+            mentions_only=current.get("mentions_only", False), research=self.profile.research,
+            experiments=self.profile.experiments, notion_access=bool(self.linked) if self.use_notion else None,
+            external=self.profile.external, paper=experiments.can_publish(run, self.owner, self.channel, self.target),
+        )
+        self.profile = replace(self.profile, request_dir=self.directory,
+                               prompt=self.profile.prompt + "\n\n" + interactive(self.tools))
+        if not (self.tools.get("activity") or self.use_notion or self.memories.interactive or self.memories.shared):
+            return nullcontext()
+        return controls.reader(
+            self.client, self.channel, self.owner, self.allowed, self.target, self.directory, self.tools, self.env,
+            connection=self.linked, memories=self.memories, request_ts=self.ts,
+            pending_scope=lambda selected: self._operation_scope(self.scope, selected or self.defaults[0]),
+        )
+
+    def _prepare_session(self, current):
+        previous = current.get("context", {})
+        if self.tools.get("research"):
+            self.review = review_card.question_for(current, self.owner, self.ts, self.target)
+        same_scope = previous.get("scope") == self.scope
+        last = previous.get("last_ts")
+        if same_scope and last and Decimal(self.ts) < Decimal(last):
+            self.after = last
+            self.prompt = render("late_request") + "\n" + self.prompt
+        prior_review = same_scope and any(
+            threadstate.personal_review(row, self.owner, self.target) for row in previous.get("exchanges", []))
+        self.resume, self.cli_scope = sessions.for_turn(
+            self.key, self.provider, self.memories.session_scope(self.scope), self.owner, self.target,
+            review=self.review, prior_review=prior_review,
+        )
+        if self.profile.transient:
+            sessions.detach(self.key, self.provider)
+            self.resume = None
+
+    def _add_context(self, current, run, thread_brief):
+        previous = current.get("context", {})
+        if self.profile.guard and (not previous or previous.get("scope", [])[:3] == self.scope[:3]):
+            self.prompt += "\n\n" + thread_brief(self.client, self.key, current, self.target,
+                                                   parent=self.parent, prompt=self.prompt)
+        if introduction := onboarding.intro(current, self.channel, self.profile):
+            self.prompt += "\n\n" + introduction
+        self.extra = experiments.context(self.key, run, self.owner, self.allowed, self.target, paper=self.tools.get("paper"))
+        if self.tools.get("research"):
+            self.extra += experiments.research_context(self.profile.work_dir)
+            if self.review:
+                text = json.dumps(self.review["question"], ensure_ascii=False)
+                self.extra += "\n\n" + render("review_question", question=text)
+            else:
+                review_card.show(self.client, self.channel, self.thread, self.owner, self.target)
+
+    def save_session(self, session, *, confirmed=False):
+        if self.profile.transient:
+            return
+        # 共有事項の参照や設定変更の途中で中断した履歴は、本人にも再開させない。
+        checking = self.memories.interactive and not confirmed
+        scope = [*self.scope, {"pending_memory_check": True}] if checking else self.cli_scope
+        sessions.save(self.key, session, self.provider, scope)
+
+    def inputs(self, session):
+        """別の CLI から切り替えたときと再開に失敗したときは、足りない会話と添付を補う。"""
+        history, prior = "", []
+        if not self.feedback:
+            history, prior = threadstate.handoff(self.key, self.scope, self.provider if session else None, self.allowed,
+                                                 owner=self.owner, target=self.target)
+            if prior and history:
+                history += "\n前の添付ファイル\n" + "\n".join(prior)
+        files = tuple(dict.fromkeys([*map(Path, prior), *self.files]))
+        return self.prompt + history + self.extra, replace(self.profile, attachments=files)
+
+    def take_followups(self, reply_id, has_followups):
+        """実行を伴う依頼を追記で変更しない。まとめられる依頼だけを元のセッションに渡す。"""
+        if not self.tools or self.resumed or self.profile.transient or self.pending or self.after or self.memories.restricted:
+            return False
+        if not has_followups(self.key, self.latest):
+            return False
+        if self.tools.get("notion_write") or approvals.pending(self.key):
+            return False
+        if any((self.directory / name).exists() for name in request_tools.FILES) or not self.can_share():
+            return False
+        batch = threadstate.take_followups(self.key, self.ts, reply_id)
+        if not batch:
+            return False
+        updates = []
+        for stamp, item in batch:
+            self.latest = stamp
+            self.memories.followups.append(stamp)
+            updates.append(item["prompt"])
+            self.files.extend(map(Path, item["files"]))
+            self.complete = self.complete and item["complete"]
+        # 前の下書きは保留し、モデルが改めて選んだファイルだけを送る。
+        drafts = workspace.unsent(self.outbox)
+        for path in drafts:
+            workspace.archive(path, sent=False)
+        held = [str(self.outbox / workspace.HELD / path.name) for path in drafts]
+        self.prompt = render("thread_update", messages="\n\n".join(updates), drafts=json.dumps(held, ensure_ascii=False))
+        self.request = self.request[:600] + "\n追記: " + "\n".join(updates)[-390:]
+        self.extra = ""
+        return True
+
+    @property
+    def through(self):
+        return self.latest if not self.resumed and self.complete else None
+
+    def reply(self, text, reply_id, error):
+        """通常の回答は、再送だけで済むように参照範囲と配信後に残す記録も一緒に保存する。"""
+        return dict(text=text, reply_id=reply_id, error=error, owner=self.owner, scope=self.scope, target=self.target,
+                    members=self.members, linked=self.linked, research=bool(self.tools.get("research")),
+                    provider=self.provider, request=self.request[:1000], summary=text[:3000],
+                    files=list(map(str, self.files)), review=self.review, through=self.through, memory=self.memories.refs,
+                    after=self.after, latest=self.latest)

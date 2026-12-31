@@ -367,78 +367,73 @@ class ModelSelectionTest(BotTestCase):
         self.bot.post_approval_requests(self.client, "C1", ts, f"C1:{ts}")
         return rid
 
-    def test_both_engines_keep_questions_pending_and_replace_changed_pushes(self):
-        self.client.chat_postMessage.side_effect = lambda **kw: {"ts": f"200.{self.client.chat_postMessage.call_count}"}
-        for ts, name, runner in [("100.1", "opus", self.claude), ("100.2", "astra", self.codex)]:
-            with self.subTest(name=name):
-                self.client.reset_mock()
+    def check_pending_questions(self, ts, name, runner, old):
+        env = runner.call_args.args[-1]
+        self.mention(f"3{ts}", f"{name} high どのブランチ？", thread=ts)
+        prompt = runner.call_args.args[0]
+        for text in ("どのブランチ？", old, "git push origin topic", "agent-approval --withdraw"):
+            self.assertIn(text, prompt)
+        for i, answer in enumerate(("はい", "お願いします"), start=1):
+            with self.subTest(answer=answer):
+                self.reply(f"3{ts}{i}", answer, thread=ts)
+                prompt = runner.call_args.args[0]
+                self.assertEqual(prompt.splitlines()[0], answer)
+                self.assertIn(old, prompt)
+                with mock.patch.dict(os.environ, env):
+                    self.assertFalse(approvals.consume(f"C1:{ts}", "git push origin topic"))
+        self.client.chat_delete.assert_not_called()
+        self.client.chat_postMessage.assert_called_once()
+        self.assertEqual([item["id"] for item in approvals.pending(f"C1:{ts}")], [old])
+
+    def test_questions_keep_approval_but_changed_destination_or_content_replaces_it(self):
+        cases = (
+            ("opus", self.claude, "review", "review に変えて"),
+            ("astra", self.codex, "review", "review に変えて"),
+            ("opus", self.claude, "topic", "コミットを差し替えたので最新の内容を送って"),
+        )
+        for i, (name, runner, branch, message) in enumerate(cases, start=1):
+            with self.subTest(model=name, branch=branch):
+                self.client.reset_mock(side_effect=True)
+                self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, {"ts": "4200.2"}]
+                ts = f"100.{i}"
                 key = f"C1:{ts}"
                 old = self.pending_push(ts, name, runner)
-                env = runner.call_args.args[-1]
-                self.mention(f"3{ts}", f"{name} high どのブランチ？", thread=ts)
-                prompt = runner.call_args.args[0]
-                self.assertIn("どのブランチ？", prompt)
-                self.assertIn(old, prompt)
-                self.assertIn("git push origin topic", prompt)
-                self.assertIn("agent-approval --withdraw", prompt)
-                for i, answer in enumerate(("はい", "お願いします"), start=1):
-                    with self.subTest(answer=answer):
-                        self.reply(f"3{ts}{i}", answer, thread=ts)
-                        prompt = runner.call_args.args[0]
-                        self.assertEqual(prompt.splitlines()[0], answer)
-                        self.assertIn(old, prompt)
-                        with mock.patch.dict(os.environ, env):
-                            self.assertFalse(approvals.consume(key, "git push origin topic"))
-                self.client.chat_delete.assert_not_called()
-                self.client.chat_postMessage.assert_called_once()
-                self.assertEqual([item["id"] for item in approvals.pending(key)], [old])
+                if branch == "topic":
+                    # 送信先が同じで、古いボタンが Slack に残っていても押せない。
+                    self.client.chat_delete.side_effect = RuntimeError("Slack")
+                else:
+                    self.check_pending_questions(ts, name, runner, old)
+                command = f"git push origin {branch}"
 
                 def change(*args):
                     with mock.patch.dict(os.environ, args[-1]):
                         approvals.withdraw(key, [old])
-                        approvals.request(key, "git push origin review", "push")
+                        approvals.request(key, command, "push")
                     return "変更", "session", False
 
                 runner.side_effect = change
-                self.reply(f"4{ts}", "review に変えて", thread=ts)
-                runner.side_effect = None
+                try:
+                    self.reply(f"4{ts}", message, thread=ts)
+                finally:
+                    runner.side_effect = None
                 self.client.chat_delete.assert_called_once_with(channel="C1", ts="200.1")
                 self.assertEqual(self.client.chat_postMessage.call_count, 2)
                 new, = approvals.pending(key)
                 self.assertNotEqual(new["id"], old)
-                self.assertEqual(new["command"], "git push origin review")
+                self.assertEqual(new["command"], command)
+                self.assertEqual(threadstate.get(key)["approval_messages"],
+                                 [{"ts": ["4200.2"], "ids": [new["id"]], "owner": "U1"}])
+
                 event = {"channel": "C1", "ts": "5000.1", "user": "U1", "thread_ts": ts}
                 runner.reset_mock()
                 self.bot.finish_approval(self.client, event, None, None, True, [old], "200.1")
                 runner.assert_not_called()
-                self.bot.finish_approval(self.client, event, None, None, True, [new["id"]], "200.2")
+                self.assertEqual(approvals.pending(key), [new])
+                self.bot.finish_approval(self.client, event, None, None, True, [new["id"]], "4200.2")
                 runner.assert_called_once()
-                self.assertIn("git push origin review", runner.call_args.args[0])
-                self.assertNotIn("git push origin topic", runner.call_args.args[0])
-
-    def test_changed_content_requires_a_new_button_even_for_the_same_command(self):
-        command = "git push origin topic"
-        self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, {"ts": "300.2"}]
-        self.client.chat_delete.side_effect = RuntimeError("Slack")
-        old = self.pending_push("100.1", "opus", self.claude)
-
-        def replace_content(*args):
-            with mock.patch.dict(os.environ, args[-1]):
-                approvals.withdraw(self.KEY, [old])
-                approvals.request(self.KEY, command, "push")
-            return "再承認", "session", False
-
-        self.claude.side_effect = replace_content
-        self.reply("300.1", "コミットを差し替えたので最新の内容を送って")
-        new, = approvals.pending(self.KEY)
-        self.assertNotEqual(old, new["id"])
-        self.assertEqual(new["command"], command)
-        self.assertEqual(threadstate.get(self.KEY)["approval_messages"], [{"ts": ["300.2"], "ids": [new["id"]], "owner": "U1"}])
-        event = {"channel": "C1", "ts": "400.1", "user": "U1", "thread_ts": "100.1"}
-        self.claude.reset_mock()
-        self.bot.finish_approval(self.client, event, None, None, True, [old], "200.1")
-        self.claude.assert_not_called()
-        self.assertEqual(approvals.pending(self.KEY), [new])
+                self.assertIn(command, runner.call_args.args[0])
+                if branch != "topic":
+                    self.assertNotIn("git push origin topic", runner.call_args.args[0])
 
     def test_both_engines_allow_peers_to_chat_without_handling_others_pending_operations(self):
         self.bot.ALLOWED_USER_IDS.add("U2")

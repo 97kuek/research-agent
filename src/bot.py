@@ -8,7 +8,6 @@
 bot の再起動で止まったターンは、次の起動でスレッドに知らせて、同じセッションで 1 回だけ続けさせる（resume_thread）。
 """
 
-import json
 import logging
 import re
 import secrets
@@ -20,7 +19,7 @@ import unicodedata
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from dataclasses import replace
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
@@ -59,9 +58,10 @@ from .config import (
     TIMEOUT_SEC,
     WORK_DIR,
 )
-from .prompts import interactive, render
+from .prompts import render
 from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 from .status import StatusReporter
+from .turn import Turn, thread_settings
 from .usage import Usage
 
 # Bolt は App を作った時点のログレベルを引き継ぐので、App より先に設定する
@@ -480,11 +480,6 @@ def approval_buttons(ids):
     }]
 
 
-def pending_commands(key, scope_for, owner):
-    """同じ作業場・権限・モデルで保留中の本人のコマンドだけを、今回の判断材料にする。"""
-    return {item["id"]: item["command"] for item in approvals.pending(key, scope_for=scope_for) if item["owner"] == owner}
-
-
 def post_approval_requests(client, channel, thread_ts, key, *, can_share=None):
     """ガードが承認待ちに積んだ操作を、ボタンを付けてスレッドに出す。ターンの終わりに呼ぶ。
 
@@ -670,401 +665,239 @@ def _request_profile(client, channel, thread_ts, *, approving=False):
     return profile
 
 
-def _thread_settings(defaults, profile, selected):
-    """既存の会話は開始時の設定を使う。以前の記録で省略された effort は設定ファイルの値。"""
-    if selected.get("model"):
-        return selected["model"], selected.get("effort") or profile.effort
-    model, effort = defaults
-    return model, selected.get("effort") or effort
+def _cancel_approval(turn, reason):
+    if turn.approval_ids:
+        approvals.withdraw(turn.key, turn.approval_ids, owner=turn.owner)
+        clear_approval_messages(turn.client, turn.channel, turn.key, turn.approval_ids)
+    post_reply(turn.client, turn.channel, turn.thread, reason)
+
+
+def _ready_to_run(turn, current, *, automatic, waited):
+    """順番待ちの間に自動返信の停止、追記の取り込み、権限変更があれば実行しない。"""
+    if automatic and (turn.ts not in current.get("turns", {}) or not threadstate.accepts_reply(current, turn.ts)):
+        return False
+    if not turn.feedback and (waited or turn.files):
+        latest = _request_profile(turn.client, turn.channel, turn.thread, approving=bool(turn.approval_ids))
+        if latest is None:
+            return False
+        if controls.scope(latest) != turn.target:
+            _cancel_approval(turn, "待機中に作業場か権限が変わりました。改めて依頼してください。")
+            return False
+    if turn.linked and notion.connection(turn.owner) != turn.linked:
+        _cancel_approval(turn, "Notion の接続が変わりました。もう一度依頼してください。")
+        return False
+    return True
+
+
+def _begin_operation(turn, current):
+    """入力がそろってから承認を消費する。修正案の編集中は以前のボタンを無効にする。"""
+    if turn.approval_ids:
+        if not approvals.approve(turn.key, turn.approval_ids, owner=turn.owner, button=True):
+            return False
+        clear_approval_messages(turn.client, turn.channel, turn.key, turn.approval_ids)
+    if turn.feedback:
+        draft = feedback.pending()
+        if not draft or draft["thread"] != turn.key:
+            return False
+        previous = current.get("feedback_card") or {}
+        if previous.get("branch") != draft["branch"]:
+            previous = {"branch": draft["branch"]}
+        threadstate.update(turn.key, feedback_card=dict(previous, editing=True))
+    return True
 
 
 def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False,
                    saved_scope=None, saved_files=(), *, approval=(), automatic=False, profile=None,
                    schedule_selection=None, deferred_history=None, followups=()):
-    """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
-
-    返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
-    feedback_mode では Bot の修正案を作らせ、返答のあとに差分と確認の案内を貼る。
-    それ以外は、受けてから返信するまでを記録し、bot が途中で止まったら次の起動で続きをさせる（resume_thread）。
-    resumed はその続きの実行で、また止まっても、もう続けない。
-    """
-    channel = event["channel"]
-    ts = event["ts"]
-    thread_ts = event.get("thread_ts") or ts
-    key = sessions.thread_key(channel, thread_ts)
-
+    """依頼と添付を先に記録し、同じスレッドの会話を準備・実行・配信の順で処理する。"""
+    channel, ts = event["channel"], event["ts"]
+    thread = event.get("thread_ts") or ts
+    key = sessions.thread_key(channel, thread)
     selected = threadstate.get(key)
     if automatic and not threadstate.accepts_reply(selected, ts):
         return
-    # 同じ投稿のモデル指定で照合済みなら、Slack に続けて問い合わせない。
-    profile = profile or _request_profile(client, channel, thread_ts, approving=bool(approval))
-    if profile is None:
+    profile = profile or _request_profile(client, channel, thread, approving=bool(approval))
+    if profile is None or (feedback_mode and profile.external):
         return
-    # CLI の履歴には以前許可されていた人の投稿や添付もある。利用者の範囲が変わったら再開しない。
-    members = replies.members(ALLOWED_USER_IDS)
-    if feedback_mode and profile.external:
+
+    turn = Turn(client, event, ALLOWED_USER_IDS, profile, selected, model, effort,
+                feedback_mode=feedback_mode, approval=approval, resumed=resumed, schedule_selection=schedule_selection)
+    if saved_scope is not None and turn.scope != saved_scope:
+        post_reply(client, channel, thread, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
-    base_scope = [*profiles.workspace_key(profile), profile.guard, members]
-    owner = event.get("user")
-    use_notion = not feedback_mode and not profile.external and notion.supported(profile, channel)
-    linked = notion.connection(owner) if use_notion else None
-
-    def session_scope(user, connection):
-        return [*base_scope, [user, connection]] if connection else base_scope
-
-    scope = session_scope(owner, linked)
-    if saved_scope is not None and scope != saved_scope:
-        post_reply(client, channel, thread_ts, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
+    if not feedback_mode and ("model" not in selected or "effort" not in selected):
+        threadstate.update(key, model=turn.model, effort=turn.profile.effort)
+    if any(item.get("scope") != turn.approval_scope for item in approval):
+        _cancel_approval(turn, "実行先、権限、モデルのいずれかが変わったため、承認した操作を再開しませんでした。")
         return
-    # 新しい予定に引き継ぐのは今回メンションで指定した項目だけ。再開時にも会話の設定と区別する。
-    schedule_selection = schedule_selection or (model, effort)
-    defaults = model_updates.defaults_for(channel, profile)
-    if feedback_mode:
-        # 提案を話し合ったスレッドでの一時的な指定は、管理者が始める修正に持ち込まない。
-        model, effort, resume = feedback.session(*defaults)
-    else:
-        default_model, default_effort = _thread_settings(defaults, profile, selected)
-        model = model or default_model
-        effort = effort or default_effort
-        if "model" not in selected or "effort" not in selected:
-            threadstate.update(key, model=model, effort=effort)
-    target = controls.scope(profile)
 
-    def operation_scope(context, model=model):
-        # 同じ作業場・モデル名でも、許可設定や実際のモデル ID が変われば再承認する。
-        return json.dumps([*context, model, MODELS[model]["id"], target])
-
-    approval_scope = operation_scope(scope)
-
-    def scope_for(user):
-        # 同じスレッドで別の人が質問しても、本人の接続に紐づく承認を取り消さない。
-        if user == owner:
-            return approval_scope
-        connection = notion.connection(user) if use_notion else None
-        return operation_scope(session_scope(user, connection))
-
-    approval_ids = [item["id"] for item in approval]
-
-    def cancel_approval():
-        if approval_ids:
-            approvals.withdraw(key, approval_ids, owner=owner)
-            clear_approval_messages(client, channel, key, approval_ids)
-
-    if any(item.get("scope") != approval_scope for item in approval):
-        cancel_approval()
-        post_reply(client, channel, thread_ts, "実行先、権限、モデルのいずれかが変わったため、承認した操作を再開しませんでした。")
-        return
-    provider = MODELS[model]["provider"]
-    profile = replace(profile, effort=effort)
-    request = prompt
-    use_memory = (not feedback_mode and not approval and not profile.external and memory.enabled()
-                  and (profile.research or channel == config.ADMIN_CHANNEL_ID) and owner in ALLOWED_USER_IDS)
-    # 再起動前後でメモリーの設定が変わっても、保存済みの履歴を重ねて渡さない。
-    if deferred_history is None:
-        deferred_history = ts != thread_ts and (use_memory or bool(automatic and selected.get("turns")))
-    parent = {}
-    prompt, files, complete = attachments.prepare(
-        client, event, prompt, state=selected, scope=scope, saved_files=saved_files,
-        include_history=not feedback_mode and not resumed and not use_memory and not deferred_history, parent=parent,
-    )
-    outbox = None
-    memories = memory.Context(channel, owner, target)
-
-    def can_share():
-        if owner and owner not in ALLOWED_USER_IDS:
-            return False
-        try:
-            memory.check(client, owner, channel, target, memories.refs)
-            return replies.destination(client, channel, owner, linked, target)
-        except Exception as exc:
-            log.warning("reply destination unconfirmed (%s)", type(exc).__name__)
-            return False
-
-    if feedback_mode:
-        profile = feedback.profile(profile)
-    else:
-        profile = controls.improved(profile, channel)
-        # 投稿ごとに分け、再起動から同じ依頼を再開するときだけ作成済みの資料を引き継ぐ。
-        outbox = workspace.outbox_dir(profile.work_dir, f"reply-{channel}-{ts}")
-        profile = profiles.with_outbox(profile, outbox)
-    settings = render("model_settings", default=MODELS[defaults[0]]["id"], default_effort=defaults[1],
-                      model=MODELS[model]["id"], effort=effort)
-    profile = replace(profile, turn_hint="\n".join(filter(None, (profile.turn_hint, settings))))
-    env = {"AGENT_THREAD": key, "AGENT_SCOPE": approval_scope, "AGENT_OWNER": event.get("user") or ""}
-    turn = nullcontext()
+    turn.prepare_message(prompt, selected, automatic=automatic, saved_files=saved_files,
+                         deferred_history=deferred_history, followups=followups)
+    registration = nullcontext()
     if not feedback_mode:
-        # 順番待ちのあいだも記録する。CLI に届く前に止まっても続けられるよう、依頼の文も残す
-        turn = _registered_turn(
-            key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort,
-            schedule_selection=schedule_selection, deferred_history=deferred_history,
-            automatic=automatic, resumed=resumed, approved=bool(approval),
-            scope=scope, target=target, files=[str(path) for path in files], complete=complete,
-            followups=list(followups),
-        )
-    # 同じスレッドの依頼は 1 件ずつ順に処理する（同じセッションを同時に再開しないため）
-    with turn, thread_locks[key], tempfile.TemporaryDirectory() as directory:
+        registration = _registered_turn(key, ts, **turn.record(automatic))
+    with registration, thread_locks[key], tempfile.TemporaryDirectory() as directory:
         current = threadstate.get(key)
-        if automatic and ts not in current.get("turns", {}):
-            return  # 先の依頼に取り込み済み
-        # 待っている間に、先の依頼が自動返信を止めた可能性がある。
-        if automatic and not threadstate.accepts_reply(current, ts):
+        if not _ready_to_run(turn, current, automatic=automatic, waited=bool(selected.get("turns"))):
             return
-        # 添付の取得中や、同じスレッドの依頼を待つ間に作業場が変わったら実行しない。
-        if not feedback_mode and (selected.get("turns") or files):
-            latest = _request_profile(client, channel, thread_ts, approving=bool(approval))
-            if latest is None:
-                return
-            if controls.scope(latest) != target:
-                cancel_approval()
-                post_reply(client, channel, thread_ts, "待機中に作業場か権限が変わりました。改めて依頼してください。")
-                return
-        if linked and notion.connection(owner) != linked:
-            cancel_approval()
-            post_reply(client, channel, thread_ts, "Notion の接続が変わりました。もう一度依頼してください。")
+        reader = turn.prepare_context(current, Path(directory), thread_brief)
+        if not _begin_operation(turn, current):
             return
-        prepared = None
-        reader = nullcontext()
-        run = current.get("experiment") if not feedback_mode else None
-        if deferred_history:
-            # 先のメモリー操作の判定を待ち、再開時も元の依頼時刻までの履歴を読む。
-            prompt, prior_files, history_ok = attachments.prepare(
-                client, {**event, "files": []}, prompt, state=current, scope=scope, parent=parent)
-            files = list(dict.fromkeys([*files, *prior_files]))
-            complete = complete and history_ok
-        if use_memory:
-            memories = memory.prepare(client, owner, channel, target, interactive=True)
-            profile = memories.profile(profile)
-        memories.followups.extend(followups)
-        latest = followups[-1] if followups else ts
-        if not feedback_mode and not approval and event.get("user") in ALLOWED_USER_IDS:
-            prepared = controls.prepare(directory, event["user"], channel, thread_ts, target,
-                                        memories=memories, defaults=defaults,
-                                        mentions_only=current.get("mentions_only", False),
-                                        research=profile.research, experiments=profile.experiments,
-                                        notion_access=bool(linked) if use_notion else None, external=profile.external,
-                                        paper=experiments.can_publish(run, event["user"], channel, target))
-            tool_context = prepared[0]
-            if tool_context.get("activity") or use_notion or memories.interactive or memories.shared:
-                reader = controls.reader(client, channel, event["user"], ALLOWED_USER_IDS, target,
-                                         Path(directory), tool_context, env, connection=linked, memories=memories, request_ts=ts,
-                                         pending_scope=lambda selected: operation_scope(scope, selected or defaults[0]))
-            profile = replace(profile, request_dir=Path(directory),
-                              prompt=profile.prompt + "\n\n" + interactive(tool_context))
-        review = None
-        extra = ""
-        if not feedback_mode:
-            research = prepared and prepared[0]["research"]
-            if research:
-                review = review_card.question_for(current, owner, ts, target)
-            previous = current.get("context", {})
-            after = previous.get("last_ts") if previous.get("scope") == scope else None
-            if after and Decimal(ts) < Decimal(after):
-                prompt = render("late_request") + "\n" + prompt
-            else:
-                after = None
-            prior_review = previous.get("scope") == scope and any(
-                threadstate.personal_review(row, owner, target) for row in previous.get("exchanges", []))
-            resume, cli_scope = sessions.for_turn(key, provider, memories.session_scope(scope), owner, target,
-                                                  review=review, prior_review=prior_review)
-            if profile.transient:
-                sessions.detach(key, provider)
-                resume = None
-            if profile.guard and (not previous or previous.get("scope", [])[:3] == scope[:3]):
-                prompt += "\n\n" + thread_brief(client, key, current, target, parent=parent, prompt=prompt)
-            if introduction := onboarding.intro(current, channel, profile):
-                prompt += "\n\n" + introduction
-            extra = experiments.context(key, run, owner, ALLOWED_USER_IDS, target,
-                                        paper=prepared and prepared[0]["paper"])
-            if research:
-                extra += experiments.research_context(profile.work_dir)
-                if review:
-                    text = json.dumps(review["question"], ensure_ascii=False)
-                    extra += "\n\n" + render("review_question", question=text)
-                else:
-                    review_card.show(client, channel, thread_ts, owner, target)
-        pending = {} if feedback_mode or approval else pending_commands(key, scope_for, owner)
-        if pending:
-            extra += "\n\n" + render("pending_review", commands=json.dumps(pending, ensure_ascii=False))
-        usage = Usage(key, model, profile.effort, resume, feedback_mode)
+        status = StatusReporter(client, channel, thread)
+        usage = Usage(key, turn.model, turn.profile.effort, turn.resume, feedback_mode)
+        outcome = _execute_turn(turn, reader, usage, status)
+        _deliver_turn(turn, outcome, usage, status)
 
-        def save_session(session, *, confirmed=False):
-            # 中断時に同じセッションで再開できるよう、新しい ID が分かった時点で残す。
-            if not profile.transient:
-                # 共有事項の読み出しや設定変更の途中で中断した履歴は、本人にも再開させない。
-                pending_scope = [*scope, {"pending_memory_check": True}]
-                sessions.save(key, session, provider,
-                              pending_scope if memories.interactive and not confirmed else cli_scope)
 
-        def execute(session):
-            # セッションが見つからず新しく始めるときは、同じ CLI の過去の回答も必要になる。
-            history, prior = "", []
-            if not feedback_mode:
-                history, prior = threadstate.handoff(key, scope, provider if session else None, ALLOWED_USER_IDS,
-                                                     owner=owner, target=target)
-                if prior and history:
-                    history += "\n前の添付ファイル\n" + "\n".join(prior)
-            inputs = replace(profile, attachments=tuple(dict.fromkeys([*map(Path, prior), *files])))
-            return run_turn(client, channel, thread_ts, prompt + history + extra, session, model, inputs, usage, env,
-                            0 if feedback_mode or profile.transient else TIMEOUT_CONTINUES,
-                            on_session=None if feedback_mode else save_session)
+@dataclass(frozen=True)
+class _Outcome:
+    text: str | None
+    session: str | None
+    error: bool
+    requests: list
 
-        if approval:
-            if not approvals.approve(key, approval_ids, owner=owner, button=True):
-                return
-            clear_approval_messages(client, channel, key, approval_ids)
-        if feedback_mode:
-            # 編集中の停止・権限変更で再検査に至らなくても、前のボタンは使わせない。
-            draft = feedback.pending()
-            if not draft or draft["thread"] != key:
-                return
-            previous = current.get("feedback_card") or {}
-            if previous.get("branch") != draft["branch"]:
-                previous = {"branch": draft["branch"]}
-            threadstate.update(key, feedback_card=dict(previous, editing=True))
-        status = StatusReporter(client, channel, thread_ts)
-        status.start()
-        requests = []
+
+def _run_conversation(turn, usage):
+    """再開できない会話を補い、実行中の追記は送信前に同じセッションへ渡す。"""
+    def execute(session):
+        prompt, inputs = turn.inputs(session)
+        return run_turn(turn.client, turn.channel, turn.thread, prompt, session, turn.model, inputs, usage, turn.env,
+                        0 if turn.feedback or inputs.transient else TIMEOUT_CONTINUES,
+                        on_session=None if turn.feedback else turn.save_session)
+
+    result, session, error = execute(turn.resume)
+    if turn.provider == "claude" and error and turn.resume and "No conversation found" in result:
+        log.warning("session unavailable, starting a new one reply_id=%s", usage.reply_id)
+        result, session, error = execute(None)
+    while session and not error and turn.take_followups(usage.reply_id, _has_followups):
+        result, session, error = execute(session)
+    return result, session, error
+
+
+def _prepare_actions(turn, result):
+    result, requests = controls.prepare_reply(turn.key, turn.latest, turn.directory, turn.tools, result,
+                                              can_share=turn.can_share)
+    if turn.memories.restricted:
+        # メモリーの内容は別の宛先に転記しない。変更は参照した版と照合する。
+        safe = [row for row in requests if row["name"] not in (
+            *request_tools.ADMIN_REQUESTS, "propose_notion_change", "schedule_task")]
+        if len(safe) != len(requests):
+            result = "設定の変更や外部への書き込みは、メモリーの参照と分けて依頼してください。"
+            requests = safe
+    if any(item["name"] == "propose_experiment" for item in requests):
+        experiments.withdraw_preview(turn.client, turn.key, turn.owner)
+    return result, requests
+
+
+def _failure_message(approved, failure):
+    # CLI のエラーには引数や接続先が含まれ得る。実行済みの操作も一律に再試行させない。
+    if approved:
+        return "承認した操作の完了を確認できません。もう一度実行する前に、このスレッドで進み具合を確認してください。"
+    if failure == "unavailable":
+        return "回答を作るサービスを起動できませんでした。管理者にこの投稿を共有してください。"
+    reason = "時間内に回答を作れませんでした。" if failure == "timeout" else "回答を最後まで作れませんでした。"
+    return reason + "このスレッドで「どこまで進んだ？」と聞くと、続きから確認できます。"
+
+
+def _execute_turn(turn, reader, usage, status):
+    """モデルを呼ぶ範囲だけ参照ツールを開く。配信の前に進捗表示を止める。"""
+    status.start()
+    requests = []
+    try:
+        if turn.memories.interactive and turn.resume:
+            turn.save_session(turn.resume)
+        with reader:
+            result, session, error = _run_conversation(turn, usage)
+        if not error and turn.tools and turn.owner in ALLOWED_USER_IDS:
+            result, requests = _prepare_actions(turn, result)
+    except Exception as exc:
+        usage.failed(exc)
+        log.error("execution failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)
+        session, error = None, True
+    finally:
+        status.stop()
+    if error:
+        result = _failure_message(turn.approval_ids, usage.failure)
+    if turn.tools.get("weekly_read"):
+        usage.weekly = True
+    usage.finish(error)
+    return _Outcome(result, session, error, requests)
+
+
+def _deliver_turn(turn, outcome, usage, status):
+    """メモリーや宛先の変更を照合してから、通常の返信・修正案・操作の提案を配信する。"""
+    client, key, ts = turn.client, turn.key, turn.ts
+    channel, thread = turn.channel, turn.thread
+    share_request = turn.memories.interactive and (turn.directory / "memory.json").exists()
+    if ts == thread and (share_request or turn.memories.refs.get("modified")):
+        with threadstate.edit(key) as state:
+            state.pop("brief", None)
+    if share_request:
+        status.clear()
+        sessions.detach(key, turn.provider)
+        if turn.outbox:
+            workspace.hold(turn.outbox)
+        draft = next((r["arguments"] for r in outcome.requests if r["name"] == "manage_memory"), {})
+        _show_memory(client, turn.event, turn.memories, **draft)
+        return
+    if (outcome.requests or turn.feedback) and not turn.can_share():
+        status.clear()
+        if turn.outbox:
+            workspace.hold(turn.outbox)
+        return
+    if turn.memories.restricted:
+        sessions.detach(key, turn.provider)
+    elif outcome.session:
+        if turn.feedback:
+            feedback.set_session(outcome.session, turn.model, turn.profile.effort)
+        else:
+            turn.save_session(outcome.session, confirmed=not outcome.error)
+
+    try:
+        if turn.feedback:
+            try:
+                post_reply(client, channel, thread, outcome.text, reply_id=usage.reply_id)
+            finally:
+                post_proposal(client, channel, thread, outcome.error)
+        elif outcome.requests:
+            _deliver_actions(turn, outcome, usage, status)
+        else:
+            reply = turn.reply(outcome.text, usage.reply_id, outcome.error)
+            if not replies.deliver(client, key, ts, reply, ALLOWED_USER_IDS, post_reply, upload_outbox):
+                status.clear()
+    except Exception:
+        log.exception("failed to post reply")
+        status.clear()
+        if turn.outbox:
+            workspace.hold(turn.outbox)
+    finally:
+        # 本文の投稿失敗や未送信の添付で承認ボタンが消えないようにする。
+        if not turn.feedback:
+            try:
+                post_approval_requests(client, channel, thread, key, can_share=turn.can_share)
+            except Exception:
+                log.exception("failed to post approval requests")
+
+
+def _deliver_actions(turn, outcome, usage, status):
+    client, key, owner = turn.client, turn.key, turn.owner
+    result, figure = _deliver_answer(
+        client, key, turn.ts, outcome.text, outcome.requests, usage, status,
+        owner=owner, model=turn.model, schedule_selection=turn.schedule_selection, target=turn.target, rows=turn.rows,
+    )
+    # 配信後に記録や添付が失敗しても、完了済みの CLI を再実行しない。
+    threadstate.end_turn(key, turn.ts)
+    if owner in ALLOWED_USER_IDS and not turn.memories.restricted:
+        current = threadstate.remember(key, turn.scope, turn.provider, owner, turn.request, result, turn.files,
+                                       review=turn.review, attachments_through=turn.through, ts=turn.latest, after=turn.after)
+        if current and turn.tools.get("research"):
+            research_review.track(turn.channel, owner, turn.target, turn.thread, request_ts=turn.latest)
+    upload_outbox(client, turn.channel, turn.thread, turn.outbox, can_share=turn.can_share)
+    if figure is not None and owner in ALLOWED_USER_IDS:
         try:
-            if memories.interactive and resume:
-                save_session(resume)
-            with reader:
-                result, session_id, is_error = execute(resume)
-                if provider == "claude" and is_error and resume and "No conversation found" in result:
-                    log.warning("session unavailable, starting a new one reply_id=%s", usage.reply_id)
-                    result, session_id, is_error = execute(None)
-                # 両 CLI とも入力は起動時に確定する。送信前の追記は同じセッションで反映する。
-                while (session_id and not is_error and prepared and not resumed and not profile.transient
-                       and not pending and not after and not memories.restricted
-                       and _has_followups(key, latest)
-                       and not prepared[0].get("notion_write") and not approvals.pending(key)
-                       and not any((Path(directory) / name).exists() for name in request_tools.FILES)
-                       and can_share()):
-                    batch = threadstate.take_followups(key, ts, usage.reply_id)
-                    if not batch:
-                        break
-                    updates = []
-                    for latest, item in batch:
-                        memories.followups.append(latest)
-                        updates.append(item["prompt"])
-                        files.extend(map(Path, item["files"]))
-                        complete = complete and item["complete"]
-                    # 前の下書きは保留し、モデルが改めて選んだファイルだけを送る。
-                    drafts = workspace.unsent(outbox)
-                    for path in drafts:
-                        workspace.archive(path, sent=False)
-                    prompt = render("thread_update", messages="\n\n".join(updates),
-                                    drafts=json.dumps([str(outbox / workspace.HELD / p.name) for p in drafts],
-                                                      ensure_ascii=False))
-                    request = request[:600] + "\n追記: " + "\n".join(updates)[-390:]
-                    extra = ""
-                    result, session_id, is_error = execute(session_id)
-            if not is_error and prepared and owner in ALLOWED_USER_IDS:
-                result, requests = controls.prepare_reply(key, latest, directory, prepared[0], result, can_share=can_share)
-                if memories.restricted:
-                    # メモリーの内容は別の宛先に転記しない。メモリーの変更は参照した版と照合する。
-                    safe = [row for row in requests if row["name"] not in (
-                        *request_tools.ADMIN_REQUESTS, "propose_notion_change", "schedule_task")]
-                    if len(safe) != len(requests):
-                        result = "設定の変更や外部への書き込みは、メモリーの参照と分けて依頼してください。"
-                        requests = safe
-                # 管理者への依頼など、同時に頼まれた別の操作が先に失敗する場合もある。
-                if any(item["name"] == "propose_experiment" for item in requests):
-                    experiments.withdraw_preview(client, key, owner)
-        except Exception as e:
-            usage.failed(e)
-            log.error("execution failed reply_id=%s (%s)", usage.reply_id, type(e).__name__)
-            session_id, is_error = None, True
-        finally:
-            status.stop()
-        if is_error:
-            # CLI のエラーには実行引数や接続先が含まれ得る。実行済みの操作も一律に再試行させない。
-            if approval:
-                result = "承認した操作の完了を確認できません。もう一度実行する前に、このスレッドで進み具合を確認してください。"
-            elif usage.failure == "unavailable":
-                result = "回答を作るサービスを起動できませんでした。管理者にこの投稿を共有してください。"
-            else:
-                reason = "時間内に回答を作れませんでした。" if usage.failure == "timeout" else "回答を最後まで作れませんでした。"
-                result = reason + "このスレッドで「どこまで進んだ？」と聞くと、続きから確認できます。"
-        if prepared and prepared[0].get("weekly_read"):
-            usage.weekly = True
-        usage.finish(is_error)
-        share_request = memories.interactive and (Path(directory) / "memory.json").exists()
-        if ts == thread_ts and (share_request or memories.refs.get("modified")):
-            with threadstate.edit(key) as state:
-                state.pop("brief", None)
-        if share_request:
-            # 共有申請の本文と承認ボタンは対象者だけに返す。
-            status.clear()
-            sessions.detach(key, provider)
-            if outbox:
-                workspace.hold(outbox)
-            draft = next((r["arguments"] for r in requests if r["name"] == "manage_memory"), {})
-            _show_memory(client, event, memories, **draft)
-            return
-        if (requests or feedback_mode) and not can_share():
-            status.clear()
-            if outbox:
-                workspace.hold(outbox)
-            return
-        if memories.restricted:
-            # 参照の機会があっただけの回は通常どおり再開する。実際に読んだ回は共有解除に備える。
-            sessions.detach(key, provider)
-        elif session_id:
-            if feedback_mode:
-                feedback.set_session(session_id, model, effort)
-            else:
-                save_session(session_id, confirmed=not is_error)
-
-        try:
-            through = latest if not resumed and complete else None
-            if not requests and not feedback_mode:
-                reply = dict(text=result, reply_id=usage.reply_id, error=is_error,
-                             owner=owner, scope=scope, target=target, members=members, linked=linked,
-                             research=bool(research), provider=provider, request=request[:1000], summary=result[:3000],
-                             files=list(map(str, files)), review=review, through=through, memory=memories.refs,
-                             after=after, latest=latest)
-                if not replies.deliver(client, key, ts, reply, ALLOWED_USER_IDS, post_reply, upload_outbox):
-                    status.clear()
-                return
-            if feedback_mode:
-                try:
-                    post_reply(client, channel, thread_ts, result, reply_id=usage.reply_id)
-                finally:
-                    post_proposal(client, channel, thread_ts, is_error)
-                return
-            result, figure = _deliver_answer(
-                client, key, ts, result, requests, usage, status,
-                owner=owner, model=model, schedule_selection=schedule_selection,
-                target=target, rows=prepared[1] if prepared else {},
-            )
-            # 配信後に記録や添付が失敗しても、完了済みの CLI を再実行しない。
-            threadstate.end_turn(key, ts)
-            if is_error:
-                workspace.hold(outbox)
-                return
-            if owner in ALLOWED_USER_IDS and not memories.restricted:
-                current_answer = threadstate.remember(key, scope, provider, owner, request, result, files, review=review,
-                                                      attachments_through=through, ts=latest, after=after)
-                if current_answer and research:
-                    research_review.track(channel, owner, target, thread_ts, request_ts=latest)
-            upload_outbox(client, channel, thread_ts, outbox, can_share=can_share)
-            if figure is not None and owner in ALLOWED_USER_IDS:
-                try:
-                    experiments.publish_figure(client, key, owner, target, figure)
-                except ValueError as exc:
-                    post_reply(client, channel, thread_ts, str(exc))
-        except Exception:
-            log.exception("failed to post reply")
-            status.clear()
-            if outbox:
-                workspace.hold(outbox)
-        finally:
-            # 本文の投稿失敗や未送信の添付で、操作の承認ボタンが消えないようにする。
-            if not feedback_mode:
-                try:
-                    post_approval_requests(client, channel, thread_ts, key, can_share=can_share)
-                except Exception:
-                    log.exception("failed to post approval requests")
+            experiments.publish_figure(client, key, owner, turn.target, figure)
+        except ValueError as exc:
+            post_reply(client, turn.channel, turn.thread, str(exc))
 
 
 def retry_replies(client):
@@ -1314,7 +1147,7 @@ def on_mention(event, client, context=None):
             if defaults is None:
                 return
             selected = threadstate.get(key)
-            current_model, current_effort = _thread_settings(model_updates.defaults_for(channel, defaults),
+            current_model, current_effort = thread_settings(model_updates.defaults_for(channel, defaults),
                                                              defaults, selected)
             changing = approvals.pending(key) and (
                 (model and model != selected.get("model"))
