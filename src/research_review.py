@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, controls, experiment_records, memory, model_updates, profiles
+from . import config, controls, experiment_records, memory, memory_review, model_updates, profiles
 from . import request_tools, research_memory, slack_reader, threadstate
 from .improvements import plain_instruction
 from .research_memory import fingerprint
@@ -388,4 +388,5 @@ def execute(client, store, run, run_turn):
         except Exception as exc:
             log.warning("nightly review failed (%s)", type(exc).__name__)
             results.add("failed")
+    results.update(memory_review.execute(client, run, run_turn, lambda: _current(store, run)))
     return next((s for s in ("unconfirmed", "failed", "access_changed", "sent", "reviewed") if s in results), "skipped")
