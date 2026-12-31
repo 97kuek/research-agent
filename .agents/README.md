@@ -13,6 +13,7 @@
 | Claude Code の共通設定 | [claude-settings.json](claude-settings.json) |
 | プロンプトやスキルの作成・見直し | [プロンプト設計](skills/prompt-engineering/SKILL.md) |
 | 先行研究の探索・実験前の照合・新着調査 | [先行研究を調べる](skills/literature-review/SKILL.md) |
+| LaTeX 原稿の執筆・改訂・投稿前の確認 | [論文の執筆](skills/paper-writing/SKILL.md) |
 | 発表・報告・紹介スライドの作成と点検 | [スライド](skills/slides/SKILL.md) |
 | 論文図の作成と検査 | [科学的可視化](skills/scientific-figures/SKILL.md) |
 

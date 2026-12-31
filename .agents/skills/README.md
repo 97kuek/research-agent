@@ -39,6 +39,27 @@
 
 実験前に条件を照合する手順は、[Microsoft ResearchStudio の scoop-check](https://github.com/microsoft/ResearchStudio/blob/main/ResearchStudio-Idea/skills/scoop_check/SKILL.md) も参考にした。新規性を点数にせず、確認した条件と残る違いを示す。
 
+## 論文の執筆
+
+[paper-writing](paper-writing/SKILL.md) は研究の問いと実験の根拠を確かめて、和文・英文の LaTeX 原稿を書く。指定された一段落から既存原稿の改訂まで扱う。研究ごとの用語や書き方は、その作業場の `AGENTS.md`、既存原稿、研究者が選んだ添削例を参照する。先行研究の探索と掲載図の作成には、それぞれ既存のスキルを使う。
+
+| 依頼 | 必要になったときに読む資料 |
+| --- | --- |
+| この実験で論文に何が書ける？ | [主張と構成](paper-writing/references/writing.md) · 研究の問い、比較条件、主張と根拠の照合 |
+| 今ある英語の原稿に表を入れて。引用も確認して | [LaTeX と引用](paper-writing/references/latex.md) · 文献の版、BibTeX、数式、組版と PDF の確認 |
+| 別の会議に出したい。何を変える？ | [投稿・査読](paper-writing/references/submission.md) · 公式要件、投稿先の変更、匿名化、査読回答、最終稿 |
+
+[Orchestra Research の ml-paper-writing](https://github.com/Orchestra-Research/AI-Research-SKILLs/tree/773a52944ba4747a18bd4ae9ade53fff041adcbc/20-ml-paper-writing/ml-paper-writing) をクローンし、[MIT ライセンス](paper-writing/LICENSE)を同梱した。研究コードから主張を絞る方法、章立て、引用の裏取り、投稿先の変更、査読者の観点を日本語に再構成した。年ごとの規定と書式は、実際の投稿先の公式資料を使う。テンプレートや外部検索サービスは同梱していない。
+
+補足には次の資料を参照した。研究固有の判断を増やせるよう、定型的な採点、専用の進捗ファイル、固定の章構成は設けていない。
+
+- [Max Simchowitz](https://github.com/msimchowitz/writing-skills/blob/main/for-agents/paper-writing/SKILL.md) と [framing-check](https://github.com/hisazumi/paper-review-skills/blob/main/skills/framing-check/SKILL.md) から、研究の問いと測った対象の対応、本文に残す根拠の選び方。
+- [Sheng Jin](https://github.com/jin-s13/ai-research-writing-skill/blob/main/SKILL.md)、[ARIS](https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep/blob/main/skills/paper-claim-audit/SKILL.md)、[K-Dense](https://github.com/K-Dense-AI/scientific-agent-skills/blob/main/skills/scientific-writing/SKILL.md) から、原稿の数値と実験記録の照合、主張の適用範囲、未確認事項の扱い。
+- [Academic-paper-revision](https://github.com/ZoeLinUTS/Academic-paper-revision/blob/master/SKILL.md) から、投稿先が近い論文を使った見直しと、既存の LaTeX 原稿を保つ改訂手順。
+- [Qiita の論文執筆・学会発表の暗黙知](https://qiita.com/lychee1223_Lab/items/1943231ecbc4fce68268) の1〜12、18〜25、35〜47、52〜55を中心に、略語・数式・引用・著者確認・匿名化・査読対応を整理した。著者順や文章の慣習は分野と研究室の方針を確かめる。
+
+[架空の原稿での比較](../../docs/validation.md#論文の執筆)
+
 ## 論文の図
 
 [scientific-figures](scientific-figures/SKILL.md) は最初から論文図を作り、Slack にも同じ図を届ける。図の種類や強調する値は、研究の目的と読者に合わせてモデルが選ぶ。Claude Code と Codex で同じ資料と作図用ツールを使う。作業場へのコピーや Slack でのスキル名の指定は不要。

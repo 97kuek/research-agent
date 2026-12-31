@@ -25,6 +25,7 @@ Slack で研究の問いを相談し、実験を始め、結果を確かめる�
 | 自分の設定を本人だけに表示 | `@Research Agent 僕の呼び名と返信の好みを教えて` |
 | このスレッドでモデルと考える深さを指定 | `@Research Agent opus high 結果を検討して` |
 | 続きを Codex に依頼 | `@Research Agent astra medium 先週の実験と比べて` |
+| [論文の執筆](.agents/skills/README.md#論文の執筆) | `@Research Agent この実験の結果を英語で表にして、今の LaTeX 原稿に入れて` |
 | [スライド](.agents/skills/slides/SKILL.md)を作成 | `@Research Agent この実験の結果を5分の発表用に、HTMLスライド3枚にまとめて` |
 | [週報](docs/operations.md#毎週の利用レポート)を今見る | `@Research Agent 利用レポートをお願い` |
 | 定期実行を依頼 | `@Research Agent 毎週月曜の朝9時に、新着論文を調べて` |
