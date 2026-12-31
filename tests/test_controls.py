@@ -228,6 +228,7 @@ class ControlsTest(BotTestCase):
                     history(scope="channel", channel="C2")
                 current.return_value = None
                 self.assertTrue(history()["isError"])
+        self.assertNotIn(request_tools.READER_KEY, env)
         self.assertTrue(request_tools._call(self.folder, context, "read_thread", {"thread": self.KEY}, key)["isError"])
 
     def test_only_owner_can_confirm_the_exact_card_once(self):

@@ -121,7 +121,7 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
             context["pending_schedule"]["notion"] = values["notion"] or "none"
         if previous:
             context["pending_schedule"]["job_id"] = previous["id"]
-    (Path(directory) / "context.json").write_text(json.dumps(context, ensure_ascii=False))
+    request_tools.write_context(directory, context)
     return context, by_id
 
 
@@ -169,8 +169,7 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *, 
             return slack_reader.read_thread(client, channel, allowed, experiment=experiment, **args)
         raise ValueError("研究チャンネルの読み取りツールを指定してください。")
 
-    key = env[request_tools.READER_KEY] = secrets.token_hex(32)
-    return request_tools.serve_reader(directory, context, key, read)
+    return request_tools.serve_reader(directory, context, env, read)
 
 
 def _when(timestamp, timezone):

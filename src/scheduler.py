@@ -2,7 +2,6 @@
 
 import json
 import logging
-import secrets
 import tempfile
 import threading
 import time
@@ -77,9 +76,8 @@ def _scheduled_tools(client, store, run, profile, env, memories=None):
 
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
-        (root / "context.json").write_text(json.dumps(context))
-        key = env[request_tools.READER_KEY] = secrets.token_hex(32)
-        with request_tools.serve_reader(root, context, key, call):
+        request_tools.write_context(root, context)
+        with request_tools.serve_reader(root, context, env, call):
             yield replace(profile, request_dir=root, prompt=profile.prompt + skills.instructions(context))
 
 

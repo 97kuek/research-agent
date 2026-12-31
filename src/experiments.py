@@ -2,7 +2,6 @@
 
 import json
 import logging
-import secrets
 import shlex
 import tempfile
 import threading
@@ -438,7 +437,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
     prompt = experiment_result(run, code, tail, ctx, research=research)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
-        (root / "context.json").write_text(json.dumps(ctx))
+        request_tools.write_context(root, ctx)
         settings = json.loads(profile.settings)
         settings["autoMemoryEnabled"] = False
         settings["permissions"]["allow"] = []
@@ -465,10 +464,10 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
                 return experiment_records.read_metrics(profile.work_dir, key, run, _folder(run), **args)
             raise ValueError("この実験の会話か測定値を指定してください。")
 
-        env = {"AGENT_THREAD": "experiment:" + run["id"], request_tools.READER_KEY: secrets.token_hex(32)}
+        env = {"AGENT_THREAD": "experiment:" + run["id"]}
         usage = Usage(key, choice["model"], review.effort, None, False, experiment=True)
         try:
-            with request_tools.serve_reader(root, ctx, env[request_tools.READER_KEY], read):
+            with request_tools.serve_reader(root, ctx, env, read):
                 result, _, failed = run_turn(client, channel, thread, prompt, None, choice["model"], review, usage, env, 0)
         except Exception as exc:
             usage.failed(exc)

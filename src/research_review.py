@@ -191,9 +191,8 @@ def _review_input(materials, folder, env, profile, channel, evidence, facts):
         return json.dumps({"測定": values, **page}, ensure_ascii=False, allow_nan=False)
 
     context = {"nightly_metrics": True}
-    (folder / "context.json").write_text(json.dumps(context), encoding="utf-8")
-    secret = env[request_tools.READER_KEY] = secrets.token_hex(32)
-    return inputs, folder, request_tools.serve_reader(folder, context, secret, read)
+    request_tools.write_context(folder, context)
+    return inputs, folder, request_tools.serve_reader(folder, context, env, read)
 
 
 def _analyze(client, run, run_turn, channel, profile, materials, active, evidence, facts):
