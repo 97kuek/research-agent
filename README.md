@@ -1,12 +1,8 @@
 # Research Agent
 
-Slack で実験を頼むと、**結果と次に試すこと**が届きます。Claude Code と Codex に対応しています。
+> 研究に特化した常駐型エージェント
 
-[導入手順](docs/setup.md) · [使い方](docs/features.md) · [ドキュメント一覧](docs/README.md)
-
-## 実験例　長文の中央に根拠があると、正答率は下がる？
-
-2,468トークンの文章で Qwen に10問出すと、根拠が冒頭か末尾なら **全問正解**、中央なら **4問正解** でした。
+## デモ
 
 <img src="docs/images/slack/experiment-result.png" width="478" alt="Slack の実験報告。文章の長さを6段階に変え、冒頭・中央・末尾の正答率を表で比較">
 <img src="docs/images/slack/experiment-accuracy.png" width="350" alt="冒頭の正答率は全条件で100%。末尾は文章が長くなると下がり、11,268トークンでは10%">
@@ -22,7 +18,7 @@ Slack で実験を頼むと、**結果と次に試すこと**が届きます。C
 
 ## 呼び出し方
 
-研究チャンネルで `@Research Agent` を選んで話しかけます。続きは同じスレッドに返信してください。
+研究チャンネルで `Research Agent` をメンションすることで話しかけることができます
 
 | やりたいこと | Slack での頼み方 |
 | --- | --- |
@@ -33,12 +29,14 @@ Slack で実験を頼むと、**結果と次に試すこと**が届きます。C
 
 **1チャンネルに1研究、1スレッドに1実験。** 実験案の **開始** を押すと、専用スレッドに分析を含む報告見込みが届きます。
 
-## 権限
+## ドキュメント
 
-実験は依頼者が承認し、Bot の Linux ユーザー権限で動きます。依頼・添付・返信はチャンネルの参加者に見えます。[承認が必要な操作](docs/operations.md#ボタンが必要な操作)
+1. [導入手順](docs/setup.md)
+2. [使い方](docs/features.md)
+3. [ドキュメント一覧](docs/README.md)
 
-## 初回セットアップ
+## 開発者用
 
-Linux サーバーと、Claude Code または Codex CLI を用意します。[導入ガイド](docs/setup.md) に沿って Slack アプリを作り、管理チャンネル、研究チャンネルの順に招待します。
-
-[運用とトラブル対応](docs/operations.md) · [スキルを追加する](.agents/skills/README.md#スキルを追加するとき) · [開発に参加する](CONTRIBUTING.md)
+1. [運用とトラブル対応](docs/operations.md)
+2. [スキルを追加する](.agents/skills/README.md#スキルを追加するとき)
+3. [開発に参加する](CONTRIBUTING.md)
