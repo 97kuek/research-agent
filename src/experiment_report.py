@@ -83,8 +83,6 @@ def prepare(client, key, run, profile, tail, points, run_turn):
     parts = []
     if code is None:
         parts.append("終了状態を確認できません。再実行は保留しました。")
-    elif code != 0:
-        parts.append("実験に失敗しました。")
     usage, proposals = None, {}
     if tail is None:
         parts.append("実験ノートまたはログを確認できず、自動分析を保留しました。")
@@ -97,6 +95,9 @@ def prepare(client, key, run, profile, tail, points, run_turn):
         except Exception:
             log.exception("experiment analysis failed")
             parts.append(_ANALYSIS_FAILED)
+    # 分析できたときは、何が起きたかを本人に合わせた言葉でそのまま伝える。
+    if code and (tail is None or _ANALYSIS_FAILED in parts):
+        parts.insert(0, "実験に失敗しました。")
     report = dict(text="\n".join(parts), followup=proposals.get("propose_experiment"))
     if usage:
         report.update(usage.reply_fields())
@@ -124,10 +125,10 @@ def _analyze(client, key, run, profile, tail, run_turn, groups):
     ctx = {"experiments": profile.experiments, "report": True}
     # 参照権限は実験の設定と照合する。報告用の一時設定は CLI にだけ渡す。
     base_profile = profile
-    memories = memory.prepare(client, run["owner"], channel, run["scope"])
+    memories = memory.prepare(client, run["owner"], channel, run["scope"], include_style=True)
     if memories.shared:
         ctx["shared_memory"] = True
-        profile = memories.profile(profile)
+    profile = memories.profile(profile)
     if profile.research:
         ctx["paper_thread"] = thread
     profile = controls.improved(profile, channel)

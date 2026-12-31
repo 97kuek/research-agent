@@ -949,12 +949,17 @@ class ExperimentTest(unittest.TestCase):
             self.post.assert_not_called()
             with self.assertRaises(ValueError):
                 self.preview(key=self.run_key)
-        self.poll()
+        style = memory.Context("C1", "U1", self.scope, style=[{"内容": "気軽に話して"}])
+        self.turn.return_value = ("測定前に止まったよ。", None, False)
+        with mock.patch.object(memory, "prepare", return_value=style) as prepare:
+            self.poll()
+        prepare.assert_called_once_with(self.client, "U1", "C1", self.scope, include_style=True)
+        self.assertIn("気軽に話して", self.turn.call_args.args[6].turn_input(""))
         prompt = self.turn.call_args.args[3]
         self.assertNotIn("他の研究の記録", prompt)
         record = json.loads(prompt.rsplit("\n", 1)[1])
         self.assertEqual(set(record["起動時に設定した出力先の環境変数"]), {"AGENT_EXPERIMENT_DIR", "RESEARCH_FIGURE_DIR"})
-        self.assertEqual(self.post.call_args.args[3], "実験に失敗しました。\n分析結果")
+        self.assertEqual(self.post.call_args.args[3], "測定前に止まったよ。")
         with closing(sqlite3.connect(self.notebook)) as db:
             self.assertEqual(db.execute("SELECT exit_code FROM experiments").fetchone(), (7,))
         self.assertEqual((self.turn.call_args.args[5], self.turn.call_args.args[6].effort), ("astra", "medium"))

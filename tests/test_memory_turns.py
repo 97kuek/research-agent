@@ -205,6 +205,14 @@ class MemoryTurnsTest(BotTestCase):
             self.assertIn("推測", hint)
             self.assertNotIn("大学3年生", hint)
             self.assertIn("大学3年生", ctx.read(self.client, scope="personal"))
+            report = memory.prepare(self.client, "U1", "C2", target, include_style=True)
+            self.assertIn("要点", report.profile(other).turn_hint)
+            self.assertNotIn("大学3年生", report.profile(other).turn_hint)
+            self.assertFalse(report.has_context)
+            self.assertEqual(report.refs["personal"], ctx.refs["personal"])
+            self.assertFalse(report.tools()["memory"])
+            with self.assertRaises(ValueError):
+                report.read(self.client, scope="personal")
             for user, interactive in (("U1", False), ("U2", True)):
                 hidden = memory.prepare(self.client, user, "C2", target, interactive=interactive)
                 self.assertNotIn("要点", hidden.profile(other).turn_hint)

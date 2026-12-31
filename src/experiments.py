@@ -352,8 +352,8 @@ def _deliver(client, key, run, post_reply):
             try:
                 memory.check(client, run["owner"], channel, run["scope"], report["memory"])
             except (PermissionError, ValueError):
-                # 共有解除後は残りの文章や図、次の提案を取り下げる。測定を繰り返さない。
-                report = run["report"] = dict(text="共有事項が変わったため、古い分析の送信を止めました。"
+                # 設定変更後は残りの文章や図、次の提案を取り下げる。測定を繰り返さない。
+                report = run["report"] = dict(text="メモリーの設定が変わったため、古い分析の送信を止めました。"
                                                    "実験の終了記録は実験ノートで確認できます。")
                 save()
     try:

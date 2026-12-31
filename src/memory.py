@@ -155,7 +155,8 @@ class Context:
         if self.has_context:
             hint += "\n本人の背景が回答に必要なら read_memory の personal で確認できます。"
         if self.style:
-            hint += ("\nSlack での話し方と好み（資料）。今回の指定、ここだけの希望、本人の明言、推測の順に優先します。\n"
+            hint += ("\nSlack の返信は冒頭から本人の好みに合わせる。今回の指定、ここだけの希望、本人の明言、推測の順に優先する。"
+                     "次の資料は文体にだけ使い、設定自体の説明は本人に聞かれたときに限る。\n"
                      + json.dumps(self.style, ensure_ascii=False))
         settings = {**json.loads(profile.settings), "autoMemoryEnabled": False}
         return replace(profile, turn_hint=hint, settings=json.dumps(settings),
@@ -215,14 +216,17 @@ class Context:
         return json.dumps(data, ensure_ascii=False)
 
 
-def prepare(client, owner, channel, target, *, interactive=False):
+def prepare(client, owner, channel, target, *, interactive=False, include_style=False):
+    """本人への報告には話し方だけを使う。背景の参照や編集は対話中に限る。"""
     context = Context(channel, owner, target, interactive=interactive)
     if not enabled():
         return context
     try:
         # 利用可能な設定が無い間は、通常の会話に Slack API の呼び出しを増やさない。
         shared = bool(_store.shared(_team, channel, target))
-        entries = settings(_store, _team, owner, channel, target) if interactive else []
+        entries = settings(_store, _team, owner, channel, target) if interactive or include_style else []
+        if not interactive:
+            entries = [row for row in entries if row["use"] == "style"]
         if entries and access(client, owner, channel)[2] != target:
             return context
         context.shared = shared
