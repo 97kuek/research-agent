@@ -514,14 +514,19 @@ class ExperimentTest(unittest.TestCase):
 
     def test_only_the_owner_can_start_the_latest_card_once(self):
         self.preview(question="元の条件")
+        old = self.pending_cards()["U1"]
         self.preview(title="▶︎条件を変更", question="新しい条件", command="python sum.py 6")
-        card = self.updated_card()
+        closed = self.updated_card()
+        self.assertEqual(closed["ts"], old["ts"])
+        self.assertIn("差し替え済み", closed["text"])
+        self.assertEqual([b["type"] for b in closed["blocks"]], ["section"])
+        card = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(card["text"], "実験案\n条件を変更\n新しい条件\nCPUのみ")
         self.assertEqual([b["text"]["text"] for b in card["blocks"][:3]], ["実験案", "条件を変更", "新しい条件"])
         token = card["blocks"][-1]["elements"][0]["value"]
         self.client.chat_update.reset_mock()
         # 元のボタンと、現在のボタンを別人・別の投稿から押した場合を確認する。
-        for override in (dict(nonce=None), dict(nonce="wrong"), dict(owner="U2"),
+        for override in (dict(ts=old["ts"], nonce=old["token"]), dict(nonce=old["token"]), dict(owner="U2"),
                          dict(thread="101.1"), dict(channel="C2"), dict(ts="999.1")):
             with self.subTest(**override):
                 click = {"nonce": token, **override}
@@ -531,13 +536,13 @@ class ExperimentTest(unittest.TestCase):
                 self.client.chat_postEphemeral.assert_not_called()
                 self.client.chat_update.assert_not_called()
         # 旧投稿の廃止済みボタンが遅れて届いても、開始権は消費しない。
-        experiments.respond(self.client, self.key, "U1", card["ts"], {"action_id": "experiment_details", "value": token})
+        experiments.respond(self.client, self.key, "U1", "200.2", {"action_id": "experiment_details", "value": token})
         self.client.chat_postEphemeral.assert_not_called()
         self.press(nonce=token)
         self.press(nonce=token)
-        self.wait_for_exit()
-        self.assert_parent(2, "▶︎条件を変更")
-        self.assertEqual(list(threadstate.experiments()), [self.run_key])
+        self.wait_for_exit("C1:200.3")
+        self.assert_parent(3, "▶︎条件を変更")
+        self.assertEqual(list(threadstate.experiments()), ["C1:200.3"])
         self.idle.assert_not_called()
         self.assertEqual((self.work / "started.txt").read_text(), "6\n")
 
@@ -559,30 +564,38 @@ class ExperimentTest(unittest.TestCase):
                 self.idle.side_effect = None
                 self.assert_not_started()
 
-    def test_unconfirmed_update_disables_both_versions(self):
+    def test_unconfirmed_replacement_disables_both_versions(self):
         self.preview()
-        self.client.chat_update.side_effect = TimeoutError()
+        old = self.pending_cards()["U1"]
+        self.client.chat_postMessage.side_effect = TimeoutError()
         with self.assertLogs(controls.log), self.assertRaises(controls.CardDeliveryError):
             self.preview(command="python sum.py 6")
-        token = self.updated_card()["blocks"][-1]["elements"][0]["value"]
+        self.assertIn("取り下げ", self.updated_card()["text"])
+        self.assertFalse(self.pending_cards())
+        self.press(ts=old["ts"], nonce=old["token"])
         self.press()
-        self.press(nonce=token)
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.assert_not_started()
 
     def test_busy_gpu_in_revised_proposal_keeps_only_the_new_start(self):
         self.preview()
+        old = self.pending_cards()["U1"]
         self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
-        self.preview(2, command="python sum.py 6", question="合計が12を超えれば採用します。")
-        card = self.updated_card()
-        self.assertEqual(card["ts"], "200.1")
+        # 旧投稿の表示を閉じられなくても、有効な開始ボタンは新しい案だけ。
+        with (mock.patch.object(self.client, "chat_update", side_effect=TimeoutError()),
+              self.assertLogs(experiments.log, "WARNING")):
+            self.preview(2, command="python sum.py 6", question="合計が12を超えれば採用します。")
+        card = self.client.chat_postMessage.call_args.kwargs
         self.assertIn("共有GPU 2", card["text"])
         self.assertIn("合計が12を超えれば採用します。", card["text"])
         self.assertIn("使用中", card["text"])
         self.assertNotIn(self.idle.return_value.uuid, card["text"])
         token = card["blocks"][-1]["elements"][0]["value"]
-        self.press()  # 変更前の CPU のボタン
+        self.press(ts=old["ts"], nonce=old["token"])
         self.press(nonce=token, action_ts="201.1")
         self.assertEqual(self.updated_card()["text"], card["text"])
+        self.assertEqual(self.updated_card()["ts"], "200.2")
+        self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.idle.side_effect = None
         self.poll(recover=True)
         self.press(nonce=token, action_ts="201.1")

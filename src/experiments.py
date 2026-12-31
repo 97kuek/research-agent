@@ -67,36 +67,47 @@ def _preview(run, action, notice):
     return "\n".join([label, *lines, device]), blocks
 
 
-def withdraw_preview(client, key, owner):
-    """条件の変更を受け取ったら、古い開始権を破棄し、更新先の投稿だけ引き継ぐ。"""
+def withdraw_preview(client, key, owner, *, keep_ts=True):
+    """変更を受けた時点で前の開始権を破棄し、差し替え時に閉じる投稿だけ覚えておく。"""
     with _lock:
         cards = controls._cards(key, "experiment")
-        old = cards.get(owner)
-        if old and old.get("token"):
+        old = cards.pop(owner, None)
+        if not old:
+            return None
+        if keep_ts and "result" not in old:
             cards[owner] = {"ts": old["ts"]}
-            threadstate.update(key, experiment_cards=cards)
+        threadstate.update(key, experiment_cards=cards)
+        if "result" in old:
+            _close_message(client, key.split(":", 1)[0], old["ts"], old["result"])
+            return None
+        if "values" in old:
             _close_parent(client, old["values"])
-        return old and old["ts"]
+        return old["ts"]
 
 
 def preview(client, key, owner, model, effort, target, args, *, before_card=None):
     with _lock:
-        # 実験終了時に届く次の提案にも同じ確認を適用する。
-        previous_ts = withdraw_preview(client, key, owner)
-        previous = threadstate.get(key).get("experiment")
-        if previous and previous["phase"] in ("starting", "running", "recording", "retry", "reporting", "sending"):
-            raise ValueError("このスレッドの実験が進行中です。別の実験は新しいスレッドから依頼してください。")
+        # 新しい開始ボタンは、以前の投稿を更新せず今回の回答の直後に出す。
+        previous_ts = withdraw_preview(client, key, owner, keep_ts=False)
+        channel = key.split(":", 1)[0]
         try:
+            previous = threadstate.get(key).get("experiment")
+            if previous and previous["phase"] in ("starting", "running", "recording", "retry", "reporting", "sending"):
+                raise ValueError("このスレッドの実験が進行中です。別の実験は新しいスレッドから依頼してください。")
             run, notice = experiment_run.prepare_preview(client, key, owner, model, effort, target, args)
+            run["at"] = time.time()
+            action = "followup" if previous else "start"
+            text, blocks = _preview(run, action, notice)
+            controls.show_card(slack_delivery.without_retries(client), key, owner, "experiment",
+                               title=text, body=text, choices=_CHOICES, values=run, action=action,
+                               before_card=before_card, body_blocks=blocks)
         except Exception:
             if previous_ts:
-                _close_message(client, key.split(":", 1)[0], previous_ts, "条件が変わったため、前の案を取り下げました。")
+                _close_message(client, channel, previous_ts, "前の実験案を取り下げました。")
             raise
-        run["at"] = time.time()
-        action = "followup" if previous else "start"
-        text, blocks = _preview(run, action, notice)
-        return controls.show_card(client, key, owner, "experiment", title=text, body=text, choices=_CHOICES,
-                                  values=run, action=action, before_card=before_card, body_blocks=blocks)
+        if previous_ts:
+            _close_message(client, channel, previous_ts, "差し替え済み\n最新の実験案はスレッドの末尾にあります。")
+        return text
 
 
 def _finish_estimate(run):

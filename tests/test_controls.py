@@ -817,30 +817,42 @@ class ControlsTest(BotTestCase):
 
     def test_experiment_alone_delivers_only_the_card_and_remembers_its_title(self):
         args = {**self.experiment_args(), "title": "Hit@1を比較"}
-        for ts, model, delivery in (("100.1", "astra", self.client.chat_postMessage),
-                                    ("100.2", "opus", self.client.chat_update)):
+        for index, model in enumerate(("astra", "opus"), 1):
             with self.subTest(model=model), mock.patch.object(self.bot.reply_records, "register") as register:
+                ts = f"100.{index}"
                 goal = "研究の問い " + ts
                 (self.folder / "AGENTS.md").write_text(goal)
                 self.request("propose_experiment", args, ts, model)
                 self.assertIn(goal, self.runs[-1][0])
                 self.assertEqual(threadstate.review_targets()["C1"]["owner"], self.owner)
-                delivery.assert_called_once()
-                card = delivery.call_args.kwargs
+                self.assertEqual(self.client.chat_postMessage.call_count, index)
+                card = self.posted_card()
                 self.assertEqual(card["text"], "実験案\n" + args["title"] + "\nCPUのみ")
                 self.assertEqual([b["type"] for b in card["blocks"]], ["header", "section", "context", "actions"])
                 self.assertEqual([b["text"]["text"] for b in card["blocks"][:2]], ["実験案", args["title"]])
                 self.assertEqual([b["action_id"] for b in card["blocks"][-1]["elements"]],
                                  ["experiment_start", "experiment_dismiss"])
-                register.assert_called_once_with("C1", "100.1", "200.1", mock.ANY, updated_card=ts == "100.2")
+                register.assert_called_once_with("C1", "100.1", card["ts"], mock.ANY, updated_card=False)
                 state = threadstate.get(self.KEY)
                 self.assertEqual(state["experiment_cards"][self.owner]["values"]["title"], args["title"])
                 self.assertEqual(state["turns"], {})
                 self.assertIn(args["title"], state["context"]["exchanges"][-1]["text"])
                 self.assertNotIn("応答", state["context"]["exchanges"][-1]["text"])
-        self.client.chat_postMessage.assert_called_once()
-        self.bot.StatusReporter.return_value.clear.assert_called_once()
+        self.client.chat_update.assert_called_once()
+        self.assertEqual(self.client.chat_update.call_args.kwargs["ts"], "200.1")
         self.assertEqual(len((self.folder / "usage.jsonl").read_text().splitlines()), 2)
+
+    def test_revised_experiment_follows_the_answer_in_the_same_thread(self):
+        args = self.experiment_args()
+        self.request("propose_experiment", args)
+        self.request("propose_experiment", {**args, "title": "別の条件で比較", "include_answer": True}, "100.2")
+        first, answer, last = (c.kwargs for c in self.client.chat_postMessage.call_args_list)
+        self.assertEqual([p["thread_ts"] for p in (first, answer, last)], ["100.1"] * 3)
+        self.assertEqual(answer["text"], "応答")
+        self.assertIn("別の条件で比較", last["text"])
+        self.assertEqual(last["blocks"][-1]["elements"][0]["action_id"], "experiment_start")
+        self.assertEqual(threadstate.get(self.KEY)["experiment_cards"][self.owner]["ts"], "200.3")
+        self.assertIn("差し替え済み", self.client.chat_update.call_args.kwargs["text"])
 
     def test_changed_experiment_invalidates_start_even_if_another_receipt_fails_first(self):
         args = self.experiment_args()
