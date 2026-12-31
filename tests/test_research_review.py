@@ -270,6 +270,30 @@ class ResearchReviewTest(unittest.TestCase):
         self.assertIn("C1:9.0", self.agents.read_text())
         self.assertEqual(notebook.read_bytes(), before)
 
+    def test_midnight_cutoff_uses_the_last_reply_and_requester_in_each_period(self):
+        def ts(seconds):
+            return f"{MIDNIGHT + seconds}.000001"
+
+        # 旧版の記録を残したまま、棚卸しの開始より先に次の日の依頼にも返信した。
+        threadstate.update("_research_review:C1", owner="U1", scope=self.scope,
+                           recent={"3.1": [MIDNIGHT - 120, "U1", {ts(-130): MIDNIGHT - 120}]})
+        research_review.track("C1", "U2", self.scope, "3.1", ts(8), request_ts=ts(5))
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        self.client.conversations_replies.return_value = {"messages": [
+            dict(thread_ts="3.1", ts=ts(-130), user="U1", text="依頼A"),
+            dict(thread_ts="3.1", ts=ts(-120), bot_id="B1", text="回答A"),
+            dict(thread_ts="3.1", ts=ts(-10), user="U2", text="別の相談"),
+            dict(thread_ts="3.1", ts=ts(5), user="U2", text="依頼B"),
+            dict(thread_ts="3.1", ts=ts(8), bot_id="B1", text="回答B"),
+        ]}
+        self.turn.return_value = ('{"question":"この条件で進めますか？"}', None, False)
+        with patch.object(config, "ALLOWED_USER_IDS", {"U1"}):
+            self.assertEqual(self.night()["pending"]["owner"], "U1")
+        self.assertEqual(self.night(1)["pending"]["owner"], "U2")
+        self.night(2)
+        self.assertEqual([[p["本文"] for p in json.loads(call.args[3])["会話"][0]["会話"]]
+                          for call in self.turn.call_args_list], [["依頼A", "回答A"], ["依頼B", "回答B"]])
+
     def test_delayed_reply_includes_just_the_missing_request_from_before_midnight(self):
         research_review.track("C1", "U1", self.scope)
         self.night()

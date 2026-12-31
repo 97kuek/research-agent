@@ -7,7 +7,9 @@ import tempfile
 import threading
 import time
 from contextlib import nullcontext
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_records, memory, model_updates, profiles
 from . import request_tools, research_memory, slack_reader, threadstate
@@ -21,6 +23,18 @@ log = logging.getLogger(__name__)
 INLINE_METRICS_BYTES = 96 * 1024
 
 
+def _replies(entry):
+    """旧版の [最終返信時刻, 依頼者, {依頼ID: 返信時刻}] も返信ごとの記録として読む。"""
+    if not entry or isinstance(entry[0], list):
+        return entry
+    last, owner = entry[:2]
+    requests = entry[2] if len(entry) > 2 else {}
+    replies = [[ts, owner, request] for request, ts in requests.items()]
+    if last not in requests.values():
+        replies.append([last, owner, None])
+    return replies
+
+
 def track(channel, owner, target, thread=None, ts=None, *, request_ts=None):
     """Slack の本文は保存せず、Bot とやりとりしたスレッドを次の棚卸しで読み直す。"""
     with threadstate.edit("_research_review:" + channel) as state:
@@ -28,15 +42,36 @@ def track(channel, owner, target, thread=None, ts=None, *, request_ts=None):
             state.clear()
         state.update(owner=owner, scope=target)
         if thread:
-            recent = state.setdefault("recent", {})
+            recent = {key: _replies(entry) for key, entry in state.get("recent", {}).items()}
             replied = time.time() if ts is None else float(ts)
-            previous = recent.get(thread, [])
-            # 依頼と返信の間に棚卸しが走っても、同じ人の未確認の依頼だけを補えるようにする。
-            requests = previous[2] if len(previous) > 2 and previous[1] == owner else {}
-            if request_ts and replied - 86400 < float(request_ts) <= replied:
-                requests[request_ts] = replied
-            recent[thread] = [replied, owner, dict(list(requests.items())[-6:])]
-            state["recent"] = dict(sorted(recent.items(), key=lambda x: x[1][0], reverse=True)[:12])
+            if request_ts and not replied - 86400 < float(request_ts) <= replied:
+                request_ts = None
+            # 0時を過ぎて次の人に何度返信しても、前夜の抜粋用の6件は残す。
+            replies = recent.setdefault(thread, [])
+            replies.append([replied, owner, request_ts])
+            local = datetime.fromtimestamp(replied, ZoneInfo(config.SCHEDULE_TIMEZONE))
+            cutoff = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+            recent[thread] = ([r for r in replies if r[0] <= cutoff][-6:] +
+                              [r for r in replies if r[0] > cutoff][-6:])
+            state["recent"] = dict(sorted(recent.items(), key=lambda x: x[1][-1][0], reverse=True)[:12])
+
+
+def _review_threads(state, after, due):
+    previous = set(state.get("reviewed_requests", []))
+    recent, earlier = [], {}
+    for thread, entry in state.get("recent", {}).items():
+        replies = [r for r in _replies(entry) if after < r[0] <= due]
+        if not replies:
+            continue
+        ts, owner, _ = replies[-1]
+        if owner not in config.ALLOWED_USER_IDS:
+            continue
+        recent.append((ts, thread, owner))
+        # 翌日に返信した依頼は、前夜に未確認の本人の投稿だけを補う。
+        earlier[thread] = [request for _, user, request in replies
+                           if user == owner and request and float(request) <= after and request not in previous][-6:]
+    recent.sort(reverse=True)
+    return [(thread, user) for _, thread, user in recent], earlier
 
 
 def _public_metric(point):
@@ -261,7 +296,8 @@ def _channel(client, store, run, run_turn, channel, state):
         return "access_changed"
 
     # 最後に会話した人が離れていても、利用中の人が終了した実験はその依頼者に引き継ぐ。
-    owner = state["owner"]
+    recent, earlier = _review_threads(state, chat_after, due)
+    owner = recent[0][1] if recent else state["owner"]
     period = dict(after=after, until=due, allowed=config.ALLOWED_USER_IDS, scope=target)
     evidence, through = experiment_records.nightly_evidence(profile.work_dir, channel, **period)
     if evidence:
@@ -274,18 +310,7 @@ def _channel(client, store, run, run_turn, channel, state):
     docs = research_memory.documents(profile.work_dir)
     written = research_memory.written_documents(docs)
     changed = bool(written) and state.get("fingerprint") != fingerprint(docs)
-    recent, earlier = [], {}
     reviewed = set()
-    # 同じスレッドを前夜にも読んだ場合、そのとき既に渡した発言は繰り返さない。
-    previous = set(state.get("reviewed_requests", []))
-    for thread, entry in state.get("recent", {}).items():
-        ts, user = entry[:2]
-        if not chat_after < ts <= due or user not in config.ALLOWED_USER_IDS:
-            continue
-        recent.append((thread, user))
-        if len(entry) > 2:
-            earlier[thread] = [request for request, replied in entry[2].items()
-                               if float(request) <= chat_after < replied and request not in previous]
     chats = slack_reader.nightly_conversations(client, channel, config.ALLOWED_USER_IDS, recent,
                                               after=chat_after, until=due, earlier=earlier, reviewed=reviewed)
 
@@ -332,8 +357,13 @@ def _channel(client, store, run, run_turn, channel, state):
                 profile.work_dir, fingerprint(docs), note, latest.get("progress"))
         signature = fingerprint(docs)
         latest.update(through=through, chat_through=due, fingerprint=signature, reviewed_requests=sorted(reviewed))
-        for thread, pair in state.get("recent", {}).items():
-            if pair[0] <= due and latest.get("recent", {}).get(thread) == pair:
+        for thread, entry in state.get("recent", {}).items():
+            if latest.get("recent", {}).get(thread) != entry:
+                continue
+            remaining = [r for r in _replies(entry) if r[0] > due]
+            if remaining:
+                latest["recent"][thread] = remaining
+            else:
                 latest["recent"].pop(thread)
         if result.get("question") or result.get("action"):
             result.pop("open", None)
