@@ -44,7 +44,7 @@ Slack との通信は [Bolt for Python の Socket Mode](https://docs.slack.dev/t
 | --- | --- | --- |
 | 回答の文章・研究手順 | `read_research_guide` | [共通指示とスキル](../.agents/README.md)を選び、必要な手順だけを渡す。[スライド](../.agents/skills/slides/SKILL.md)もこの仕組みで雛形と点検手順を案内 |
 | Slack の参照と返信の停止 | `search_slack`、`read_thread`、`set_thread_watch` | [slack_reader.py](../src/slack_reader.py) が閲覧範囲を絞り、[threadstate.py](../src/threadstate.py) が設定を保存 |
-| 個人の設定と研究室の共有事項 | `manage_memory`、`read_memory` | [memory.py](../src/memory.py) が閲覧範囲と版を検査。[memory_ui.py](../src/memory_ui.py) が設定の変更と管理者の承認、[memory_store.py](../src/memory_store.py) が保存を担当 |
+| 個人の記録と研究室の共有事項 | `manage_memory`、`read_memory` | [memory.py](../src/memory.py) が閲覧範囲と版を検査。[memory_ui.py](../src/memory_ui.py) が変更と管理者の承認、[memory_store.py](../src/memory_store.py) が保存、[memory_review.py](../src/memory_review.py) が個人の記録の整理を担当 |
 | 判断待ちの確認 | `read_pending_actions` | [pending_actions.py](../src/pending_actions.py) が本人の判断待ちを集める。元の投稿先は [slack_reader.py](../src/slack_reader.py) の `permalink` で確認する |
 | 回答の実行情報 | `read_reply_usage` | [reply_records.py](../src/reply_records.py) が確認済みの投稿を管理。[usage_report.py](../src/usage_report.py) がスレッドの回答別明細、週報、全体集計で同じ実行ログを読む |
 | 実験の提案・起動 | `propose_experiment` | [experiments.py](../src/experiments.py) が開始カードを管理。[experiment_command.py](../src/experiment_command.py) と [gpu.py](../src/gpu.py) が条件を照合し、[experiment_runner.py](../src/experiment_runner.py) が実行 |
@@ -65,9 +65,12 @@ Slack との通信は [Bolt for Python の Socket Mode](https://docs.slack.dev/t
 
 ## メモリーの参照と配信
 
-1. **依頼を読み分ける**　モデルは `read_memory` で質問に必要な記録を確認し、スレッドで答える。設定の変更や共有申請は `manage_memory` で扱う。本人の設定は1件ずつ保存し、モデルが結果をまとめてスレッドに返す。設定操作の投稿 ID を記録し、過去の添付取得、Slack 検索、夜間の棚卸しから外す。共有案の公開には管理者の承認が必要。
-2. **回答を作る**　本人が選んだ返信の好みは依頼ごとにモデルへ渡す。`read_memory` の既定は現在のチャンネルの承認済み共有事項。本人が設定を聞いたときは `scope=settings` で呼び名と返信の好みを読む。どちらも12件ずつ返す。定期実行と実験の終了分析で読めるのは共有事項だけ。
-3. **送信する**　対象のワークスペース、本人と Bot の参加、外部共有の有無、作業場と権限、参照した項目の ID・版・期限を照合する。呼びかけ方は本人の指定に沿ってモデルが選ぶ。配信待ちに共有が解除されたら旧回答の送信を止め、実験や外部操作を繰り返さない。
+1. **依頼者を確かめる**　Slack のワークスペース ID とユーザー ID で本人を識別する。本人への回答には、共通とチャンネル限定の `style` を渡す。今回の依頼、チャンネル限定の希望、本人の明言、推測の順で優先する。
+2. **必要な記録を読む**　`read_memory` は現在のチャンネルで承認された共有事項を返す。対話中に `scope=personal` を選ぶと、ここで有効な本人の記録を背景情報も含めて読める。いずれも12件ずつ返す。定期配信と実験終了時の報告で参照するのは共有事項だけ。
+3. **会話から記録する**　今後も役立つ情報をモデルが選び、`manage_memory` で見出しと用途、本人の発言か推測かを添えて保存する。更新に使った投稿を添付の再取得、Slack 検索、研究の棚卸しから外す。研究室での共有は管理者が承認する。
+4. **送信する**　ワークスペース、本人と Bot の参加、外部共有の有無、作業場と権限、参照した項目の ID・版・期限を照合する。配信待ちに共有が解除されたら旧回答の送信を止め、実験や外部操作を繰り返さない。
+
+**毎晩の整理**　研究の棚卸しとは別のセッションを本人と適用範囲ごとに開く。モデルには更新のあった範囲の本文と判断に必要な項目情報を渡し、残す項目と外す項目の番号を受け取る。コードが本人の発言、用途、期限、権限、版を照合してから反映する。[見直す範囲](operations.md#毎晩の棚卸し)
 
 [memory_protection.py](../src/memory_protection.py) は起動時に bubblewrap を検査する。Claude Code、Codex の研究用ツール、実験コマンド、添付の PDF 変換には bubblewrap を使う。Codex 本体ではファイルのアクセス制限で保存先と旧版の鍵の読み書きを禁止する。ネットワークや研究フォルダは引き続き利用できる。[起動条件と保護の範囲](memory-design.md#起動時の確認) · [Markdown への移行](database.md#メモリー)
 
@@ -94,7 +97,8 @@ Codex の MCP サーバー（`research`、`requests`）を隔離するときは�
 
 | 保存先 | 内容と照合先 |
 | --- | --- |
-| `memory/MEMORY.md` | [本人の設定・共有事項・申請と除外 ID](database.md#メモリー)。平文で保存し、Bot の実行ユーザーだけに読み書きを許可する。 |
+| `memory/<team>/users/<owner>/MEMORY.md` | [本人の発言と会話からの推測](database.md#メモリー)。ワークスペースと本人ごとに分けた平文 |
+| `memory/<team>/workspace/MEMORY.md` | 研究室の共有事項と承認待ちの案。適用範囲と承認状態は [SQLite の索引](database.md#メモリー)で照合 |
 | `research-folders.json` | 自動作成した研究フォルダとチャンネル ID の対応。手動設定は [チャンネル設定](research-memory.md#既存フォルダを使うときとチャンネル名を変えるとき) を参照 |
 | `threads.json.bak` | [SQLite への移行](operations.md#スレッドの移行と復旧)時に退避した旧版の原本。移行後の記録は `threads.sqlite3` に蓄積 |
 | `sessions.json` | スレッドごとの登録状態と、CLI ごとのセッション ID・再開できる範囲 |
