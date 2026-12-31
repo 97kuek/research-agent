@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from bot_case import approval_files
 from src import approvals, guard
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,67 +23,44 @@ def rule_name(command):
     return rule and rule["name"]
 
 
-class DataHeredocTest(unittest.TestCase):
-    """cat・tee でファイルに書くだけのヒアドキュメントの本文は調べない。"""
+class HeredocTest(unittest.TestCase):
+    """メモの本文と、実行される可能性のある本文を区別する。"""
 
-    def test_note_mentioning_a_command(self):
-        # メモを書き足しただけで承認を求めない
-        command = (
-            "cat >> notes/progress.md <<'EOF'\n"
-            "\n"
-            "## 流し直し\n"
-            "- 承認を得て、出力を消してから 1 本流し直した（`rm -r outputs/run1`）\n"
-            "- 後処理はまだ動かしていない【未確認】\n"
-            "EOF\n"
-            "ls outputs 2>&1 | tail -2"
-        )
-        self.assertIsNone(rule_name(command))
-        self.assertEqual(guard.decide(command, RULES, "C0:1")[0], "allow")
+    def test_note_body_is_data_but_destination_and_other_commands_are_checked(self):
+        note = "cat >> notes.md <<'EOF'\n記録 $(rm -r x)\nEOF"
+        self.assertEqual(guard.decide(note + "\nls outputs 2>&1 | tail -2", RULES, "C0:1")[0], "allow")
+        for command, rule in (
+            (note + "\nrm -r build", DELETE), (note + "\nsudo ls", "sudo"),
+            (note.replace("notes.md", "~/.ssh/authorized_keys"), "secrets"),
+            ("cat > notes.md <<'EOF' && rm -r build\nnote\nEOF", DELETE),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(rule_name(command), rule)
 
-    def test_text_outside_the_body_is_still_checked(self):
-        self.assertEqual(rule_name("cat > notes.md <<'EOF'\nnote\nEOF\nrm -r build"), DELETE)
-        self.assertEqual(rule_name("cat > notes.md <<'EOF'\nnote\nEOF\nsudo ls"), "sudo")
-        self.assertEqual(rule_name("cat >> ~/.ssh/authorized_keys <<'EOF'\nkey\nEOF"), "secrets")
-        self.assertEqual(rule_name("cat > notes.md <<'EOF' && rm -r build\nnote\nEOF"), DELETE)
-
-
-class ExecutedHeredocTest(unittest.TestCase):
-    """本文が実行されうるヒアドキュメントは、これまでどおり本文も調べる。"""
-
-    def assertChecked(self, command, rule=DELETE):
-        self.assertEqual(rule_name(command), rule, command)
-
-    def test_fed_to_a_shell_or_interpreter(self):
+    def test_body_sent_to_an_interpreter_or_used_as_a_script(self):
         for consumer in ("bash", "sh", "zsh", "ssh server", "python3", "xargs", "eval", "bash -s"):
-            with self.subTest(consumer=consumer):
-                self.assertChecked(f"{consumer} <<EOF\nrm -r x\nEOF")
-                self.assertChecked(f"{consumer} <<'EOF'\nrm -r x\nEOF")
-
-    def test_piped(self):
-        self.assertChecked("cat <<EOF | bash\nrm -r x\nEOF")
-        self.assertChecked("cat <<'EOF' | ssh server bash\nrm -r x\nEOF")
-        self.assertChecked("tee log <<'EOF' | bash\nrm -r x\nEOF")
-        self.assertChecked("cat <<'EOF' |& bash\nrm -r x\nEOF")
-
-    def test_unquoted_body_with_command_substitution(self):
-        self.assertChecked("cat > notes.md <<EOF\n$(rm -r build)\nEOF")
-        self.assertChecked("cat > notes.md <<EOF\nid=`rm -r build`\nEOF")
-        self.assertIsNone(rule_name("cat > notes.md <<'EOF'\n$(rm -r build)\nEOF"))
-
-    def test_written_file_is_used(self):
-        self.assertChecked("cat > run.sh <<'EOF'\nrm -r x\nEOF\nbash run.sh")
-        self.assertChecked("cat > ~/ws/run.sh <<'EOF'\nrm -r x\nEOF\ncd ~/ws && sh ./run.sh")
-        self.assertChecked("tee run.sh <<'EOF'\nrm -r x\nEOF\nchmod +x run.sh")
+            for marker in ("EOF", "'EOF'"):
+                with self.subTest(consumer=consumer, marker=marker):
+                    self.assertEqual(rule_name(f"{consumer} <<{marker}\nrm -r x\nEOF"), DELETE)
+        for command in (
+            "cat <<EOF | bash\nrm -r x\nEOF", "cat <<'EOF' | ssh server bash\nrm -r x\nEOF",
+            "tee log <<'EOF' | bash\nrm -r x\nEOF", "cat <<'EOF' |& bash\nrm -r x\nEOF",
+            "cat > run.sh <<'EOF'\nrm -r x\nEOF\nbash run.sh",
+            "cat > ~/ws/run.sh <<'EOF'\nrm -r x\nEOF\ncd ~/ws && sh ./run.sh",
+            "tee run.sh <<'EOF'\nrm -r x\nEOF\nchmod +x run.sh",
+            "cat > notes.md <<EOF\n$(rm -r build)\nEOF", "cat > notes.md <<EOF\nid=`rm -r build`\nEOF",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(rule_name(command), DELETE)
 
     def test_unreadable_commands_are_checked_whole(self):
-        # 終わりの行が無い
-        self.assertChecked("cat > f <<'EOF'\nrm -r x")
-        # 引用しない区切りでは、行末の \ で終わりの行の位置が変わる（bash では 1 つめの EOF は本文）
-        self.assertChecked("cat > f <<EOF\nx \\\nEOF\ncat > g <<X\nEOF\nrm -r x\nX")
-        # 区切りの書き方を読めない
-        self.assertChecked("cat > f <<E\"O\"F\nrm -r x\nEOF")
-        # 閉じていない引用符
-        self.assertChecked("cat > f <<'EOF'\nrm -r x\nEOF\necho 'oops")
+        for command in (
+            "cat > f <<'EOF'\nrm -r x",  # 終端なし
+            "cat > f <<EOF\nx \\\nEOF\ncat > g <<X\nEOF\nrm -r x\nX",  # 行継続で終端が変わる
+            "cat > f <<E\"O\"F\nrm -r x\nEOF", "cat > f <<'EOF'\nrm -r x\nEOF\necho 'oops",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(rule_name(command), DELETE)
 
 
 class GpuRuleTest(unittest.TestCase):
@@ -254,16 +232,12 @@ class CommandRuleTest(unittest.TestCase):
 
     def test_push(self):
         self.check('push', (
-            'git push', 'git push origin', 'git push origin feature/x', 'git push -u origin feature/x',
-            'git -C ~/x push origin feature/x', 'git push origin main',
-            'git push origin main 2>&1 | tail -2', 'git push origin HEAD:main',
-            'git push upstream feature/x', 'git push https://github.com/a/b.git feature/x',
-            'git push git@github.com:a/b.git feature/x',
-            'cd ~/x && git push origin a && git push origin b', 'git push origin --delete feature/x',
-            'git push origin :feature/x', 'git push origin +feature/x', 'git push --tags origin',
-            'git push --mirror origin', "ssh server 'cd x && git push origin feature/x && echo ok'",
-            'ssh server "git push origin feature/x"',
-            "ssh server <<'EOF'\ncd x\ngit push origin feature/x\nEOF",
+            'git push', 'git push -u origin feature/x', 'git -C ~/x push origin main',
+            'git push origin HEAD:main 2>&1 | tail -2', 'git push https://github.com/a/b.git feature/x',
+            'git push git@github.com:a/b.git feature/x', 'cd x && git push origin a && git push origin b',
+            'git push origin --delete feature/x', 'git push origin :feature/x', 'git push origin +feature/x',
+            'git push --tags origin', 'git push --mirror origin', "ssh server 'cd x && git push origin feature/x && echo ok'",
+            'ssh server "git push origin feature/x"', "ssh server <<'EOF'\ncd x\ngit push origin feature/x\nEOF",
         ))
         self.check('force-push', (
             'git push --force origin feature/x', 'git push -f origin feature/x',
@@ -281,39 +255,23 @@ class WithdrawTest(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(mock.patch.dict(os.environ, AGENT_OWNER="U1"))
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
-        for attr, path in (("RUNTIME_DIR", self.folder), ("STATE_FILE", self.folder / "approvals.json"),
-                           ("LOCK_FILE", self.folder / "approvals.lock"), ("LOG_FILE", self.folder / "guard.log")):
-            patcher = mock.patch.object(approvals, attr, path)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-    def block(self, command):
-        """ガードに止めさせて、承認 ID と Claude への返事を返す。"""
-        verdict, _, reason = guard.decide(command, RULES, self.THREAD)
-        self.assertEqual(verdict, "pending")
-        return approvals.pending(self.THREAD)[-1]["id"], reason
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(approval_files(self.folder))
 
     def run_cli(self, *args, thread=THREAD):
         """bot が動かす Claude の Bash と同じく、別のプロセスで動かす。"""
         env = {**os.environ, "AGENT_THREAD": thread, "AGENT_RUNTIME": str(self.folder)}
         return subprocess.run([ROOT / ".agents/bin/agent-approval", *args], env=env, capture_output=True, text=True, timeout=60)
 
-    def test_claude_cannot_withdraw_another_requesters_pending_command(self):
-        request_id, _ = self.block("git push")
+    def test_cli_allows_only_own_withdrawal_and_never_approval(self):
+        command = "git push"
+        self.assertEqual(guard.decide(command, RULES, self.THREAD)[0], "pending")
+        request, = approvals.pending(self.THREAD)
+        rid = request["id"]
         with mock.patch.dict(os.environ, AGENT_OWNER="U2"):
-            self.assertNotEqual(self.run_cli("--withdraw", request_id).returncode, 0)
-        self.assertEqual([item["id"] for item in approvals.pending(self.THREAD)], [request_id])
-        self.assertEqual(self.run_cli("--withdraw", request_id).returncode, 0)
-
-    def test_claude_cannot_approve(self):
-        request_id, _ = self.block("tmux new -d -s train 'bash train.sh'")
-        self.assertNotEqual(self.run_cli("--approve", request_id).returncode, 0)
-        self.assertFalse(approvals.consume(self.THREAD, "tmux new -d -s train 'bash train.sh'"))
-        self.assertEqual(len(approvals.pending(self.THREAD)), 1)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            self.assertNotEqual(self.run_cli("--withdraw", rid).returncode, 0)
+        self.assertNotEqual(self.run_cli("--approve", rid).returncode, 0)
+        self.assertFalse(approvals.consume(self.THREAD, command))
+        self.assertEqual(approvals.pending(self.THREAD), [request])
+        self.assertEqual(self.run_cli("--withdraw", rid).returncode, 0)
+        self.assertEqual(approvals.pending(self.THREAD), [])

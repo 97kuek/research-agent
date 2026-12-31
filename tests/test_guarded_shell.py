@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from bot_case import approval_files
 from src import approvals, guarded_shell
 
 THREAD = "C1:100.1"
@@ -20,9 +21,7 @@ def call(args):
 
 class GuardedShellTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.work = self.root / "work"
         self.work.mkdir()
         # PATH はこのフォルダだけに限定し、実機や外部サービスは使わない。
@@ -41,10 +40,7 @@ class GuardedShellTest(unittest.TestCase):
             "sys.exit(7 if sys.argv[-1] == 'fail' else 0)\n"
         )
         executable.chmod(0o700)
-        self.enterContext(mock.patch.multiple(
-            approvals, RUNTIME_DIR=self.root, STATE_FILE=self.root / "approvals.json",
-            LOCK_FILE=self.root / "approvals.lock", LOG_FILE=self.root / "guard.log",
-        ))
+        self.enterContext(approval_files(self.root))
 
     def run_tool(self, command):
         return guarded_shell.run_command(command, self.work, THREAD)

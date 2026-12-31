@@ -127,12 +127,18 @@ class FeedbackSlackTest(BotTestCase):
         self.assertIn("保存先\nローカルの修正用リポジトリ\n\nブランチ\nfeedback/test", controls_post.kwargs["text"])
         action = controls_post.kwargs["blocks"][-1]["elements"][0]
         ts = self.card()["ts"]
-        for user in ("U1", "U8"):
-            self.click(action, ts=ts, user=user)
-        self.click(action, ts=ts, channel="C1")
-        self.click(action, ts=ts, thread="199.1")
-        self.click(action, ts="190.1")
+        for change in ({"user": "U1"}, {"user": "U8"}, {"channel": "C1"}, {"thread": "199.1"}, {"ts": "190.1"}):
+            with self.subTest(click=change):
+                self.click(action, **{"ts": ts, **change})
+                self.save.assert_not_called()
         self.click({**action, "value": "old-token"}, ts=ts)
+        pending = feedback.pending()
+        for change in ({"branch": "feedback/another"}, {"review": {"shown": True, "digest": "different"}}):
+            with self.subTest(draft=change):
+                feedback._save({"pending": {**pending, **change}})
+                self.click(action, ts=ts)
+                self.save.assert_not_called()
+        feedback._save({"pending": pending})
         with mock.patch.object(self.client, "conversations_info", return_value={
             "channel": {"id": "C9", "is_member": True, "is_ext_shared": True}
         }):
@@ -308,17 +314,6 @@ class FeedbackSlackTest(BotTestCase):
         self.assertEqual(discard["action_id"], "feedback_reject")
         self.click(discard, ts=ts)
         self.assertIsNone(feedback.pending())
-
-    def test_even_a_matching_token_must_still_refer_to_the_same_branch_and_diff(self):
-        self.begin()
-        self.show()
-        ts = self.card()["ts"]
-        action = self.client.chat_postMessage.call_args.kwargs["blocks"][-1]["elements"][0]
-        pending = feedback.pending()
-        for change in ({"branch": "feedback/another"}, {"review": {"shown": True, "digest": "different"}}):
-            feedback._save({"pending": {**pending, **change}})
-            self.click(action, ts=ts)
-        self.save.assert_not_called()
 
     def test_long_diff_is_uploaded_in_full_before_offering_a_pr(self):
         self.begin(remote=True)

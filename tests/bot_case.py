@@ -14,6 +14,12 @@ with (mock.patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test"
     from src import approvals, config, sessions, threadstate
 
 
+def approval_files(folder):
+    """対話・Claude Code・Codex の承認記録を同じ配置で一時フォルダに隔離する。"""
+    return mock.patch.multiple(approvals, RUNTIME_DIR=folder, STATE_FILE=folder / "approvals.json",
+                               LOCK_FILE=folder / "approvals.lock", LOG_FILE=folder / "guard.log")
+
+
 def discover_notion(auth, title, *, kind="database"):
     """架空の検索結果を U1 の C1 で使える保存先にする。"""
     item = {"id": str(uuid4()), "title": title}
@@ -43,7 +49,4 @@ class BotTestCase(unittest.TestCase):
                                               NOTION_TOKENS={}))
         self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.folder / "sessions.json"))
         self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.folder / "threads.json"))
-        self.enterContext(mock.patch.multiple(approvals, RUNTIME_DIR=self.folder,
-                                              STATE_FILE=self.folder / "approvals.json",
-                                              LOCK_FILE=self.folder / "approvals.lock",
-                                              LOG_FILE=self.folder / "guard.log"))
+        self.enterContext(approval_files(self.folder))

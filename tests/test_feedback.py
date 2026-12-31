@@ -69,6 +69,12 @@ class FeedbackTest(unittest.TestCase):
     def test_only_reviewed_changes_reach_isolated_local_branch(self):
         (self.root / "README.md").write_text("稼働中の編集")
         self.start()
+        profile = feedback.profile(profiles.Profile("base", "private", "{}", work_dir=self.root,
+                                                    guard=True, request_dir=self.root))
+        self.assertEqual((profile.work_dir, profile.edit_dir), (self.work, self.work))
+        self.assertNotIn("private", profile.prompt)
+        self.assertFalse(profile.guard or profile.request_dir)
+        self.assertIn("Bash", json.loads(profile.settings)["permissions"]["deny"])
         self.assertEqual((self.work / "README.md").read_text(), "sample\n")
         self.assertEqual(feedback.start("C2:2", "")["thread"], "C1:1")
         self.write()
@@ -87,14 +93,6 @@ class FeedbackTest(unittest.TestCase):
         self.assertIsNone(feedback.pending())
         self.assertFalse(self.pushes)
         self.api.assert_not_called()
-
-    def test_work_dir_and_edit_dir_both_isolated(self):
-        profile = feedback.profile(profiles.Profile("base", "private", "{}", work_dir=self.root,
-                                                    guard=True, request_dir=self.root))
-        self.assertEqual((profile.work_dir, profile.edit_dir), (self.work, self.work))
-        self.assertNotIn("private", profile.prompt)
-        self.assertFalse(profile.guard or profile.request_dir)
-        self.assertIn("Bash", json.loads(profile.settings)["permissions"]["deny"])
 
     def test_changing_admin_channel_keeps_previous_work_separate(self):
         self.start()  # 旧版の共通フォルダで確認中の修正案
