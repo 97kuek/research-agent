@@ -20,7 +20,7 @@ class MemoryStoreTest(unittest.TestCase):
         self.store = Store(self.path, self.key)
 
     def test_private_across_restart_workspace_and_admin(self):
-        item = self.store.save("T", "U1", "note", "佐藤さんは私の先輩")
+        item = self.store.save("T", "U1", "preference", "冒頭に結論を書く")
         self.store.exclude("T", "C1", "123.45")
         store = Store(self.path, self.key)
         self.assertEqual(store.own("T", "U1"), [item])
@@ -86,15 +86,6 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertFalse(self.store.pending("T"))
         self.assertFalse(self.store.shared("T", "C", "青葉"))
 
-    def test_suggestion_has_no_effect_until_chosen(self):
-        def suggest(person):
-            return self.store.save("T", person, "preference", "比較は表で", suggested=True)
-
-        item = suggest("U1")
-        self.store.mark_seen("T", "U1", **revision(item))
-        self.assertEqual(Store(self.path, self.key).own("T", "U1"), [item | {"seen": 1}])
-        self.assertIsNone(suggest("U1"))
-        self.store.delete("T", "U1", **revision(item))
-        self.assertIsNone(suggest("U1"))
-        accepted = self.store.save("T", "U2", "preference", item["text"], **revision(suggest("U2")))
-        self.assertEqual(accepted["status"], "active")
+    def test_only_reply_settings_and_approved_sharing_are_supported(self):
+        with self.assertRaises(ValueError):
+            self.store.save("T", "U1", "note", "個人メモ")

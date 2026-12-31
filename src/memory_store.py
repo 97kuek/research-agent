@@ -1,4 +1,4 @@
-"""本人ごとのメモ、研究室の共有事項、再検索から外す投稿 ID を Bot だけで扱う。"""
+"""本人の返信設定、研究室の共有事項、再検索から外す投稿 ID を Bot だけで扱う。"""
 
 import hmac
 import json
@@ -42,7 +42,6 @@ class Store:
             pass
         with self._db(write=True) as db:
             db.execute("CREATE TABLE IF NOT EXISTS records (id BLOB PRIMARY KEY, data BLOB NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS dismissed (id BLOB PRIMARY KEY)")
             # 違う鍵で起動したとき、空の保存先と誤認して別の記録を作らない。
             check = self._tag("check")
             db.execute("INSERT OR IGNORE INTO records VALUES (?, ?)", (b"check", check))
@@ -85,7 +84,9 @@ class Store:
         _check(team)
         bucket = self._tag("shared", team) if owner is None else self._tag("personal", team, _check(owner))
         now = time.time()
-        values = {k: v for k, v in self._load(db, bucket).items() if not v["expires"] or v["expires"] > now}
+        values = {k: v for k, v in self._load(db, bucket).items()
+                  if v["kind"] in ("nickname", "preference", "shared")
+                  and v["status"] in ("active", "pending") and (not v["expires"] or v["expires"] > now)}
         # 変更元が失効した共有案も一覧と承認の対象から外す。
         return bucket, {k: v for k, v in values.items() if "replaces" not in v or v["replaces"] in values}
 
@@ -136,20 +137,17 @@ class Store:
                 del items[other["id"]]
         item.update(status="active", approver=actor)
 
-    def _dismissal(self, team, owner, text):
-        return self._tag("dismissed", team, owner, " ".join(text.split()))
-
     def save(self, team, owner, kind, text, *, targets=None, source="", expires=0, id=None,
-             version=None, admin=False, suggested=False):
+             version=None, admin=False):
         _check(owner)
         text = _check(text, 60 if kind == "nickname" else 1000).strip()
         if source != "":
             _check(source)
         if targets is None:
             targets = {}
-        if (not isinstance(targets, dict) or kind not in ("note", "nickname", "preference", "shared")
-                or (kind == "note" and targets) or (kind == "nickname" and len(targets) != 1)
-                or (kind == "shared" and not targets) or (suggested and (kind != "preference" or id is not None))
+        if (not isinstance(targets, dict) or kind not in ("nickname", "preference", "shared")
+                or (kind == "nickname" and len(targets) != 1)
+                or (kind == "shared" and not targets)
                 or (id is None) != (version is None) or type(expires) is not int or (expires and expires <= time.time())):
             raise ValueError("メモリーの種類、共有先、期限を確認してください。")
         targets = {_check(k): _check(v) for k, v in targets.items()}
@@ -162,21 +160,12 @@ class Store:
             reducing = (old and kind == "shared" and old["status"] == "active" and old["text"] == text
                         and old["source"] == source and old["expires"] == expires
                         and targets.items() < old["targets"].items())
-            if suggested and db.execute("SELECT 1 FROM dismissed WHERE id=?",
-                                        (self._dismissal(team, owner, text),)).fetchone():
-                return None
             for row in list(items.values()):
                 if row["kind"] != kind or row["id"] == id:
                     continue
                 if row["owner"] == owner and row["text"] == text:
-                    if suggested:
-                        return None
-                    if row["status"] == "suggested" and (not targets or row["targets"] == targets):
-                        # 本人が先に同じ好みを登録した場合も、未確認の候補を残さない。
-                        del items[row["id"]]
-                        continue
                     if (not old and row["targets"] == targets and row["expires"] == expires
-                            and row["status"] != "suggested" and (kind != "shared" or row["source"] == source)):
+                            and (kind != "shared" or row["source"] == source)):
                         return row
                 if kind == "nickname" and row["targets"].keys() == targets.keys():
                     if row["targets"] == targets:
@@ -191,7 +180,7 @@ class Store:
             item.update(id=item.get("id") or secrets.token_hex(16), version=item.get("version", 0) + 1,
                         team=team, owner=item.get("owner") or owner, kind=kind, text=text, targets=targets,
                         source=source, expires=expires, updated=int(time.time()), approver="",
-                        status="suggested" if suggested else "active", seen=0)
+                        status="active")
             if kind == "shared":
                 if admin or reducing:
                     self._approve(items, item, owner if admin else old["approver"])
@@ -218,21 +207,11 @@ class Store:
     def delete(self, team, owner, id, version, *, admin=False):
         with self._db(write=True) as db:
             bucket, items = self._find(db, team, owner, id)
-            item = self._current(items, owner, id, version, admin)
-            if item["kind"] == "preference":
-                db.execute("INSERT OR IGNORE INTO dismissed VALUES (?)", (self._dismissal(team, owner, item["text"]),))
+            self._current(items, owner, id, version, admin)
             self._write(db, bucket, {k: v for k, v in items.items() if k != id and v.get("replaces") != id})
 
-    def mark_seen(self, team, owner, id, version):
-        with self._db(write=True) as db:
-            bucket, items = self._items(db, team, _check(owner))
-            item = items.get(id)
-            if item and item["version"] == version and item["status"] == "suggested":
-                item["seen"] = 1
-                self._write(db, bucket, items)
-
     def exclude(self, team, channel, ts):
-        """設定時の投稿を、メモの削除後も会話の引き継ぎや検索から外す。"""
+        """設定時の投稿を、設定の削除後も会話の引き継ぎや検索から外す。"""
         bucket = self._tag("excluded", _check(channel))
         with self._db(write=True) as db:
             posts = self._load(db, bucket)

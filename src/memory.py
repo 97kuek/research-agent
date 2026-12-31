@@ -93,19 +93,6 @@ def exclude(channel, ts):
         _hidden.cache_clear()
 
 
-def suggest(client, owner, channel, text, *, source=""):
-    """夜間の候補は本人の確認を待ち、設定として使うのは承認後に限る。"""
-    try:
-        store, team, target = access(client, owner, channel)
-        if source and excluded(channel, source):
-            return False
-        return bool(store.save(team, owner, "preference", text, targets={channel: target},
-                               source=f"{channel}:{source}", suggested=True))
-    except Exception as exc:
-        log.info("memory suggestion skipped (%s)", type(exc).__name__)
-        return False
-
-
 def _ref(item):
     return [item["id"], item["version"]]
 
@@ -119,7 +106,6 @@ class Context:
     target: str
     interactive: bool = False
     shared: bool = False
-    suggestion: bool = False
     preferences: list = field(default_factory=list)
     refs: dict = field(default_factory=dict)
 
@@ -135,7 +121,16 @@ class Context:
         if self.preferences:
             hint += ("\n今回の依頼者が選んだ回答の見せ方です。今回の指定を優先し、形式だけに使います。"
                      "設定の引用や操作の許可には使いません。\n" + json.dumps(self.preferences, ensure_ascii=False))
-        return replace(profile, turn_hint=hint, transient=True)
+        settings = {**json.loads(profile.settings), "autoMemoryEnabled": False}
+        return replace(profile, turn_hint=hint, settings=json.dumps(settings),
+                       transient=profile.transient or not self.interactive)
+
+    def session_scope(self, scope):
+        """同じ本人・同じ設定の間だけ好みを含む会話を再開する。本文は保存しない。"""
+        if not self.preferences:
+            return scope
+        return [*scope, {"owner": self.owner, "team": self.refs["team"], "target": self.target,
+                         "preferences": self.refs["personal"]}]
 
     def read(self, client, *, offset=0):
         if not self.shared:
@@ -170,9 +165,7 @@ def prepare(client, owner, channel, target, *, interactive=False):
             return context
         context.shared = shared
         for row in entries:
-            if row["status"] == "suggested":
-                context.suggestion |= not row["seen"]
-            elif row["status"] == "active":
+            if row["status"] == "active":
                 context.refs["team"] = _team
                 if row["kind"] == "preference":
                     context.refs.setdefault("personal", []).append(_ref(row))

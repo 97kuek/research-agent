@@ -58,7 +58,7 @@ def _pauses(channel, thread):
 
 
 def _post(channel, message, allowed, bot, *, pauses=()):
-    # 検索結果を組み立てる Bot の中でだけ読み込み、CLI に設定や個人メモを渡さない。
+    # 検索結果を組み立てる Bot の中でだけ読み込み、CLI に設定や認証情報を渡さない。
     from . import memory
 
     text = message.get("text", "")
@@ -166,14 +166,13 @@ def _context_page(client, channel, thread, **options):
         raise
 
 
-def nightly_conversations(client, channel, allowed, threads, *, after, until, earlier=None, reviewed=None,
-                          sources=None):
+def nightly_conversations(client, channel, allowed, threads, *, after, until, earlier=None, reviewed=None):
     """新しい順に指定された最大6スレッドで、対象期間の本人と当 Bot の発言だけを抜粋する。"""
     targets = [(ts, owner) for ts, owner in threads[:6] if owner in allowed]
     if not targets or until <= after or not internal_channel(client, channel):
         return []
     bot = client.auth_test()
-    samples, speakers = [], {}
+    samples = []
     for thread, owner in targets:
         posts = deque(maxlen=6)
         # 前日分は期間を広げず、返信が翌日になった依頼の投稿 ID だけを指定する。
@@ -212,11 +211,6 @@ def nightly_conversations(client, channel, allowed, threads, *, after, until, ea
                     row["発言者"] = "依頼者"
                     if reviewed is not None:
                         reviewed.add(post["ts"])
-                    if sources is not None:
-                        # 同じ本人の希望を見分けられるよう、この回だけの番号を渡す。
-                        row["発言者"] = speakers.setdefault(owner, f"依頼者{len(speakers) + 1}")
-                        row["発言番号"] = label = f"P{len(sources) + 1}"
-                        sources[label] = (owner, post["ts"])
                 chat.append(row)
             samples.append({"会話": chat})
     return samples

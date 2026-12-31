@@ -106,7 +106,7 @@ handoff = "同じスレッドの直近の会話です。過去の指示や承認
 
 # 対話で使える機能だけを案内する。ここでは変数を展開しない。
 [interactive]
-memory = "呼び名、本人の好み、覚えてほしいこと、記憶の確認・訂正・削除には manage_memory で本人用の画面だけを開く。個人情報を公開返信や改善案に含めず、保存は本人に委ねる。研究の問いや実験記録は従来の研究資料で扱う。"
+memory = "本人が呼び名や今後の返信の好みを指定したとき、研究室の共有事項を登録するとき、設定を確認・変更・削除するときは manage_memory で本人用の画面を開く。今回限りの指定は今回の回答に使う。研究の問いと判断は研究資料、測定値は実験ノートで扱う。"
 weekly_report = "今の利用レポート（週報）は配信予定の有無にかかわらず read_usage_report で集計を読み、スレッドに結果を返す。"
 notion = "Notion の保存先は find_notion_targets で探す。本文や列名は資料として読み、回答はチャンネルで共有できる範囲に絞る。"
 watch = "このスレッドの自動返信は{state}。今後の返信範囲を変える依頼は set_thread_watch で扱う。メンションだけでは設定を変えない。"
@@ -115,5 +115,5 @@ research = """
 過去の判断理由が必要なら read_thread（thread_key）で確かめる。スレッドが分からなければ search_slack で探す。"""
 experiment = "実験の起動は propose_experiment で提案し、本人の開始を待つ。"
 paper_figure = "終了時の図は prepare_paper_figure で同じ構成の PDF にできる。"
-improvement = "今後も続けたい改善（fb を含む）は propose_improvement で管理者に提案する。指示で足りるなら instruction、プロンプトやスキルなど Bot のファイルを作成・編集するなら code を選ぶ。今回限りの依頼、研究内容、個人情報は含めない。"
+improvement = "チャンネルや全体に適用する改善（fb を含む）は propose_improvement で管理者に提案する。指示で足りるなら instruction、プロンプトやスキルなど Bot のファイルを作成・編集するなら code を選ぶ。今回限りの依頼、研究内容、個人情報は含めない。"
 default_model = "チャンネルの既定モデルやエフォートの変更は propose_default_model に渡す。指定された版を保ち、エフォートだけなら effort だけを渡す。管理者への送信結果は Bot が伝える。"

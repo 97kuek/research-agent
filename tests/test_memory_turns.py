@@ -53,25 +53,28 @@ class MemoryTurnsTest(BotTestCase):
         self.assertNotIn("private-session", str(sessions.load()))
         self.assertFalse(self.store.own("T1", "U1"))
 
-    def test_reply_settings_follow_only_the_speaker_and_notes_stay_in_the_form(self):
-        self.store.save("T1", "U1", "note", "私の先輩は佐藤さん")
-        self.store.save("T1", "U1", "preference", "表で比較する")
+    def test_settings_reuse_only_the_same_speakers_session_and_version(self):
+        pref = self.store.save("T1", "U1", "preference", "表で比較する")
         self.store.save("T1", "U1", "nickname", "ユウさん", targets={"C1": self.target})
         seen = []
 
         def run(client, channel, thread, prompt, resume, model, profile, *args, **options):
-            seen.append((profile.transient, profile.turn_input(prompt)))
+            seen.append((resume, profile.turn_input(prompt)))
             return "回答", "session", False
 
         self.ask("U1", "101.1", "比較して", run)
         posted = self.client.chat_postMessage.call_args.kwargs
         self.assertIn("ユウさん", str(posted["blocks"]))
         self.assertNotIn("ユウさん", posted["text"])
-        self.ask("U2", "102.1", "もう一度", run, model="sol")
-        self.assertEqual([item[0] for item in seen], [True, False])
+        self.ask("U1", "102.1", "続けて", run)
+        self.store.save("T1", "U1", "preference", "箇条書きで比較する", id=pref["id"], version=pref["version"])
+        self.ask("U1", "103.1", "もう一度", run)
+        self.ask("U2", "104.1", "続けて", run)
+        self.assertEqual([item[0] for item in seen], [None, "session", None, None])
         self.assertIn("表で比較する", seen[0][1])
-        self.assertNotIn("表で比較する", seen[1][1])
-        self.assertNotIn("佐藤さん", str(seen))
+        self.assertIn("箇条書きで比較する", seen[2][1])
+        self.assertNotIn("箇条書きで比較する", seen[3][1])
+        self.assertNotIn("表で比較する", str(sessions.load()))
         self.assertNotIn("ユウさん", str(self.client.chat_postMessage.call_args))
         self.assertNotIn("ユウさん", str(threadstate.get(self.KEY)))
 
@@ -87,7 +90,14 @@ class MemoryTurnsTest(BotTestCase):
             self.store.delete("T1", "U1", item["id"], item["version"])
             return "佐藤さん", "old", False
 
+        self.ask("U2", "101.1", "別の質問", lambda *a, **kw: ("回答", "original", False))
+        def ordinary(client, channel, thread, prompt, resume, *a, **kw):
+            self.assertEqual(resume, "original")
+            return "回答", "original", False
+        self.ask("U2", "102.1", "その続き", ordinary)
+        self.client.chat_postMessage.reset_mock()
         self.ask("U2", "103.1", "予約は誰に頼めばいい？", run)
+        self.assertNotIn("claude", sessions.load()[self.KEY])
         self.assertIn("予約は佐藤さん", str(read))
         self.assertNotIn("U1", str(read))
         self.client.chat_postMessage.assert_not_called()
@@ -96,7 +106,6 @@ class MemoryTurnsTest(BotTestCase):
 
     def test_membership_workspace_and_scope_must_still_match(self):
         self.store.save("T1", "U1", "shared", "共通事項", targets={"C1": self.target}, admin=True)
-        self.store.save("T1", "U1", "note", "本人限定")
         self.store.save("T1", "U1", "preference", "表で比較する")
         context = memory.prepare(self.client, "U1", "C1", self.target)
         self.assertFalse(context.preferences)

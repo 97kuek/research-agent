@@ -213,13 +213,10 @@ def _tools(context, *, topics=None):
         return tools
     if context.get("memory"):
         tools.append(_tool(
-            "manage_memory", "本人だけにメモリーの確認画面を開く。確認・変更・削除や本人だけの情報への質問は list。"
-            "個人メモの検索は list の query に修飾語を省いた名詞一つを指定。「研究室の先輩は誰？」なら「先輩」。"
-            "その文字列を含むメモは本人にだけ表示する。"
-            "登録は呼び名 nickname、本人の返信の好み preference、個人メモ private、研究室への共有案 share。"
-            "text は今回明示された登録内容だけ。呼び名は呼びかける表記で60字以内。保存先と公開範囲は本人が画面で決める。",
-            {"kind": {"type": "string", "enum": ["list", "nickname", "preference", "private", "share"]},
-             "text": _text(1000), "query": _text(64)}, ["kind"]))
+            "manage_memory", "本人の設定を確認・変更・削除するときは list。登録は呼び名 nickname、返信の好み preference、"
+            "研究室の共有事項 share。text は本人が依頼した文だけ。呼び名は60字以内。適用範囲と保存は本人が画面で決める。",
+            {"kind": {"type": "string", "enum": ["list", "nickname", "preference", "share"]},
+             "text": _text(1000)}, ["kind"]))
     if context.get("research"):
         tools.extend([
             _tool("search_slack",

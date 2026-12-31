@@ -803,11 +803,6 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
                 complete = complete and history_ok
             memories = memory.prepare(client, owner, channel, target, interactive=True)
             profile = memories.profile(profile)
-            if memories.suggestion:
-                try:
-                    memory_ui.suggest(client, owner, channel, thread=thread_ts if thread_ts != ts else "")
-                except Exception as exc:
-                    log.warning("memory suggestion unavailable (%s)", type(exc).__name__)
         if not feedback_mode and not approval and event.get("user") in ALLOWED_USER_IDS:
             prepared = controls.prepare(directory, event["user"], channel, thread_ts, target,
                                         memories=memories, defaults=defaults,
@@ -830,7 +825,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             previous = current.get("context", {})
             prior_review = previous.get("scope") == scope and any(
                 threadstate.personal_review(row, owner, target) for row in previous.get("exchanges", []))
-            resume, cli_scope = sessions.for_turn(key, provider, scope, owner, target,
+            resume, cli_scope = sessions.for_turn(key, provider, memories.session_scope(scope), owner, target,
                                                   review=review, prior_review=prior_review)
             if profile.transient:
                 sessions.detach(key, provider)
@@ -856,8 +851,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         def save_session(session, *, confirmed=False):
             # 中断時に同じセッションで再開できるよう、新しい ID が分かった時点で残す。
             if not profile.transient:
-                # 設定操作を含むか判明するまで、他の利用者には引き継がない。
-                pending_scope = [*scope, {"owner": owner, "target": target}]
+                # 共有事項の読み出しや設定変更の途中で中断した履歴は、本人にも再開させない。
+                pending_scope = [*scope, {"pending_memory_check": True}]
                 sessions.save(key, session, provider,
                               pending_scope if memories.interactive and not confirmed else cli_scope)
 
@@ -936,7 +931,10 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
             if outbox:
                 workspace.hold(outbox)
             return
-        if session_id:
+        if memories.refs.get("shared"):
+            # 参照の機会があっただけの回は通常どおり再開する。実際に読んだ回は共有解除に備える。
+            sessions.detach(key, provider)
+        elif session_id:
             if feedback_mode:
                 feedback.set_session(session_id, model, effort)
             else:
@@ -1257,7 +1255,7 @@ def on_mention(event, client, context=None):
     else:
         model, prompt = None, re.sub(mention, "", text).strip()
     effort, prompt = pick_effort(prompt, after_model=bool(model)) if prefix else (None, prompt)
-    if not model and not effort and not event.get("files") and prompt.casefold() in {"メモリー", "memory.md"}:
+    if not model and not effort and not event.get("files") and prompt == "メモリー":
         return _show_memory(client, event)
     defaults = None
     if model or effort:

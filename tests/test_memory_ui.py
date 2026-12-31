@@ -52,23 +52,13 @@ class MemoryUITest(unittest.TestCase):
         ui.on_submit(Mock(), {"user": {"id": user}, "team": {"id": "T1"},
                               "view": {**modal, "state": {"values": values}}}, self.client)
 
-    def test_private_search_shows_only_the_speakers_matching_notes_across_pages(self):
-        self.store.save("T1", "U1", "note", "ゼミは水曜")
-        self.store.save("T1", "U2", "note", "先輩は田中さん")
-        for i in range(ui._PAGE + 1):
-            self.store.save("T1", "U1", "note", f"先輩の発表 {i}")
-        ui.show(self.client, "U1", "C1", query="先輩")
-        self.assertEqual(str(self.card()).count("先輩の発表"), ui._PAGE)
-        self.click(self.button("page"))
-        self.assertEqual(str(self.card()).count("先輩の発表"), 1)
-        self.assertNotIn("水曜", str(self.client.chat_postEphemeral.call_args_list))
-        self.assertNotIn("田中", str(self.client.chat_postEphemeral.call_args_list))
-
-    def test_modal_is_owner_only_and_old_buttons_cannot_delete_an_edited_note(self):
+    def test_modal_is_owner_only_and_old_buttons_cannot_delete_an_edited_setting(self):
         ui.show(self.client, "U1", "C1", thread="1.2", ts="1.2")
         self.assertIsNone(self.card()["thread_ts"])
-        modal = self.modal("note")
-        secret = "私の先輩は佐藤さん <@U2>"
+        buttons = [b["action_id"] for block in self.card()["blocks"] for b in block.get("elements", [])]
+        self.assertEqual(buttons, ["memory_nickname", "memory_preference", "memory_shared"])
+        modal = self.modal("nickname")
+        secret = "アオさん"
         self.submit(modal, secret, user="U9")
         self.assertEqual(self.store.own("T1", "U9"), [])
         self.submit(modal, secret)
@@ -76,7 +66,7 @@ class MemoryUITest(unittest.TestCase):
         ui.show(self.client, "U1", "C1")
         old = self.button("forget")
         self.assertNotIn(secret, str(old))
-        self.assertIn(secret, str(self.modal("markdown")))
+        self.assertIn(secret, str(self.card()))
         self.submit(self.modal("edit"), "変更後")
         with self.assertLogs(ui.log, level="WARNING"):
             self.click(old)
@@ -130,11 +120,8 @@ class MemoryUITest(unittest.TestCase):
         self.assertEqual(active["approver"], "U9")
         self.assertFalse(self.store.pending("T1"))
 
-    def test_personal_suggestion_surfaces_once_and_preference_scope_requires_selection(self):
-        self.store.save("T1", "U1", "preference", "比較は表", targets={"C1": "folder-C1"}, suggested=True)
-        for actor in ["U2", "U1", "U1"]:
-            ui.suggest(self.client, actor, "C1")
-        self.assertEqual(self.client.chat_postEphemeral.call_count, 1)
+    def test_reply_settings_follow_only_the_scope_confirmed_by_the_owner(self):
+        ui.show(self.client, "U1", "C1", kind="preference", text="比較は表")
         self.submit(self.modal("edit"), "比較は表", scope={"selected_option": {"value": "all"}})
         ui.show(self.client, "U1", "C2")
         self.assertIn("全研究", str(self.card()))
