@@ -51,3 +51,16 @@ uv run python -c 'import json, yaml, urllib.parse as u; print(u.quote(json.dumps
 [常駐型エージェントの利用者レビュー](docs/always-on-research.md#利用者レビューから学ぶ)で、何が楽になり、どこで手戻りが起きたかを調べる。自分たちの利用者が困った場面を架空の事例で再現し、[返信例と評価方法](docs/always-on-research.md#研究のスレッドで試す返答)を使って比較する。
 
 [FreeHand](https://github.com/microsoft/FreeHand) と [Building always-on agents](https://claude.com/resources/articles/building-always-on-agents) を設計の参考にしている。処理を増やす前に、既存の CLI、[スキル](.agents/skills/README.md)、ツールで解けるかを試す。モデルの更新時には、以前の弱点を補う指示や処理を外して同じ課題を試す。
+
+## 改善を共有する
+
+| 目的 | 共有先 | 添えるもの |
+| --- | --- | --- |
+| 役に立った使い方を紹介 | Discussions の Show and tell（有効化後） | 公開できる入力、分野、モデル、判断できたこと |
+| 不具合や改善の相談 | [Issue](https://github.com/97kuek/research-agent/issues/new/choose) | 困った場面、架空の再現例、実際と期待する結果、版 |
+| 変更を提案 | Pull Request | 変更前後の試行、関連テスト、人が確認した範囲 |
+
+- **研究室の外に出す前に**　架空の例で同じ現象が起きることを確認します。実際の会話やログ、未公開資料、認証情報は手元に残します。Bot の管理チャンネルから公開リポジトリへの自動送信はありません。
+- **スキルで試す**　[共通の置き場所と書式](.agents/skills/README.md#スキルを追加するとき)を使います。新しいスキルには架空の入力、判断に使う根拠、答えを保留する条件、出典と利用条件を添えます。
+- **人が評価する**　[分野の違う相談](docs/release.md#分野の違う相談を試す)も使い、両 CLI で改善前後を比較します。未確認の組み合わせを明記します。
+- **動作確認**　[GitHub Actions](.github/workflows/ci.yml) は認証情報のない状態で導入診断と自動テストを実行します。実際の Slack での試用手順は[公開前の確認](docs/release.md)にまとめています。

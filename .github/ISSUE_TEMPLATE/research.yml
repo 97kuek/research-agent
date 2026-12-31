@@ -1,0 +1,40 @@
+name: 改善提案・不具合
+description: 誰でも試せる架空の例で、どこに困ったか教えてください。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **この投稿は公開されます。** 実際の会話、研究データ、メンバー ID、ログ、認証情報は手元に残してください。
+        セキュリティに関する報告は [非公開の報告手順](https://github.com/97kuek/research-agent/security) を確認してください。
+  - type: dropdown
+    id: area
+    attributes:
+      label: 困った場面
+      options:
+        - 導入・認証
+        - 招待・最初の相談
+        - 回答・研究スキル
+        - 実験・承認・報告
+        - メモリー・定期実行・改善
+        - その他
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: 再現するための入力や手順
+      description: 架空の研究テーマと数値で再現してください。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 実際の結果と、期待する結果
+      description: 何を判断したかったか、どうなれば解決するかを書いてください。
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 利用環境
+      description: Research Agent のコミットまたは版、OS、使った CLI とモデル。分かる範囲で構いません。

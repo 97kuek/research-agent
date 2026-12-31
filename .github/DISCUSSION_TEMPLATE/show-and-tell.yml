@@ -1,0 +1,18 @@
+title: "研究で試したこと "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        別の研究室でも試せるよう、公開できる資料か架空の例で紹介してください。
+  - type: textarea
+    attributes:
+      label: 研究のどんな判断に使いましたか？
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: ほかの人が試すための入力と条件
+      description: 例として使える依頼、モデル、スキル、必要な前提など。
+  - type: textarea
+    attributes:
+      label: 役に立った点と、まだ人が確認する必要がある点
