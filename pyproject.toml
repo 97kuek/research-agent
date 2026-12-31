@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.scripts]
-research-agent = "src.bot:main"
+research-agent = "src.startup:main"
 
 [build-system]
 requires = ["hatchling"]

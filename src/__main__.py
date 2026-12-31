@@ -1,3 +1,3 @@
-from .bot import main
+from .startup import main
 
-main()
+raise SystemExit(main())

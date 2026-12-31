@@ -61,6 +61,7 @@ from .config import (
 from .prompts import render
 from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 from .status import StatusReporter
+from .startup import slack_configuration_error
 from .turn import Turn, thread_settings
 from .usage import Usage
 
@@ -1230,6 +1231,9 @@ def _serve_slack():
         try:
             _receive_slack(handler)
         except (OSError, SlackClientError) as exc:
+            if isinstance(exc, SlackApiError) and slack_configuration_error(exc):
+                # 接続用トークンや権限の不備は再試行しても直らない。
+                raise
             log.warning("Slack socket connection failed (%s)", type(exc).__name__)
         finally:
             # SDK の受信スレッドから close すると自分自身の終了待ちになる。

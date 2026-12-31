@@ -140,7 +140,7 @@ def _allowed(name, *, modified=False):
         return modified
     if path.is_relative_to(".agents/skills") and path.suffix == ".mplstyle":
         return True
-    if path.parts[0] not in ("src", "scripts", "tests", "docs", ".agents"):
+    if path.parts[0] not in ("src", "tests", "docs", ".agents"):
         return False
     return path.suffix in (".py", ".sh", ".md", ".txt", ".json", ".toml", ".yaml", ".yml") or (
         path.parent == Path(".agents/bin") and not path.suffix

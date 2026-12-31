@@ -200,6 +200,21 @@ class NotResumedTest(RestartTestCase):
 
 
 class StartupTest(RestartTestCase):
+    def test_reconnect_after_temporary_error_but_stop_on_invalid_token(self):
+        from slack_sdk.errors import SlackApiError
+
+        first, second = mock.Mock(), mock.Mock()
+        with (mock.patch.object(self.bot, "SocketModeHandler", side_effect=[first, second]),
+              mock.patch.object(self.bot, "_receive_slack", side_effect=[
+                  SlackApiError("retry", {"error": "internal_error"}),
+                  SlackApiError("stop", {"error": "invalid_auth"}),
+              ]), mock.patch.object(self.bot.time, "sleep") as wait):
+            with self.assertRaises(SlackApiError):
+                self.bot._serve_slack()
+        wait.assert_called_once_with(10)
+        first.close.assert_called_once()
+        second.close.assert_called_once()
+
     def test_repeated_disconnects_replace_only_the_receiver(self):
         order = []
         first, second = mock.Mock(), mock.Mock()
