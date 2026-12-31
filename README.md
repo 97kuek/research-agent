@@ -23,7 +23,8 @@ Slack で `@Research Agent` を候補から選び、知りたいことを一言�
 | 新しい研究を始める | `@Research Agent このテーマで、まず何を読めばいい？` |
 | 既存の研究を引き継ぐ | `@Research Agent 添付した研究メモから、次に決めることを整理して` |
 | 実験する | `@Research Agent この2通りで作業時間を比べたい。実験を提案して` |
-| 途中でモデルを替える | `@Research Agent opus high さっきの結果を別の視点から見て` |
+| このスレッドでモデルを替える | `@Research Agent opus high さっきの結果を別の視点から見て` |
+| [チャンネルの既定モデルを替える](#チャンネルの既定モデルを変更する) | `@Research Agent このチャンネルの既定を Astra 6.3 high にして` |
 | 自分の設定を確かめる | `@Research Agent 僕のこと、何を覚えてる？` |
 
 - **開始** を押すと実験専用のスレッドができます。終了後は **結果を見る** から報告を開けます。
@@ -148,7 +149,7 @@ Slack のチャンネルで `@Research Agent` を候補から選んで送信し�
 | Codex だけ、または両方 | Sol | Astra |
 | Claude Code だけ | Opus | Opus |
 
-エフォートの初期値はすべて `medium` です。既定を替えるには、変更したいチャンネルで `@Research Agent このチャンネルの既定を Sol にして` と頼み、管理者が[変更を承認](docs/operations.md#既定モデルを変更する)します。
+エフォートの初期値はすべて `medium` です。
 
 <details>
 <summary>案内が来ない・挨拶の後に返信がないとき</summary>
@@ -165,7 +166,23 @@ Slack のチャンネルで `@Research Agent` を候補から選んで送信し�
 
 </details>
 
-画面例は Slack 公式の[アプリ作成と接続用トークン](https://docs.slack.dev/tools/bolt-js/tutorials/custom-steps-workflow-builder-new/#create-app)、[Bot 用トークン](https://docs.slack.dev/tools/bolt-python/creating-an-app/)、[インストールと招待](https://docs.slack.dev/tools/python-slack-sdk/tutorial/uploading-files/#installing)から該当箇所を撮影しました。言語や表示形式でボタン名が異なる場合があります。
+セットアップの画面例は Slack 公式の[アプリ作成と接続用トークン](https://docs.slack.dev/tools/bolt-js/tutorials/custom-steps-workflow-builder-new/#create-app)、[Bot 用トークン](https://docs.slack.dev/tools/bolt-python/creating-an-app/)、[インストールと招待](https://docs.slack.dev/tools/python-slack-sdk/tutorial/uploading-files/#installing)から該当箇所を撮影しました。言語や表示形式でボタン名が異なる場合があります。
+
+## チャンネルの既定モデルを変更する
+
+**1. 研究チャンネルで頼む**
+
+`#1-demo` で Sol 6.2（medium）から Astra 6.3（high）への変更を依頼したときの画面です。撮影時は新しいスレッドだけが対象でした。
+
+<img src="docs/images/slack/model-request.png" width="650" alt="研究チャンネルで既定モデルの変更を依頼し、管理者の確認を待っている様子">
+
+**2. 管理チャンネルで承認する**
+
+管理者が対象のチャンネルと変更内容を確認し、**既定にする** か **見送る** を選びます。
+
+<img src="docs/images/slack/model-approval.png" width="600" alt="管理者が #1-demo の変更前と変更後のモデルとエフォートを確認するカード">
+
+**承認後**　依頼したスレッドに結果が届きます。既存の会話も次の返信から切り替わります。定期実行は、チャンネルの既定を使う項目だけ次回から切り替わります。[複数のチャンネルに適用する場合](docs/operations.md#既定モデルを変更する)
 
 [設計・運用のドキュメント一覧](docs/README.md) · [スキルを追加する](.agents/skills/README.md#スキルを追加するとき) · [開発と動作確認](CONTRIBUTING.md) · [改善に参加する](CONTRIBUTING.md#改善を共有する)
 
