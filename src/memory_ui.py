@@ -91,14 +91,11 @@ def _expiry(value, current):
 
 
 def _until(item):
-    if not item["expires"]:
-        return ""
-    last = datetime.fromtimestamp(item["expires"] - 1, ZoneInfo(config.SCHEDULE_TIMEZONE))
-    return f"（{last.date()}まで）"
+    end = memory.expires_on(item)
+    return f"（{end}まで）" if end else ""
 
 
-def _review(client, view, store, item):
-    _check(client, view, store, item)
+def _review(client, view, item):
     source = item["source"].split(":", 1)[0]
 
     def details(entry, heading):
@@ -123,7 +120,8 @@ def _notify(client, item):
         try:
             view, store = _open(client, admin, memory.admin_channel())
             if view.reviewing and view.team == item["team"]:
-                _review(client, view, store, item)
+                _check(client, view, store, item)
+                _review(client, view, item)
                 notified.add(admin)
         except Exception as exc:
             log.warning("共有案を管理者に表示できませんでした (%s)", type(exc).__name__)
@@ -149,16 +147,34 @@ def _shared(view, store):
     return rows.values()
 
 
-def _pending(client, view, store):
-    shown = False
-    for item in _shared(view, store):
+def _pending_items(client, view, store):
+    rows = store.pending(view.team) if view.reviewing else _shared(view, store)
+    for item in rows:
         if item["status"] != "pending":
             continue
         if view.reviewing:
             try:
-                _review(client, view, store, item)
+                _check(client, view, store, item)
             except ValueError:
                 continue
+        yield item
+
+
+def pending_count(client, owner, channel):
+    """管理チャンネルで本人が今承認できる申請だけを数える。"""
+    if not memory.enabled() or channel != memory.admin_channel() or owner not in memory.admins():
+        return 0
+    view, store = _open(client, owner, channel)
+    if not view.reviewing:
+        return 0
+    return sum(1 for _ in _pending_items(client, view, store))
+
+
+def _pending(client, view, store):
+    shown = False
+    for item in _pending_items(client, view, store):
+        if view.reviewing:
+            _review(client, view, item)
         else:
             view.post(client, f"承認待ちの共有案です。\n{item['text']}{_until(item)}")
         shown = True
@@ -166,18 +182,46 @@ def _pending(client, view, store):
         view.post(client, "ここで確認できる承認待ちの共有案はありません。")
 
 
-def _settings(client, view, store):
-    message = ""
-    for item in _personal(view, store):
-        label = "呼び名" if item["kind"] == "nickname" else "返信の好み"
-        scope = "このチャンネル" if item["targets"] else "全研究"
-        line = f"{label}（{scope}）\n{item['text']}{_until(item)}"
-        # Slack の本文上限内で、項目の途中で切らずに届ける。
-        if len(message) + len(line) + 2 > 3000:
-            view.post(client, message)
-            message = ""
-        message = f"{message}\n\n{line}" if message else line
-    return view.post(client, message or "ここで使う呼び名と返信の好みはまだ設定されていません。")
+def _settings(client, view, store, *, overview):
+    """この研究で有効なものを本人だけに表示する。共有先の別チャンネル名は伏せる。"""
+    personal = _personal(view, store)
+    groups = {
+        "呼び名（このチャンネル）": [i for i in personal if i["kind"] == "nickname"],
+        "返信の好み（このチャンネル）": [i for i in personal if i["kind"] == "preference" and i["targets"]],
+        "返信の好み（全研究）": [i for i in personal if not i["targets"]],
+    }
+    shared = store.shared(view.team, view.channel, view.scope) if overview else []
+    groups["このチャンネルの共有事項"] = shared
+    if not any(groups.values()):
+        return view.post(client, "ここで使うメモリーはまだありません。" if overview else
+                         "ここで使う呼び名と返信の好みはまだ設定されていません。")
+
+    def send(page, *, last=False):
+        blocks = []
+        for title, lines in page.items():
+            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*"}})
+            blocks.append(plain("\n".join(lines)))
+        text = "\n\n".join("\n".join([title, *lines]) for title, lines in page.items())
+        if last and overview:
+            tip = "変更や削除は対象を添えて依頼できます。"
+            if shared:
+                tip += "共有事項の変更は申請者か管理者が依頼できます。"
+            blocks.append({"type": "context", "elements": [{"type": "plain_text", "text": tip}]})
+        return view.post(client, text, *blocks)
+
+    # Slack の本文上限を超えるときは、次の投稿にも適用範囲を添える。
+    page, size = {}, 0
+    for title, entries in groups.items():
+        for item in entries:
+            line = f"• {item['text']}{_until(item) or '（期限なし）'}"
+            if size + len(title) + len(line) + 3 > 3000:
+                send(page)
+                page, size = {}, 0
+            if title not in page:
+                size += len(title) + 2
+            page.setdefault(title, []).append(line)
+            size += len(line) + 1
+    return send(page, last=True)
 
 
 def _destinations(client, view, item, channels):
@@ -236,8 +280,8 @@ def show(client, owner, channel, *, kind, thread="", ts="", text="", previous=""
     view, store = _open(client, owner, channel, "" if thread == ts else thread)
     if (target and target != view.scope) or (refs and refs["team"] != view.team):
         return view.post(client, "研究フォルダが変わりました。もう一度依頼してください。")
-    if kind == "personal":
-        return _settings(client, view, store)
+    if kind in ("personal", "overview"):
+        return _settings(client, view, store, overview=kind == "overview")
     pending = kind == "pending"
     if pending and action != "forget":
         return _pending(client, view, store)

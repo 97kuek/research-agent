@@ -220,12 +220,12 @@ def _interactive_tools(context):
     tools = []
     if context.get("memory"):
         tools.append(_tool(
-            "manage_memory", "本人だけに回答。自分の設定の確認は personal、承認待ちの確認は pending。"
+            "manage_memory", "本人だけに回答。メモリー全体は overview、自分の設定だけは personal、共有申請の確認は pending。"
             "呼び名 nickname（60字以内）、返信の好み preference、共有の申請 share は本人が明示した文を text に。"
             "登録・変更は save、削除は forget（申請取消は pending と forget）。変更・削除する元の文は previous（呼び名は省略可）。"
             "期限は expires（YYYY-MM-DD、解除は none）。呼び名は常にこのチャンネルだけ。"
             "変更で省略した項目は維持。新規はこのチャンネルで期限なし。一部の共有をやめるときは channels に停止先だけを指定。",
-            {"kind": {"type": "string", "enum": ["personal", "pending", "nickname", "preference", "share"]},
+            {"kind": {"type": "string", "enum": ["overview", "personal", "pending", "nickname", "preference", "share"]},
              "action": {"type": "string", "enum": ["save", "forget"]},
              "text": _text(1000), "previous": _text(1000),
              "audience": {"type": "string", "enum": ["here", "all"],

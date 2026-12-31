@@ -4,7 +4,9 @@ import json
 import logging
 import threading
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import lru_cache
+from zoneinfo import ZoneInfo
 
 log = logging.getLogger(__name__)
 _store = None
@@ -97,6 +99,16 @@ def _ref(item):
     return [item["id"], item["version"]]
 
 
+def expires_on(item):
+    """失効時刻の1秒前を、利用できる最後の日付に直す。"""
+    from . import config
+
+    if item["expires"]:
+        last = datetime.fromtimestamp(item["expires"] - 1, ZoneInfo(config.SCHEDULE_TIMEZONE))
+        return last.date().isoformat()
+    return None
+
+
 @dataclass
 class Context:
     """依頼の間だけ持つ。再送用に保存するのは使った項目の ID と版まで。"""
@@ -147,7 +159,8 @@ class Context:
         for item in page:
             if _ref(item) not in used:
                 used.append(_ref(item))
-        data = {"items": [{"text": x["text"], "confirmed_at": x["updated"]} for x in page]}
+        data = {"items": [{"text": x["text"], "confirmed_at": x["updated"], "expires_on": expires_on(x)}
+                          for x in page]}
         if offset + len(page) < len(items):
             data["next_offset"] = offset + len(page)
         return json.dumps(data, ensure_ascii=False)

@@ -21,7 +21,8 @@ class MemoryUITest(unittest.TestCase):
                 raise ValueError
             return self.store, "T1", "folder-" + channel
 
-        self.enterContext(patch.multiple(ui.memory, access=access, admins=lambda: {"U9"}, admin_channel=lambda: "C9"))
+        self.enterContext(patch.multiple(ui.memory, access=access, enabled=lambda: True,
+                                         admins=lambda: {"U9"}, admin_channel=lambda: "C9"))
         self.enterContext(patch.dict(ui._buttons, clear=True))
         self.enterContext(patch.object(config, "SCHEDULE_TIMEZONE", "Asia/Tokyo"))
 
@@ -81,12 +82,34 @@ class MemoryUITest(unittest.TestCase):
         remaining, = self.store.own("T1", "U1")
         self.assertEqual(remaining["targets"], {})
 
+    def test_overview_repeats_scope_and_keeps_long_preferences_intact(self):
+        entries = [f"{i}. <@U9> " + "例" * 980 for i in range(4)]
+        for text in entries:
+            self.show("preference", text=text, audience="all")
+        self.client.chat_postEphemeral.reset_mock()
+        self.show("overview")
+        pages = [call.kwargs for call in self.client.chat_postEphemeral.call_args_list]
+        self.assertGreater(len(pages), 1)
+        for page in pages:
+            self.assertLessEqual(len(page["text"]), 3000)
+            self.assertIn("全研究", page["text"])
+            self.assertNotIn("button", str(page["blocks"]))
+            for block in page["blocks"]:
+                if "<@U9>" in str(block):
+                    self.assertEqual(block["text"]["type"], "plain_text")
+        for text in entries:
+            self.assertEqual(sum(text in page["text"] for page in pages), 1)
+
     def test_shared_destinations_and_source_are_checked_again_before_approval(self):
         card = self.show("share", text="予約は佐藤さん", channels="C2,C3")
         self.assertIn("承認", card["text"])
         self.assertNotIn("button", str(card))
         self.assertNotIn("予約は佐藤さん", str(self.button()))
+        self.assertEqual(ui.pending_count(self.client, "U1", "C9"), 0)
+        self.assertEqual(ui.pending_count(self.client, "U9", "C1"), 0)
+        self.assertEqual(ui.pending_count(self.client, "U9", "C9"), 1)
         self.blocked.add(("U9", "C1"))
+        self.assertEqual(ui.pending_count(self.client, "U9", "C9"), 0)
         with self.assertLogs(ui.log, level="WARNING"):
             self.click(self.button())
         self.assertFalse(self.store.shared("T1", "C2", "folder-C2"))
@@ -94,6 +117,7 @@ class MemoryUITest(unittest.TestCase):
         self.assertNotIn("予約は佐藤さん", str(self.show("pending", user="U2")))
         self.show("pending", user="U9", channel="C9")
         self.click(self.button())
+        self.assertEqual(ui.pending_count(self.client, "U9", "C9"), 0)
         self.assertNotIn("予約は佐藤さん", str(self.show("personal")))
         self.show("share", channel="C2", previous="予約は佐藤さん", text="予約は田中さん")
         card = str(self.show("pending", user="U9", channel="C9"))

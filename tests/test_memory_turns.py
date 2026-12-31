@@ -5,7 +5,7 @@ import secrets
 from unittest.mock import MagicMock, patch
 
 from bot_case import BotTestCase, config
-from src import controls, memory, profiles, request_tools, sessions, threadstate
+from src import controls, memory, memory_ui, profiles, request_tools, sessions, threadstate
 from src.memory_store import Store
 
 
@@ -55,7 +55,7 @@ class MemoryTurnsTest(BotTestCase):
         self.ask("U1", "101.1", "このチャンネルでのメモリーってどうなってる？", run)
         self.assertIn("共有中のメモリーはありません", self.client.chat_postMessage.call_args.kwargs["text"])
         self.share("機器の担当は南さん")
-        self.ask("U1", "102.1", "何を覚えてる？", run)
+        self.ask("U1", "102.1", "このチャンネルで共有してることは？", run)
         self.assertEqual(seen, [[], ["機器の担当は南さん"]])
         posted = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(posted["thread_ts"], "100.1")
@@ -66,6 +66,35 @@ class MemoryTurnsTest(BotTestCase):
         with patch.object(self.bot, "accept", return_value=True), patch.object(self.bot, "route") as route:
             self.bot.on_mention(event, self.client)
             self.assertEqual(route.call_args.args[2], "メモリー")
+
+    def test_memory_overview_is_private_and_limited_to_current_settings_and_approved_shares(self):
+        self.store.save("T1", "U1", "nickname", "ユウさん", targets={"C1": self.target})
+        self.store.save("T1", "U1", "preference", "比較は表で")
+        self.store.save("T1", "U2", "preference", "他の人の設定")
+        self.store.save("T1", "U1", "preference", "他の研究の設定", targets={"C2": "other"})
+        self.store.save("T1", "U1", "shared", "承認待ち", targets={"C1": self.target})
+        proposal = self.store.save("T1", "U2", "shared", "ゼミは金曜", targets={"C1": self.target, "C2": "other"},
+                                   expires=memory_ui._expiry("2099-12-31", 0))
+        self.store.decide("T1", "U2", proposal["id"], proposal["version"], True)
+
+        def run(client, channel, thread, prompt, resume, model, profile, *args, **options):
+            root = profile.request_dir
+            ctx = json.loads((root / "context.json").read_text())
+            request_tools._call(root, ctx, "manage_memory", {"kind": "overview"})
+            return "公開用の回答", "session", False
+
+        self.ask("U1", "101.1", "何を覚えてる？", run)
+        self.client.chat_postMessage.assert_not_called()
+        card = self.client.chat_postEphemeral.call_args.kwargs
+        self.assertEqual(card["user"], "U1")
+        for text in ("ユウさん", "全研究", "比較は表で", "期限なし", "このチャンネルの共有事項", "ゼミは金曜", "2099-12-31"):
+            self.assertIn(text, card["text"])
+        for text in ("C2", "承認待ち", "他の人の設定", "他の研究の設定", "button"):
+            self.assertNotIn(text, str(card))
+        self.assertTrue(memory.excluded("C1", "101.1"))
+        read = memory.prepare(self.client, "U1", "C1", self.target).read(self.client)
+        self.assertEqual(json.loads(read)["items"][0]["expires_on"], "2099-12-31")
+        self.assertNotIn("C2", read)
 
     def test_multiline_setting_from_the_old_editor_can_be_forgotten(self):
         text = "表で比較する。\n結論は先に。"
