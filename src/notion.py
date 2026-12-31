@@ -5,6 +5,7 @@ import logging
 import shlex
 import sqlite3
 import sys
+import unicodedata
 
 from . import config, profiles, slack_reader
 from .notion_api import Notion, NotionError, NotionTemporaryError, NotionUnauthorized, _encode
@@ -219,7 +220,8 @@ def write_preview(owner, channel, args):
         label = json.dumps(column, ensure_ascii=False)[1:-1]
         lines.append(labeled(f"• {label}", "　" + _preview_value(value)))
     text = "\n\n".join(lines)
-    if any(not ch.isprintable() and ch not in "\n　" for ch in text):
+    # 文字順を変える制御文字は止め、幅の異なる空白と複合絵文字の結合子は保つ。
+    if any(not ch.isprintable() and ch not in "\n\u200c\u200d" and unicodedata.category(ch) != "Zs" for ch in text):
         raise NotionError("Notion の変更に表示できない文字が含まれています。")
     if len(text) > 2800:
         raise ValueError("確認カードに収まるよう、Notion の変更を小さく分けてください。")

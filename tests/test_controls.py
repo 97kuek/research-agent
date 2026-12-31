@@ -176,7 +176,7 @@ class ControlsTest(BotTestCase):
     def test_notion_update_requires_the_original_owner_and_card_once(self):
         binding = self.connect_notion()
         args = {"database": binding.key, "page": "22222222-2222-4222-8222-222222222222",
-                "properties": {"既読": True, "要確認": False, "件数": 0, "タグ": ["言語、画像", "評価"],
+                "properties": {"既読": True, "要確認": False, "件数": 0, "👩‍🔬 タグ": ["言語、画像", "評価\u00a0A"],
                                "期間": {"start": "2028-01-10", "end": "2028-01-13"},
                                "メモ\n• 列": '改行\n• 既読\n"確認"'}}
         with mock.patch.object(notion, "Notion", autospec=True) as connect:
@@ -191,7 +191,7 @@ class ControlsTest(BotTestCase):
             self.assertEqual(card["blocks"][0]["text"]["type"], "plain_text")
             self.assertEqual(body.split("\n\n")[2:], [
                 "更新後の値", "• 既読\n　チェックを入れる", "• 要確認\n　チェックを外す", "• 件数\n　0",
-                '• タグ\n　選択　"言語、画像"、"評価"', "• 期間\n　2028-01-10 〜 2028-01-13",
+                '• 👩‍🔬 タグ\n　選択　"言語、画像"、"評価\u00a0A"', "• 期間\n　2028-01-10 〜 2028-01-13",
                 '• メモ\\n• 列\n　"改行\\n• 既読\\n\\"確認\\""'])
             self.assertEqual(card["blocks"][-1]["elements"][0]["text"]["text"], "ページを更新")
             for options in ({"owner": "U2"}, {"token": "invalid"}, {"channel": "C2"}):
