@@ -68,7 +68,7 @@ def interactive(context):
         if context.get("notion_search"):
             parts.append(hints["notion"])
         else:
-            parts.append("Notion を使う依頼では manage_notion で本人に初回設定を案内する。")
+            parts.append("Notion の接続状況は manage_notion で確認し、設定を頼まれたら setup=true を使う。")
     if context["improvements"]:
         parts.append(hints["improvement"])
         if context.get("default_model"):

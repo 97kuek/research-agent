@@ -50,43 +50,47 @@ class NotionMenuTest(unittest.TestCase):
             notion.tool(self.client, "U1", "C1", "update", {"database": key})
         self.api.update.assert_not_called()
 
-    def test_check_reads_saved_key_without_restart_or_leaking_it_to_slack(self):
+    def test_only_setup_sends_a_private_command_and_status_excludes_private_data(self):
         file = config.RUNTIME_DIR / "synthetic.env"
         self.enterContext(patch.object(config, "dotenv_values", dotenv_values))
         self.enterContext(patch.object(config, "ENV_FILE", file))
-        notion.tool(self.client, "U3", "C1", "manage_notion", {})
+
+        def check(**args):
+            result = notion.tool(self.client, "U3", "C1", "manage_notion", args)
+            for hidden in ("U3", "synthetic-", "src.setup_notion", MINUTES["title"], MINUTES["id"]):
+                self.assertNotIn(hidden, result)
+            return json.loads(result)
+
+        self.assertEqual(check()["status"], "not_configured")
+        self.client.chat_postEphemeral.assert_not_called()
+        self.assertTrue(check(setup=True)["setup_sent"])
+        self.client.chat_postEphemeral.assert_called_once()
         posted = self.client.chat_postEphemeral.call_args.kwargs
         self.assertEqual((posted["user"], posted["channel"]), ("U3", "C1"))
         self.assertIn("src.setup_notion U3", posted["text"])
-        self.assertIn("@Research Agent Notion につながってる？", posted["text"])
-        self.assertEqual([block["type"] for block in posted["blocks"]], ["section"])
+        self.client.chat_postEphemeral.reset_mock()
         file.write_text("NOTION_TOKEN_U3=synthetic-example\n")
         with self.assertRaises(notion.NotionError):
-            notion.tool(self.client, "U4", "C1", "manage_notion", {})
+            notion.tool(self.client, "U4", "C1", "manage_notion", {"setup": True})
         self.connection.assert_not_called()
         with patch.object(notion.Auth, "discover") as discover:
-            notion.tool(self.client, "U3", "C1", "manage_notion", {})
+            self.assertEqual(check(), {"status": "connected"})
+            self.assertEqual(check(setup=True), {"status": "connected"})
         discover.assert_not_called()
-        self.connection.assert_called_once_with("synthetic-example")
-        posted = self.client.chat_postEphemeral.call_args.kwargs
-        self.assertEqual((posted["user"], posted["channel"]), ("U3", "C1"))
-        self.assertIn("接続済み", posted["text"])
-        messages = str(self.client.chat_postEphemeral.call_args_list)
-        self.assertNotIn("synthetic-", messages)
-        self.assertNotIn(MINUTES["title"], messages)
+        self.connection.assert_called_with("synthetic-example")
+        self.client.chat_postEphemeral.assert_not_called()
 
-    def test_retry_by_conversation_after_failed_connection_or_missing_share(self):
-        self.api.sources.side_effect = [notion.NotionUnauthorized(), notion.NotionTemporaryError("一時的な障害"),
-                                        {"items": []}]
+    def test_status_distinguishes_authentication_from_temporary_failure_and_missing_share(self):
+        self.api.sources.side_effect = [notion.NotionUnauthorized(), notion.NotionTemporaryError("内部情報"),
+                                        notion.NotionError("内部情報"), {"items": []}]
         self.api.parents.return_value = {"items": []}
-        for expected in ("src.setup_notion U1", "一時的な障害", "接続を追加"):
+        for expected in ("invalid_key", "temporarily_unavailable", "unverified", "connected"):
             with self.subTest(expected=expected):
-                notion.tool(self.client, "U1", "C1", "manage_notion", {})
-                posted = self.client.chat_postEphemeral.call_args.kwargs
-                self.assertEqual((posted["user"], posted["channel"]), ("U1", "C1"))
-                self.assertIn(expected, posted["text"])
-                self.assertIn("@Research Agent Notion につながってる？", posted["text"])
-                self.assertEqual([block["type"] for block in posted["blocks"]], ["section"])
+                result = notion.tool(self.client, "U1", "C1", "manage_notion", {})
+                self.assertNotIn("内部情報", result)
+                self.assertEqual(json.loads(result)["status"], expected)
+        self.assertFalse(json.loads(result)["shared"])
+        self.client.chat_postEphemeral.assert_not_called()
 
     def test_discovery_rechecks_membership_sharing_and_profile_before_contacting_notion(self):
         for reason, change in (

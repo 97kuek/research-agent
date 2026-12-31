@@ -10,8 +10,7 @@ import unicodedata
 from . import config, profiles, slack_reader
 from .notion_api import Notion, NotionError, NotionTemporaryError, NotionUnauthorized, _encode
 from .notion_auth import Auth
-from .setup_notion import CHECK_HINT
-from .slack_blocks import labeled, plain
+from .slack_blocks import labeled
 
 
 # ツールから指定できるのはこの4操作だけ。既存のページの更新は承認カードを通す。
@@ -51,52 +50,48 @@ def checked_channel(client, owner, channel, *, current=None):
     return profile
 
 
-def _ephemeral(client, owner, channel, text, blocks=None):
-    client.chat_postEphemeral(user=owner, channel=channel, text=text, blocks=blocks or [plain(text)])
-
-
-def _setup(client, owner, channel, *, invalid=False):
-    title = "Notion がキーを受け付けませんでした" if invalid else "Notion の初回設定"
-    command = shlex.join([sys.executable, "-I", "-m", "src.setup_notion", owner])
-    text = (
-        f"*{title}*\nこの案内はあなただけに表示されます。\n\n"
-        "*1. 内部接続を作る*\n"
-        "ワークスペース所有者が <https://app.notion.com/developers/connections|Notion の開発者ポータル> で "
-        "Internal connection を作ります。名前は Research Agent。Read content を有効にし、ページを追加するなら Insert content も選びます。\n"
-        "*2. 使うページを共有する*\n"
-        "Notion で対象ページか DB の右上「•••」→「接続を追加」から、作った接続を選びます。\n"
-        "*3. キーを登録する*\n"
-        "開発者ポータルの Configuration → Show でキーをコピー。Bot のサーバーの端末で次のコマンドを実行し、"
-        "入力を求められたら貼り付けて Enter を押します。\n"
-        f"```{command}```\n"
-        "*キーはサーバーの端末にだけ入力してください。* サーバーを操作できない場合は管理者に設定を依頼してください。\n"
-        f"*4. 接続を確認する*\n{CHECK_HINT}"
-    )
-    _ephemeral(client, owner, channel, text, [
-        {"type": "section", "text": {"type": "mrkdwn", "text": text, "verbatim": True}},
-    ])
-
-
-def _show_connection(client, owner, channel):
-    """接続確認だけを本人に返す。保存先の一覧や権限選択は Slack に出さない。"""
-    checked_channel(client, owner, channel)
-    auth = account()
-    version = auth.version(owner)
+def _connection_status(auth, owner, version):
+    """保存先や API の応答本文をモデルに渡さず、確認できた範囲だけを返す。"""
     if not version:
-        return _setup(client, owner, channel)
+        return {"status": "not_configured"}
     try:
         api = Notion(auth.access_token(owner, version=version))
-        sources = api.sources()
-        listing = sources if sources["items"] or sources.get("truncated") else api.parents()
-        if listing["items"] or listing.get("truncated") or listing.get("next_cursor"):
-            return _ephemeral(client, owner, channel, "Notion に接続済みです。管理・研究チャンネルで保存先を指定できます。"
-                              "\n\n例\nNotion の「ゼミ記録」に今日の議事録を追加して")
-        text = "Notion に接続済みです。共有先を確認できません。Notion の対象ページで「•••」→「接続を追加」を選んでください。"
+        for lookup in (api.sources, api.parents):
+            listing = lookup()
+            if listing["items"]:
+                return {"status": "connected"}
+            if listing.get("truncated") or listing.get("next_cursor"):
+                return {"status": "connected", "hint": "保存先の有無は未確認です。"}
+        return {"status": "connected", "shared": False,
+                "hint": "対象ページの「•••」→「接続を追加」で Research Agent と共有できます。"}
     except NotionUnauthorized:
-        return _setup(client, owner, channel, invalid=True)
-    except NotionError as exc:
-        text = str(exc)
-    _ephemeral(client, owner, channel, f"{text}\n\n再確認するには、{CHECK_HINT}")
+        return {"status": "invalid_key"}
+    except NotionTemporaryError:
+        return {"status": "temporarily_unavailable", "hint": "時間をおいて再確認できます。"}
+    except NotionError:
+        return {"status": "unverified", "hint": "Notion の読み取り権限と共有範囲を確認してください。"}
+
+
+def _check_connection(client, owner, channel, current, *, setup=False):
+    profile = checked_channel(client, owner, channel)
+    auth = account()
+    version = auth.version(owner)
+    if version and current and not current(profile):
+        raise NotionError("作業場か接続が変わりました。改めて確認してください。")
+    result = _connection_status(auth, owner, version)
+    if connection(owner) != version:
+        raise NotionError("Notion の接続が変わりました。改めて確認してください。")
+    if result["status"] in ("not_configured", "invalid_key"):
+        result["hint"] = ("https://app.notion.com/developers/connections で内部接続の読み取り権限を確認し、"
+                          "対象ページを共有します。Configuration → Show のキーはサーバーの端末で登録します。")
+        if setup:
+            # 実行環境のパスと本人の Slack ID は、チャンネルやモデルに渡さない。
+            command = shlex.join([sys.executable, "-I", "-m", "src.setup_notion", owner])
+            text = (f"Bot のサーバーで次のコマンドを実行してください。\n```{command}```\n"
+                    "Notion のキーは端末で入力を求められたときだけ貼り付けてください。")
+            client.chat_postEphemeral(user=owner, channel=channel, text=text)
+            result["setup_sent"] = True
+    return json.dumps(result, ensure_ascii=False)
 
 
 def _find(owner, channel, kind, query=None, cursor=None):
@@ -170,8 +165,7 @@ def _target(client, owner, channel, key, *, current, write, consume=None):
 
 def tool(client, owner, channel, name, args, *, scheduled=None, current=None):
     if name == "manage_notion" and scheduled is None:
-        _show_connection(client, owner, channel)
-        return "接続状況または初回設定を本人だけに表示しました。"
+        return _check_connection(client, owner, channel, current, **args)
     if name == "find_notion_targets" and scheduled is None:
         checked_channel(client, owner, channel, current=current)
         return _find(owner, channel, **args)

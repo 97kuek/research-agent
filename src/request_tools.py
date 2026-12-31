@@ -86,7 +86,10 @@ def _notion_tools(context):
         names = json.dumps(context["notion"], ensure_ascii=False)
         writable = target["write"]
     else:
-        tools.append(_tool("manage_notion", "本人だけに Notion の初回設定か接続状況を表示する。"))
+        tools.append(_tool(
+            "manage_notion", "本人の Notion 接続を確認し、結果を会話で答える。",
+            {"setup": {"type": "boolean", "description":
+                "接続の設定を頼まれたときだけ true。登録が必要なら本人専用の手順を別送する。"}}))
         if not context.get("notion_search"):
             return tools
         db = _text(32)
