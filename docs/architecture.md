@@ -33,12 +33,12 @@
 | 回答の文章・研究手順 | `read_research_guide` | [共通指示とスキル](../.agents/README.md)を選び、必要な手順だけを渡す。[スライド](../.agents/skills/slides/SKILL.md)もこの仕組みで雛形と点検手順を案内 |
 | Slack の参照と返信の停止 | `search_slack`、`read_thread`、`set_thread_watch` | [slack_reader.py](../src/slack_reader.py) が閲覧範囲を絞り、[threadstate.py](../src/threadstate.py) が設定を保存 |
 | 実験の提案・起動 | `propose_experiment` | [experiments.py](../src/experiments.py) が開始カードを管理。[experiment_command.py](../src/experiment_command.py) と [gpu.py](../src/gpu.py) が条件を照合し、[experiment_runner.py](../src/experiment_runner.py) が実行 |
-| 研究資料と測定値 | `read_research_note`、`read_metrics` | [research_memory.py](../src/research_memory.py) が終了分析で省略した資料の原文を返す。[experiment_records.py](../src/experiment_records.py) が実験ノートと元ログを照合する |
+| 研究資料と測定値 | `read_research_note`、`read_metrics` | [research_memory.py](../src/research_memory.py) が終了分析で省略した研究フォルダの `AGENTS.md` の原文を返す。[experiment_records.py](../src/experiment_records.py) が実験ノートと元ログを照合する |
 | 論文図 | `render_figure`、`view_figure`、`attach_figure`、`prepare_paper_figure` | [作図スキル](../.agents/skills/scientific-figures/SKILL.md) に沿ってモデルが表現と仕上げ方を決める。[figures.py](../src/figures.py) と [figure_candidates.py](../src/figure_candidates.py) が描画と選択した画像の再検査を担当 |
 | 先行研究の調査 | `read_paper_history` | [slack_reader.py](../src/slack_reader.py) が依頼スレッドまたは同じ研究チャンネルの Bot 投稿から文献 ID を抽出。手動・定期・実験終了時に[先行研究スキル](../.agents/skills/literature-review/SKILL.md)で既出の版や研究との違いを判断する |
 | 定期実行・週報 | `list_tasks`、`schedule_task`、`manage_task`、`read_usage_report` | [jobs.py](../src/jobs.py) が予定と各回を保存。[scheduler.py](../src/scheduler.py) が準備と配信を分け、[weekly_report.py](../src/weekly_report.py) が手動・定期で集計と書式を共有 |
 | Notion | `manage_notion`、`find_notion_targets`、`notion_schema`、`search_notion`、`read_notion`、`add_notion_page`、`propose_notion_change` | [setup_notion.py](../src/setup_notion.py) が初期設定、[notion_auth.py](../src/notion_auth.py) が接続と権限、[notion.py](../src/notion.py) が操作、[notion_api.py](../src/notion_api.py) が通信を担当 |
-| 研究ごとの棚卸し | 測定値を省略した場合の `read_metrics` | [research_review.py](../src/research_review.py) が対象を選び、[review_card.py](../src/review_card.py) が本人に確認。[research_memory.py](../src/research_memory.py) が研究資料を更新 |
+| 研究ごとの棚卸し | 測定値を省略した場合の `read_metrics` | [research_review.py](../src/research_review.py) が対象を選び、[research_memory.py](../src/research_memory.py) が `AGENTS.md` の未評価欄を更新。教訓は [review_card.py](../src/review_card.py) で本人が承認した後に更新 |
 | 共通の改善・コード修正 | `propose_improvement` | [improvements.py](../src/improvements.py) が承認と適用範囲、[feedback.py](../src/feedback.py) が別の作業コピーと差分の照合を担当 |
 | 既定モデルの変更 | `propose_default_model` | [model_catalog.py](../src/model_catalog.py) が候補を探し、[model_updates.py](../src/model_updates.py) が利用確認と管理者の選択を扱う |
 
@@ -52,7 +52,7 @@
 - **CLI の切り替え**　直近6件のやり取りを保持し、再開した CLI には前回の回答後のやり取りを補う。1往復につき依頼の先頭1,000文字、回答の先頭3,000文字まで。入力添付の参照は直近20件。本人にだけ表示した相談は本人と研究を照合して渡す。
 - **初回の相談**　初回の指示は会話が始まるときだけ渡す。決めていない条件があれば、モデルを切り替えても直前の質問から相談を続けられる。
 - **操作の却下**　承認待ちから取り下げ、同じ作業場と権限の会話に却下した操作を記録する。CLI を呼ぶのは次の依頼が届いてから。
-- **別の実験**　必要に応じて、[研究資料・実験ノート・Slack の議論](research-memory.md#過去の判断をたどる)を調べる。条件と実測値は実験ノートに、長期的な方針は研究フォルダの `RESEARCH.md` に残す。
+- **別の実験**　研究フォルダの `AGENTS.md` で問いと方針、合意した教訓を確認する。必要に応じて[実験ノートの測定値や Slack の議論](research-memory.md#過去の判断をたどる)を調べる。
 - **自動返信の停止**　`threads.json` の `watch_pauses` にスレッドごとの停止と再開の時刻を記録する。停止中の区間は終了時刻を空にする。夜間の棚卸しと実験の終了分析では、Slack から受け取った投稿を[対象期間と照合](operations.md#毎晩の棚卸し)してからモデルに渡す。古い形式で再開時刻しか分からないときは、再開前の人同士の発言を除く。
 
 ## SQLite 以外の保存先
