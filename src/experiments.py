@@ -217,9 +217,9 @@ def respond(client, body):
             return
         notice = "実験の開始を取り消しました。"
         if action["action_id"] == "experiment_start":
+            run.setdefault("source_thread", key)
             try:
-                run = _start(client, card)
-                notice = None
+                run_key, run = _start(client, card)
             except _RetryStart as exc:
                 # 未開始が確実なときだけ同じカードを戻す。提案時刻と承認内容は変えない。
                 card["busy_at"] = action.get("action_ts")
@@ -234,14 +234,13 @@ def respond(client, body):
             except Exception:
                 log.exception("experiment start unconfirmed")
                 notice = "開始を確認できませんでした。実行記録を確認してください。"
-        # 短い実験でも、終了検知より先に開始表示の更新を終える。
-        if notice is None:
-            text, block = _started_card(run)
-        else:
-            _close_parent(client, run)
-            text = run["title"] + "\n" + notice
-            block = plain(text)
-        client.chat_update(channel=channel, ts=card["ts"], text=text, blocks=[block])
+            else:
+                # 起動済み。以後はこの投稿の表示だけ再試行する。
+                _update_card(client, run_key, run, just_started=True)
+                return
+        _close_parent(client, run)
+        text = run["title"] + "\n" + notice
+        client.chat_update(channel=channel, ts=card["ts"], text=text, blocks=[plain(text)])
 
 
 class _RetryStart(ValueError):
@@ -328,7 +327,7 @@ def _start(client, card):
     run.pop("parent_ts")
     run.update(id=card["token"], card=card["ts"], phase="starting", started=time.time(),
                command=run.pop("execution"), output_variables=list(experiment_runner.OUTPUT_DIRS))
-    threadstate.update(key, experiment=run)
+    threadstate.update(key, experiment={**run, "start_card": {}})
     try:
         experiment_records.record(profile.work_dir, key, run, folder)
     except Exception:
@@ -351,9 +350,10 @@ def _start(client, card):
             raise ValueError("実験の保存先に以前の記録があります。") from None
         raise
     with threadstate.edit(key) as thread:
-        thread["experiment"]["phase"] = "running"
+        run = thread["experiment"]
+        run["phase"] = "running"
     _register_started(key)
-    return run
+    return key, run
 
 
 def _register_started(key):
@@ -417,6 +417,8 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
     channel, thread = key.split(":", 1)
     choice = run.get("report_settings", run)
     ctx = {"experiments": profile.experiments, "report": True}
+    # 参照権限は実験の設定と照合する。報告用の一時設定は CLI にだけ渡す。
+    base_profile = profile
     memories = memory.prepare(client, run["owner"], channel, run["scope"])
     if memories.shared:
         ctx["shared_memory"] = True
@@ -446,7 +448,7 @@ def _analyze(client, key, run, profile, code, tail, run_turn, groups, candidates
                          settings=json.dumps(settings), effort=choice["effort"], request_dir=root)
 
         def read(name, args):
-            if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, controls.scope(profile)):
+            if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, controls.scope(base_profile)):
                 raise ValueError("この実験を参照できません。")
             if name == "read_shared_memory":
                 return memories.read(client, **args)
@@ -598,39 +600,53 @@ def _deliver_figure(client, key, run, profile):
     threadstate.update(key, experiment=run)
 
 
-def _update_result_card(client, key, run):
-    """配信済みの報告へのリンクだけを更新する。削除済みの開始カードは作り直さない。"""
-    pending = run["result_card"]
+def _result_card(client, run, can_retry):
+    channel = run["channel"]
+    try:
+        response = client.chat_getPermalink(channel=channel, message_ts=run["result_card"]["ts"])
+        report_link = response.get("permalink") if response.get("channel", channel) == channel else None
+    except Exception as exc:
+        if not run.get("permalink") and can_retry and slack_delivery.temporary(exc):
+            raise
+        report_link = None
+    if link := report_link or run.get("permalink"):
+        title = run["title"].replace("&", "&amp;")
+        return _linked_card(f"▶︎{title}\n<{link}|結果を見る>")
+    text = f"▶︎{run['title']}\n終了報告は実験スレッドにあります。"
+    return text, plain(text)
+
+
+def _update_card(client, key, run, *, just_started=False):
+    """開始から終了まで同じ投稿を更新する。削除された場合は作り直さない。"""
+    finished = run["phase"] == "sent"
+    field = "result_card" if finished else "start_card"
+    pending = run[field]
     channel, thread = key.split(":", 1)
     can_retry = pending.get("retries", 0) < 3
     try:
         if (channel != run["channel"] or not run["source_thread"].startswith(channel + ":")
-                or run["card"] in (thread, pending["ts"])):
+                or run["card"] in (thread, pending.get("ts"))):
             raise ValueError("開始カードの更新先を確認できません。")
-        _profile(client, run)
-        try:
-            response = client.chat_getPermalink(channel=channel, message_ts=pending["ts"])
-            report_link = response.get("permalink") if response.get("channel", channel) == channel else None
-        except Exception as exc:
-            if not run.get("permalink") and can_retry and slack_delivery.temporary(exc):
-                raise
-            report_link = None
-        if link := report_link or run.get("permalink"):
-            title = run["title"].replace("&", "&amp;")
-            text, block = _linked_card(f"▶︎{title}\n<{link}|結果を見る>")
-        else:
-            text = f"▶︎{run['title']}\n終了報告は実験スレッドにあります。"
-            block = plain(text)
+        if not just_started:
+            _profile(client, run)
+        text, block = _result_card(client, run, can_retry) if finished else _started_card(run)
         updated = client.chat_update(channel=channel, ts=run["card"], text=text, blocks=[block])
         posted_ts(updated, channel, expected=run["card"])
     except Exception as exc:
         if slack_delivery.temporary(exc) and can_retry:
             slack_delivery.defer(pending, exc)
-            threadstate.update(key, experiment=run)
-            return
-        log.warning("experiment result card unconfirmed (%s)", type(exc).__name__)
-    del run["result_card"]
-    threadstate.update(key, experiment=run)
+        else:
+            log.warning("experiment %s unconfirmed (%s)", field, type(exc).__name__)
+            del run[field]
+    else:
+        del run[field]
+    # 更新中に記録された終了時のモデル選択を上書きしない。
+    with threadstate.edit(key) as thread_state:
+        current = thread_state["experiment"]
+        if field in run:
+            current[field] = pending
+        else:
+            current.pop(field, None)
 
 
 def _deliver(client, key, run, post_reply):
@@ -685,7 +701,7 @@ def _deliver(client, key, run, post_reply):
 
 def _after_report(client, key, run, post_reply):
     if "result_card" in run and "retry_at" not in run["result_card"]:
-        _update_result_card(client, key, run)
+        _update_card(client, key, run)
     if followup := run.pop("followup", None):
         # カード更新中の中断では提案を復旧する。送信を始めた後は再送しない。
         refs = run.pop("followup_memory", None)
@@ -786,6 +802,15 @@ def _finish(client, key, run, code, run_turn, post_reply):
     _deliver(client, key, run, post_reply)
 
 
+def _retry_started_card(client, key, run_id):
+    # 待機中に実験が終わった場合は、終了報告へのリンクを優先する。
+    with _lock:
+        run = threadstate.get(key).get("experiment")
+        if (run and run["id"] == run_id and "start_card" in run
+                and experiment_runner.inspect_run(_folder(run))[0] == "running"):
+            _update_card(client, key, run)
+
+
 def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
     if run["phase"] == "not_started" and "cancel_pending" in run:
         pending = run["cancel_pending"]
@@ -830,11 +855,19 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
             and not sessions.is_registered(key)):
         _profile(client, run)
         _register_started(key)
-    if state != "running":
+    if state == "running":
+        if "start_card" in run:
+            due = run["start_card"].get("retry_at")
+            if (recover and due is None) or (due is not None and time.time() >= due):
+                with threadstate.edit(key) as thread:
+                    thread["experiment"]["start_card"].pop("retry_at", None)
+                submit(_retry_started_card, slack_delivery.without_retries(client), key, run["id"])
+    else:
         ended = (_folder(run) / "returncode").stat().st_mtime if code is not None else time.time()
         with threadstate.edit(key) as thread:
             capture_report_settings(thread)
             run = thread["experiment"]
+            run.pop("start_card", None)
             run.update(phase="recording", code=code, ended=ended)
         submit(_finish, client, key, run, code, run_turn, post_reply)
 

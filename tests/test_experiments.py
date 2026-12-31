@@ -22,7 +22,7 @@ from slack_sdk.errors import SlackApiError
 
 from bot_case import config
 from src import controls, experiment_records, experiment_runner, experiments, figures, gpu
-from src import profiles, registry, request_tools, sessions, threadstate
+from src import memory, profiles, registry, request_tools, sessions, threadstate
 
 
 class ExperimentTest(unittest.TestCase):
@@ -173,6 +173,39 @@ class ExperimentTest(unittest.TestCase):
         self.assert_parent(2, "▶︎合計を確認")
         self.assertEqual((self.work / "started.txt").read_text(), "5\n")
         self.idle.assert_not_called()
+
+    def test_start_card_timeout_retries_only_the_display_while_running(self):
+        update = self.client.chat_update
+        update.side_effect = [TimeoutError(), {"ts": "200.1"}, {"ts": "200.1"}]
+        with self.running_experiment():
+            self.press()
+            self.poll(recover=True)
+            self.assertEqual(update.call_count, 1)
+            due = threadstate.get(self.run_key)["experiment"]["start_card"]["retry_at"]
+            with mock.patch.object(experiments.time, "time", return_value=due + 1):
+                self.poll(recover=True)
+                self.poll()
+            self.assertEqual(update.call_count, 2)
+            self.assertEqual(update.call_args_list[0], update.call_args_list[1])
+            self.assert_parent(2, "▶︎合計を確認")
+            self.assertNotIn("start_card", threadstate.get(self.run_key)["experiment"])
+        self.poll()
+        self.assertIn("結果を見る", update.call_args.kwargs["text"])
+        self.post.assert_called_once()
+
+    def test_queued_start_card_retry_cannot_replace_a_result(self):
+        self.client.chat_update.side_effect = [TimeoutError(), {"ts": "200.1"}]
+        queued = mock.Mock()
+        with self.running_experiment():
+            due = threadstate.get(self.run_key)["experiment"]["start_card"]["retry_at"]
+            with mock.patch.object(experiments.time, "time", return_value=due + 1):
+                experiments.poll(self.client, self.turn, self.post, queued)
+            queued.assert_called_once()
+        self.poll()
+        fn, *args = queued.call_args.args
+        fn(*args)
+        self.assertEqual(self.client.chat_update.call_count, 2)
+        self.assertIn("結果を見る", self.client.chat_update.call_args.kwargs["text"])
 
     def test_restart_during_result_card_update_retains_the_unsent_proposal(self):
         self.run_to_exit()
@@ -350,7 +383,7 @@ class ExperimentTest(unittest.TestCase):
         with closing(sqlite3.connect(self.work / "EXPERIMENTS.sqlite3")) as db:
             self.assertNotIn("12以上", "".join(db.iterdump()))
 
-    def test_report_can_page_through_measurements_outside_the_log_tail(self):
+    def test_report_can_page_through_measurements_with_shared_memory(self):
         self.require_reader()
         self.script.write_text(
             "import json\n"
@@ -373,7 +406,9 @@ class ExperimentTest(unittest.TestCase):
 
         self.turn.side_effect = analyze
         self.run_to_exit(question="どこにピークがある？")
-        self.poll()
+        shared = memory.Context("C1", "U1", self.scope, shared=True)
+        with mock.patch.object(memory, "prepare", return_value=shared):
+            self.poll()
         prompt = self.turn.call_args.args[3]
         self.assertNotIn("METRIC ", prompt)
         self.assertIn('"first_max_line": 6', prompt)
