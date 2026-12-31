@@ -655,7 +655,7 @@ def _thread_settings(defaults, profile, selected):
 
 def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False,
                    saved_scope=None, saved_files=(), *, approval=(), automatic=False, profile=None,
-                   schedule_selection=None):
+                   schedule_selection=None, deferred_history=None):
     """1 件の依頼を処理する：CLI 実行（ステータス更新）→ スレッドに返信。
 
     返信のあとに、ガードが止めた操作の承認の案内と、outbox のファイルを出す。
@@ -734,6 +734,9 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     request = prompt
     use_memory = (not feedback_mode and not approval and not profile.external and memory.enabled()
                   and (profile.research or channel == config.ADMIN_CHANNEL_ID) and owner in ALLOWED_USER_IDS)
+    # 再起動前後でメモリーの設定が変わっても、保存済みの履歴を重ねて渡さない。
+    if deferred_history is None:
+        deferred_history = use_memory and ts != thread_ts
     parent = {}
     prompt, files, complete = attachments.prepare(
         client, event, prompt, state=selected, scope=scope, saved_files=saved_files,
@@ -768,7 +771,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         # 順番待ちのあいだも記録する。CLI に届く前に止まっても続けられるよう、依頼の文も残す
         turn = threadstate.turn(
             key, ts, user=event.get("user"), prompt=prompt, model=model, effort=profile.effort,
-            schedule_selection=schedule_selection,
+            schedule_selection=schedule_selection, deferred_history=deferred_history,
             automatic=automatic, resumed=resumed, approved=bool(approval),
             scope=scope, files=[str(path) for path in files],
         )
@@ -794,13 +797,13 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         prepared = None
         reader = nullcontext()
         run = current.get("experiment") if not feedback_mode else None
+        if deferred_history:
+            # 先のメモリー操作の判定を待ち、再開時も元の依頼時刻までの履歴を読む。
+            prompt, prior_files, history_ok = attachments.prepare(
+                client, {**event, "files": []}, prompt, state=current, scope=scope, parent=parent)
+            files = list(dict.fromkeys([*files, *prior_files]))
+            complete = complete and history_ok
         if use_memory:
-            # 先の発言がメモリー操作だと判明してから、同じスレッドの履歴を取得する。
-            if not resumed and event.get("thread_ts"):
-                prompt, prior_files, history_ok = attachments.prepare(
-                    client, {**event, "files": []}, prompt, state=current, scope=scope, parent=parent)
-                files = list(dict.fromkeys([*files, *prior_files]))
-                complete = complete and history_ok
             memories = memory.prepare(client, owner, channel, target, interactive=True)
             profile = memories.profile(profile)
         if not feedback_mode and not approval and event.get("user") in ALLOWED_USER_IDS:
@@ -1085,7 +1088,7 @@ def resume_thread(key, turns):
         try:
             handle_request(
                 client, event, prompt, turn["model"], turn.get("effort"), resumed=True,
-                schedule_selection=turn.get("schedule_selection"),
+                schedule_selection=turn.get("schedule_selection"), deferred_history=turn.get("deferred_history"),
                 saved_scope=turn.get("scope"), saved_files=turn.get("files", ()), automatic=turn.get("automatic", False),
             )
         except Exception:

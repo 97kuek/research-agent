@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_restart import RestartTestCase, init, init_and_die
-from src import attachments
+from src import attachments, config, memory
 
 
 def fake_urlopen():
@@ -141,7 +141,17 @@ class TurnTest(RestartTestCase):
             message("101.1", files=["draft.md"]),
         ]}]
 
+    def enable_memory(self):
+        store = mock.Mock()
+        store.own.return_value = store.shared.return_value = []
+        store.excluded.return_value = {"102.1"}
+        self.enterContext(mock.patch.multiple(memory, _store=store, _team="T1"))
+        self.addCleanup(memory._hidden.cache_clear)
+        self.enterContext(mock.patch.object(config, "ADMIN_CHANNEL_ID", "C1"))
+        self.enterContext(mock.patch.object(self.bot.controls, "reader"))
+
     def test_long_thread_reads_only_new_replies_after_success(self):
+        self.enable_memory()
         posts = [message(f"{i}.1") for i in range(100, 601)]
         pages = []
 
@@ -232,14 +242,35 @@ class TurnTest(RestartTestCase):
         self.assertEqual(self.client.files_upload_v2.call_args.kwargs["filename"], "result.csv")
 
     def test_a_turn_stopped_by_a_restart_still_has_them(self):
-        # 依頼の記録に残るので、Claude に届く前に止まっても、続きのターンで渡る。重ねては渡さない
+        # 保存済みの履歴は再起動時にメモリーが有効になっても取り直さない。
         self.during_claude = init_and_die
         self.killed_in(self.request)
+        self.enable_memory()
         self.during_claude = init
         self.start_bot()
+        self.client.conversations_replies.assert_not_called()
         prompt = self.runs()[1]["prompt"]
         self.assertEqual(prompt.count("F_draft.md_draft.md"), 1)
         self.assertEqual(prompt.count("- 図の見直し\n"), 1)
+
+    def test_restart_reloads_history_deferred_until_the_memory_check(self):
+        self.enable_memory()
+        messages = self.client.conversations_replies.return_value[0]["messages"]
+        messages.extend([message("102.1", text="個人の設定"), message("103.1", user="U9", text="対象外")])
+        self.during_claude = init_and_die
+        self.killed_in(lambda: self.request("これでお願いします"))
+        messages.append(message("201.1", text="後から来た投稿", files=["later.md"]))
+        self.during_claude = init
+        self.start_bot()
+        first, resumed = self.runs()
+        for prompt in (first["prompt"], resumed["prompt"]):
+            self.assertEqual(prompt.count("図の見直し"), 1)
+            self.assertEqual(prompt.count("F_draft.md_draft.md"), 1)
+            self.assertNotIn("個人の設定", prompt)
+            self.assertNotIn("対象外", prompt)
+            self.assertNotIn("later.md", prompt)
+        self.assertEqual(self.client.conversations_replies.call_args.kwargs["latest"], "200.1")
+        urllib.request.urlopen.assert_not_called()
 
 
 if __name__ == "__main__":

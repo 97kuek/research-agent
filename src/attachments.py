@@ -141,9 +141,10 @@ def prepare(client, event, prompt, *, state, scope, saved_files=(), include_hist
     same_workspace = not context or context.get("scope", [])[:3] == scope[:3]
     if include_history and same_workspace and event.get("thread_ts") and not state.get("mentions_only"):
         after = context.get("attachments_through") if context.get("scope") == scope else None
-        # 同時依頼や保存済み添付の欠落時は、確認済みの範囲も取り直す。
-        rescan = bool(after) and (bool(state.get("turns"))
-                                  or any(not Path(path).is_file() for path, _ in context.get("files", [])))
+        # ロック取得後の履歴確認では、処理中の一覧に今回の依頼自身も含まれる。
+        other_turn = any(ts != event["ts"] for ts in state.get("turns", {}))
+        rescan = bool(after) and (other_turn or any(
+            not Path(path).is_file() for path, _ in context.get("files", [])))
         found = earlier(client, event["channel"], event["thread_ts"], event["ts"], not context, notices,
                         after=after, rescan=rescan, since=state.get("watch_since"), parent=parent)
         if found:
