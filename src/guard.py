@@ -262,7 +262,8 @@ def _background(command):
 
 def match(command, rules):
     """最初に当たった規則を返す（当たらなければ None）。データとして書くだけのヒアドキュメントの本文は調べない。"""
-    command = strip_data_heredocs(command)
+    if "<<" in command:
+        command = strip_data_heredocs(command)
     if query := _SEARCH.fullmatch(command):
         command = command[:query.start("term")] + command[query.end("term"):]
     for rule in rules:

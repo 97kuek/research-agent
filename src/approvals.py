@@ -152,11 +152,13 @@ def revoke_unused(thread, items):
 
 def withdraw(thread, ids, *, owner=None):
     """却下時はボタンを押した人、CLI からの取り下げ時は現在の依頼者を照合する。"""
-    if owner is None:
-        owner = os.environ.get("AGENT_OWNER")
+    actor = os.environ.get("AGENT_OWNER") if owner is None else owner
     with _entry(thread) as entry:
-        items, entry["pending"] = _split(entry["pending"], ids, owner)
-        return items
+        items, entry["pending"] = _split(entry["pending"], ids, actor)
+    if owner is None:
+        for item in items:
+            log({"thread": thread, "verdict": "withdrawn", "id": item["id"], "command": item["command"][:2000]})
+    return items
 
 
 def log(record):
@@ -175,8 +177,6 @@ def main():
     if not thread:
         sys.exit("agent-approval は bot から動かした Claude の中でだけ使える（AGENT_THREAD がない）")
     items = withdraw(thread, args.withdraw)
-    for item in items:
-        log({"thread": thread, "verdict": "withdrawn", "id": item["id"], "command": item["command"][:2000]})
     if items:
         print(f"取り下げた: {' '.join(item['id'] for item in items)}。承認の案内はスレッドに出さない（出していたら、このターンの終わりに消す）")
     if missing := [i for i in args.withdraw if i not in {item["id"] for item in items}]:

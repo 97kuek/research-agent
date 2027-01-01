@@ -84,10 +84,7 @@ def run_command(command, work_dir, thread):
     # 取り下げだけは、スレッドや承認記録を子プロセスに渡さずに処理する。
     if match := re.fullmatch(r"agent-approval --withdraw ([0-9a-f]{6}(?: [0-9a-f]{6})*)", command):
         ids = match[1].split()
-        removed = approvals.withdraw(thread, ids)
-        for item in removed:
-            approvals.log({"thread": thread, "verdict": "withdrawn", "id": item["id"], "command": item["command"][:2000]})
-        count = len(removed)
+        count = len(approvals.withdraw(thread, ids))
         return _result(f"このスレッドの承認依頼を {count} 件取り下げました。", count != len(ids))
     return _execute(command, work_dir)
 
