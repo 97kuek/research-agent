@@ -38,6 +38,7 @@ class UsageReportTest(unittest.TestCase):
         log("early", channel="C1", timestamp="1970-01-01T00:00:09Z")
         log("bad", channel="C1", timestamp="broken")
         log("failed", channel="C1", success=False)
+        log("old-weekly", channel="C1", weekly=True, scheduled=True)
         for flag in ("probe", "review", "onboarding", "feedback", "weekly"):
             log(flag, channel="C1", **{flag: True})
         with self.usage.open("ab") as out:

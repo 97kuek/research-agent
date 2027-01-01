@@ -93,6 +93,7 @@ class SchedulerTest(SchedulerCase):
         with mock.patch.object(weekly_report.time, "time", return_value=self.start):
             weekly_report.sync(self.client, self.store)
             weekly_report.sync(self.client, self.store)
+            self.client.conversations_info.assert_called_once_with(channel="C9")
         job, = self.store.list("U1", "C9")
         due = job["next_at"]
         self.assertEqual(job["cron"], "0 19 * * 5")

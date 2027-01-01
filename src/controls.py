@@ -185,12 +185,13 @@ def _schedule_fields(values, defaults, *, identify_target):
     return fields
 
 
-def _description(values, defaults, previous=None):
+def _description(values, profile, previous=None):
     """変更した項目だけ前後の内容を並べ、同じ設定は一度だけ表示する。"""
     # 同名の保存先もあるため、別の保存先への切り替えに限って ID を添える。
     target = values.get("notion") or ""
     prior = (previous or {}).get("notion") or ""
     changed = target and prior and target.partition(":")[2] != prior.partition(":")[2]
+    defaults = None if _weekly(values) else model_updates.defaults_for(values["channel"], profile)
     old = _schedule_fields(previous, defaults, identify_target=changed) if previous else {}
     new = _schedule_fields(values, defaults, identify_target=changed)
     lines = []
@@ -339,14 +340,13 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
     if not profile or scope(profile) != values["scope"]:
         raise ValueError("作業場か権限が変わりました。改めて依頼してください。")
     _check_weekly(values, profile)
-    defaults = model_updates.defaults_for(values["channel"], profile)
     if action in ("save", "update"):
         due = jobs.next_time(values["cron"], values["timezone"], values["lead_minutes"], time.time())
-        text = _description(values, defaults, previous)
+        text = _description(values, profile, previous)
         paused = previous and not previous["active"]
         text += "\n\n" + ("一時停止中" if paused else labeled("次回予定", jobs.display_time(due, values["timezone"])))
     else:
-        text = _description(previous, defaults)
+        text = _description(previous, profile)
     label = _ACTIONS[action]
     title = f"この定期実行を{label}しますか？"
     if values.get("restore_weekly"):
@@ -412,8 +412,7 @@ def respond_schedule(client, key, owner, message_ts, action):
             if operation == "update" and row["revision"] == values["revision"]:
                 text = _unchanged(row)
             else:
-                defaults = model_updates.defaults_for(channel, profile)
-                text = f"定期実行を{_ACTIONS[operation]}しました。\n\n{_description(row, defaults)}"
+                text = f"定期実行を{_ACTIONS[operation]}しました。\n\n{_description(row, profile)}"
                 if row["active"]:
                     text += "\n\n" + labeled("次回予定", jobs.display_time(row["next_at"], row["timezone"]))
                 elif operation != "delete":

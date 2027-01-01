@@ -21,9 +21,7 @@ _POST_TS = re.compile(r"[0-9]{1,16}\.[0-9]{1,6}")
 
 
 def task_flags(task):
-    """既存の usage.jsonl に合わせ、定期配信の週報は2項目を立てる。"""
-    active = ("weekly", "scheduled") if task == "scheduled_weekly" else (task,)
-    return {key: key in active for key in TASKS if key != "skill"}
+    return {key: key == task for key in TASKS if key != "skill"}
 
 
 def _task(record):

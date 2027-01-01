@@ -50,6 +50,8 @@ def sync(client, store):
     for channel, state in threadstate.review_targets().items():
         if channel not in sources and channel != admin and state.get("owner") in config.ALLOWED_USER_IDS:
             store.remember_inviter(channel, state["owner"], state["scope"])
+    if sources.get(admin, {}).get("registered"):
+        return
     try:
         register(store, admin, min(admins), profiles.current(client, admin))
     except Exception as exc:
@@ -70,13 +72,13 @@ def totals(client, store, end, timezone, *, scheduled=False):
     """管理先には数値と既知のモデル名だけを返す。研究名・リンク・改善の本文は組み立てない。"""
     start = end - 7 * 86400
     targets = store.weekly_sources()
-    for channel, row in threadstate.review_targets(include_experiments_for=config.ALLOWED_USER_IDS).items():
-        targets[channel] = row["owner"], row["scope"]
+    targets.update(threadstate.review_targets(include_experiments_for=config.ALLOWED_USER_IDS))
     channels = set()
     count = succeeded = 0
-    for channel, (owner, scope) in targets.items():
-        if owner not in config.ALLOWED_USER_IDS:
+    for channel, state in targets.items():
+        if state.get("owner") not in config.ALLOWED_USER_IDS:
             continue
+        scope = state["scope"]
         profile = profiles.current(client, channel)
         if not profile or not profile.research or controls.scope(profile) != scope:
             continue

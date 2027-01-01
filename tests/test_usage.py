@@ -67,11 +67,12 @@ class UsageTest(unittest.TestCase):
     def test_only_a_manual_weekly_report_advances_the_conversation_baseline(self):
         self.codex(100, 50, 5)
         self.codex(120, 55, 7, resume="session-a", task="weekly")
-        self.codex(40, 10, 6, session="scheduled", task="scheduled_weekly")
+        self.codex(40, 10, 6, session="scheduled", task="scheduled")
         self.codex(130, 60, 8, resume="session-a")
         _, manual, scheduled, answer = self.records()
         self.assertEqual([r["total_tokens"] for r in (manual, scheduled, answer)], [22, 46, 11])
-        self.assertTrue(manual["weekly"] and scheduled["weekly"])
+        self.assertTrue(manual["weekly"])
+        self.assertFalse(scheduled["weekly"])
         self.assertFalse(manual["scheduled"])
         self.assertTrue(scheduled["scheduled"])
 

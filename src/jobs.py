@@ -265,8 +265,7 @@ class Store:
     def weekly_sources(self):
         """研究別の詳細を依頼できる招待者と、招待時の作業場。"""
         with self._db() as db:
-            return {row["channel"]: (row["owner"], row["scope"]) for row in
-                    db.execute("SELECT channel, owner, scope FROM weekly WHERE owner IS NOT NULL")}
+            return {row["channel"]: dict(row) for row in db.execute("SELECT * FROM weekly")}
 
     def ensure_weekly(self, *, owner, channel, scope, timezone, now):
         """チャンネルに週報を一度だけ登録する。以降の変更・停止・削除は本人の設定を保つ。"""

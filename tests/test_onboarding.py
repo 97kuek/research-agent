@@ -112,7 +112,7 @@ class OnboardingTest(unittest.TestCase):
     def assert_research_inviter(self, inviter):
         store = controls.store()
         scope = controls.scope(profiles.current(self.client, "C2"))
-        self.assertEqual(store.weekly_sources().get("C2"), (inviter, scope))
+        self.assertEqual(store.weekly_owner("C2", scope), inviter)
         for owner in ("U1", "U2"):
             self.assertFalse(store.list(owner, "C2"))
 
