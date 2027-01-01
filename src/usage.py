@@ -41,10 +41,8 @@ def _model_label(model, effort):
     return name
 
 
-def summary(model, effort, duration_seconds, total_tokens, *, skills=()):
-    labels = [_model_label(model, effort)]
-    labels.extend(_model_label(item["model"], item["effort"]) for item in skills)
-    name = " + ".join(dict.fromkeys(labels))
+def summary(model, effort, duration_seconds, total_tokens):
+    name = _model_label(model, effort)
     minutes, seconds = divmod(int(duration_seconds), 60)
     duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
     if total_tokens is None:
@@ -78,8 +76,7 @@ def _counts(provider, usage):
 class Usage:
     """1件の回答に使った CLI の全試行を計測する。生のイベントや例外文は保存しない。"""
 
-    def __init__(self, key, model, effort, resume=None, *, task="normal", probe_provider=None, channel=None,
-                 parent=None, skill=None):
+    def __init__(self, key, model, effort, resume=None, *, task="normal", probe_provider=None, channel=None):
         self.started = time.monotonic()
         self.reply_id = secrets.token_hex(16)
         self.key = key
@@ -98,17 +95,8 @@ class Usage:
         self.failure = None
         self._incomplete = False
         self._previous = {}
-        self._parent = parent
-        self._skill = skill
-        self._skills = []
         self._steps = Counter()
-        self.delegated = False
         log.info("usage start reply_id=%s provider=%s", self.reply_id, self.provider)
-
-    def for_skill(self, skill, model, effort):
-        """別のセッションで扱うスキルの利用量も、依頼元の回答にまとめる。"""
-        self.delegated = True
-        return Usage(self.key, model, effort, task="skill", parent=self, skill=skill)
 
     def start_attempt(self):
         if self.attempts:
@@ -197,21 +185,9 @@ class Usage:
             **self._steps,
             **(counts or {"input_tokens": None, "output_tokens": None, "cache_tokens": None}),
         }
-        if self._parent:
-            self._parent._skills.append({"skill": self._skill, **record})
-            return
         record.update(reply_id=self.reply_id, channel=self.channel, timestamp=datetime.now(UTC).isoformat(),
                       **usage_report.task_flags(self.task))
-        if self._skills:
-            # 親の経過時間にはスキルの待ち時間も含まれる。加算するのはトークンだけ。
-            main = {key: record[key] for key in usage_report.TOKENS}
-            record.update(main_tokens=main, skills=self._skills)
-            if any(item["total_tokens"] is None for item in self._skills):
-                missing = record["tokens_missing"] = missing or "partial_skill"
-            for key in usage_report.TOKENS:
-                record[key] = None if missing else main[key] + sum(item[key] for item in self._skills)
-            total = record["total_tokens"]
-        self.footer = summary(self.model, self.effort, record["duration_seconds"], total, skills=self._skills)
+        self.footer = summary(self.model, self.effort, record["duration_seconds"], total)
         try:
             path = threadstate.THREADS_FILE.with_name("usage.jsonl")
             path.parent.mkdir(parents=True, exist_ok=True)

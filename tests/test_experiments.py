@@ -21,7 +21,7 @@ from slack_sdk.errors import SlackApiError
 from bot_case import config, install_venv, require_local_socket
 from src import controls, experiment_records, experiment_runner, experiments, figures, gpu
 from src import memory, model_updates, profiles, registry, reply_records, request_tools, sessions
-from src import skill_settings, threadstate
+from src import threadstate
 
 
 class ExperimentTest(unittest.TestCase):
@@ -576,55 +576,6 @@ class ExperimentTest(unittest.TestCase):
         self.assert_upload(".png", b"\x89PNG")
         with Image.open(io.BytesIO(self.client.files_upload_v2.call_args.kwargs["file"])) as image:
             self.assertEqual(image.getpixel((0, 0)), (0, 0, 255))
-
-    def test_report_attaches_the_figure_selected_by_the_owners_skill_model(self):
-        self.require_reader()
-        folder = self.simulate_exit() / "figures"
-        folder.mkdir()
-        Image.new("RGB", (60, 30), "blue").save(folder / "plot.png")
-        self.enterContext(mock.patch.object(memory, "workspace_id", return_value="T1"))
-        preferences = memory.Context("C1", "U1", self.scope, shared=True, style=[{"内容": "架空の呼び名"}])
-        self.enterContext(mock.patch.object(memory, "prepare", return_value=preferences))
-        skill_settings.manage("U1", dict(action="set", skill="scientific-figures", model="astra", effort="medium"),
-                              {"research": True})
-        tools = set()
-
-        def choose(task, resume, model, profile, on_event, env):
-            root = profile.request_dir
-            ctx = json.loads((root / "context.json").read_text())
-            tools.update(t["name"] for t in request_tools._tools(ctx))
-            token = env[request_tools.READER_KEY]
-            preview = request_tools._call(root, ctx, "view_figure", {"id": "f1"}, token)
-            selected = json.loads(preview["content"][0]["text"])["id"]
-            request_tools._call(root, ctx, "attach_figure", {"id": selected}, token)
-            return "図を確認しました。", None, False
-
-        def analyze(prompt, model, profile, usage, env):
-            root = profile.request_dir
-            ctx = json.loads((root / "context.json").read_text())
-            result = request_tools._call(root, ctx, "run_skill", {"skill": "scientific-figures", "task": "図を選んで"},
-                                         env[request_tools.READER_KEY])
-            return result["content"][0]["text"], None, result["isError"]
-
-        self.turn.side_effect = analyze
-        with (mock.patch("src.codex.run_codex", side_effect=choose) as child,
-              mock.patch("src.claude.run_claude") as other):
-            self.poll()
-            self.poll(recover=True)
-        other.assert_not_called()
-        child.assert_called_once()
-        _, resume, model, worker, *_ = child.call_args.args
-        self.assertEqual((resume, model, worker.effort, worker.name),
-                         (None, config.MODELS["astra"]["id"], "medium", "experiment-report"))
-        main = self.turn.call_args.args[2]
-        self.assertIn("架空の呼び名", main.turn_hint)
-        self.assertIn("read_memory", main.turn_hint)
-        self.assertTrue(worker.transient)
-        self.assertNotIn("架空の呼び名", worker.turn_hint)
-        self.assertNotIn("read_memory", worker.turn_hint)
-        self.assertFalse(tools & {"run_skill", "propose_experiment", "manage_skill_model", "read_memory"})
-        self.client.files_upload_v2.assert_called_once()
-        self.assert_upload(".png", b"\x89PNG")
 
     def test_uncertain_plot_upload_keeps_the_text_and_is_not_retried(self):
         self.client.files_upload_v2.side_effect = TimeoutError

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import approvals, attachments, config, controls, experiments, feedback, memory, model_updates, notion
 from . import onboarding, profiles, replies, request_tools, review_card, sessions, threadstate, workspace
-from . import experiment_run, memory_ui, pending_actions, skill_execution, skill_settings, slack_reader, weekly_report
+from . import experiment_run, memory_ui, pending_actions, slack_reader, weekly_report
 from .config import MODELS
 from .prompts import interactive, render
 from .usage import thread_usage
@@ -111,7 +111,6 @@ class Turn:
             # 再起動から同じ依頼を再開するときだけ、作成済みの資料を引き継ぐ。
             self.outbox = workspace.outbox_dir(profile.work_dir, f"reply-{self.channel}-{self.ts}")
             profile = profiles.with_outbox(profile, self.outbox)
-        self.skill_profile = profile
         settings = render("model_settings", default=MODELS[self.defaults[0]]["id"], default_effort=self.defaults[1],
                           model=MODELS[self.model]["id"], effort=profile.effort)
         self.profile = replace(profile, turn_hint="\n".join(filter(None, (profile.turn_hint, settings))))
@@ -162,18 +161,17 @@ class Turn:
             mentions_only=current.get("mentions_only", False), research=self.profile.research,
             experiments=self.profile.experiments, notion_access=bool(self.linked) if self.use_notion else None,
             external=self.profile.external, paper=experiments.can_publish(run, self.owner, self.channel, self.target),
-            selection=(self.model, self.profile.effort),
         )
         self.profile = replace(self.profile, request_dir=self.directory,
                                prompt=self.profile.prompt + "\n\n" + interactive(self.tools))
 
-    def reader(self, usage):
+    def reader(self):
         if not self.tools or not (self.tools.get("activity") or self.use_notion
                                   or self.memories.interactive or self.memories.shared):
             return nullcontext()
         return serve_tools(
             self.client, self.channel, self.owner, self.allowed, self.target, self.directory, self.tools, self.env,
-            connection=self.linked, memories=self.memories, request_ts=self.ts, profile=self.skill_profile, usage=usage,
+            connection=self.linked, memories=self.memories, request_ts=self.ts,
             pending_scope=lambda selected: self._operation_scope(self.scope, selected or self.defaults[0]),
         )
 
@@ -189,8 +187,6 @@ class Turn:
         prior_review = same_scope and any(
             threadstate.personal_review(row, self.owner, self.target) for row in previous.get("exchanges", []))
         scope = self.memories.session_scope(self.scope)
-        if self.tools.get("skill_options"):
-            scope = [*scope, {"user": self.owner, "skill_models": self.tools.get("skill_models", {})}]
         self.resume, self.cli_scope = sessions.for_turn(
             self.key, self.provider, scope, self.owner, self.target,
             review=self.review and not self.review.get("shared"), prior_review=prior_review,
@@ -232,7 +228,6 @@ class Turn:
             if prior and history:
                 history += "\n前の添付ファイル\n" + "\n".join(prior)
         files = tuple(dict.fromkeys([*map(Path, prior), *self.files]))
-        self.skill_profile.attachments = files
         return self.prompt + history + self.extra, replace(self.profile, attachments=files)
 
     def take_followups(self, reply_id, has_followups):
@@ -279,29 +274,16 @@ class Turn:
 
 
 def serve_tools(client, channel, owner, allowed, target, directory, context, env, *,
-                connection=None, memories=None, pending_scope=None, request_ts=None, profile=None, usage=None):
+                connection=None, memories=None, pending_scope=None, request_ts=None):
     """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
     def experiment(key):
         run = threadstate.get(key).get("experiment")
         if controls.readable_experiment(run, channel, allowed, target):
             return {field: run[field] for field in ("question", "source_thread") if run.get(field)}
 
-    def authorized():
-        current = profiles.current(client, channel)
-        return (owner in allowed and current and not current.external and controls.scope(current) == target
-                and (not context.get("admin") or channel == config.ADMIN_CHANNEL_ID and owner in config.ADMIN_USER_IDS))
-
     def read(name, args):
         if owner not in allowed:
             raise ValueError("依頼者の権限を確認できません。")
-        if name == "manage_skill_model":
-            if not authorized():
-                raise ValueError
-            try:
-                settings = skill_settings.manage(owner, args, skill_settings.library(context))
-            except ValueError as exc:
-                raise request_tools.RequestError(str(exc)) from None
-            return json.dumps(settings, ensure_ascii=False)
         if name in ("read_reply_usage", "read_pending_actions"):
             profile = profiles.current(client, channel)
             if not profile or profile.external or controls.scope(profile) != target:
@@ -349,4 +331,4 @@ def serve_tools(client, channel, owner, allowed, target, directory, context, env
             return slack_reader.read_thread(client, channel, allowed, experiment=experiment, **args)
         raise ValueError("研究チャンネルの読み取りツールを指定してください。")
 
-    return skill_execution.serve(directory, context, env, read, profile=profile, usage=usage, authorized=authorized)
+    return request_tools.serve_reader(directory, context, env, read)

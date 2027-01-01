@@ -25,10 +25,8 @@ log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
 FIGURE_TOOLS = ("render_figure", "view_figure", "attach_figure")
 READERS = ("search_slack", "read_thread", "read_paper_history", "read_metrics", "read_research_note", "read_usage_report",
-           "read_memory", "read_reply_usage", "read_experiment_timings", "manage_skill_model", "run_skill",
+           "read_memory", "read_reply_usage", "read_experiment_timings",
            "read_pending_actions", *FIGURE_TOOLS, *NOTION_TOOLS)
-SKILL_TOOLS = {"read_research_guide", "read_paper_history", "read_research_note", "read_experiment_timings",
-               "read_thread", "search_slack", "read_metrics", *FIGURE_TOOLS}
 READER_KEY = "AGENT_READER_KEY"
 CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
               "schedule_task": "schedule", "manage_task": "schedule"}
@@ -43,7 +41,7 @@ FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propo
 FILE_BY_TOOL = {name: filename for filename, names in FILES.items() for name in names}
 NAMES = (*READERS, "list_tasks", "read_research_guide", *FILE_BY_TOOL)
 # 本文なしでも Bot がカードや本人向けの回答を表示できる。
-PROPOSAL_FILES = {FILE_BY_TOOL[name] for name in (*CARD_KINDS, *ADMIN_REQUESTS, "manage_memory")}
+PROPOSAL_FILES = {FILE_BY_TOOL[name] for name in (*CARD_KINDS, *ADMIN_REQUESTS, "manage_memory", "set_thread_watch")}
 MAX_BYTES = 16 * 1024
 SOCKET_BYTES = 96 * 1024  # 8,000文字の日本語本文と列の値を一緒に渡せる大きさ。
 
@@ -159,13 +157,6 @@ def _metrics_tool(*, nightly=False):
 
 
 def _tools(context, *, has_guides=None):
-    tools = _available_tools(context, has_guides=has_guides)
-    if context and context.get("skill_task"):
-        return [tool for tool in tools if tool["name"] in SKILL_TOOLS]
-    return tools
-
-
-def _available_tools(context, *, has_guides=None):
     """夜間の棚卸し、定期実行、実験の終了報告では、対話用の操作を渡さない。"""
     if context is None:
         return [_task_listing()]
@@ -189,13 +180,6 @@ def _available_tools(context, *, has_guides=None):
             {"topic": _text(340), "section": {**_text(120), "description":
                 "references の該当箇所に絞るときは節名の一部。省略時や一致が1件以外なら全文。"}}, ["topic"],
         ))
-    if routes := context.get("skill_models"):
-        tools.append(_tool(
-            "run_skill", "本人が設定したモデルで該当部分を実行する。task は本人の依頼の該当部分を原文で渡す。"
-            "会話履歴は渡らないので必要な背景や資料だけ補う。本人が指定していない形式・手順は担当スキルに任せる。"
-            "待ち時間を指定できれば yield_time_ms=120000 を目安に待つ。"
-            "確認カードと最終回答は呼び出し元が担当する。",
-            {"skill": _choice(routes), "task": _text(12000)}, ["skill", "task"]))
     if context.get("scheduled_research") or context.get("paper_thread"):
         tools.append(_tool(
             "read_paper_history",
@@ -226,7 +210,7 @@ def _available_tools(context, *, has_guides=None):
     if context.get("report"):
         return tools + _report_tools(context)
     tools += _interactive_tools(context)
-    return tools if context.get("skill_task") else tools + _schedule_tools(context)
+    return tools + _schedule_tools(context)
 
 
 def _report_tools(context):
@@ -266,13 +250,6 @@ def _report_tools(context):
 
 def _interactive_tools(context):
     tools = []
-    if options := context.get("skill_options"):
-        tools.append(_tool(
-            "manage_skill_model", "本人のスキル別設定を一覧で確認(list)、保存(set)、解除(reset)する。"
-            "今後の指定だけ保存し、各研究で次の依頼から使う。初回はモデル必須で effort の既定は medium。"
-            "変更は指定項目だけ。未設定はその作業のモデルとエフォートを使う。",
-            {"action": _choice(["list", "set", "reset"]), "skill": _choice(options),
-             "model": _text(100), "effort": _choice(EFFORTS)}, ["action"]))
     if context.get("activity"):
         tools.extend([
             _tool("read_pending_actions", "このチャンネルで本人の判断を待つ操作と元の投稿リンクを読む。"
@@ -473,11 +450,6 @@ def _validate(name, args, context, schemas):
     if name == "schedule_task":
         args = _schedule_args(args, context)
     _check_fields(args, props)
-    if name == "manage_skill_model":
-        action = args["action"]
-        if (("skill" in args) != (action != "list")
-                or bool({"model", "effort"} & args.keys()) != (action == "set")):
-            raise ValueError("一覧、変更する項目、解除するスキルのいずれかを指定してください。")
     if name == "propose_experiment":
         from .slack_reader import contains_private_text
 
@@ -563,9 +535,11 @@ def read_requests(directory: Path, context: dict) -> list[dict]:
     return requests
 
 
-def has_proposal(directory: Path) -> bool:
-    """本文なしで終了したときの手掛かり。配信前に Bot が必ず内容と権限を再検査する。"""
-    return any((directory / filename).is_file() for filename in PROPOSAL_FILES)
+def has_proposal(profile) -> bool:
+    """本文を省けるのは対話の操作だけ。内容と権限は適用前に検査する。"""
+    directory = profile.request_dir
+    return bool(directory and profile.name != "experiment-report"
+                and any((directory / filename).is_file() for filename in PROPOSAL_FILES))
 
 
 def write_context(directory, context):
@@ -579,10 +553,6 @@ def _reader_error(name, message):
         message = "作成結果が不明です。再作成せず Notion の登録状況を確認してください。"
     if name == "manage_memory":
         message = "保存結果を read_memory の personal で確認してください。"
-    if name == "manage_skill_model":
-        message = "スキルの設定を確認できません。list で現在の設定を確認してください。"
-    if name == "run_skill":
-        message = "指定したモデルでの実行結果を確認できません。作業を繰り返す前に状況を伝えてください。"
     return _result(message, True)
 
 
@@ -678,11 +648,7 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
     if _direct(name, args):
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-                if name == "run_skill":
-                    # 親 CLI の制限時間まで待つ。終了時は Bot が接続と子 CLI を閉じる。
-                    conn.settimeout(None)
-                else:
-                    conn.settimeout(90 if name in NOTION_TOOLS else 30)
+                conn.settimeout(90 if name in NOTION_TOOLS else 30)
                 conn.connect(str(directory / "reader.sock"))
                 conn.sendall(json.dumps({**item, "key": reader_key}, ensure_ascii=False).encode() + b"\n")
                 with conn.makefile("rb") as response:
@@ -696,8 +662,6 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
         files = skills.guides(context, skill)
         if args["topic"] not in files:
             raise ValueError("この依頼では参照できない手順です。")
-        if skill in context.get("skill_models", {}):
-            return _result("この作業には本人がモデルを指定しています。run_skill にスキル名と依頼内容を渡してください。")
         return _result(skills.read(files, **args))
     if name == "list_tasks":
         if context is None:

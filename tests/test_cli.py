@@ -3,7 +3,6 @@
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -29,10 +28,6 @@ print(json.dumps({k: os.getenv(k) for k in
     def test_timeout(self):
         with patch.object(cli, "TIMEOUT_SEC", 0.1), self.assertRaises(subprocess.TimeoutExpired):
             cli.stream([sys.executable, "-c", "import time; time.sleep(10)"], "", ".", {}, self.fail)
-        cancel = threading.Event()
-        script = "import time; print('{}', flush=True); time.sleep(2)"
-        with self.assertRaises(subprocess.TimeoutExpired):
-            cli.stream([sys.executable, "-c", script], "", ".", {}, lambda _: cancel.set(), cancel=cancel)
 
     def test_claude_result_and_resume(self):
         with tempfile.TemporaryDirectory() as tmp:

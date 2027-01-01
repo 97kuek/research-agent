@@ -14,7 +14,7 @@ from uuid import uuid4
 from slack_sdk.errors import SlackApiError
 
 from bot_case import config, discover_notion
-from src import controls, notion, profiles, request_tools, scheduler, sessions, skill_settings
+from src import controls, notion, profiles, request_tools, scheduler, sessions
 from src import threadstate, weekly_report, workspace
 from src.turn import serve_tools
 from src.prompts import render
@@ -518,41 +518,6 @@ class ScheduledNotionTest(SchedulerCase):
         self.api.create.assert_called_once_with(self.papers.source_id, properties=props, unique_by="DOI")
         self.api.update.assert_not_called()
         self.assertIsNone(self.store.take_ready(self.due))
-
-    def test_scheduled_research_uses_owners_skill_settings_without_granting_notion_access(self):
-        self.schedule("add:" + self.papers.key)
-        self.enterContext(mock.patch.object(scheduler.memory, "workspace_id", return_value="T1"))
-        for owner, model in (("U1", "opus"), ("U2", "sonnet")):
-            skill_settings.manage(owner, dict(action="set", skill="literature-review", model=model, effort="medium"),
-                                  {"research": True})
-        child_tools = set()
-
-        def research(task, resume, model, profile, on_event, env):
-            ctx = json.loads((profile.request_dir / "context.json").read_text())
-            child_tools.update(t["name"] for t in request_tools._tools(ctx))
-            return "論文は2本です。", None, False
-
-        def check(tools, call):
-            self.assertIn("add_notion_page", tools)
-            reply = call("run_skill", skill="literature-review", task="今週の新着論文は？")
-            self.assertEqual(reply["content"][0]["text"], "論文は2本です。")
-
-        memories = scheduler.memory.Context("C1", "U1", self.params["scope"], style=["個人の返信設定"])
-        with (mock.patch.object(scheduler.memory, "prepare", return_value=memories),
-              mock.patch("src.claude.run_claude", side_effect=research) as child,
-              mock.patch("src.codex.run_codex") as other):
-            self.exercise(check)
-        other.assert_not_called()
-        child.assert_called_once()
-        _, resume, model, worker, *_ = child.call_args.args
-        self.assertEqual((resume, model, worker.effort), (None, "opus", "medium"))
-        self.assertEqual(child_tools, {"read_research_guide", "read_paper_history"})
-        parent = self.turn.call_args.args[2]
-        self.assertIn("個人の返信設定", parent.turn_hint)
-        self.assertNotIn("個人の返信設定", worker.turn_hint)
-        self.assertEqual(worker.edit_dir, parent.edit_dir)
-        self.assertIn(str(worker.edit_dir), worker.turn_hint)
-        self.api.create.assert_not_called()
 
     def test_revocation_before_execution(self):
         self.schedule("read:" + self.papers.key)

@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -42,6 +43,36 @@ class ModelSelectionTest(BotTestCase):
             request_tools._call(directory, context, "set_thread_watch", {"enabled": enabled})
             return "返信の範囲", "session", False
         return run
+
+    def test_watch_only_completions_require_a_successful_turn_on_both_clis(self):
+        from src import claude, codex
+
+        def stream(cmd, prompt, cwd, env, receive, **options):
+            self.watch_action(False)(*runner.call_args.args)
+            if code is None:
+                raise subprocess.TimeoutExpired("cli", 1800)
+            receive(event)
+            return code
+
+        self.enterContext(mock.patch.object(codex, "CODEX_BIN", "/bin/true"))
+        self.codex.side_effect = codex.run_codex
+        self.claude.side_effect = claude.run_claude
+        for i, (cli, name, runner, event) in enumerate((
+            (codex, "astra", self.codex, {"type": "turn.completed"}),
+            (claude, "opus", self.claude, {"type": "result", "subtype": "success", "result": ""}),
+            (claude, "opus", self.claude, {"type": "result", "subtype": "error_max_turns", "is_error": False}),
+        ), 1):
+            for j, code in enumerate((0, 1, None)):
+                thread = f"20{i}.{j}"
+                expected = code == 0 and event.get("subtype", "success") == "success"
+                with self.subTest(event=event, code=code), mock.patch.object(cli, "stream", stream):
+                    runner.reset_mock()
+                    self.mention(thread, f"{name} これ以降は呼ぶまで見なくていいよ", thread=thread)
+                    state = threadstate.get(f"C1:{thread}")
+                    runner.assert_called_once()
+                    self.assertEqual(state.get("mentions_only", False), expected)
+                    reply = self.bot.slack_delivery.post_reply.call_args.args[3]
+                    self.assertEqual("メンション" in reply, expected)
 
     def test_mentions_only_survives_provider_changes_until_explicit_resume(self):
         self.mention("100.1", "astra 質問", thread=None)
@@ -193,6 +224,37 @@ class ModelSelectionTest(BotTestCase):
                 self.assertEqual((prompt.splitlines()[0], actual, profile.effort), ("Opus と Sol を比較して", model, "high"))
                 self.assertNotIn("TaskCreate", profile.prompt)
                 self.assertNotIn("CLAUDE_CODE_ENABLE_TODO_TOOLS", runner.call_args.args[5])
+
+    def test_mention_selects_one_model_for_the_whole_request_even_with_old_skill_settings(self):
+        self.lookup.return_value = profiles.load("research", dict(work_dir=str(self.folder), model="astra"))
+        self.client.conversations_replies.return_value = {"messages": []}
+        threadstate.update("_skill_models:T1:U1", settings={
+            "scientific-figures": {"model": "opus", "effort": "high"},
+            "literature-review": {"model": "sol", "effort": "high"},
+        })
+        for index, (text, runner, model, effort, question) in enumerate([
+            ("Opusで図にして", self.claude, "opus", "medium", "図にして"),
+            ("Opusでもう一度", self.claude, "opus", "medium", "もう一度"),
+            ("Opusですぐ調べて", self.claude, "opus", "medium", "すぐ調べて"),
+            ("Opus highできれいに作図して", self.claude, "opus", "high", "きれいに作図して"),
+            ("Ｓｏｌで 調べて", self.codex, "sol", "medium", "調べて"),
+            ("opus high 調べて", self.claude, "opus", "high", "調べて"),
+            ("sol high 図にして", self.codex, "sol", "high", "図にして"),
+            ("Opusではどう？", self.codex, "astra", "medium", "Opusではどう？"),
+            ("Opusでの結果と比較", self.codex, "astra", "medium", "Opusでの結果と比較"),
+            ("OpusでなくSolで", self.codex, "astra", "medium", "OpusでなくSolで"),
+            ("「Opusで」の意味は？", self.codex, "astra", "medium", "「Opusで」の意味は？"),
+        ], 1):
+            with self.subTest(text=text), mock.patch("src.memory.workspace_id", return_value="T1"):
+                self.mention(f"201.{index}", text, thread=None)
+                prompt, _, actual, profile, *_ = runner.call_args.args
+                self.assertEqual((actual, profile.effort), (config.MODELS[model]["id"], effort))
+                self.assertEqual(prompt.splitlines()[0], question)
+                self.assertIn("scientific-figures", profile.prompt)
+                self.assertIn("literature-review", profile.prompt)
+                self.assertNotIn("run_skill", profile.prompt)
+                self.assertEqual(self.codex.call_count + self.claude.call_count, index)
+        self.assertFalse({"run_skill", "manage_skill_model"} & set(request_tools.NAMES))
 
     def test_model_and_effort_changes_persist_only_in_this_thread(self):
         self.mention("100.1", "astra", thread=None)

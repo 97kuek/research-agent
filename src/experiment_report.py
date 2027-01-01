@@ -3,12 +3,11 @@
 import json
 import logging
 import tempfile
-from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 from . import config, controls, experiment_records, experiment_run, figure_candidates, figures
-from . import isolated, memory, request_tools, research_memory, skill_execution, skill_settings, skills, slack_reader
+from . import isolated, memory, request_tools, research_memory, skills, slack_reader
 from .prompts import experiment_result, render
 from .usage import Usage
 
@@ -130,7 +129,6 @@ def _analyze(client, key, run, profile, tail, groups):
         ctx["shared_memory"] = True
     if profile.research:
         ctx["paper_thread"] = thread
-        skill_settings.configure(ctx, run["owner"], choice["model"], choice["effort"])
     profile = controls.improved(profile, channel)
     if groups:
         ctx["metrics"] = figures.summary(groups)
@@ -147,18 +145,6 @@ def _analyze(client, key, run, profile, tail, groups):
         root = Path(folder)
         request_tools.write_context(root, ctx)
         review = _report_profile(profile, root, choice["effort"])
-
-        @contextmanager
-        def checkpoint():
-            # 図を選んだ後で担当 CLI が失敗した場合は、直前の確認状態に戻す。
-            with plots.lock:
-                preview, selected = plots.preview, plots.selected
-            try:
-                yield
-            except Exception:
-                with plots.lock:
-                    plots.preview, plots.selected = preview, selected
-                raise
 
         def read(name, args):
             if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, controls.scope(base_profile)):
@@ -185,9 +171,7 @@ def _analyze(client, key, run, profile, tail, groups):
         env = {"AGENT_THREAD": "experiment:" + run["id"]}
         usage = Usage(key, choice["model"], review.effort, task="experiment")
         try:
-            with skill_execution.serve(root, ctx, env, read, profile=review, usage=usage, checkpoint=checkpoint,
-                                       authorized=lambda: experiment_run.current_profile(client, run)):
-                # 呼び名・口調やメモリーの参照方法は、返信を作るモデルだけに渡す。
+            with request_tools.serve_reader(root, ctx, env, read):
                 main = memories.profile(replace(review, prompt=review.prompt + skills.instructions(ctx)))
                 result, _, failed = isolated.run_once(prompt, choice["model"], main, usage, env)
         except Exception as exc:

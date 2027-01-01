@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import config, jobs, model_catalog, model_updates, notion, profiles, request_tools
-from . import skill_settings, slack_delivery, slack_reader, threadstate
+from . import slack_delivery, slack_reader, threadstate
 from .improvements import Improvements
 from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 
@@ -67,7 +67,7 @@ def current_schedule(card, owner, channel, thread, target, by_id, deleted):
 
 
 def prepare(directory, owner, channel, thread, target, *, research=False, experiments=False, paper=False, mentions_only=False,
-            notion_access=None, external=False, memories=None, defaults=None, selection=None):
+            notion_access=None, external=False, memories=None, defaults=None):
     """同じチャンネルと作業場で本人が管理する予定を渡す。配信先は Bot 側で照合する。"""
     schedules = store()
     rows = [row for row in schedules.list(owner, channel) if row["scope"] == target]
@@ -90,8 +90,6 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
         context["schedule_view"] = [channel, thread, defaults or ("channel", "channel")]
     if not external:
         context["activity"] = thread
-        if selection and (research or context["admin"]):
-            skill_settings.configure(context, owner, *selection)
         if memories:
             context.update(memories.tools())
     if notion_access is not None:
@@ -497,7 +495,10 @@ def prepare_reply(key, ts, directory, context, answer, *, can_share):
             return "返信先を確認できなかったため、返信範囲を維持しました。", []
         if not threadstate.set_watch(key, ts, **watch["arguments"]):
             answer = "新しい依頼で指定した返信範囲を維持しています。"
-    return answer, list(requests.values())
+        elif not answer:
+            answer = ("このスレッドの自動返信を再開しました。" if watch["arguments"]["enabled"]
+                      else "このスレッドではメンションされたときだけ返信します。")
+    return answer or None, list(requests.values())
 
 
 def submit_admin(client, key, owner, item):

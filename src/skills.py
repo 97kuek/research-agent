@@ -16,11 +16,6 @@ _HEADER = re.compile(r"---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)", re.S)
 
 
 def _contexts(context):
-    if context.get("skill_library"):
-        scopes = {"research", "experiment", "scheduled", "report"}
-        if context.get("admin"):
-            scopes.add("admin")
-        return scopes
     if context.get("scheduled_research"):
         return {"scheduled"}
     scopes = {"report"} if context.get("report") else {key for key in ("research", "admin") if context.get(key)}
@@ -83,42 +78,26 @@ def definitions(skill=None):
         yield folder.name, description, path, allowed
 
 
-def catalog(context, entries=None):
-    """設定一覧と実行の権限は同じ定義からそれぞれ絞る。"""
+def catalog(context, skill=None):
     scopes = _contexts(context)
     if not scopes:
         return
-    if entries is None:
-        entries = definitions()
-    for name, description, path, allowed in entries:
-        if scopes.intersection(allowed) and name not in context.get("other_skills", ()):
+    for name, description, path, allowed in definitions(skill):
+        if scopes.intersection(allowed):
             yield name, description, path
 
 
 def instructions(context):
-    routes = context.get("skill_models", {})
-    local, delegated = [], []
-    for name, description, _ in catalog(context):
-        if choice := routes.get(name):
-            delegated.append(f"- {name}（{choice['model']} / {choice['effort']}）　{description}")
-        else:
-            local.append(f"- {name}　{description}")
-    parts = []
-    if local:
-        parts.append("## 自分で使うスキル\n必要な手順を read_research_guide で読む。\n" + "\n".join(local))
-    if delegated:
-        parts.append("## 本人が担当モデルを指定した作業\n以下に当てはまる部分は、手元の資料だけで答えられる場合も"
-                     "必ず run_skill に任せる。根拠の確認までまとめて依頼し、結果を待つ。"
-                     "返った根拠を点検し、結論に関わる不足や矛盾だけ追加で確かめる。"
-                     "引用する結果には、担当が確認した版のURLと該当箇所をそのまま添える。複数の担当には必要な順に依頼する。"
-                     "設定の相談だけなら作業は不要。\n" + "\n".join(delegated))
-    return "".join("\n\n" + part for part in parts)
+    entries = [f"- {name}　{description}" for name, description, _ in catalog(context)]
+    if not entries:
+        return ""
+    return "\n\n## スキル\n必要な手順を read_research_guide で読む。\n" + "\n".join(entries)
 
 
 def guides(context, skill=None):
     """実際に読むスキルの手順と Markdown 資料だけを照合する。"""
     files = {}
-    for name, _, path in catalog(context, definitions(skill)):
+    for name, _, path in catalog(context, skill):
         files[name] = path
         for subdir in ("references", "assets"):
             folder = path.parent / subdir

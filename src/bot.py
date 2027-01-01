@@ -115,19 +115,26 @@ def _has_followups(key, ts):
             and len(threadstate.get(key).get("turns", {})) > 1)
 
 
-def pick_model(prompt):
-    """メンション直後の独立した 1 語だけを選択とみなし、本文のモデル名は保つ。"""
+def _pick_prefix(prompt, choices):
+    """「Opusで作図」「Opus highで作図」などの先頭の指定だけを取り出す。"""
     words = prompt.split(maxsplit=1)
-    if words and (name := unicodedata.normalize("NFKC", words[0]).lower()) in MODELS:
-        return name, words[1] if len(words) > 1 else ""
+    if words:
+        name, sep, rest = words[0].partition("で")
+        value = unicodedata.normalize("NFKC", name).lower()
+        # 「Opusでは」「Opusでの比較」「Opusでなく」は本文に残す。
+        if value in choices and not re.match(r"は|の|なく|も(?!う)|す(?:$|[。？?か])|した|き(?:る|ない|ます)", rest):
+            return value, prompt[len(name) + len(sep):].lstrip()
     return None, prompt
 
 
 def pick_effort(prompt, *, after_model=False):
     """メッセージからエフォートを選び、(エフォート, 指定を除いたプロンプト) を返す。指定がなければエフォートは None。"""
-    words = prompt.split(maxsplit=1)
-    if words and (after_model or len(words) == 1) and (level := words[0].lower()) in EFFORTS:
-        return level, words[1] if len(words) > 1 else ""
+    if after_model:
+        level, body = _pick_prefix(prompt, EFFORTS)
+        if level:
+            return level, body
+    elif prompt.lower() in EFFORTS:
+        return prompt.lower(), ""
     if m := EFFORT_PATTERN.match(prompt):
         return m.group(1).lower(), prompt[m.end():].strip()
     return None, prompt
@@ -353,12 +360,10 @@ def run_turn(turn, usage, session):
         except subprocess.TimeoutExpired as exc:
             usage.failed(exc)
             log.warning("CLI timeout reply_id=%s attempt=%d", usage.reply_id, attempt + 1)
-            # 別の CLI が作業中に親だけを再開すると添付や操作が重複する。
-            if usage.delegated:
+            if not session or attempt == continues:
                 break
-            if attempt < continues:
-                slack_delivery.post_reply(turn.client, turn.channel, turn.thread, TIMEOUT_NOTICE.format(minutes=minutes))
-                prompt = render("timeout", minutes=minutes)
+            slack_delivery.post_reply(turn.client, turn.channel, turn.thread, TIMEOUT_NOTICE.format(minutes=minutes))
+            prompt = render("timeout", minutes=minutes)
     return TIMEOUT_GIVE_UP.format(minutes=minutes, times=attempt + 1), session, True
 
 
@@ -506,7 +511,7 @@ def _execute_turn(turn, usage, status):
     try:
         if turn.memories.interactive and turn.resume:
             turn.save_session(turn.resume)
-        with turn.reader(usage):
+        with turn.reader():
             result, session, error = _run_conversation(turn, usage)
         if not error and turn.tools and turn.owner in config.ALLOWED_USER_IDS:
             result, requests = _prepare_actions(turn, result)
@@ -834,7 +839,7 @@ def on_mention(event, client, context=None):
     mention = f"<@{context.bot_user_id}>" if context else r"<@[A-Z0-9]+>"
     prefix = re.match(mention, text)
     if prefix:
-        model, prompt = pick_model(text[prefix.end():].strip())
+        model, prompt = _pick_prefix(text[prefix.end():].strip(), MODELS)
     else:
         model, prompt = None, re.sub(mention, "", text).strip()
     effort, prompt = pick_effort(prompt, after_model=bool(model)) if prefix else (None, prompt)

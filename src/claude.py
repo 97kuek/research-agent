@@ -38,8 +38,6 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         cmd += ["--setting-sources", "user"]
     if profile.transient:
         cmd.append("--no-session-persistence")
-    if profile.cancel and "--strict-mcp-config" not in cmd:
-        cmd.append("--strict-mcp-config")
     if profile.request_dir:
         server, names = request_server(profile.request_dir)
         cmd += ["--mcp-config", json.dumps({"mcpServers": {"requests": server}}),
@@ -60,11 +58,14 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         instructions.flush()
         cmd += ["--append-system-prompt-file", instructions.name]
         options = {"timeout": 25} if profile.name == "onboarding" else {}
-        if profile.cancel:
-            options["cancel"] = profile.cancel
         code = stream(memory_protection.command(cmd), profile.turn_input(prompt), profile.work_dir,
                       {"MCP_CONNECTION_NONBLOCKING": "0", "MCP_TOOL_TIMEOUT": str(TIMEOUT_SEC * 1000),
                        **(env or {})}, receive, **options)
     if result is None:
         return f"Claude Code が結果を返さずに終了しました (exit {code})。", session_id, True
-    return result.get("result") or "(返答なし)", session_id, bool(code or result.get("is_error"))
+    text = result.get("result") or ""
+    failed = bool(code or result.get("is_error") or result.get("subtype", "success") != "success")
+    if not failed and not text.strip():
+        from .request_tools import has_proposal
+        return "", session_id, not has_proposal(profile)
+    return text, session_id, failed

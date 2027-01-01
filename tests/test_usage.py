@@ -75,69 +75,29 @@ class UsageTest(unittest.TestCase):
         self.assertFalse(manual["scheduled"])
         self.assertTrue(scheduled["scheduled"])
 
-    def test_skill_runs_share_one_reply_and_leave_codex_session_totals_alone(self):
+    def test_historical_skill_usage_stays_readable_in_threads_and_reports(self):
         key = "C1:100.1"
-        threadstate.update(key, codex_usage=dict(session="previous", input_tokens=50, output_tokens=2, cache_tokens=50))
-        usage = Usage(key, "sol", "medium", "previous")
-        usage.start_attempt()
-        child = usage.for_skill("scientific-figures", "opus", "high")
-        child.start_attempt()
-        child.on_event({"type": "system", "subtype": "init", "model": "claude-opus-4-8"})
-        child.on_event({"type": "result", "num_turns": 6, "usage": {"input_tokens": 4, "output_tokens": 2,
-                        "cache_read_input_tokens": 3, "cache_creation_input_tokens": 1}})
-        child.finish(False)
-        for name, incoming in (("slides", 18), ("literature-review", 9)):
-            child = usage.for_skill(name, "sol", "high")
-            child.on_event({"type": "thread.started", "session_id": "temporary"})
-            if name == "literature-review":
-                child.on_event({"type": "item.completed", "item": {"type": "web_search", "query": "private"}})
-            child.on_event({"type": "turn.completed", "usage": {
-                "input_tokens": incoming, "cached_input_tokens": 5, "output_tokens": 3}})
-            child.finish(False)
-        self.assertFalse(self.path.exists())
-        self.assertEqual(threadstate.get(key)["codex_usage"]["session"], "previous")
-        usage.on_event({"type": "item.completed", "item": {"type": "mcp_tool_call", "arguments": "private"}})
+        usage = Usage(key, "sol", "medium")
         usage.on_event({"type": "turn.completed", "usage": {
-            "input_tokens": 120, "cached_input_tokens": 60, "output_tokens": 5}})
+            "input_tokens": 20, "cached_input_tokens": 5, "output_tokens": 3}})
         usage.finish(False)
         record, = self.records()
-        self.assertEqual(record["main_tokens"]["total_tokens"], 23)
-        self.assertEqual(record["total_tokens"], 66)
-        self.assertIn("Sol 6.2 (medium) + Opus 4.8 (high) + Sol 6.2 (high) / 66 tokens", usage.footer)
-        self.assertEqual(threadstate.get(key)["codex_usage"]["input_tokens"], 60)
+        self.assertNotIn("skills", record)
+        # 旧版が保存した会話とスキルの内訳を含む実行記録。
+        record["main_tokens"] = {field: record[field] for field in usage_report.TOKENS}
+        record["skills"] = [dict(provider="claude", model="claude-opus-4-8", effort="high",
+                                 skill="scientific-figures", success=True, duration_seconds=1.0,
+                                 input_tokens=5, output_tokens=2, cache_tokens=3, total_tokens=10)]
+        for field in usage_report.TOKENS:
+            record[field] += record["skills"][0][field]
+        self.path.write_text(json.dumps(record) + "\n")
         reply_records.register("C1", "100.1", "102.2", usage.reply_id)
         answer, = json.loads(thread_usage(key))["replies"]
-        expected = [("scientific-figures", 10), ("slides", 21), ("literature-review", 12)]
-        self.assertNotIn("private", self.path.read_text())
-        self.assertEqual(answer["mcp_tool_call"], 1)
-        self.assertEqual(answer["skills"][0]["claude_turns"], 6)
-        self.assertEqual([s["web_search"] for s in answer["skills"][1:]], [0, 1])
-        self.assertEqual([(s["skill"], s["total_tokens"]) for s in answer["skills"]], expected)
+        self.assertEqual(answer["total_tokens"], 33)
+        self.assertEqual(answer["skills"][0]["total_tokens"], 10)
         self.assertEqual(usage_report.weekly_models(self.path.parent, "C1", 0, float("inf")),
                          [("claude-opus-4-8", 1), ("gpt-6.2-sol", 1)])
-        report = usage_report.report(self.path.parent)
-        self.assertEqual(report.count("Slack 本文の投稿確認"), 1)
-        self.assertTrue(report.startswith("実行 4件"))
-        self.assertIn("トークン 23（", report)
-        for name, total in expected:
-            section = report.partition(f"スキル {name} / ")[2].partition("\nスキル ")[0]
-            self.assertIn("成功 1/1件", section)
-            self.assertIn(f"トークン {total}（", section)
-
-    def test_unknown_skill_usage_preserves_measured_main_tokens_only_in_breakdown(self):
-        usage = Usage("thread", "opus", "medium")
-        child = usage.for_skill("literature-review", "sol", "high")
-        child.failed(TimeoutError("private"))
-        child.finish(True)
-        usage.on_event({"type": "result", "usage": {"input_tokens": 4, "output_tokens": 2,
-                        "cache_read_input_tokens": 3, "cache_creation_input_tokens": 1}})
-        usage.finish(False)
-        record, = self.records()
-        self.assertEqual((record["total_tokens"], record["tokens_missing"]), (None, "partial_skill"))
-        self.assertEqual(record["main_tokens"]["total_tokens"], 10)
-        self.assertEqual(record["skills"][0]["failure"], "timeout")
-        self.assertTrue(usage.footer.endswith("トークン数未取得"))
-        self.assertNotIn("private", str(record))
+        self.assertIn("スキル scientific-figures / ", usage_report.report(self.path.parent))
 
     def test_retries_accumulate_measured_claude_calls_but_never_estimate_missing_usage(self):
         event = {"type": "result", "usage": {"input_tokens": 4, "output_tokens": 2,
