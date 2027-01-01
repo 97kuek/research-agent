@@ -184,6 +184,17 @@ def _experiment(db, key, run, log):
     return row
 
 
+def _finished_experiment(db, key, run, log):
+    """ページ取得と全行照合は、同じ終了記録を確認してから測定値を読む。"""
+    row = _experiment(db, key, run, log)
+    code = run.get("code")
+    if (not row or code is None or row["exit_code"] != code
+            or row["ended_at"] is None or row["ended_at"] != run.get("ended")
+            or row["status"] != ("succeeded" if code == 0 else "failed") or not row["output_sha256"]):
+        raise ValueError(_MISMATCH)
+    return row
+
+
 def cancel_start(work_dir, key, run, folder, *, retry):
     """今回の未起動の仮記録を閉じる。GPU の空き待ちなら再試行できるよう取り消す。"""
     if not (work_dir / "EXPERIMENTS.sqlite3").is_file():
@@ -242,10 +253,7 @@ def metric_page(work_dir: Path, key: str, run: dict, folder: Path, *,
     """実験ノートの測定行を読む。夜間は今回照合した正常終了の記録に絞る。"""
     log = _output_log(folder, run)
     with _database(work_dir, readonly=True) as db:
-        record = _experiment(db, key, run, log)
-        if (not record or run["code"] is None or record["exit_code"] != run["code"]
-                or not record["output_sha256"]):
-            raise ValueError("終了した実験の測定値を確認できません。")
+        record = _finished_experiment(db, key, run, log)
         # 終了分析では指標名を完全一致で指定し、夜間は要約にない指標を部分一致で探せる。
         if verified_digest is not None:
             if (record["output_sha256"] != verified_digest or record["invalid_metrics"]
@@ -277,14 +285,12 @@ def read_metrics(work_dir: Path, key: str, run: dict, folder: Path, **args) -> s
 
 def _verify(work_dir, key, run, folder, collect, *, report):
     """ログと実験ノートの全行を照合する。呼び出し元は照合が終わってから集計を使う。"""
-    code = run["code"] if report else 0
     try:
         log = _output_log(folder, run)
         with _database(work_dir, readonly=True) as db:
-            experiment = _experiment(db, key, run, log)
-            if (not experiment or not experiment["output_sha256"] or experiment["exit_code"] != code
-                    or experiment["ended_at"] != run.get("ended")
-                    or experiment["status"] != ("succeeded" if code == 0 else "failed")):
+            experiment = _finished_experiment(db, key, run, log)
+            code = experiment["exit_code"]
+            if not report and code != 0:
                 raise ValueError(_MISMATCH)
             rows = db.execute("""
                 SELECT line_no, name, value, unit, raw_line FROM metrics WHERE thread_key=? ORDER BY line_no

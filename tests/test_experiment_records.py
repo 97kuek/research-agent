@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bot_case import threadstate
-from src.experiment_records import _metric, figure_data, nightly_evidence, record
+from src.experiment_records import _metric, figure_data, metric_page, nightly_evidence, record
 
 KEY = "C1:200.2"
 METRIC = 'METRIC {"name": "accuracy", "value": 91.20, "unit": "%"}'
@@ -34,12 +34,32 @@ class ExperimentRecordsTest(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             return db.execute(sql).fetchall()
 
-    def test_failed_experiment_cannot_supply_a_figure(self):
+    def test_failed_experiment_has_diagnostics_but_no_figure_or_nightly_citation(self):
         self.log.write_text(METRIC)
-        record(self.work, KEY, self.run, self.folder, code=7, finished=True)
+        run = dict(self.run, ended=20, code=7)
+        record(self.work, KEY, run, self.folder, code=7, finished=True)
         self.assertEqual(self.rows("SELECT status, exit_code FROM experiments"), [("failed", 7)])
+        args = self.work, KEY, run, self.folder
+        self.assertEqual(metric_page(*args)["rows"][0]["value"], 91.2)
         with self.assertRaises(ValueError):
-            figure_data(self.work, KEY, self.run, self.folder)
+            metric_page(*args, verified_digest=hashlib.sha256(METRIC.encode()).hexdigest())
+        with self.assertRaises(ValueError):
+            figure_data(*args)
+
+    def test_pages_and_figures_require_the_same_finish_time_exit_code_and_status(self):
+        self.log.write_text(METRIC)
+        run = dict(self.run, ended=20, code=0)
+        record(self.work, KEY, run, self.folder, code=0, finished=True)
+        for read in (figure_data, metric_page):
+            self.assertTrue(read(self.work, KEY, run, self.folder))
+            for change in ({"ended": 21}, {"code": 1}):
+                with self.subTest(read=read.__name__, change=change), self.assertRaises(ValueError):
+                    read(self.work, KEY, run | change, self.folder)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE experiments SET status='running'")
+        for read in (figure_data, metric_page):
+            with self.subTest(read=read.__name__), self.assertRaises(ValueError):
+                read(self.work, KEY, run, self.folder)
 
     def test_start_finish_and_duplicate_delivery(self):
         self.assertIsNone(record(self.work, KEY, self.run, self.folder))
@@ -87,11 +107,12 @@ class ExperimentRecordsTest(unittest.TestCase):
         ]
         # 巨大な通常行の途中にある JSON は取り込まない。
         self.log.write_bytes(b'\n'.join([*bad, b'x' * 4097 + METRIC.encode(), METRIC.encode(), METRIC.encode()]))
-        record(self.work, KEY, self.run, self.folder, code=0, finished=True)
+        run = dict(self.run, ended=20, code=0)
+        record(self.work, KEY, run, self.folder, code=0, finished=True)
         self.assertEqual(self.rows("SELECT status, exit_code, invalid_metrics FROM experiments"),
                          [("succeeded", 0, len(bad))])
         with self.assertRaisesRegex(ValueError, "測定行"):
-            figure_data(self.work, KEY, self.run, self.folder)
+            figure_data(self.work, KEY, run, self.folder)
         self.assertEqual(self.rows("SELECT line_no FROM metrics ORDER BY line_no"), [(len(bad)+2,), (len(bad)+3,)])
 
     def test_interrupted_first_record_does_not_block_the_next_experiment(self):
