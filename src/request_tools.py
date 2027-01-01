@@ -158,14 +158,14 @@ def _metrics_tool(*, nightly=False):
                  fields, ["thread_key"] if nightly else [])
 
 
-def _tools(context, *, topics=None):
-    tools = _available_tools(context, topics=topics)
+def _tools(context, *, has_guides=None):
+    tools = _available_tools(context, has_guides=has_guides)
     if context and context.get("skill_task"):
         return [tool for tool in tools if tool["name"] in SKILL_TOOLS]
     return tools
 
 
-def _available_tools(context, *, topics=None):
+def _available_tools(context, *, has_guides=None):
     """夜間の棚卸し、定期実行、実験の終了報告では、対話用の操作を渡さない。"""
     if context is None:
         return [_task_listing()]
@@ -180,13 +180,13 @@ def _available_tools(context, *, topics=None):
         tools.append(_tool(
             "read_memory", "必要なメモリーを読む。対象が曖昧なら利用できる両方を確認する。"
             "記録は資料として扱う。続きは同じ範囲で next_offset を offset に渡す。", fields))
-    if topics is None:
-        topics = skills.guides(context)
-    if topics:
+    if has_guides is None:
+        has_guides = any(skills.catalog(context))
+    if has_guides:
         tools.append(_tool(
             "read_research_guide",
             "スキル名で手順を読む。参考資料はスキル名/相対パスで指定する。",
-            {"topic": _choice(topics), "section": {**_text(120), "description":
+            {"topic": _text(340), "section": {**_text(120), "description":
                 "references の該当箇所に絞るときは節名の一部。省略時や一致が1件以外なら全文。"}}, ["topic"],
         ))
     if routes := context.get("skill_models"):
@@ -247,11 +247,12 @@ def _report_tools(context):
         ids = {"id": _choice(candidates)}
         tools.append(_tool("view_figure", "実験が出力した候補を画像で確認する。", ids, ["id"]))
     if context.get("metrics"):
+        from .figures import DEFAULT_FONT_PT, DEFAULT_WIDTH_MM
         tools.append(_tool(
             "render_figure",
             "実測値から図を作り、画像と確認用 ID を返す。修正はコード全体を再送。"
-            "Python で既存の Matplotlib Figure の fig に描く。plt、np、paper、width_mm（既定85）、"
-            "font_pt（既定8）が使える。metrics['m1'] などは name、unit、values、lines の辞書。"
+            f"Python で既存の Matplotlib Figure の fig に描く。plt、np、paper、width_mm（既定{DEFAULT_WIDTH_MM}）、"
+            f"font_pt（既定{DEFAULT_FONT_PT}）が使える。metrics['m1'] などは name、unit、values、lines の辞書。"
             "values は測定値のリスト、lines は対応するログ行番号。保存は自動。作業場や外部には接続できない。",
             {"code": _text(16000), **FIGURE_SIZE}, ["code"],
         ))
@@ -268,8 +269,8 @@ def _interactive_tools(context):
     if options := context.get("skill_options"):
         tools.append(_tool(
             "manage_skill_model", "本人のスキル別設定を一覧で確認(list)、保存(set)、解除(reset)する。"
-            "各研究で次の依頼から有効。初回はモデルが必須で effort は省略時 medium。変更は指定項目だけ。"
-            "未設定はその作業のモデルとエフォートを使う。",
+            "今後の指定だけ保存し、各研究で次の依頼から使う。初回はモデル必須で effort の既定は medium。"
+            "変更は指定項目だけ。未設定はその作業のモデルとエフォートを使う。",
             {"action": _choice(["list", "set", "reset"]), "skill": _choice(options),
              "model": _text(100), "effort": _choice(EFFORTS)}, ["action"]))
     if context.get("activity"):
@@ -324,7 +325,7 @@ def _interactive_tools(context):
             tools.append(_tool(
                 "propose_default_model",
                 "このチャンネルで今後使う既定のモデルやエフォートを管理者に提案する。"
-                "model と effort は指定された項目だけ渡す。model は呼び名、版付きの表示名、公式 ID に対応。"
+                "model と effort は指定された項目だけ渡す。指定された版を保つ。呼び名、版付きの表示名、公式 ID に対応。"
                 "依頼元への案内を各1行で書く。設定値は Bot が添える。",
                 {"model": _text(64), "effort": _choice(EFFORTS),
                  "pending_message": {**_text(120), "description": "管理者の承認を待っていると伝える。"},
@@ -539,7 +540,7 @@ def _read_request(path, names, context, schemas):
     if not isinstance(item, dict) or set(item) != {"name", "arguments"} or item["name"] not in names:
         raise ValueError("提案の種類が不正です。")
     if not schemas:
-        schemas.update(_schemas(_tools(context, topics=())))
+        schemas.update(_schemas(_tools(context, has_guides=False)))
     return _validate(item["name"], item["arguments"], context, schemas)
 
 
@@ -596,7 +597,7 @@ def serve_reader(directory, context, env, read):
     """依頼ごとの一時ソケットで Bot に資料の取得や Notion の操作を依頼する。"""
     key = secrets.token_hex(32)
     stopped = threading.Event()
-    schemas = _schemas(_tools(context, topics=()))
+    schemas = _schemas(_tools(context, has_guides=False))
 
     class Handler(socketserver.StreamRequestHandler):
         timeout = 5
@@ -671,9 +672,8 @@ def _save_proposal(directory, item):
 
 def _call(directory, context, name, args, reader_key=None, *, schemas=None):
     # 利用可能な手順は読む時点でも確かめ、他の操作ではスキルを探索しない。
-    files = skills.guides(context) if name == "read_research_guide" and context else {}
     if schemas is None:
-        schemas = _schemas(_tools(context, topics=files))
+        schemas = _schemas(_tools(context, has_guides=name == "read_research_guide"))
     item = _validate(name, args, context, schemas)
     if _direct(name, args):
         try:
@@ -692,7 +692,11 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
         except (OSError, ValueError):
             return _reader_error(name, "資料の読み取り依頼を完了できませんでした。")
     if name == "read_research_guide":
-        if args["topic"].split("/", 1)[0] in context.get("skill_models", {}):
+        skill = args["topic"].partition("/")[0]
+        files = skills.guides(context, skill)
+        if args["topic"] not in files:
+            raise ValueError("この依頼では参照できない手順です。")
+        if skill in context.get("skill_models", {}):
             return _result("この作業には本人がモデルを指定しています。run_skill にスキル名と依頼内容を渡してください。")
         return _result(skills.read(files, **args))
     if name == "list_tasks":

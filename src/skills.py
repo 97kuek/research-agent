@@ -61,13 +61,12 @@ def _parse_metadata(name, header):
     return " ".join(description.split())[:1024], scopes.split()
 
 
-def catalog(context):
-    """Bot に同梱した手順を列挙する。作業場や利用者が指定したパスは探索しない。"""
-    scopes = _contexts(context)
-    if not scopes or ROOT.is_symlink():
+def definitions(skill=None):
+    """Bot 同梱の定義を読む。利用者が指定した文字列をファイルパスに使わない。"""
+    if ROOT.is_symlink():
         return
     for folder in sorted(ROOT.glob("*")):
-        if folder.name in context.get("other_skills", ()):
+        if skill is not None and folder.name != skill:
             continue
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", folder.name) or len(folder.name) > 64:
             continue
@@ -81,8 +80,19 @@ def catalog(context):
         except (OSError, ValueError, yaml.YAMLError, RecursionError):
             log.warning("スキルの定義を読み取れません (%s)", folder.name)
             continue
-        if scopes.intersection(allowed):
-            yield folder.name, description, path
+        yield folder.name, description, path, allowed
+
+
+def catalog(context, entries=None):
+    """設定一覧と実行の権限は同じ定義からそれぞれ絞る。"""
+    scopes = _contexts(context)
+    if not scopes:
+        return
+    if entries is None:
+        entries = definitions()
+    for name, description, path, allowed in entries:
+        if scopes.intersection(allowed) and name not in context.get("other_skills", ()):
+            yield name, description, path
 
 
 def instructions(context):
@@ -94,12 +104,8 @@ def instructions(context):
         else:
             local.append(f"- {name}　{description}")
     parts = []
-    if context.get("skill_options"):
-        parts.append("本人のスキル別モデル・エフォートの確認、変更、解除には manage_skill_model を使う。"
-                     "設定変更は本人が今後の動作を指定したときだけ。")
     if local:
-        parts.append("## 自分で使うスキル\n依頼に合う手順は read_research_guide の topic に名前を指定して読む。"
-                     "参考資料は名前に続けて相対パスを指定する。\n" + "\n".join(local))
+        parts.append("## 自分で使うスキル\n必要な手順を read_research_guide で読む。\n" + "\n".join(local))
     if delegated:
         parts.append("## 本人が担当モデルを指定した作業\n以下に当てはまる部分は、手元の資料だけで答えられる場合も"
                      "必ず run_skill に任せる。根拠の確認までまとめて依頼し、結果を待つ。"
@@ -109,10 +115,10 @@ def instructions(context):
     return "".join("\n\n" + part for part in parts)
 
 
-def guides(context):
-    """表示したスキルと配下の Markdown 資料だけをツールの選択肢にする。"""
+def guides(context, skill=None):
+    """実際に読むスキルの手順と Markdown 資料だけを照合する。"""
     files = {}
-    for name, _, path in catalog(context):
+    for name, _, path in catalog(context, definitions(skill)):
         files[name] = path
         for subdir in ("references", "assets"):
             folder = path.parent / subdir
@@ -151,6 +157,11 @@ def read(files, topic, section=None):
         raise ValueError("スキルの資料を読み取れません。") from None
     if match := _HEADER.match(text):
         text = text[match.end():].strip()
+    if path.name == "SKILL.md":
+        # 本文にリンクのない資料も、手順を読んだ時点で見つけられるようにする。
+        extra = [key for key in files if key.startswith(topic + "/") and key.removeprefix(topic + "/") not in text]
+        if extra:
+            text += "\n\n参考資料　" + "、".join(extra)
     if section and path.parent.name == "references":
         text = _section(text, section)
     if path.parent.name == "assets":

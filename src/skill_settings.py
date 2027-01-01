@@ -12,12 +12,12 @@ def _key(owner):
         return f"_skill_models:{team}:{owner}"
 
 
-def _visible(state, context):
+def _visible(state, context, entries=None):
     """利用範囲が変わったスキルや登録を外れたモデルは実行に渡さない。"""
     settings = state.get("settings", {})
     if not settings:
         return {}
-    return {name: choice for name, _, _ in skills.catalog(context)
+    return {name: choice for name, _, _ in skills.catalog(context, entries)
             if isinstance(choice := settings.get(name), dict)
             and isinstance(choice.get("model"), str) and choice["model"] in config.MODELS
             and choice.get("effort") in config.EFFORTS}
@@ -38,9 +38,11 @@ def configure(context, owner, model, effort):
     key = _key(owner)
     if not key:
         return
+    entries = None
     if context.get("activity") and (context.get("research") or context.get("admin")):
-        context["skill_options"] = [name for name, _, _ in skills.catalog(library(context))]
-    choices = _visible(threadstate.get(key), context)
+        entries = list(skills.definitions())
+        context["skill_options"] = [name for name, _, _ in skills.catalog(library(context), entries)]
+    choices = _visible(threadstate.get(key), context, entries)
     routes = {name: choice for name, choice in choices.items()
               if config.MODELS[choice["model"]]["id"] != config.MODELS[model]["id"] or choice["effort"] != effort}
     if routes:

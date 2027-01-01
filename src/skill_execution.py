@@ -8,7 +8,8 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 
-from . import claude, codex, config, request_tools, skills, workspace
+from . import request_tools, skills, workspace
+from .isolated import run_once
 
 log = logging.getLogger(__name__)
 
@@ -53,10 +54,8 @@ def _attachments(profile):
 def _run(profile, context, usage, read, stopped, *, skill, task):
     choice = context["skill_models"][skill]
     model, effort = choice["model"], choice["effort"]
-    spec = config.MODELS[model]
-    runner = codex.run_codex if spec["provider"] == "codex" else claude.run_claude
     # 実行時にもスキルの存在と利用範囲を照合する。設定や予定の一覧は引き渡さない。
-    guide = skills.read(skills.guides(context), skill)
+    guide = skills.read(skills.guides(context, skill), skill)
     keys = ("research", "admin", "report", "scheduled_research", "experiments", "paper_thread",
             "research_notes", "metrics", "candidates")
     child = {key: context[key] for key in keys if key in context}
@@ -83,8 +82,7 @@ def _run(profile, context, usage, read, stopped, *, skill, task):
             worker = replace(profile, request_dir=root, transient=True, effort=effort, cancel=stopped,
                              prompt=profile.prompt + instruction)
             with request_tools.serve_reader(root, child, env, read):
-                part.start_attempt()
-                result, _, failed = runner(task, None, spec["id"], worker, part.on_event, env)
+                result, _, failed = run_once(task, model, worker, part, env)
                 failed = failed or stopped.is_set()
     except Exception as exc:
         failed = True

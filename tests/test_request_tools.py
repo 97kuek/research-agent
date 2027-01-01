@@ -104,12 +104,15 @@ class RequestToolsTest(unittest.TestCase):
         source.write_text("---\nname: seminar\ndescription: ゼミの資料を準備する。\n---\n当番表を確認。")
         (refs / "schedule.md").write_text("金曜日")
         (refs / "link.md").symlink_to(source)
-        for context in (CONTEXT, {"admin": True}, {"scheduled_research": True}):
+        for context in (CONTEXT, {"admin": True, "timezone": "UTC"}, {"scheduled_research": True}):
             hint = skills.instructions(context)
             self.assertIn("seminar", hint)
             self.assertNotIn("当番表", hint)
             guides = skills.guides(context)
-            self.assertEqual(skills.read(guides, "seminar"), "当番表を確認。")
+            guide = skills.read(guides, "seminar")
+            self.assertIn("当番表を確認。", guide)
+            self.assertIn("seminar/references/schedule.md", guide)
+            self.assertNotIn("schedule.md", str(request_tools._tools(context)))
             self.assertEqual(skills.read(guides, "seminar/references/schedule.md"), "金曜日")
             self.assertNotIn("seminar/references/link.md", skills.guides(context))
         for context in ({"report": True}, {"nightly_metrics": {}}, {"notion": {"a" * 32: {"write": False}}},

@@ -58,15 +58,8 @@ def interactive(context):
     if context["research"]:
         parts.append(hints["research"])
         parts.append(hints["experiment"] if context["experiments"] else templates["no_start"])
-        if context["paper"]:
-            parts.append(hints["paper_figure"])
-    if "notion_search" in context:
-        if context.get("notion_search"):
-            parts.append(hints["notion"])
-        else:
-            parts.append("Notion の接続状況は manage_notion で確認し、設定を頼まれたら setup=true を使う。")
+    if context.get("notion_search"):
+        parts.append(hints["notion"])
     if context["improvements"]:
         parts.append(hints["improvement"])
-        if context.get("default_model"):
-            parts.append(hints["default_model"])
     return "\n".join(parts) + skills.instructions(context)
