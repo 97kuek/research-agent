@@ -11,6 +11,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import config, jobs, model_updates, notion, profiles, request_tools, slack_delivery, slack_reader, threadstate
+from . import skill_execution, skill_settings
 from .improvements import Improvements
 from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 
@@ -52,7 +53,7 @@ def scope(profile):
 
 
 def prepare(directory, owner, channel, thread, target, *, research=False, experiments=False, paper=False, mentions_only=False,
-            notion_access=None, external=False, memories=None, defaults=None):
+            notion_access=None, external=False, memories=None, defaults=None, selection=None):
     """同じチャンネルと作業場で本人が管理する予定を渡す。配信先は Bot 側で照合する。"""
     schedules = store()
     rows = [row for row in schedules.list(owner, channel) if row["scope"] == target]
@@ -72,6 +73,8 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
     }
     if not external:
         context["activity"] = thread
+        if selection and (research or context["admin"]):
+            skill_settings.configure(context, owner, *selection)
         if memories:
             context.update(memories.tools())
     if notion_access is not None:
@@ -134,16 +137,29 @@ def readable_experiment(run, channel, allowed, target):
 
 
 def reader(client, channel, owner, allowed, target, directory, context, env, *,
-           connection=None, memories=None, pending_scope=None, request_ts=None):
+           connection=None, memories=None, pending_scope=None, request_ts=None, profile=None, usage=None):
     """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
     def experiment(key):
         run = threadstate.get(key).get("experiment")
         if readable_experiment(run, channel, allowed, target):
             return {field: run[field] for field in ("question", "source_thread") if run.get(field)}
 
+    def authorized():
+        current = profiles.current(client, channel)
+        return (owner in allowed and current and not current.external and scope(current) == target
+                and (not context.get("admin") or channel == config.ADMIN_CHANNEL_ID and owner in config.ADMIN_USER_IDS))
+
     def read(name, args):
         if owner not in allowed:
             raise ValueError("依頼者の権限を確認できません。")
+        if name == "manage_skill_model":
+            if not authorized():
+                raise ValueError
+            try:
+                settings = skill_settings.manage(owner, args, skill_settings.library(context))
+            except ValueError as exc:
+                raise request_tools.RequestError(str(exc)) from None
+            return json.dumps(settings, ensure_ascii=False)
         if name in ("read_reply_usage", "read_pending_actions"):
             profile = profiles.current(client, channel)
             if not profile or profile.external or scope(profile) != target:
@@ -199,7 +215,7 @@ def reader(client, channel, owner, allowed, target, directory, context, env, *,
             return slack_reader.read_thread(client, channel, allowed, experiment=experiment, **args)
         raise ValueError("研究チャンネルの読み取りツールを指定してください。")
 
-    return request_tools.serve_reader(directory, context, env, read)
+    return skill_execution.serve(directory, context, env, read, profile=profile, usage=usage, authorized=authorized)
 
 
 def _when(timestamp, timezone):

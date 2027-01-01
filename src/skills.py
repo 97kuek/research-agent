@@ -16,6 +16,11 @@ _HEADER = re.compile(r"---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)", re.S)
 
 
 def _contexts(context):
+    if context.get("skill_library"):
+        scopes = {"research", "experiment", "scheduled", "report"}
+        if context.get("admin"):
+            scopes.add("admin")
+        return scopes
     if context.get("scheduled_research"):
         return {"scheduled"}
     scopes = {"report"} if context.get("report") else {key for key in ("research", "admin") if context.get(key)}
@@ -62,6 +67,8 @@ def catalog(context):
     if not scopes or ROOT.is_symlink():
         return
     for folder in sorted(ROOT.glob("*")):
+        if folder.name in context.get("other_skills", ()):
+            continue
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", folder.name) or len(folder.name) > 64:
             continue
         if folder.is_symlink() or not folder.is_dir():
@@ -79,11 +86,25 @@ def catalog(context):
 
 
 def instructions(context):
-    lines = [f"- {name}　{description}" for name, description, _ in catalog(context)]
-    if not lines:
-        return ""
-    return ("\n\n## スキル\n依頼に合うときは read_research_guide の topic に名前を指定して手順を読む。"
-            "参考資料は名前に続けて相対パスを指定する。\n" + "\n".join(lines))
+    routes = context.get("skill_models", {})
+    local, delegated = [], []
+    for name, description, _ in catalog(context):
+        if choice := routes.get(name):
+            delegated.append(f"- {name}（{choice['model']} / {choice['effort']}）　{description}")
+        else:
+            local.append(f"- {name}　{description}")
+    parts = []
+    if context.get("skill_options"):
+        parts.append("本人のスキル別モデル・エフォートの確認、変更、解除には manage_skill_model を使う。"
+                     "設定変更は本人が今後の動作を指定したときだけ。")
+    if local:
+        parts.append("## 自分で使うスキル\n依頼に合う手順は read_research_guide の topic に名前を指定して読む。"
+                     "参考資料は名前に続けて相対パスを指定する。\n" + "\n".join(local))
+    if delegated:
+        parts.append("## 本人が担当モデルを指定した作業\n以下に当てはまる部分は、手元の資料だけで答えられる場合も"
+                     "必ず run_skill に任せる。複数あるときは必要な順に依頼し、返った結果を使って回答する。"
+                     "設定の相談だけなら作業は不要。\n" + "\n".join(delegated))
+    return "".join("\n\n" + part for part in parts)
 
 
 def guides(context):

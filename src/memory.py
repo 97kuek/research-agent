@@ -24,6 +24,9 @@ def start(client):
     from . import config, memory_protection
 
     global _store, _team
+    _team = client.auth_test()["team_id"]
+    if not _team:
+        raise ValueError("Slack のワークスペースが分かりません。")
     directory = config.RUNTIME_DIR / "memory"
     try:
         _store = memory_protection.open_store(config.RUNTIME_DIR, config.ENV_FILE)
@@ -32,10 +35,12 @@ def start(client):
             raise RuntimeError("メモリーを安全に開けないため起動を停止します。") from exc
         log.warning("memory disabled (%s)", type(exc).__name__)
         return
-    _team = client.auth_test()["team_id"]
-    if not _team:
-        raise ValueError("Slack のワークスペースが分かりません。")
     log.info("memory ready")
+
+
+def workspace_id():
+    """個人設定の保存先は Bot が接続したワークスペースで決める。"""
+    return _team
 
 
 def admins():

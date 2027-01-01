@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from . import config, controls, experiments, jobs, memory, model_updates, notion, profiles
 from . import request_tools, research_review, sessions, skills, slack_delivery, slack_reader, weekly_report, workspace
+from . import skill_execution, skill_settings
 from .prompts import render
 from .usage import Usage
 
@@ -45,13 +46,15 @@ def _target(client, store, run, *, delivering=False):
 
 
 @contextmanager
-def _scheduled_tools(client, store, run, profile, env, memories=None):
+def _scheduled_tools(client, store, run, profile, env, memories=None, *, model=None, usage=None):
     owner, channel, grant = run["owner"], run["channel"], run.get("notion")
     context = {}
     if memories and memories.shared:
         context.update(scheduled_memory=True, shared_memory=True)
     if run["thread"] and profile.research:
         context["scheduled_research"] = True
+        if model:
+            skill_settings.configure(context, owner, model, profile.effort)
     if grant:
         binding, add = notion.grant(owner, channel, grant)
         context["notion"] = {binding.key: {"name": binding.name, "write": add, "kind": binding.kind}}
@@ -76,7 +79,8 @@ def _scheduled_tools(client, store, run, profile, env, memories=None):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         request_tools.write_context(root, context)
-        with request_tools.serve_reader(root, context, env, call):
+        with skill_execution.serve(root, context, env, call, profile=profile, usage=usage,
+                                   authorized=lambda: _target(client, store, run) is not None):
             yield replace(profile, request_dir=root, prompt=profile.prompt + skills.instructions(context))
 
 
@@ -127,7 +131,8 @@ def execute(client, store, run, run_turn):
                 return
             prompt += "\n\n" + summary
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
-        with _scheduled_tools(client, store, run, memories.profile(profile), env, memories) as prepared:
+        with _scheduled_tools(client, store, run, memories.profile(profile), env, memories,
+                              model=model, usage=usage) as prepared:
             result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, model,
                                         prepared, usage, env, 0)
     except Exception as exc:

@@ -654,10 +654,13 @@ def run_turn(client, channel, thread_ts, prompt, resume, model, profile, usage, 
         except subprocess.TimeoutExpired as exc:
             usage.failed(exc)
             log.warning("CLI timeout reply_id=%s attempt=%d", usage.reply_id, attempt + 1)
+            # 別の CLI が作業中に親だけを再開すると添付や操作が重複する。
+            if usage.delegated:
+                break
             if attempt < continues:
                 post_reply(client, channel, thread_ts, TIMEOUT_NOTICE.format(minutes=minutes))
                 prompt = render("timeout", minutes=minutes)
-    return TIMEOUT_GIVE_UP.format(minutes=minutes, times=continues + 1), session, True
+    return TIMEOUT_GIVE_UP.format(minutes=minutes, times=attempt + 1), session, True
 
 
 def _request_profile(client, channel, thread_ts, *, approving=False):
@@ -744,12 +747,12 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         current = threadstate.get(key)
         if not _ready_to_run(turn, current, automatic=automatic, waited=bool(selected.get("turns"))):
             return
-        reader = turn.prepare_context(current, Path(directory), thread_brief)
+        turn.prepare_context(current, Path(directory), thread_brief)
         if not _begin_operation(turn, current):
             return
         status = StatusReporter(client, channel, thread)
         usage = Usage(key, turn.model, turn.profile.effort, turn.resume, feedback_mode)
-        outcome = _execute_turn(turn, reader, usage, status)
+        outcome = _execute_turn(turn, usage, status)
         _deliver_turn(turn, outcome, usage, status)
 
 
@@ -803,14 +806,14 @@ def _failure_message(approved, failure):
     return reason + "このスレッドで「どこまで進んだ？」と聞くと、続きから確認できます。"
 
 
-def _execute_turn(turn, reader, usage, status):
+def _execute_turn(turn, usage, status):
     """モデルを呼ぶ範囲だけ参照ツールを開く。配信の前に進捗表示を止める。"""
     status.start()
     requests = []
     try:
         if turn.memories.interactive and turn.resume:
             turn.save_session(turn.resume)
-        with reader:
+        with turn.reader(usage):
             result, session, error = _run_conversation(turn, usage)
         if not error and turn.tools and turn.owner in ALLOWED_USER_IDS:
             result, requests = _prepare_actions(turn, result)

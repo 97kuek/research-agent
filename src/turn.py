@@ -110,6 +110,7 @@ class Turn:
             # 再起動から同じ依頼を再開するときだけ、作成済みの資料を引き継ぐ。
             self.outbox = workspace.outbox_dir(profile.work_dir, f"reply-{self.channel}-{self.ts}")
             profile = profiles.with_outbox(profile, self.outbox)
+        self.skill_profile = profile
         settings = render("model_settings", default=MODELS[self.defaults[0]]["id"], default_effort=self.defaults[1],
                           model=MODELS[self.model]["id"], effort=profile.effort)
         self.profile = replace(profile, turn_hint="\n".join(filter(None, (profile.turn_hint, settings))))
@@ -141,9 +142,9 @@ class Turn:
         self.pending = {}
         self.review = self.after = None
         if self.feedback:
-            return nullcontext()
+            return
         run = current.get("experiment")
-        reader = self._prepare_tools(current, run)
+        self._prepare_tools(current, run)
         self._prepare_session(current)
         self._add_context(current, run, thread_brief)
         if not self.approval_ids:
@@ -151,24 +152,27 @@ class Turn:
             self.pending = {item["id"]: item["command"] for item in commands if item["owner"] == self.owner}
             if self.pending:
                 self.extra += "\n\n" + render("pending_review", commands=json.dumps(self.pending, ensure_ascii=False))
-        return reader
 
     def _prepare_tools(self, current, run):
         if self.approval_ids or self.owner not in self.allowed:
-            return nullcontext()
+            return
         self.tools, self.rows = controls.prepare(
             self.directory, self.owner, self.channel, self.thread, self.target, memories=self.memories, defaults=self.defaults,
             mentions_only=current.get("mentions_only", False), research=self.profile.research,
             experiments=self.profile.experiments, notion_access=bool(self.linked) if self.use_notion else None,
             external=self.profile.external, paper=experiments.can_publish(run, self.owner, self.channel, self.target),
+            selection=(self.model, self.profile.effort),
         )
         self.profile = replace(self.profile, request_dir=self.directory,
                                prompt=self.profile.prompt + "\n\n" + interactive(self.tools))
-        if not (self.tools.get("activity") or self.use_notion or self.memories.interactive or self.memories.shared):
+
+    def reader(self, usage):
+        if not self.tools or not (self.tools.get("activity") or self.use_notion
+                                  or self.memories.interactive or self.memories.shared):
             return nullcontext()
         return controls.reader(
             self.client, self.channel, self.owner, self.allowed, self.target, self.directory, self.tools, self.env,
-            connection=self.linked, memories=self.memories, request_ts=self.ts,
+            connection=self.linked, memories=self.memories, request_ts=self.ts, profile=self.skill_profile, usage=usage,
             pending_scope=lambda selected: self._operation_scope(self.scope, selected or self.defaults[0]),
         )
 
@@ -183,8 +187,11 @@ class Turn:
             self.prompt = render("late_request") + "\n" + self.prompt
         prior_review = same_scope and any(
             threadstate.personal_review(row, self.owner, self.target) for row in previous.get("exchanges", []))
+        scope = self.memories.session_scope(self.scope)
+        if self.tools.get("skill_options"):
+            scope = [*scope, {"user": self.owner, "skill_models": self.tools.get("skill_models", {})}]
         self.resume, self.cli_scope = sessions.for_turn(
-            self.key, self.provider, self.memories.session_scope(self.scope), self.owner, self.target,
+            self.key, self.provider, scope, self.owner, self.target,
             review=self.review and not self.review.get("shared"), prior_review=prior_review,
         )
         if self.profile.transient:
@@ -224,6 +231,7 @@ class Turn:
             if prior and history:
                 history += "\n前の添付ファイル\n" + "\n".join(prior)
         files = tuple(dict.fromkeys([*map(Path, prior), *self.files]))
+        self.skill_profile.attachments = files
         return self.prompt + history + self.extra, replace(self.profile, attachments=files)
 
     def take_followups(self, reply_id, has_followups):

@@ -3,11 +3,12 @@
 import json
 import logging
 import tempfile
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 from . import config, controls, experiment_records, experiment_run, figure_candidates, figures
-from . import memory, request_tools, research_memory, skills, slack_reader
+from . import memory, request_tools, research_memory, skill_execution, skill_settings, skills, slack_reader
 from .prompts import experiment_result, render
 from .usage import Usage
 
@@ -107,14 +108,14 @@ def prepare(client, key, run, profile, tail, points, run_turn):
     return report
 
 
-def _report_profile(profile, ctx, root, effort):
+def _report_profile(profile, root, effort):
     """対話の権限を引き継がず、終了報告で必要なスキルと読み取り専用のツールを渡す。"""
     settings = json.loads(profile.settings)
     settings["autoMemoryEnabled"] = False
     settings["permissions"]["allow"] = []
     settings["permissions"]["deny"].extend(["Bash", "Edit", "Write", "WebFetch", "WebSearch", "Agent"])
     return replace(profile, name="experiment-report", guard=False, settings=json.dumps(settings),
-                   prompt=profile.prompt + skills.instructions(ctx), effort=effort, request_dir=root)
+                   effort=effort, request_dir=root)
 
 
 def _analyze(client, key, run, profile, tail, run_turn, groups):
@@ -131,6 +132,7 @@ def _analyze(client, key, run, profile, tail, run_turn, groups):
     profile = memories.profile(profile)
     if profile.research:
         ctx["paper_thread"] = thread
+        skill_settings.configure(ctx, run["owner"], choice["model"], choice["effort"])
     profile = controls.improved(profile, channel)
     if groups:
         ctx["metrics"] = figures.summary(groups)
@@ -146,7 +148,19 @@ def _analyze(client, key, run, profile, tail, run_turn, groups):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         request_tools.write_context(root, ctx)
-        review = _report_profile(profile, ctx, root, choice["effort"])
+        review = _report_profile(profile, root, choice["effort"])
+
+        @contextmanager
+        def checkpoint():
+            # 図を選んだ後で担当 CLI が失敗した場合は、直前の確認状態に戻す。
+            with plots.lock:
+                preview, selected = plots.preview, plots.selected
+            try:
+                yield
+            except Exception:
+                with plots.lock:
+                    plots.preview, plots.selected = preview, selected
+                raise
 
         def read(name, args):
             if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, controls.scope(base_profile)):
@@ -173,8 +187,10 @@ def _analyze(client, key, run, profile, tail, run_turn, groups):
         env = {"AGENT_THREAD": "experiment:" + run["id"]}
         usage = Usage(key, choice["model"], review.effort, None, False, experiment=True)
         try:
-            with request_tools.serve_reader(root, ctx, env, read):
-                result, _, failed = run_turn(client, channel, thread, prompt, None, choice["model"], review, usage, env, 0)
+            with skill_execution.serve(root, ctx, env, read, profile=review, usage=usage, checkpoint=checkpoint,
+                                       authorized=lambda: experiment_run.current_profile(client, run)):
+                main = replace(review, prompt=review.prompt + skills.instructions(ctx))
+                result, _, failed = run_turn(client, channel, thread, prompt, None, choice["model"], main, usage, env, 0)
         except Exception as exc:
             usage.failed(exc)
             log.error("experiment analysis failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)
