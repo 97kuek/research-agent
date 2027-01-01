@@ -2,6 +2,7 @@
 
 import json
 import logging
+import time
 from contextlib import nullcontext
 from dataclasses import replace
 from decimal import Decimal
@@ -334,7 +335,18 @@ def serve_tools(client, channel, owner, allowed, target, directory, context, env
                 return result
         if name in ("read_usage_report", "read_paper_history", "read_experiment_timings"):
             profile = profiles.current(client, channel)
-            if not profile or not profile.research or controls.scope(profile) != target:
+            if not profile or profile.external or controls.scope(profile) != target:
+                raise ValueError("この研究の参照範囲を確認できません。")
+            if name == "read_usage_report":
+                if controls.is_admin(channel, owner):
+                    report = weekly_report.totals(client, controls.store(), time.time(), config.SCHEDULE_TIMEZONE)
+                elif profile.research:
+                    report = weekly_report.on_demand(controls.store(), owner, channel, target)
+                else:
+                    raise ValueError("このチャンネルでは利用レポートを確認できません。")
+                context["weekly_read"] = True
+                return report
+            if not profile.research:
                 raise ValueError("この研究の参照範囲を確認できません。")
             if name == "read_paper_history":
                 return slack_reader.paper_history(client, channel, context["paper_thread"], **args)
@@ -342,9 +354,6 @@ def serve_tools(client, channel, owner, allowed, target, directory, context, env
                 if not profile.experiments:
                     raise ValueError("実験の設定が変わりました。")
                 return experiment_run.recent_timings(channel, owner, target)
-            report = weekly_report.on_demand(controls.store(), owner, channel, target)
-            context["weekly_read"] = True
-            return report
         if name in request_tools.NOTION_TOOLS:
             if name == "add_notion_page" and ((memories and memories.restricted)
                                               or (directory / "memory.json").exists()):

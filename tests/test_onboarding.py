@@ -76,9 +76,13 @@ class OnboardingTest(unittest.TestCase):
         root = self.client.chat_postMessage.call_args_list[0].kwargs
         self.assertNotIn("actions", [b["type"] for b in root["blocks"]])
         self.assertIn("毎晩0時", str(root["blocks"]))
-        self.assertNotIn("週報", str(root["blocks"]))
-        review, = controls.store().list("U1", "C1", jobs.REVIEW_JOB)
+        self.assertIn("全研究の合計", str(root["blocks"]))
+        review, = (job for job in controls.store().list("U1", "C1", jobs.REVIEW_JOB) if job["id"] == jobs.REVIEW_JOB)
         self.assertEqual((review["active"], review["cron"]), (1, "0 0 * * *"))
+        weekly, = controls.store().list("U1", "C1")
+        self.assertEqual((weekly["model"], weekly["effort"]), (None, None))
+        self.assertEqual((weekly["id"], weekly["cron"], weekly["timezone"]),
+                         (jobs.weekly_id("C1"), "0 19 * * 5", config.SCHEDULE_TIMEZONE))
         config.ADMIN_CHANNEL_ID = ""
         onboarding.restore()
         self.assertEqual(config.ADMIN_CHANNEL_ID, "C1")
@@ -95,7 +99,24 @@ class OnboardingTest(unittest.TestCase):
         return {"user": {"id": owner}, "channel": {"id": channel}, "actions": [button],
                 "message": {"thread_ts": thread, "ts": f"100.{self.client.chat_postMessage.call_count}"}}
 
-    def test_researcher_invited_before_admin_keeps_the_weekly_when_a_peer_completes_setup(self):
+    def test_admin_welcome_survives_weekly_outage_until_scheduled_sync(self):
+        with patch.object(onboarding.weekly_report, "register", side_effect=OSError()), self.assertLogs(onboarding.log):
+            self.join("C1")
+        self.assertTrue(sessions.is_registered("C1:100.1"))
+        store = controls.store()
+        self.assertFalse(store.list("U1", "C1"))
+        onboarding.weekly_report.sync(self.client, store)
+        weekly, = store.list("U1", "C1")
+        self.assertTrue(jobs.is_weekly(weekly))
+
+    def assert_research_inviter(self, inviter):
+        store = controls.store()
+        scope = controls.scope(profiles.current(self.client, "C2"))
+        self.assertEqual(store.weekly_sources().get("C2"), (inviter, scope))
+        for owner in ("U1", "U2"):
+            self.assertFalse(store.list(owner, "C2"))
+
+    def test_research_inviter_keeps_manual_report_when_a_peer_completes_setup(self):
         self.join("C2", inviter="U2")
         self.join("C2", inviter="U2", subtype="channel_join")
         hint = self.client.chat_postMessage
@@ -108,21 +129,30 @@ class OnboardingTest(unittest.TestCase):
         self.assertIsNone(registry.lookup("C2"))
         self.join("C1")
         card = self.setup_card("C2")
+        other = self.setup_card("C2", thread="10.2")
         for change in (dict(user={"id": "U2"}), dict(message={"thread_ts": "10.1", "ts": "50.2"}),
                        dict(actions=[dict(card["actions"][0], value="C2")]), dict(channel={"id": "G3"})):
             onboarding.respond(self.client, card | change)
             self.assertIsNone(registry.lookup("C2"))
         onboarding.respond(self.client, card)
         onboarding.respond(self.client, card)
-        self.client.chat_update.assert_called_once()
-        completed = self.client.chat_update.call_args.kwargs
-        self.assertEqual((completed["channel"], completed["ts"]), ("C2", card["message"]["ts"]))
-        self.assertIn("研究を始められます", completed["text"])
-        self.assertNotIn("actions", [block["type"] for block in completed["blocks"]])
+        updates = [call.kwargs for call in self.client.chat_update.call_args_list]
+        self.assertCountEqual([post["ts"] for post in updates], [card["message"]["ts"], other["message"]["ts"]])
+        for completed in updates:
+            self.assertEqual(completed["channel"], "C2")
+            self.assertIn("研究を始められます", completed["text"])
+            self.assertNotIn("actions", [block["type"] for block in completed["blocks"]])
         self.assertEqual(registry.lookup("C2"), self.research / "paper-comparison")
         self.assertEqual(config.ADMIN_CHANNEL_ID, "C1")
-        self.assertEqual(len(controls.store().list("U2", "C2")), 1)
-        self.assertFalse(controls.store().list("U1", "C2"))
+        posts = self.client.chat_postMessage.call_count
+        onboarding.respond(self.client, other)
+        self.assertEqual(self.client.chat_update.call_count, 2)
+        self.assertEqual(self.client.chat_postMessage.call_count, posts)
+        self.assert_research_inviter("U2")
+        scope = controls.scope(profiles.current(self.client, "C2"))
+        self.assertTrue(onboarding.weekly_report.on_demand(controls.store(), "U2", "C2", scope))
+        with self.assertRaises(ValueError):
+            onboarding.weekly_report.on_demand(controls.store(), "U1", "C2", scope)
 
     def test_setup_card_survives_channel_and_profile_outages_then_retries_only_the_display(self):
         card = self.setup_card("C1")
@@ -153,7 +183,7 @@ class OnboardingTest(unittest.TestCase):
             self.assertFalse(store.list("U2", "C2"))
             self.assertFalse(store.list("U1", "C2"))
         onboarding.weekly_report.sync(self.client, store)
-        self.assertEqual(len(store.list("U2", "C2")), 1)
+        self.assert_research_inviter("U2")
 
     def test_unverified_invites_cannot_select_an_admin_or_create_research(self):
         for admin in ("", "C1"):
@@ -181,13 +211,11 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         root = self.client.chat_postMessage.call_args_list[0].kwargs
         self.assertNotIn("actions", [b["type"] for b in root["blocks"]])
-        for part in ("参加者に見えます", "Europe/London", "毎晩0時", "週報を止めて", "料金"):
+        for part in ("参加者に見えます", "Europe/London", "毎晩0時", "料金"):
             self.assertIn(part, str(root["blocks"]))
+        self.assertNotIn("週報", str(root["blocks"]))
         self.assertTrue(sessions.is_registered(sessions.thread_key("C2", "100.1")))
-        weekly, = controls.store().list("U1", "C2", "any")
-        self.assertEqual((weekly["model"], weekly["effort"]), (None, None))
-        self.assertEqual((weekly["id"], weekly["cron"], weekly["timezone"]),
-                         (jobs.weekly_id("C2"), "0 19 * * 5", "Europe/London"))
+        self.assert_research_inviter("U1")
 
     def test_setup_is_only_offered_to_an_allowed_member_in_an_unconfigured_internal_channel(self):
         config.ADMIN_CHANNEL_ID = "C1"
@@ -210,15 +238,12 @@ class OnboardingTest(unittest.TestCase):
         self.client.chat_postMessage.assert_called_once()
         self.assertFalse(sessions.is_registered("C2:100.1"))
         store = controls.store()
-        weekly, = store.list("U1", "C2", "any")
-        self.assertEqual(weekly["id"], jobs.weekly_id("C2"))
         onboarding.offer_setup(self.client, "C2", "U2", thread="10.1")
         self.client.chat_postEphemeral.assert_not_called()
         self.assertFalse(sessions.is_registered("C2:100.1"))
         self.assertEqual(threadstate.review_targets()["C2"]["owner"], "U1")
         onboarding.weekly_report.sync(self.client, store)
-        self.assertEqual(store.list("U1", "C2", "any"), [weekly])
-        self.assertFalse(store.list("U2", "C2", "any"))
+        self.assert_research_inviter("U1")
         self.client.chat_postMessage.assert_called_once()
 
     def test_weekly_retry_retains_first_inviter_and_workspace_after_other_members_join_and_talk(self):
@@ -233,12 +258,9 @@ class OnboardingTest(unittest.TestCase):
         with patch.object(controls, "scope", return_value="other"):
             onboarding.research_review.track("C2", "U2", "other", "100.1")
             onboarding.weekly_report.sync(self.client, store)
-        self.assertEqual(store.weekly_targets({}), {"C2": {"owner": "U1", "scope": scope}})
         onboarding.research_review.track("C2", "U2", scope, "100.2")
         onboarding.weekly_report.sync(self.client, store)
-        weekly, = store.list("U1", "C2", "any")
-        self.assertEqual((weekly["id"], weekly["scope"]), (jobs.weekly_id("C2"), scope))
-        self.assertFalse(store.list("U2", "C2", "any"))
+        self.assert_research_inviter("U1")
         self.assertEqual(threadstate.review_targets()["C2"]["owner"], "U2")
 
     def test_unregistered_existing_folder_cannot_fall_back_to_shared_workspace(self):
@@ -252,6 +274,14 @@ class OnboardingTest(unittest.TestCase):
         self.assertNotIn(str(folder), str(self.client.chat_postMessage.call_args))
         self.assertIsNone(profiles.from_info(self.channels["C2"]))
         self.assertFalse(list(folder.iterdir()))
+        profiles.CHANNELS_FILE.with_suffix(".local.toml").write_text(
+            f'[paper-comparison]\nprofile = "research"\nwork_dir = "{folder}"\n'
+        )
+        onboarding.offer_setup(self.client, "C2", "U1", thread="10.2")
+        self.join("C2", inviter="U1")
+        self.assertEqual(self.client.chat_postMessage.call_count, 3)
+        self.assertEqual(threadstate.review_targets()["C2"]["owner"], "U2")
+        self.assert_research_inviter("U2")
 
     def test_explicit_channel_configuration_keeps_the_existing_research_folder(self):
         config.ADMIN_CHANNEL_ID = "C1"
@@ -357,6 +387,27 @@ class InvitationTest(BotTestCase):
         self.assertIn("Sol 6.2 (medium) / トークン数未取得", greeting["blocks"][-1]["elements"][0]["text"])
         self.assertNotIn("tokens", greeting["text"])
         self.assertTrue(threadstate.get(self.KEY)["research_intro"])
+
+    def test_delayed_invitation_runs_first_request_once_in_the_new_research_folder(self):
+        event = {"channel": "C1", "user": "U1", "text": "<@UBOT> Opus high この研究で何を試せばいい？"}
+        with patch.multiple(config, ADMIN_CHANNEL_ID="", ADMIN_USER_IDS={"U9"}):
+            self.invite()
+            self.bot.on_mention(dict(event, ts="110.1"), self.client, self.context)
+            self.assertIsNone(profiles.current(self.client, "C1"))
+            self.assertIsNone(registry.lookup("C1"))
+            self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], onboarding.WAIT_FOR_ADMIN)
+            self.claude.assert_not_called()
+        with patch.object(self.bot.slack_delivery, "post_reply", return_value="110.3") as reply:
+            self.bot.on_mention(dict(event, ts="110.2"), self.client, self.context)
+        self.assertEqual(reply.call_count, 2)
+        self.assertTrue(all(call.args[1:3] == ("C1", "110.2") for call in reply.call_args_list))
+        self.generation.assert_not_called()
+        self.claude.assert_called_once()
+        prompt, _, model_id, profile, *_ = self.claude.call_args.args
+        self.assertIn("この研究で何を試せばいい？", prompt)
+        self.assertEqual((model_id, profile.effort), (config.MODELS["opus"]["id"], "high"))
+        self.assertEqual(profile.work_dir, self.folder / "research" / "paper-review")
+        self.assertEqual(profile.work_dir, registry.lookup("C1"))
 
     def test_configured_channels_skip_empty_mentions_and_reply_to_questions_normally(self):
         self.invite()

@@ -16,13 +16,18 @@ from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 
 log = logging.getLogger(__name__)
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
-MENTIONS_ONLY = "このスレッドではメンションされたときだけ返信します。"
 CARD_TTL = 3600  # 実験の開始と Notion の更新を確認できる時間
+MENTIONS_ONLY = "このスレッドではメンションされたときだけ返信します。"
 _store = lru_cache(maxsize=1)(jobs.Store)
 
 
 def store():
     return _store(threadstate.THREADS_FILE.with_name("jobs.sqlite3"))
+
+
+def is_admin(channel, owner, *, external=False):
+    return (not external and channel == config.ADMIN_CHANNEL_ID and owner in config.ADMIN_USER_IDS
+            and owner in config.ALLOWED_USER_IDS)
 
 
 def improvements():
@@ -59,6 +64,8 @@ def current_schedule(card, owner, channel, thread, target, by_id, deleted):
     if (not card.get("ts") or not card.get("token") or "result" in card
             or values.get("owner") != owner or values.get("channel") != channel or values.get("scope") != target):
         return False
+    if _weekly(values) and (not is_admin(channel, owner) or "task" in values and not jobs.totals_only(values)):
+        return False
     if card.get("action") == "save":
         return ("job_id" not in values and values.get("thread") == thread
                 and ("restore_weekly" not in values or deleted is not None and values["restore_weekly"] == deleted))
@@ -71,7 +78,9 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
             notion_access=None, external=False, memories=None, defaults=None):
     """同じチャンネルと作業場で本人が管理する予定を渡す。配信先は Bot 側で照合する。"""
     schedules = store()
-    rows = [row for row in schedules.list(owner, channel) if row["scope"] == target]
+    admin = is_admin(channel, owner, external=external)
+    rows = [row for row in schedules.list(owner, channel)
+            if row["scope"] == target and (row["thread"] or admin)]
     by_id = {row["id"]: row for row in rows}
     fields = request_tools.SCHEDULE_FIELDS
     listing = ("id", "active", *fields, "thread", "next_at", "notion", "last_due_at", "last_status")
@@ -81,7 +90,7 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
         "improvements": bool(not external and config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS),
         "default_model": research or channel == config.ADMIN_CHANNEL_ID,
         "research": research,
-        "admin": not external and channel == config.ADMIN_CHANNEL_ID and owner in config.ADMIN_USER_IDS,
+        "admin": admin,
         "experiments": research and experiments,
         "paper": paper,
         "jobs": [{k: row[k] for k in listing if k in row} for row in rows],
@@ -98,13 +107,14 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
     deleted = None
     if research:
         context["paper_thread"] = thread
-        weekly = jobs.weekly_id(channel) in by_id
-        if not weekly:
-            deleted = schedules.deleted_weekly(owner, channel, target)
-        if weekly or deleted:
-            context["weekly_report"] = True
+    if admin:
+        context["weekly_report"] = True
+        deleted = schedules.deleted_weekly(owner, channel, target)
         if deleted:
             context["restore_weekly"] = True
+    elif (research and channel != config.ADMIN_CHANNEL_ID
+          and schedules.weekly_owner(channel, target) == owner):
+        context["weekly_report"] = True
     card = _cards(f"{channel}:{thread}", "schedule").get(owner, {})
     values = card.get("values", {})
     if (card.get("action") in ("save", "update") and all(k in values for k in fields)
@@ -131,11 +141,27 @@ def _zone(timezone):
     return "日本時間" if timezone == "Asia/Tokyo" else timezone
 
 
+def _weekly(values):
+    return (values.get("restore_weekly") is not None
+            or values.get("job_id", values.get("id")) == jobs.weekly_id(values["channel"]))
+
+
+def _check_weekly(values, profile):
+    if not _weekly(values):
+        return
+    if not is_admin(values["channel"], values["owner"], external=profile.external):
+        raise ValueError("合計の週報は管理チャンネルで管理者が変更できます。")
+    if "task" in values and not jobs.totals_only(values):
+        raise ValueError("合計の週報は配信時刻の変更、一時停止、再開、削除ができます。")
+
+
 def _schedule_fields(values, defaults, *, identify_target):
     timing = jobs.describe(values["cron"])
     lead = values["lead_minutes"]
     zone = _zone(values["timezone"])
     note = f"に配信予定（{zone}）\n・準備は{lead}分前に開始" if lead else f"に開始（{zone}）"
+    if _weekly(values):
+        return {"作業内容": jobs.WEEKLY_TASK, "時刻": f"{timing}に配信（{zone}）"}
     model, effort = jobs.selection(values, defaults)
     selection = f"{model_catalog.model_spec(model, config.MODELS)['label']}（{effort}）"
     if values["model"] is None and values["effort"] is None:
@@ -241,7 +267,7 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
         if not deleted or previous:
             raise ValueError("週報の設定が変わりました。最新の予定を確認してください。")
         values["restore_weekly"] = deleted
-        values["initial_timezone"] = config.SCHEDULE_TIMEZONE
+        model, effort = None, None
     if previous:
         # カードは依頼を受けたスレッドに出し、配信先は元の予定から引き継ぐ。
         values.update(job_id=previous["id"], revision=previous["revision"], thread=previous["thread"] or thread)
@@ -312,6 +338,7 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
     profile = profiles.for_channel(client, values["channel"])
     if not profile or scope(profile) != values["scope"]:
         raise ValueError("作業場か権限が変わりました。改めて依頼してください。")
+    _check_weekly(values, profile)
     defaults = model_updates.defaults_for(values["channel"], profile)
     if action in ("save", "update"):
         due = jobs.next_time(values["cron"], values["timezone"], values["lead_minutes"], time.time())
@@ -374,6 +401,7 @@ def respond_schedule(client, key, owner, message_ts, action):
         try:
             if scope(profile) != values.get("scope"):
                 raise ValueError("作業場か権限が変わりました。改めて依頼してください。")
+            _check_weekly(values, profile)
             if operation in ("save", "update"):
                 if values.get("notion"):
                     notion.grant(owner, channel, values["notion"])

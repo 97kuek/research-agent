@@ -43,7 +43,6 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual((row["task"], row["next_at"], row["notion"]), ("集計", 123, ""))
         with store._db() as db:
             self.assertEqual(db.execute("SELECT owner FROM weekly WHERE channel='C3'").fetchone()[0], "U1")
-            self.assertEqual(db.execute("SELECT initial_timezone FROM weekly WHERE channel='C3'").fetchone()[0], "UTC")
         self.assertEqual(store.deleted_weekly("U1", "C1", "study"), 4)
         self.assertIsNone(store.deleted_weekly("U2", "C1", "study"))
         self.assertIsNone(store.deleted_weekly("U1", "C2", "study"))
@@ -60,42 +59,29 @@ class ScheduleTest(unittest.TestCase):
         store.finish(run["run_id"], "access_changed")
         self.assertEqual(store.claim(midnight + 86400)["channel"], "C2")
 
-    def test_only_unedited_weekly_defaults_migrate_without_changing_next_delivery(self):
-        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
-        store = Store(path)
+    def test_consolidation_retires_only_channel_weeklies_and_never_delivers_old_content(self):
+        store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db")
         params = dict(owner="U1", scope="study", timezone="Asia/Tokyo", now=0)
-        store.ensure_weekly(channel="C3", **params)
-        pending, = store.list("U1", "C3", "")
-        run = store.claim(pending["next_at"])
-        store.complete(run["run_id"], "{}", pending["next_at"])
-        for channel in ("C1", "C2"):
+        for channel in ("C1", "C2", "C3"):
             store.ensure_weekly(channel=channel, **params)
+        due = store.list("U1", "C1")[0]["next_at"]
+        for _ in range(3):
+            run = store.claim(due)
+            store.complete(run["run_id"], '{"text":"研究内容"}', due)
+        regular = store.save(**params, channel="C2", thread="1.2", task="集計", cron="0 8 * * *",
+                             model="opus", effort="high")
         with store._db(write=True) as db:
-            db.execute("UPDATE jobs SET model='sonnet', effort='medium'")
-        weekly, = store.list("U1", "C1", "any")
-        store.save(**dict(params, channel="C2", thread="1.2", job_id=weekly_id("C2"), revision=1,
-                          task=weekly["task"], cron=weekly["cron"], timezone=weekly["timezone"],
-                          model="haiku", effort="medium"))
-        store = Store(path)
-        current, = store.list("U1", "C1", "any")
-        edited, = store.list("U1", "C2", "any")
-        self.assertEqual((current["model"], current["effort"], current["next_at"]), (None, None, weekly["next_at"]))
-        self.assertEqual((edited["model"], edited["effort"]), ("haiku", "medium"))
-        ready = store.take_ready(pending["next_at"])
-        self.assertEqual((ready["run_id"], ready["model"]), (run["run_id"], "sonnet"))
-        store.finish(ready["run_id"], "sent")
-        self.assertIsNone(store.list("U1", "C3", "")[0]["model"])
-
-        # 旧週報を待機中に再起動し、次週まで停止した場合も、次の回はチャンネルの既定に従う。
-        path = path.with_name("waiting.db")
-        store = Store(path)
-        store.ensure_weekly(channel="C1", **params)
-        with store._db(write=True) as db:
-            db.execute("UPDATE jobs SET model='sonnet', effort='medium'")
-        run = store.claim(weekly["next_at"])
-        store.complete(run["run_id"], '{"retry_at": 1}', run["due_at"], retry_start=True)
-        following = Store(path).claim(run["next_at"])
-        self.assertEqual((following["model"], following["effort"], following["revision"]), (None, None, 2))
+            db.execute("UPDATE jobs SET task='旧週報', model='sol', effort='medium' WHERE thread=''")
+        store.consolidate_weekly("C1")
+        store.consolidate_weekly("C1")
+        self.assertIsNone(store.take_ready(due))
+        self.assertEqual(store.list("U1", "C2"), [regular])
+        self.assertFalse(store.list("U1", "C3"))
+        self.assertEqual(set(store.weekly_sources()), {"C1", "C2", "C3"})
+        current, = store.list("U1", "C1")
+        self.assertEqual((current["model"], current["effort"], current["revision"]), (None, None, 2))
+        self.assertEqual(current["next_at"], due + 7 * 86400)
+        self.assertIn("全研究", current["task"])
 
     def test_weekly_is_seeded_once_and_keeps_edits_pause_and_deletion_across_restarts(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"

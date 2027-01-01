@@ -23,7 +23,10 @@ log = logging.getLogger(__name__)
 def _current(store, run, profile):
     if profile is None or controls.scope(profile) != run["scope"] or not store.current(run["run_id"]):
         return False
-    return bool(run["thread"]) or (jobs.is_weekly(run) and profile.research)
+    if run["thread"]:
+        return True
+    return (jobs.is_weekly(run) and jobs.totals_only(run)
+            and controls.is_admin(run["channel"], run["owner"], external=profile.external))
 
 
 def _target(client, store, run, *, delivering=False):
@@ -105,17 +108,18 @@ def execute(client, store, run):
     if profile is None:
         store.finish(rid, "access_changed")
         return
-    weekly = jobs.is_weekly(run)
-    if weekly:
+    if jobs.is_weekly(run):
         try:
-            summary = weekly_report.materials(run, scheduled=True)
+            summary = weekly_report.totals(client, store, run["due_at"], run["timezone"], scheduled=True)
         except Exception as exc:
             log.warning("weekly aggregation failed run_id=%s (%s)", rid, type(exc).__name__)
             store.complete(rid, json.dumps({"error": True, "text": "今週の利用記録を集計できませんでした。"}), time.time())
             return
         if summary is None:
             store.finish(rid, "skipped")
-            return
+        else:
+            store.complete(rid, json.dumps({"text": summary, "error": False}, ensure_ascii=False), time.time())
+        return
     model, effort = jobs.selection(run, model_updates.defaults_for(run["channel"], profile))
     profile = controls.improved(profile, run["channel"])
     outbox = _outbox(profile, run)
@@ -123,11 +127,9 @@ def execute(client, store, run):
     due = datetime.fromtimestamp(run["due_at"], ZoneInfo(run["timezone"]))
     prompt = render("scheduled", due=due, timezone=run["timezone"], task=run["task"])
     key = f"scheduled:{rid}"
-    usage = Usage(key, model, effort, task="scheduled_weekly" if weekly else "scheduled", channel=run["channel"])
+    usage = Usage(key, model, effort, task="scheduled", channel=run["channel"])
     memories = memory.prepare(client, run["owner"], run["channel"], run["scope"])
     try:
-        if weekly:
-            prompt += "\n\n" + summary
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
         with _scheduled_tools(client, store, run, profile, env, memories) as prepared:
             result, _, error = isolated.run_once(prompt, model, memories.profile(prepared), usage, env)
@@ -190,13 +192,14 @@ def deliver(client, store, run):
     if not run["thread"]:
         sessions.register_posted(sessions.thread_key(run["channel"], thread))
     # 本文を確定してから添付する。添付中の中断で本文やファイルを二重に送らない。
-    if not payload["error"] and store.save_delivery(rid, None):
+    elif not payload["error"] and store.save_delivery(rid, None):
         slack_delivery.upload_outbox(client, run["channel"], thread, _outbox(profile, run),
                                      can_share=lambda: destination() is not None)
     store.finish(rid, "failed" if payload["error"] else "sent")
 
 
-def sync_review(store):
+def sync_defaults(store):
+    store.consolidate_weekly(config.ADMIN_CHANNEL_ID)
     store.sync_review(owner=min(config.ADMIN_USER_IDS, default=""), channel=config.ADMIN_CHANNEL_ID,
                       timezone=config.SCHEDULE_TIMEZONE, now=time.time())
 
@@ -205,7 +208,7 @@ def start(client, retry_replies):
     """起動時に一度だけ復旧する。CLI の完了を待つ間も準備済みの結果は配信できる。"""
     store = controls.store()
     store.recover()
-    sync_review(store)
+    sync_defaults(store)
     reports = ThreadPoolExecutor(max_workers=2, thread_name_prefix="experiment-report")
 
     def retry():

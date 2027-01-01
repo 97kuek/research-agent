@@ -12,7 +12,6 @@ from unittest import mock
 from bot_case import BotTestCase, discover_notion
 from src import config, controls, feedback, jobs, notion, profiles, request_tools, threadstate, weekly_report
 from src.turn import serve_tools
-from src.prompts import render
 
 
 class ControlsTest(BotTestCase):
@@ -622,7 +621,8 @@ class ControlsTest(BotTestCase):
                 self.press(self.client.chat_update.call_args.kwargs)
                 self.assertEqual(self.tasks()[0]["cron"], cron)
 
-    def test_deleted_weekly_is_manual_until_owner_confirms_reinstatement(self):
+    def test_admin_can_restore_weekly_and_change_only_its_timing(self):
+        self.enterContext(mock.patch.multiple(config, ADMIN_CHANNEL_ID="C1", ADMIN_USER_IDS={"U1"}))
         profile = self.research_profile()
         store = controls.store()
         scope = controls.scope(profile)
@@ -630,10 +630,6 @@ class ControlsTest(BotTestCase):
         weekly = jobs.weekly_id("C1")
         store.change(weekly, 1, "U1", "C1", "100.1", "delete", now=0)
         self.assertFalse(weekly_report.register(store, "C1", "U1", profile))
-        self.assertIn("利用レポート", weekly_report.on_demand(store, "U1", "C1", scope))
-        for owner, target in (("U2", scope), ("U1", "other")):
-            with self.assertRaises(ValueError):
-                weekly_report.on_demand(store, owner, "C1", target)
         with mock.patch.object(config, "SCHEDULE_TIMEZONE", "America/New_York"):
             self.request("schedule_task", {"restore_weekly": True})
         self.assertTrue(self.runs[-1][2]["weekly_report"])
@@ -647,34 +643,23 @@ class ControlsTest(BotTestCase):
         self.assertGreater(job["revision"], 1)
         self.assertIsNone(store.deleted_weekly("U1", "C1", scope))
 
-    def test_weekly_time_edit_shortens_only_the_old_default(self):
-        scope = controls.scope(self.research_profile())
-        store = controls.store()
-        old = """「Research Agent 利用レポート」とねぎらいの一言で始め、このチャンネルの直近7日間を短く振り返る。見出しごとに改行する。
-- 今週の実験　終了件数と内訳。研究の問いに関わる発見を実験ノート（EXPERIMENTS.sqlite3）で確認できたら、数値と元の実験へのリンクを一つ添える。
-- 使用したモデル　モデル名と回数を利用の多い順に示す。件数と詳しさは今週の利用状況に合わせる。
-- 今週改善したこと　この研究で変わったことを、次の依頼で何が楽になるかが伝わる一文で示す。
-- Tips　来週この Bot に頼めることを、Slack にそのまま書ける一文で。利用回数だけでモデルの得意分野を決めない。"""
-        store.ensure_weekly(owner="U1", channel="C1", scope=scope, timezone=config.SCHEDULE_TIMEZONE, now=0)
-        weekly = jobs.weekly_id("C1")
-        with store._db(write=True) as db:
-            db.execute("UPDATE jobs SET task=?, model='opus', effort='medium' WHERE id=?", (old, weekly))
-        self.request("schedule_task", {"job_id": weekly, "cron": "0 18 * * 5"})
+        self.assertEqual((job["model"], job["effort"]), (None, None))
+        self.request("schedule_task", {"job_id": weekly, "cron": "0 19 * * 5"}, "100.3")
         body = self.posted_card()["blocks"][0]["text"]["text"]
-        self.assertIn(render("weekly_task").strip(), body)
-        self.assertNotIn("Tips", body)
+        listing = request_tools._call(self.folder, self.runs[-1][2], "list_tasks", {})
+        listed, = json.loads(listing["content"][0]["text"])
+        self.assertEqual(listed["task"], jobs.WEEKLY_TASK)
+        self.assertNotIn("model", listed)
+        self.assertIn(jobs.WEEKLY_TASK, body)
+        self.assertNotIn("チャンネルの既定", body)
         for label in ("19:00", "18:00", "チャンネルの新しい親投稿"):
             self.assertIn(label, body)
         self.press()
-        custom = old + "\n- 今週の追試を別にまとめる。"
-        self.request("schedule_task", {"job_id": weekly, "task": custom}, "100.2")
-        self.assertIn(custom, self.posted_card()["blocks"][0]["text"]["text"])
-        self.press()
-        self.assertEqual(self.tasks()[0]["task"], custom)
-        self.assertIn(custom, weekly_report.on_demand(store, "U1", "C1", scope))
-        claim = store.claim(self.tasks()[0]["next_at"])
-        self.assertEqual(claim["task"], custom)
-        self.assertNotIn("Tips", weekly_report.materials(claim))
+        self.assertEqual(self.tasks()[0]["cron"], "0 19 * * 5")
+        with self.assertRaisesRegex(ValueError, "配信時刻"):
+            controls.preview(self.client, "C1:100.1", "U1", None, None, scope,
+                             {**jobs.weekly_settings("UTC"), "job_id": weekly, "task": "研究名を載せる"},
+                             {weekly: self.tasks()[0]})
 
     def test_schedule_edit_reconfirms_the_specific_delivery_prepared_after_preview(self):
         job = self.register_schedule(notion="add:" + self.connect_notion().key)

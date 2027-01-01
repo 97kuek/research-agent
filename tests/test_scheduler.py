@@ -81,123 +81,87 @@ class SchedulerTest(SchedulerCase):
         self.assertEqual(cli.call_args.args[2], fixed)
         self.assertEqual(json.loads((self.root / "usage.jsonl").read_text())["model"], fixed)
 
-    def test_only_idle_standard_weekly_delivery_is_skipped_and_next_week_still_runs(self):
-        self.store.change(self.job["id"], 1, "U1", "C1", "100.1", "delete", self.start)
-        with mock.patch.object(weekly_report.time, "time", return_value=self.start):
-            weekly_report.register(self.store, "C1", "U1", self.profile)
-        job, = self.store.list("U1", "C1", "")
-        due = job["next_at"]
-        path = self.root / "usage.jsonl"
-        event = dict(reply_id="a", channel="C2", model="opus", success=True,
-                     timestamp=datetime.fromtimestamp(due - 10).astimezone().isoformat())
-        path.write_text(json.dumps(event) + "\n")
-        with mock.patch.object(weekly_report.time, "time", return_value=due):
-            run = self.store.claim(due)
-            with (mock.patch.object(scheduler, "Usage") as usage,
-                  mock.patch.object(scheduler.memory, "prepare") as memories):
-                scheduler.execute(self.client, self.store, run)
-            usage.assert_not_called()
-            memories.assert_not_called()
-            self.turn.assert_not_called()
-            self.assertIsNone(self.store.take_ready(due))
-            self.assertIn("利用レポート", weekly_report.on_demand(self.store, "U1", "C1", job["scope"]))
-            with mock.patch.object(config, "SCHEDULE_TIMEZONE", "America/New_York"):
-                self.assertIsNone(weekly_report.materials(run, scheduled=True))
-                changed = run | {"timezone": config.SCHEDULE_TIMEZONE}
-                self.assertTrue(weekly_report.materials(changed, scheduled=True))
-            for change in (dict(task="今週の進捗を報告"), dict(cron="0 8 * * 5"), dict(model="opus")):
-                with self.subTest(change=change):
-                    self.assertTrue(weekly_report.materials(run | change, scheduled=True))
-            with mock.patch.object(controls.Improvements, "applied_since", return_value=["集計方法を変更"]):
-                self.assertIn("集計方法を変更", weekly_report.materials(run, scheduled=True))
-            experiment = dict(channel="C1", id="e", title="再測定", owner="U1", scope=job["scope"], ended=due - 1, code=1)
-            with mock.patch.object(threadstate, "experiments", return_value={"C1:1.2": experiment}):
-                self.assertIn("再測定", weekly_report.materials(run, scheduled=True))
-            path.unlink()
-            self.assertIn("利用記録を確認できません", weekly_report.materials(run, scheduled=True))
-        next_job, = self.store.list("U1", "C1", "")
-        self.assertEqual(next_job["last_status"], "skipped")
-        next_due = next_job["next_at"]
-        self.assertEqual(next_due, due + 7 * 86400)
-        event.update(channel="C1", timestamp=datetime.fromtimestamp(next_due - 10).astimezone().isoformat())
-        path.write_text(json.dumps(event) + "\n")
-        with mock.patch.object(weekly_report.time, "time", return_value=next_due):
-            scheduler.execute(self.client, self.store, self.store.claim(next_due))
-        self.turn.assert_called_once()
-        # 一時的なロックが解けたらスレッドの登録だけをやり直す。
-        with mock.patch.object(sessions, "register", wraps=sessions.register,
-                               side_effect=[sqlite3.OperationalError("busy"), mock.DEFAULT]):
-            self.deliver(self.store.take_ready(next_due))
-        self.assertTrue(sessions.is_registered("C1:200.1"))
-        self.post.assert_called_once()
-        self.upload.assert_called_once()
-        self.assertEqual(self.store.list("U1", "C1", "")[0]["last_status"], "sent")
-
-    def test_weekly_report_uses_only_this_research_and_posts_a_new_thread(self):
+    def test_weekly_totals_go_only_to_admin_and_details_stay_in_the_original_research(self):
         self.store.change(self.job["id"], 1, "U1", "C1", "100.1", "delete", self.start)
         scope = self.params["scope"]
-        threadstate.update("_research_review:C1", scope=scope, owner="U1")
+        self.enterContext(mock.patch.multiple(config, ADMIN_CHANNEL_ID="C9", ADMIN_USER_IDS={"U1"}))
+        self.client.conversations_info.side_effect = lambda channel: {
+            "channel": dict(self.info, id=channel, is_ext_shared=channel == "C3" or self.info["is_ext_shared"])}
+        self.lookup.side_effect = lambda info: (profiles.load("default") if info["id"] == "C9" else self.profile)
+        for channel in ("C1", "C2", "C3"):
+            self.store.remember_inviter(channel, "U1", scope)
         with mock.patch.object(weekly_report.time, "time", return_value=self.start):
             weekly_report.sync(self.client, self.store)
-        job, = self.store.list("U1", "C1", "100.2")
-        self.assertEqual((job["model"], job["effort"]), (None, None))
-        threadstate.update(scheduler.model_updates.KEY, channels={
-            "C1": dict(id="astra", base="opus", effort="high", base_effort="low")})
+            weekly_report.sync(self.client, self.store)
+        job, = self.store.list("U1", "C9")
+        due = job["next_at"]
+        self.assertEqual(job["cron"], "0 19 * * 5")
+        path = self.root / "usage.jsonl"
+        path.write_text("")
+        scheduler.execute(self.client, self.store, self.store.claim(due))
+        self.assertIsNone(self.store.take_ready(due))
+        job, = self.store.list("U1", "C9")
+        self.assertEqual((job["last_status"], job["next_at"]), ("skipped", due + 7 * 86400))
         due = job["next_at"]
         for i, (channel, when, scope_id, code) in enumerate([
             ("C1", due - 7 * 86400, scope, 0), ("C1", due - 5, scope, 1),
-            ("C2", due - 10, scope, 0), ("C1", due - 30, "other", 0), ("C1", due, scope, 0)
+            ("C2", due - 10, scope, 0), ("C1", due - 30, "other", 0), ("C1", due, scope, 0),
+            ("C3", due - 5, scope, 0),
         ]):
             threadstate.update(f"{channel}:1.{i}", experiment=dict(channel=channel, id=str(i), title=f"確認{i}",
                                owner="U1", scope=scope_id, ended=when, code=code, permalink=f"https://test/{i}"))
-        self.enterContext(mock.patch.multiple(config, ADMIN_CHANNEL_ID="C9", ADMIN_USER_IDS={"U1"}))
         with controls.improvements()._db(write=True) as db:
             for i, (state, source) in enumerate([("all", "C2"), ("source", "C1"), ("source", "C2"),
-                                                 ("undo", "C1"), ("code", "C1")]):
+                                                 ("undo", "C1"), ("code", "C1"), ("source", "C3")]):
                 db.execute("""INSERT INTO improvements (id,admin,source,reason,instruction,reviewed,state)
                               VALUES (?,'C9',?,'確認',?,?,?)""", (str(i), source, f"変更{i}", due - 10, state))
-        models = [("gpt-6.2-sol", 3), ("gpt-6.3-astra", 2), ("claude-opus-5-5", 1), ("gpt-6-luna", 1)]
-        self.enterContext(mock.patch.object(weekly_report.usage_report, "weekly_models", return_value=models))
+        stamp = datetime.fromtimestamp(due - 10).astimezone().isoformat()
+        events = [dict(reply_id=str(i), channel=channel, model=model, success=True, timestamp=stamp)
+                  for i, (channel, model) in enumerate([("C1", "gpt-6.2-sol"), ("C2", "gpt-6.2-sol"),
+                                                       ("C2", "study-name"), ("C3", "claude-opus-5-5")])]
+        path.write_text("".join(json.dumps(event) + "\n" for event in events + events))
         with mock.patch.object(weekly_report.time, "time", return_value=due):
-            context, _ = controls.prepare(self.root, "U1", "C1", "100.3", scope, research=True)
-            env = {}
-            with serve_tools(self.client, "C1", "U1", {"U1"}, scope, self.root, context, env):
-                def read():
-                    return request_tools._call(self.root, context, "read_usage_report", {}, env[request_tools.READER_KEY])
-                manual = read()
-                self.assertFalse(manual["isError"])
-                self.assertTrue(context["weekly_read"])
-                self.info["is_ext_shared"] = True
-                self.assertTrue(read()["isError"])
-                self.info["is_ext_shared"] = False
-            self.assertEqual(self.store.list("U1", "C1", "100.3"), [job])
+            for channel, target in [("C1", scope), ("C9", job["scope"])]:
+                folder = self.root / channel
+                folder.mkdir()
+                context, _ = controls.prepare(folder, "U1", channel, "100.3", target, research=channel == "C1")
+                env = {}
+                with serve_tools(self.client, channel, "U1", {"U1"}, target, folder, context, env):
+                    def read():
+                        return request_tools._call(folder, context, "read_usage_report", {}, env[request_tools.READER_KEY])
+                    manual = read()
+                    self.assertFalse(manual["isError"])
+                    self.assertTrue(context["weekly_read"])
+                    self.info["is_ext_shared"] = True
+                    self.assertTrue(read()["isError"])
+                    self.info["is_ext_shared"] = False
+                reply = manual["content"][0]["text"]
+                if channel == "C1":
+                    self.assertIn(render("weekly_format").strip(), reply)
+                    data = json.loads(reply.splitlines()[-1])
+                    self.assertEqual(data["終了した実験"], {"合計": 2, "成功": 1, "失敗": 1})
+                    self.assertEqual({r["リンク"] for r in data["実験"]}, {"https://test/0", "https://test/1"})
+                    self.assertEqual(data["今週反映した改善"], ["変更0", "変更1"])
+                    self.assertEqual(data["使用したモデル"], [{"モデル": "Sol 6.2", "回数": 1}])
+            self.assertFalse(self.store.list("U1", "C1"))
             self.assertNotIn("weekly_report", controls.prepare(self.root, "U2", "C1", "100.3", scope, research=True)[0])
-            self.assertNotIn("weekly_report", controls.prepare(self.root, "U1", "C1", "100.3", scope,
-                                                               external=True, research=True)[0])
             scheduler.execute(self.client, self.store, self.store.claim(due))
-        prompt = self.turn.call_args.args[0]
-        self.assertEqual((self.turn.call_args.args[1], self.turn.call_args.args[2].effort), ("astra", "high"))
-        reply = manual["content"][0]["text"]
-        self.assertNotIn("Tips", job["task"])
-        self.assertIn(render("weekly_format").strip(), reply)
-        self.assertIn(job["task"], reply)
-        self.assertEqual(reply[reply.index(job["task"]):], prompt[prompt.index(job["task"]):])
-        data = json.loads(prompt.splitlines()[-1])
-        self.assertEqual(data["終了した実験"], {"合計": 2, "成功": 1, "失敗": 1})
-        self.assertEqual({r["リンク"] for r in data["実験"]}, {"https://test/0", "https://test/1"})
-        self.assertNotIn("更新のあったスキル", data)
-        self.assertEqual(data["今週反映した改善"], ["変更0", "変更1"])
-        self.assertEqual(data["使用したモデル"], [
-            {"モデル": "Sol 6.2", "回数": 3}, {"モデル": "Astra 6.3", "回数": 2},
-            {"モデル": "Opus 5.5", "回数": 1}, {"モデル": "Luna 6", "回数": 1},
-        ])
-        self.assertNotIn("削減時間", prompt)
-        self.assertIsNone(self.turn.call_args.args[2].request_dir)
-        self.deliver(self.store.take_ready(due))
-        self.assertIsNone(self.post.call_args.args[2])
-        self.assertTrue(sessions.is_registered("C1:200.1"))
-        self.assertEqual(self.upload.call_args.args[2], "200.1")
-        self.assertTrue(json.loads((self.root / "usage.jsonl").read_text())["weekly"])
+        self.turn.assert_not_called()
+        self.assertIsNone(self.store.claim(due))
+        with mock.patch.object(sessions, "register", wraps=sessions.register,
+                               side_effect=[sqlite3.OperationalError("busy"), mock.DEFAULT]):
+            self.deliver(self.store.take_ready(due))
+        self.post.assert_called_once()
+        _, channel, thread, text = self.post.call_args.args
+        self.assertEqual((channel, thread, text), ("C9", None, reply))
+        self.assertTrue(sessions.is_registered("C9:200.1"))
+        self.upload.assert_not_called()
+        self.assertIn("3件（成功 2件、失敗 1件）", text)
+        self.assertIn("反映した改善　3件", text)
+        self.assertIn("Sol 6.2　2回", text)
+        for hidden in ("C1", "C2", "確認", "変更", "https", "study-name", "Opus", "U1"):
+            self.assertNotIn(hidden, text)
+        self.assertEqual(self.store.list("U1", "C9")[0]["last_status"], "sent")
 
     def test_each_run_uses_a_fresh_session_and_outbox(self):
         key = sessions.thread_key("C1", "100.1")

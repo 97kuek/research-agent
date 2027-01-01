@@ -18,7 +18,7 @@ import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import registry, slack_reader, threadstate
+from . import config, registry, slack_reader, threadstate
 from .prompts import render
 from .config import (
     CHANNELS_FILE,
@@ -122,7 +122,7 @@ def configured(info):
     return None
 
 
-def from_info(info):
+def from_info(info, *, setup_admin=False):
     """招待時に作った研究は改名後もチャンネル ID で探す。"""
     if not (info.get("name") or info.get("name_normalized")):
         return None
@@ -137,8 +137,11 @@ def from_info(info):
         if entry["profile"] == "research" and info.get("is_ext_shared") is not False:
             return None
         return load(entry["profile"], entry)
-    if info.get("id") and threadstate.get(info["id"] + ":setup").get("blocked"):
-        return None
+    # 管理先を待つ研究やフォルダ作成に失敗した研究を、共通の作業場で実行しない。
+    channel = info.get("id")
+    if channel and (setup := threadstate.get(channel + ":setup")):
+        if setup.get("blocked") or (not setup_admin and channel != config.ADMIN_CHANNEL_ID):
+            return None
     return load(DEFAULT_PROFILE)
 
 

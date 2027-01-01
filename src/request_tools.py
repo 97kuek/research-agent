@@ -286,6 +286,8 @@ def _interactive_tools(context):
     if context.get("weekly_report"):
         tools.append(_tool(
             "read_usage_report",
+            "全研究の直近7日間の利用レポートを取得する。管理チャンネルには合計だけを返す。"
+            if context.get("admin") else
             "この研究の利用レポート（週報）や個別の質問に答えるため、週報の書式と"
             "直近7日間の実験・全モデル別の利用回数・改善の集計を取得する。予定の変更や別投稿はしない。",
         ))
@@ -350,6 +352,8 @@ def _schedule_tools(context):
         rule = _text(37) if context.get("notion_search") else _choice(["none"])
         fields["notion"] = {**rule, "description": "Notion を使う予定のみ。read:保存先キー は閲覧、"
                             "add:保存先キー は閲覧と新規追加。キーは database の値。none は解除。"}
+    if context.get("admin"):
+        description += "全研究の合計を届ける週報は、配信時刻の変更には cron と必要なら timezone だけ指定。"
     if restore:
         fields["restore_weekly"] = {"type": "boolean", "description":
             f"削除した週報を再登録する依頼だけ true。省略した項目は標準の週報、金曜19時（{context['timezone']}）に戻る。"}

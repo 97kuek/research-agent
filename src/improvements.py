@@ -373,6 +373,15 @@ class Improvements:
     def instructions(self, channel) -> str:
         return "\n".join(dict.fromkeys(row["instruction"] for row in self.active(channel).values()))
 
+    def applied_count(self, channels, start, end):
+        """全体に反映した改善は研究数にかかわらず1件。管理先には本文を渡さない。"""
+        if not self.admin_channel or not self.admins or not self.path.exists():
+            return 0
+        with self._db() as db:
+            rows = db.execute("""SELECT state, source FROM improvements WHERE admin=? AND reviewed>=?
+                                 AND reviewed<? AND state IN ('all','source')""", (self.admin_channel, start, end))
+            return sum(row["state"] == "all" or row["source"] in channels for row in rows)
+
     def applied_since(self, channel, start, end):
         """この研究に反映中の指示だけを返す。未承認の案・取り消し・差分作成の依頼は含めない。"""
         if not self.admin_channel or not self.admins or not self.path.exists():

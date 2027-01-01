@@ -47,7 +47,8 @@ def _records(runtime):
 
 def weekly_models(runtime, channel, start, end):
     """完了した回答をモデル別に集計する。0件を確認できたら空配列、確認できなければ None。"""
-    if not channel:
+    channels = {channel} if isinstance(channel, str) else channel
+    if not channels:
         return None
     legacy = None
     replies = {}
@@ -86,7 +87,7 @@ def weekly_models(runtime, channel, start, end):
                 incomplete = True
     except OSError:
         return None
-    counts = Counter(model for item in replies.values() if item and item[0] == channel for model in item[1])
+    counts = Counter(model for item in replies.values() if item and item[0] in channels for model in item[1])
     if not counts and incomplete:
         return None
     return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))

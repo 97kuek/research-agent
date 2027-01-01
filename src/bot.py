@@ -864,6 +864,10 @@ def on_mention(event, client, context=None):
     else:
         model, prompt = None, re.sub(mention, "", text).strip()
     effort, prompt = pick_effort(prompt, after_model=bool(model)) if prefix else (None, prompt)
+    if not (prompt or event.get("files") or model or effort):
+        return onboarding.offer_setup(client, channel, event["user"], thread=thread_ts)
+    if not onboarding.ready_for_request(client, channel, event["user"], thread_ts):
+        return
     defaults = None
     if model or effort:
         # 承認待ちの間に別の CLI へ切り替えて、同じ承認を使わせない。
@@ -885,8 +889,6 @@ def on_mention(event, client, context=None):
                 experiments.capture_report_settings(thread)
                 thread.update(model=model or current_model, effort=effort or current_effort)
     if not prompt and not event.get("files"):
-        if not (model or effort):
-            return onboarding.offer_setup(client, channel, event["user"], thread=thread_ts)
         sessions.register(key)
         selected = threadstate.get(key)
         label = MODELS[selected["model"]]["label"]
