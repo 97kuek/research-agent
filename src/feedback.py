@@ -8,6 +8,7 @@ import base64
 import hashlib
 import http.client
 import json
+import logging
 import re
 import secrets
 import subprocess
@@ -19,6 +20,7 @@ from . import config, state_file
 from .config import CLI_ENV, FEEDBACK_DIR, GIT_AUTHOR, GITHUB_REPO, GITHUB_TOKEN, PROFILES_DIR, ROOT_DIR
 from .profiles import Profile, base_settings, persona
 
+log = logging.getLogger(__name__)
 WORKTREE = FEEDBACK_DIR / "worktree"
 REPOSITORY = FEEDBACK_DIR / "repository.git"
 STATE_FILE = FEEDBACK_DIR / "state.json"
@@ -279,7 +281,11 @@ def approve(*, owner=None):
             status = "merged" if pr.get("merged_at") or pr.get("merged") else pr["state"]
             result.update(number=pr["number"], url=pr["html_url"], status=status)
         state_file.write(path, {})
-        _remove(worktree)
+        try:
+            _remove(worktree)
+        except Exception as exc:
+            # 保存は確定済み。残った作業コピーは次の start で再度確認する。
+            log.warning("修正案の保存後に作業コピーを片付けられませんでした (%s)", type(exc).__name__)
         return result
 
 

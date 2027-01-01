@@ -206,6 +206,22 @@ class ReviewCardTest(unittest.TestCase):
         self.client.chat_postMessage.assert_not_called()
         self.assertEqual(self.agents.read_text(), "改訂した原則")
 
+    def test_replacement_during_post_ends_the_old_choice_even_if_slack_is_unavailable(self):
+        def replace(**kwargs):
+            threadstate.update(self.key, pending=dict(self.pending, token="new"))
+            return {"ts": "2.1"}
+
+        self.client.chat_postMessage.side_effect = replace
+        self.client.chat_update.side_effect = TimeoutError()
+        with self.assertLogs(review_card.log, "WARNING"):
+            self.show()
+        self.client.chat_update.assert_called_once()
+        reply = Mock()
+        self.press("keep", reply=reply)
+        self.assertIn("受付は終了", reply.call_args.kwargs["text"])
+        self.assertEqual(threadstate.get(self.key)["pending"]["token"], "new")
+        self.assertEqual(self.agents.read_text(), "既存の原則")
+
     def test_uncertain_delivery_preserves_the_original_buttons_without_reposting(self):
         self.client.chat_postMessage.side_effect = TimeoutError()
         with self.assertLogs(review_card.log, "WARNING"):

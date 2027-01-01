@@ -276,6 +276,20 @@ class FeedbackSlackTest(BotTestCase):
         self.assertIsNone(feedback.pending())
         self.assertIsNone(self.card())
 
+    def test_two_definite_rejections_do_not_block_the_next_proposal(self):
+        self.begin()
+        self.client.chat_postMessage.side_effect = [
+            ConnectionRefusedError(), ConnectionRefusedError(), {"ts": "201.1"}, {"ts": "202.1"}]
+        self.show()
+        self.assertNotIn("receipt", self.card())
+        self.assertNotIn("token", self.card())
+        self.show()
+        self.client.conversations_replies.assert_not_called()
+        self.assertEqual(self.card()["ts"], "202.1")
+        self.assertTrue(feedback.pending()["review"]["shown"])
+        self.click(self.client.chat_postMessage.call_args.kwargs["blocks"][-1]["elements"][0], ts="202.1")
+        self.save.assert_called_once()
+
     def test_lost_receipt_reuses_only_the_verified_inline_diff(self):
         self.begin()
         self.client.chat_postMessage.side_effect = TimeoutError()

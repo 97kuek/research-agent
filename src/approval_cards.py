@@ -46,6 +46,8 @@ def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
             return
         del card["receipt"]
 
+    inactive = dict(ts=card.get("ts"), branch=pending["branch"], incomplete=is_error)
+
     def publish(text, *, diff="", review=None, retry=False):
         token = secrets.token_hex(16)
         choices = []
@@ -58,14 +60,14 @@ def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
         blocks.extend([plain(text), actions("feedback", token, choices)])
         # 送信前の記録には承認用の token を持たせない。履歴で差分とボタンを確認してから有効にする。
         card["receipt"] = token
-        threadstate.update(key, feedback_card=dict(ts=card.get("ts"), branch=pending["branch"],
-                                                   incomplete=is_error, receipt=token))
+        threadstate.update(key, feedback_card=dict(inactive, receipt=token))
         try:
             ts = publish_card(client, channel, thread_ts, card.get("ts"), text=text, blocks=blocks,
                               metadata=metadata(token))
         except Exception as exc:
             if not_sent(exc):
                 del card["receipt"]
+                threadstate.update(key, feedback_card=inactive)
                 raise
             message = slack_reader.report_message(client, channel, thread_ts, metadata(token))
             if not message or not same_card(message, text=text, blocks=blocks):
@@ -79,7 +81,7 @@ def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
 
     # Slack の応答が途切れても、以前の投稿から変更後の案を破棄・保存させない。
     if card.get("token") or is_error or interrupted:
-        threadstate.update(key, feedback_card=dict(ts=card.get("ts"), branch=pending["branch"], incomplete=is_error))
+        threadstate.update(key, feedback_card=inactive)
     try:
         diff, broken = feedback.proposal()
         if is_error or broken or not diff:

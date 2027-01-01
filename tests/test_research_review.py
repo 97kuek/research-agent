@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from bot_case import MIDNIGHT, NightlyCase, config, require_local_socket
 from src import controls, experiment_records, experiments, profiles, registry, request_tools
-from src import replies, research_memory, research_review, scheduler, threadstate
+from src import replies, research_memory, research_review, review_card, scheduler, threadstate
 
 
 class ResearchReviewTest(NightlyCase):
@@ -140,10 +140,20 @@ class ResearchReviewTest(NightlyCase):
         for part in ("未評価", "accuracy", "91", "C1:9.1", "ログ 2 行目", "別の標本"):
             self.assertIn(part, text)
         self.assertLess(text.index("実測値"), text.index("まだ分からないこと"))
+        self.client.chat_postMessage.return_value = {"ts": "10.2"}
+        review_card.show(self.client, "C1", "10.1", "U1", self.scope)
+        self.client.chat_postMessage.reset_mock()
         self.night(2)
         self.turn.assert_called_once()
+        self.client.chat_update.assert_not_called()
         self.evidence(3)
         item = self.night(3)["pending"]
+        self.assertNotEqual(item["token"], state["pending"]["token"])
+        self.client.chat_update.assert_called_once()
+        closed = self.client.chat_update.call_args.kwargs
+        self.assertEqual((closed["channel"], closed["ts"]), ("C1", "10.2"))
+        self.assertEqual(closed["text"], state["pending"]["question"])
+        self.assertEqual([b["type"] for b in closed["blocks"]], ["section"])
         updated = self.agents.read_text()
         head, _, progress = updated.partition("## 夜間の棚卸し")
         self.assertEqual(head.strip(), goal)

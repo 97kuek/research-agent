@@ -9,7 +9,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_records, memory, memory_review, model_updates, profiles
-from . import isolated, research_memory, slack_reader, threadstate
+from . import isolated, research_memory, review_card, slack_reader, threadstate
 from .improvements import plain_instruction
 from .research_memory import fingerprint
 from .usage import Usage
@@ -347,12 +347,15 @@ def _channel(client, store, run, channel, state):
                 latest["recent"][thread] = remaining
             else:
                 latest["recent"].pop(thread)
+        previous = latest.get("pending")
         if result.get("question") or result.get("action"):
             result.pop("open", None)
             latest["pending"] = dict(owner=owner, scope=target, token=secrets.token_hex(16),
                                      admin=run["channel"], fingerprint=signature, **result)
-        elif latest.get("pending", {}).get("fingerprint") != signature:
-            latest.pop("pending", None)
+        elif previous and previous.get("fingerprint") != signature:
+            del latest["pending"]
+    if previous and previous != latest.get("pending"):
+        review_card.retire(client, channel, previous)
     return status
 
 

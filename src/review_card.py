@@ -72,6 +72,16 @@ def question_for(state, owner, ts, target=None):
         return question
 
 
+def retire(client, channel, item):
+    """置き換えた教訓のボタンを閉じ、研究方針の相談は元のスレッドに残す。"""
+    if ts := item.get("card_ts"):
+        text = item.get("question") or "この案の受付は終了しました。"
+        try:
+            client.chat_update(channel=channel, ts=ts, text=text, blocks=[plain(text)])
+        except Exception as exc:
+            log.warning("以前の確認案を閉じられませんでした (%s)", type(exc).__name__)
+
+
 def show(client, channel, thread, owner, target):
     key = "_research_review:" + channel
     item = threadstate.get(key).get("pending")
@@ -101,7 +111,10 @@ def show(client, channel, thread, owner, target):
         if not isinstance(ts, str) or not Decimal(ts).is_finite():
             raise ValueError("相談の投稿時刻を確認できませんでした。")
         if shown:
-            _replace(key, shown, dict(shown, card_ts=ts))
+            posted = dict(shown, card_ts=ts)
+            if not _replace(key, shown, posted):
+                # 投稿中に次の棚卸しが完了した場合は、ここで古い案を閉じる。
+                retire(client, channel, posted)
         if item.get("question"):
             with threadstate.edit(sessions.thread_key(channel, thread)) as state:
                 state["review_question"] = dict(scope=target, ts=ts, question=item["question"], shared=True)
@@ -115,8 +128,13 @@ def respond(client, body, reply=None):
     choice = action["action_id"].removeprefix("research_review_")
     key = "_research_review:" + channel
     item = threadstate.get(key).get("pending")
-    if (not item or not item.get("shown") or item["owner"] != owner or owner not in config.ALLOWED_USER_IDS
-            or action.get("value") != item["token"] or choice not in item["choices"]
+    if owner not in config.ALLOWED_USER_IDS:
+        return
+    if not item or action.get("value") != item["token"]:
+        if reply:
+            reply(text="この案の受付は終了しました。", replace_original=False)
+        return
+    if (not item.get("shown") or item["owner"] != owner or choice not in item["choices"]
             or choice == "share" and not _shareable(item)):
         return
     shared = "card_ts" in item

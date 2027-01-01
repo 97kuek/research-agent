@@ -94,6 +94,19 @@ class FeedbackTest(unittest.TestCase):
         self.assertFalse(self.pushes)
         self.api.assert_not_called()
 
+    def test_cleanup_failure_retains_saved_branch_and_next_request_starts_clean(self):
+        self.start()
+        self.write()
+        self.show()
+        with patch.object(feedback, "_remove", side_effect=RuntimeError), self.assertLogs(feedback.log, "WARNING"):
+            result = feedback.approve()
+        self.assertIsNone(feedback.pending())
+        self.assertEqual(git(self.repo, "rev-parse", result["branch"]), result["commit"])
+        self.assertTrue(self.work.exists())
+        self.start()
+        self.assertFalse((self.work / "src/tool.py").exists())
+        self.assertEqual(git(self.repo, "rev-parse", result["branch"]), result["commit"])
+
     def test_changing_admin_channel_keeps_previous_work_separate(self):
         self.start()  # 旧版の共通フォルダで確認中の修正案
         self.write(text="previous = 1\n")
