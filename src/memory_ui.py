@@ -66,17 +66,17 @@ def _check(client, view, store, item):
     source, original = item["source"].split(":", 1)
     places = {(source, original), *item["targets"].items()}
     if item.get("replaces"):
-        before = store.get(view.team, view.owner, item["replaces"], admin=view.admin)
+        before = store.get(view.team, view.owner, item["replaces"], admin=view.admin, shared=True)
         if not before or before["version"] != item["base_version"]:
             raise ValueError
         places.update(before["targets"].items())
         item["before"] = before
-    for user in {view.owner, item["owner"], item.get("requested_by", item["owner"])}:
-        for channel, expected in places:
-            _, team, scope = memory.access(client, user, channel)
-            if (team, scope) != (view.team, expected):
-                raise ValueError
-    current = store.get(view.team, view.owner, item["id"], admin=view.admin)
+    for channel, expected in places:
+        _, team, scope = memory.access(client, view.owner, channel, item["owner"],
+                                       item.get("requested_by", item["owner"]))
+        if (team, scope) != (view.team, expected):
+            raise ValueError
+    current = store.get(view.team, view.owner, item["id"], admin=view.admin, shared=True)
     if not current or current["version"] != item["version"]:
         raise ValueError
 
@@ -133,15 +133,14 @@ def _notify(client, item):
 
 def _shared(view, store):
     """申請者は依頼元でも取り消せる。管理者は共有先と管理チャンネルの承認待ちを扱える。"""
-    rows = {i["id"]: i for i in store.own(view.team, view.owner) if i["kind"] == "shared"
-            and (i["source"] == view.source or i["targets"].get(view.channel) == view.scope)}
-    if view.admin:
-        for item in store.shared(view.team, view.channel, view.scope):
-            rows[item["id"]] = item
-        if view.reviewing:
-            for item in store.pending(view.team):
-                rows[item["id"]] = item
-    return rows.values()
+    for item in store.shared_items(view.team):
+        here = item["targets"].get(view.channel) == view.scope
+        if item["owner"] == view.owner and (item["source"] == view.source or here):
+            yield item
+        elif view.admin and here and item["status"] == "active":
+            yield item
+        elif view.reviewing and item["status"] == "pending":
+            yield item
 
 
 def _pending_items(client, view, store):
@@ -184,13 +183,9 @@ def _destinations(client, view, item, channels):
     for channel in dict.fromkeys(c.strip() for c in channels.split(",")):
         if not re.fullmatch(r"[CG][A-Z0-9]+", channel):
             raise ValueError
-        _, team, scope = memory.access(client, view.owner, channel)
+        _, team, scope = memory.access(client, view.owner, channel, item.get("owner", view.owner))
         if view.team != team:
             raise ValueError
-        if item and item["owner"] != view.owner:
-            _, other_team, other_scope = memory.access(client, item["owner"], channel)
-            if (other_team, other_scope) != (team, scope):
-                raise ValueError
         targets[channel] = scope
     return targets
 
@@ -203,7 +198,7 @@ def _match(view, store, kind, previous, *, forget, audience="", remove=None, pen
             raise memory.RequestError("どの文を削除しますか？ 今の文をそのまま教えてください。")
         return {}
     rows = (_shared(view, store) if kind == "shared"
-            else memory.settings(store, view.team, view.owner, view.channel, view.scope))
+            else store.personal(view.team, view.owner, channel=view.channel, scope=view.scope))
     matches = [i for i in rows if i["kind"] == kind and (not previous or i["text"] == previous)]
     if pending:
         matches = [i for i in matches if i["status"] == "pending"]
@@ -241,8 +236,7 @@ def change(context, client, ts, **args):
     if not context.interactive or not ts:
         raise ValueError("本人の有効な依頼を確認できません。")
     if not context.refs.get("modified"):
-        for stamp in (ts, *context.followups):
-            memory.exclude(context.channel, stamp)
+        memory.exclude(context.channel, ts, *context.followups)
         context.refs.setdefault("team", memory.workspace_id())
         context.refs["modified"] = True
     source = f"{context.channel}:{context.followups[-1] if context.followups else ts}"
@@ -306,7 +300,7 @@ def _forget(view, store, item, remove):
         remaining = {c: scope for c, scope in item["targets"].items() if c not in remove}
         _save(view, store, item, "shared", item["text"], remaining, "")
         return "指定したチャンネルだけで共有を停止しました。"
-    store.delete(view.team, view.owner, item["id"], item["version"], admin=view.admin)
+    store.delete(view.team, view.owner, item["id"], item["version"], admin=view.admin, shared=True)
     return ("共有申請を取り消しました。" if item["status"] == "pending"
             else "すべての共有先でこの文の使用を停止しました。")
 
@@ -374,7 +368,7 @@ def on_action(ack, body, client):
         current, store = _open(client, view.owner, view.channel, view.thread)
         if current != view or not current.reviewing or time.monotonic() > expires:
             raise ValueError
-        item = store.get(view.team, view.owner, key, admin=True)
+        item = store.get(view.team, view.owner, key, admin=True, shared=True)
         if not item or item["version"] != version or item["status"] != "pending":
             raise ValueError
         _check(client, view, store, item)

@@ -10,6 +10,15 @@ import time
 from contextlib import closing
 
 
+def _normalize(records):
+    """旧版の呼び名と話し方を、本人が指定した返信の好みに移す。"""
+    for item in records:
+        if item["kind"] in ("nickname", "preference"):
+            section = "呼び名" if item["kind"] == "nickname" else "返信の好み"
+            item.update(kind="personal", section=section, use="style", basis="stated")
+    return records
+
+
 def _private(path):
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
@@ -55,7 +64,7 @@ def load(database, keys):
     excluded = {}
     for bucket, team, ids in posts:
         excluded.setdefault((team, channels.get(bucket, "*")), []).extend(ids)
-    return records, excluded
+    return _normalize(records), excluded
 
 
 def migrate(store, directory, keys):
@@ -114,4 +123,4 @@ def parse_legacy(raw):
         if item["kind"] == "shared":
             item.update(status="pending", approver="")
             item.setdefault("requested_by", item["owner"])
-    return records, excluded
+    return _normalize(records), excluded

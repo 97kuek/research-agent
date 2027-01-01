@@ -4,7 +4,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 from bot_case import BotTestCase, config
-from src import controls, memory, memory_store, memory_ui, profiles, request_tools, sessions, threadstate
+from src import controls, memory, memory_store, memory_ui, profiles, replies, request_tools, sessions, threadstate
 from src.memory_store import Store
 
 
@@ -111,7 +111,7 @@ class MemoryTurnsTest(BotTestCase):
             ctx = memory.prepare(self.client, "U1", "C1", self.target, interactive=True)
             self.assertEqual(opened.call_count, 1)
         ctx.read(self.client, scope="personal")
-        nickname = next(i for i in self.store.own("T1", "U1") if i["section"] == "呼び名")
+        nickname = next(i for i in self.store.personal("T1", "U1") if i["section"] == "呼び名")
         self.store.delete("T1", "U1", nickname["id"], nickname["version"])
         with self.assertRaises(PermissionError):
             memory.check(self.client, "U1", "C1", self.target, ctx.refs)
@@ -127,7 +127,7 @@ class MemoryTurnsTest(BotTestCase):
             return "以前の好みを削除しました。", "session", False
 
         self.ask("U1", "101.1", "この好みを忘れて", run)
-        self.assertEqual(self.store.own("T1", "U1"), [])
+        self.assertEqual(self.store.personal("T1", "U1"), [])
         self.assertNotIn(text, str(self.client.chat_postMessage.call_args))
         self.assertEqual(self.client.chat_postMessage.call_args.kwargs["thread_ts"], "100.1")
         self.client.chat_postEphemeral.assert_not_called()
@@ -161,7 +161,7 @@ class MemoryTurnsTest(BotTestCase):
         self.assertIn("親しげに話す", results[4])
         self.assertIn("ユウさん", results[4])
         self.client.chat_postEphemeral.assert_not_called()
-        self.assertFalse(self.store.own("T1", "U2"))
+        self.assertFalse(self.store.personal("T1", "U2"))
 
     def test_settings_reuse_only_the_same_speakers_session_and_version(self):
         pref = self.store.save("T1", "U1", "personal", "表で比較する", use="style")
@@ -227,7 +227,7 @@ class MemoryTurnsTest(BotTestCase):
 
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
             read.append(self.tools(profile, env)("read_memory"))
-            self.store.delete("T1", "U1", item["id"], item["version"])
+            self.store.delete("T1", "U1", item["id"], item["version"], shared=True)
             return "佐藤さん", "old", False
 
         self.ask("U2", "101.1", "別の質問", lambda *a, **kw: ("回答", "original", False))
@@ -251,14 +251,14 @@ class MemoryTurnsTest(BotTestCase):
             call = self.tools(profile, env)
             call("read_memory")
             call("manage_memory", kind="personal", basis="stated", text=item["text"], denied=True)
-            self.store.delete("T1", "U1", item["id"], item["version"])
+            self.store.delete("T1", "U1", item["id"], item["version"], shared=True)
             return item["text"], "session", False
 
         self.ask("U2", "103.1", "覚えておいて", run)
         self.client.chat_postMessage.assert_not_called()
         self.assertIn("メモリー", str(self.client.chat_postEphemeral.call_args))
         self.assertNotIn(item["text"], str(self.client.chat_postEphemeral.call_args))
-        self.assertFalse(self.store.own("T1", "U2"))
+        self.assertFalse(self.store.personal("T1", "U2"))
 
     def test_model_can_identify_the_shared_item_to_revise_but_cannot_publish_it(self):
         self.share("機器の予約は佐藤さん")
@@ -284,10 +284,27 @@ class MemoryTurnsTest(BotTestCase):
         self.assertFalse(context.style)
         self.assertNotIn("manage_memory", str(request_tools._tools({**context.tools(), "report": True})))
         self.assertIn("共通事項", context.read(self.client))
+        self.client.conversations_info.reset_mock()
+        with patch.object(replies.notion, "connection", return_value="link"):
+            self.assertTrue(replies.destination(self.client, "C1", "U1", "link", self.target, refs=context.refs))
+            self.client.conversations_info.assert_called_once_with(channel="C1")
+            self.assertFalse(replies.destination(self.client, "C1", "U1", "old", self.target, refs=context.refs))
+        self.client.conversations_info.reset_mock()
+        self.client.conversations_members.reset_mock()
+        self.client.conversations_members.side_effect = [
+            {"members": ["U1"], "response_metadata": {"next_cursor": "page2"}},
+            {"members": ["U2"]},
+        ]
+        self.assertEqual(memory.access(self.client, "U1", "C1", "U2", "U1")[2], self.target)
+        self.client.conversations_info.assert_called_once_with(channel="C1")
+        self.assertEqual(self.client.conversations_members.call_count, 2)
+        self.client.conversations_members.side_effect = None
         for changes in ({"context_team_id": "T2"}, {"is_ext_shared": True}, {"is_member": False}):
             with self.subTest(changes=changes), patch.dict(self.info, changes), self.assertRaises(ValueError):
                 context.read(self.client)
         self.client.conversations_members.return_value = {"members": ["U2"]}
+        with self.assertRaises(ValueError):
+            memory.access(self.client, "U2", "C1", "U1")
         with self.assertRaises(ValueError):
             memory.check(self.client, "U1", "C1", self.target, context.refs)
         self.assertFalse(memory.prepare(self.client, "U2", "C1", "other").shared)

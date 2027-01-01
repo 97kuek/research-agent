@@ -138,6 +138,7 @@ class ResearchReviewTest(unittest.TestCase):
         research_review.track("C1", "U2", self.scope)
         self.night()
         self.turn.assert_not_called()
+        self.client.conversations_info.assert_called_once_with(channel="C1")
         goal = "固定の標本で正解率が90%以上なら採用する。"
         self.agents.write_text(goal)
         self.agents.chmod(0o640)

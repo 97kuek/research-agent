@@ -32,6 +32,10 @@ def _replies(entry):
     return replies
 
 
+def _recent(state):
+    return {key: _replies(entry) for key, entry in state.get("recent", {}).items()}
+
+
 def track(channel, owner, target, thread=None, ts=None, *, request_ts=None):
     """Slack の本文は保存せず、Bot とやりとりしたスレッドを次の棚卸しで読み直す。"""
     with threadstate.edit("_research_review:" + channel) as state:
@@ -39,7 +43,7 @@ def track(channel, owner, target, thread=None, ts=None, *, request_ts=None):
             state.clear()
         state.update(owner=owner, scope=target)
         if thread:
-            recent = {key: _replies(entry) for key, entry in state.get("recent", {}).items()}
+            recent = _recent(state)
             replied = time.time() if ts is None else float(ts)
             if request_ts and not replied - 86400 < float(request_ts) <= replied:
                 request_ts = None
@@ -53,11 +57,10 @@ def track(channel, owner, target, thread=None, ts=None, *, request_ts=None):
             state["recent"] = dict(sorted(recent.items(), key=lambda x: x[1][-1][0], reverse=True)[:12])
 
 
-def _review_threads(state, after, due):
-    previous = set(state.get("reviewed_requests", []))
+def _review_threads(threads, previous, after, due):
     recent, earlier = [], {}
-    for thread, entry in state.get("recent", {}).items():
-        replies = [r for r in _replies(entry) if after < r[0] <= due]
+    for thread, entry in threads.items():
+        replies = [r for r in entry if after < r[0] <= due]
         if not replies:
             continue
         ts, owner, _ = replies[-1]
@@ -264,8 +267,6 @@ def _channel(client, store, run, run_turn, channel, state):
             latest.update(owner=state["owner"], scope=state["scope"])
         after = latest.setdefault("through", due - 86400)
         chat_after = latest.setdefault("chat_through", due - 86400)
-    manager = controls.improvements()
-    can_share = bool(manager.proposal_source(client, channel))
     profile = profiles.current(client, channel)
     if not profile or not profile.research:
         return "access_changed"
@@ -274,7 +275,8 @@ def _channel(client, store, run, run_turn, channel, state):
         return "access_changed"
 
     # 最後に会話した人が離れていても、利用中の人が終了した実験はその依頼者に引き継ぐ。
-    recent, earlier = _review_threads(state, chat_after, due)
+    threads = _recent(state)
+    recent, earlier = _review_threads(threads, set(state.get("reviewed_requests", [])), chat_after, due)
     owner = recent[0][1] if recent else state["owner"]
     period = dict(after=after, until=due, allowed=config.ALLOWED_USER_IDS, scope=target)
     evidence, through = experiment_records.nightly_evidence(profile.work_dir, channel, **period)
@@ -295,6 +297,8 @@ def _channel(client, store, run, run_turn, channel, state):
     selected, result = [], {}
     status = "skipped"
     if changed or evidence or chats:
+        manager = controls.improvements()
+        can_share = bool(manager.proposal_source(client, channel))
         materials, facts = _materials(written, evidence)
         materials.update(教訓=research_memory.lessons(docs), 会話=chats, 管理者に提案可能=can_share)
         active = manager.active(channel)
@@ -335,10 +339,10 @@ def _channel(client, store, run, run_turn, channel, state):
                 profile.work_dir, fingerprint(docs), note, latest.get("progress"))
         signature = fingerprint(docs)
         latest.update(through=through, chat_through=due, fingerprint=signature, reviewed_requests=sorted(reviewed))
-        for thread, entry in state.get("recent", {}).items():
-            if latest.get("recent", {}).get(thread) != entry:
+        for thread, entry in threads.items():
+            if latest.get("recent", {}).get(thread) != state["recent"][thread]:
                 continue
-            remaining = [r for r in _replies(entry) if r[0] > due]
+            remaining = [r for r in entry if r[0] > due]
             if remaining:
                 latest["recent"][thread] = remaining
             else:
@@ -353,12 +357,7 @@ def _channel(client, store, run, run_turn, channel, state):
 
 
 def execute(client, store, run, run_turn):
-    targets = threadstate.review_targets()
-    runs = sorted(threadstate.experiments().values(), key=lambda r: r.get("started") or 0, reverse=True)
-    for previous in runs:
-        channel, target = previous.get("channel"), previous.get("scope")
-        if channel and target and previous.get("owner") in config.ALLOWED_USER_IDS:
-            targets.setdefault(channel, dict(scope=target, owner=previous["owner"]))
+    targets = threadstate.review_targets(include_experiments_for=config.ALLOWED_USER_IDS)
     results = set()
     for channel, state in targets.items():
         try:

@@ -116,7 +116,7 @@ class TurnTest(RestartTestCase):
 
     def enable_memory(self):
         store = mock.Mock()
-        store.own.return_value = store.shared.return_value = []
+        store.visible.return_value = ([], [])
         store.excluded.return_value = {"102.1"}
         self.enterContext(mock.patch.multiple(memory, _store=store, _team="T1"))
         self.addCleanup(memory._hidden.cache_clear)

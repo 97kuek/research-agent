@@ -59,12 +59,15 @@ def enabled():
     return bool(_store and _team)
 
 
-def _member(client, owner, channel):
+def _members(client, owners, channel):
+    """共有先ごとに参加者を一巡し、必要な人が全員見つかったところで止める。"""
+    remaining = set(owners)
     cursor = None
     seen = set()
     while True:
         page = client.conversations_members(channel=channel, limit=200, cursor=cursor)
-        if owner in page["members"]:
+        remaining.difference_update(page["members"])
+        if not remaining:
             return True
         cursor = (page.get("response_metadata") or {}).get("next_cursor")
         if not cursor or cursor in seen:
@@ -72,19 +75,22 @@ def _member(client, owner, channel):
         seen.add(cursor)
 
 
-def access(client, owner, channel):
-    """Bot と本人の両方が参加する内部チャンネルで、その研究の現在の権限を確認する。"""
+def access(client, owner, channel, *others, require=None):
+    """Bot と関係者全員が参加する内部チャンネルで、その研究の現在の権限を確認する。"""
     from . import config, controls, profiles, slack_reader
 
-    if not enabled() or owner not in config.ALLOWED_USER_IDS:
+    owners = {owner, *others}
+    if not enabled() or not owners <= config.ALLOWED_USER_IDS:
         raise ValueError("メモリーを利用できません。")
     info = slack_reader.internal_channel(client, channel)
     if (not info or info.get("context_team_id", _team) != _team
-            or info.get("is_pending_ext_shared") or not _member(client, owner, channel)):
+            or info.get("is_pending_ext_shared") or not _members(client, owners, channel)):
         raise ValueError("このチャンネルのメモリーは利用できません。")
     profile = profiles.from_info(info)
     if not profile or profile.external or not (profile.research or channel == admin_channel()):
         raise ValueError("管理チャンネルか研究チャンネルで開いてください。")
+    if require and not require(profile):
+        raise PermissionError("このチャンネルの利用条件が変わりました。")
     return _store, _team, controls.scope(profile)
 
 
@@ -100,18 +106,14 @@ def excluded(channel, ts):
         return ts in _hidden(_store, _team, channel)
 
 
-def exclude(channel, ts):
+def exclude(channel, ts, *followups):
     with _lock:
-        _store.exclude(_team, channel, ts)
+        _store.exclude(_team, channel, ts, *followups)
         _hidden.cache_clear()
 
 
 def _ref(item):
     return [item["id"], item["version"]]
-
-
-def settings(store, team, owner, channel, target):
-    return store.visible(team, channel, target, owner)[0]
 
 
 def consulted(refs):
@@ -180,7 +182,7 @@ class Context:
         store, team, target = access(client, self.owner, self.channel)
         if target != self.target:
             raise ValueError("研究フォルダが変わりました。")
-        items = (settings(store, team, self.owner, self.channel, target) if scope == "personal"
+        items = (store.personal(team, self.owner, channel=self.channel, scope=target) if scope == "personal"
                  else store.shared(team, self.channel, target))
         page = items[offset:offset + 12]
         if page:
@@ -231,11 +233,11 @@ def prepare(client, owner, channel, target, *, interactive=False, include_style=
     return context
 
 
-def check(client, owner, channel, target, refs):
+def check(client, owner, channel, target, refs, *, require=None):
     """回答の送信前に配信先と設定の版を再確認する。"""
     if not refs:
         return
-    store, team, current = access(client, owner, channel)
+    store, team, current = access(client, owner, channel, require=require)
     if team != refs["team"] or current != target:
         raise PermissionError("メモリーの参照先が変わりました。")
     used = refs.get("personal", []) + refs.get("settings", [])

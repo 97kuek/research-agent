@@ -46,7 +46,7 @@ class MemoryReviewTest(BotTestCase):
             self.assertEqual(self.night(), "skipped")
         self.assertEqual(self.turn.call_count, 3)
         self.assertEqual(self.notes.get("T1", "U1", keep["id"]), keep)
-        self.assertEqual(len(self.notes.own("T1", "U2")), 1)
+        self.assertEqual(len(self.notes.personal("T1", "U2")), 1)
         for call in self.turn.call_args_list:
             _, _, _, payload, resume, model, isolated, _, _, retries = call.args
             self.assertEqual((resume, model, isolated.name, retries), (None, "opus", "nightly-review", 0))
@@ -85,14 +85,14 @@ class MemoryReviewTest(BotTestCase):
 
         self.turn.side_effect = correction
         self.assertEqual(self.night(), "access_changed")
-        self.assertEqual(len(self.notes.own("T1", "U1")), 2)
+        self.assertEqual(len(self.notes.personal("T1", "U1")), 2)
         self.turn.side_effect = None
         self.assertEqual(self.night(), "reviewed")
-        self.assertEqual([item["text"] for item in self.notes.own("T1", "U1")], ["計測は朝"])
+        self.assertEqual([item["text"] for item in self.notes.personal("T1", "U1")], ["計測は朝"])
 
     def test_no_delete_without_retained_evidence(self):
         self.pair("U1", "学部３年")
-        rows = self.notes.own("T1", "U1")
+        rows = self.notes.personal("T1", "U1")
         for text in ("[[1, 1]]", "[[2, 1]]", "[[1, 2], [2, 1]]", "[[1, 3]]", "[[true, 2]]", "{}"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 memory_review._drops(text, rows)

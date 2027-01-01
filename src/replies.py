@@ -13,7 +13,12 @@ def members(allowed):
     return hashlib.sha256(json.dumps(sorted(allowed)).encode()).hexdigest()
 
 
-def destination(client, channel, owner, linked, target, *, retry=False):
+def destination(client, channel, owner, linked, target, *, refs=None, retry=False):
+    if refs:
+        # メモリーの参照先と版を確かめる際に、同じチャンネルの Notion 利用可否も照合する。
+        memory.check(client, owner, channel, target, refs,
+                     require=lambda profile: not linked or notion.supported(profile, channel))
+        return not linked or notion.connection(owner) == linked
     if linked:
         profile = notion.checked_channel(client, owner, channel)
         if notion.connection(owner) != linked:
@@ -48,11 +53,8 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
     refs = reply.get("memory")
 
     def can_share():
-        if (owner not in allowed or members(allowed) != reply["members"]
-                or not destination(client, channel, owner, reply["linked"], target, retry=retry)):
-            return False
-        memory.check(client, owner, channel, target, refs)
-        return True
+        return (owner in allowed and members(allowed) == reply["members"]
+                and destination(client, channel, owner, reply["linked"], target, refs=refs, retry=retry))
 
     def save():
         # 配信待ちへの切替を一度の書き込みで確定する。再起動時に同じ依頼を実行させない。

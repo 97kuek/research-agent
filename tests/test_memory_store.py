@@ -65,7 +65,7 @@ class MemoryStoreTest(unittest.TestCase):
             load()
         self.assertTrue(db.exists())
         path.write_bytes(key)
-        current, = load().own("T", "U1")
+        current, = load().personal("T", "U1")
         self.assertEqual(current, dict(settings, kind="personal", section="呼び名", use="style", basis="stated"))
         self.assertFalse(db.exists())
         self.assertTrue(self.path.joinpath("memory.sqlite3.bak").exists())
@@ -78,7 +78,9 @@ class MemoryStoreTest(unittest.TestCase):
 
     def test_private_across_restart_workspace_and_admin(self):
         item = self.store.save("T", "U1", "personal", "冒頭に結論を書く")
-        self.store.exclude("T", "C1", "123.45")
+        self.store.exclude("T", "C1", "123.45", "123.46", "123.45")
+        with self.assertRaises(ValueError):
+            self.store.exclude("T", "C1", "123.47", "")
         self.assertFalse((self.path / "MEMORY.md").exists())
         self.assertTrue(self.index.exists())
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o700)
@@ -88,15 +90,15 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertNotIn(item["id"], self.file.read_text())
         self.assertNotIn(item["text"].encode(), self.index.read_bytes())
         store = Store(self.path)
-        self.assertEqual(store.own("T", "U1"), [item])
+        self.assertEqual(store.personal("T", "U1"), [item])
         for team, user in (("T", "U2"), ("T2", "U1")):
             self.assertIsNone(store.get(team, user, item["id"], admin=True))
             with self.assertRaises(ValueError):
                 store.delete(team, user, **revision(item), admin=True)
         store.delete("T", "U1", **revision(item))
-        self.assertFalse(store.own("T", "U1"))
+        self.assertFalse(store.personal("T", "U1"))
         self.assertNotIn(item["text"], self.file.read_text())
-        self.assertEqual(store.excluded("T", "C1"), {"123.45"})
+        self.assertEqual(store.excluded("T", "C1"), {"123.45", "123.46"})
         self.assertFalse(store.excluded("T2", "C1"))
 
     def test_permissions_and_links_are_checked_on_each_access(self):
@@ -105,7 +107,7 @@ class MemoryStoreTest(unittest.TestCase):
             mode = path.stat().st_mode & 0o777
             path.chmod(mode | 0o040)
             with self.assertRaises(PermissionError):
-                self.store.own("T", "U1")
+                self.store.personal("T", "U1")
             path.chmod(mode)
         original = self.file.rename(self.path.parent / "outside.md")
         for link in (self.file.symlink_to, self.file.hardlink_to):
@@ -121,7 +123,7 @@ class MemoryStoreTest(unittest.TestCase):
         text = '比較表\n\n## 共有事項\n<!-- {"status":"active"} -->\n> 引用\n</details>'
         item = self.store.save("T", "U1", "personal", text)
         self.assertIn("  ## 共有事項", self.file.read_text())
-        self.assertEqual(Store(self.path).own("T", "U1"), [item])
+        self.assertEqual(Store(self.path).personal("T", "U1"), [item])
 
     def test_concurrent_writers_keep_every_preference(self):
         def save(index):
@@ -129,7 +131,7 @@ class MemoryStoreTest(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=4) as workers:
             saved = list(workers.map(save, range(12)))
-        self.assertCountEqual(self.store.own("T", "U1"), saved)
+        self.assertCountEqual(self.store.personal("T", "U1"), saved)
 
     def test_malformed_file_or_changed_owner_is_never_overwritten(self):
         self.store.save("T", "U1", "personal", "図で説明")
@@ -150,7 +152,7 @@ class MemoryStoreTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.store.save("T", "U1", "personal", "表で説明")
                 other = self.store.save("T", "U2", "personal", "表で説明")
-                self.assertEqual(self.store.own("T", "U2"), [other])
+                self.assertEqual(self.store.personal("T", "U2"), [other])
                 self.assertEqual(self.file.read_text(), broken)
 
     def test_manual_edit_invalidates_old_actions_and_survives_restart(self):
@@ -158,17 +160,27 @@ class MemoryStoreTest(unittest.TestCase):
         self.file.write_text(self.file.read_text().replace("短く答える", "先に結論を書く"))
         with self.assertRaises(ValueError):
             self.store.delete("T", "U1", **revision(old))
-        current, = self.store.own("T", "U1")
+        current, = self.store.personal("T", "U1")
         self.assertEqual(current["text"], "先に結論を書く")
         self.assertNotEqual(revision(current), revision(old))
         self.assertEqual(current["basis"], "stated")
         self.assertNotIn("（推測）", self.file.read_text())
-        self.assertEqual(Store(self.path).own("T", "U1"), [current])
+        self.assertEqual(Store(self.path).personal("T", "U1"), [current])
 
     def test_manual_edits_to_pending_or_approved_text_require_fresh_approval(self):
         store = self.store
+        personal = store.save("T", "U1", "personal", "短く回答")
         item = store.save("T", "U1", "shared", "月曜", targets={"C": "青葉"})
         shared = self.path / "T/workspace/MEMORY.md"
+        # 個人の整理は共有文書の状態に、共有の審査は本人の設定に依存しない。
+        shared.chmod(0o640)
+        self.assertEqual(store.personal("T", "U1"), [personal])
+        shared.chmod(0o600)
+        self.file.chmod(0o640)
+        self.assertEqual(store.get("T", "U1", item["id"], shared=True), item)
+        with self.assertRaises(PermissionError):
+            store.visible("T", "C", "青葉", "U1")
+        self.file.chmod(0o600)
         for day in ("火曜", "水曜"):
             shared.write_text(shared.read_text().replace(item["text"], day))
             with self.assertRaises(ValueError):
@@ -221,14 +233,14 @@ class MemoryStoreTest(unittest.TestCase):
         store = Store(self.path)
         self.assertEqual(backup.read_text(), raw)
         self.assertFalse(legacy.exists())
-        item, = store.own("T", "U1")
+        item, = store.personal("T", "U1")
         self.assertEqual((item["text"], item["kind"], item["section"], item["targets"], item["version"]),
                          ("青", "personal", "呼び名", {"C": "lab"}, 3))
         self.assertEqual(store.shared("T", "C", "lab")[0]["text"], "ゼミは月曜")
         self.assertEqual(store.excluded("T", "C"), {"1.1"})
         self.assertIn("短く", (self.path / "T/users/U2/MEMORY.md").read_text())
         self.assertNotIn("短く", self.file.read_text())
-        self.assertEqual(Store(self.path).own("T", "U1"), [item])
+        self.assertEqual(Store(self.path).personal("T", "U1"), [item])
 
     def test_sharing_requires_approval_and_exact_destination(self):
         store = self.store
@@ -246,7 +258,7 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertEqual(changed["text"], "予約は山田さんへ")
         self.assertEqual(store.shared("T", "C1", "青葉"), [changed])
         with self.assertRaises(ValueError):
-            store.delete("T", "U1", **revision(active))
+            store.delete("T", "U1", shared=True, **revision(active))
         stale = store.save("T", "U1", "shared", "予約は鈴木さんへ", **args, **revision(changed))
         del args["targets"]["C2"]
         reduced = store.save("T", "U1", "shared", changed["text"], **args, **revision(changed))

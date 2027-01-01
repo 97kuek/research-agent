@@ -19,9 +19,6 @@ _INDEX = "index.sqlite3"
 def group(records):
     buckets = {}
     for item in records:
-        if item["kind"] in ("nickname", "preference"):
-            section = "呼び名" if item["kind"] == "nickname" else "返信の好み"
-            item = dict(item, kind="personal", section=section, use="style", basis="stated")
         key = item["team"], None if item["kind"] == "shared" else item["owner"]
         entries = buckets.setdefault(key, {})
         if item["id"] in entries:
@@ -188,7 +185,7 @@ def _index(root, create):
         yield db
 
 
-def _load(root, db, team=None, owner=None, channel=None):
+def _load(root, db, team=None, owner=None, channel=None, include_shared=False):
     # 全件の照合は起動・移行時だけ。発言の検索除外には個人のファイルを開かない。
     docs = "SELECT team,owner,items FROM documents"
     posts = "SELECT team,channel,posts FROM exclusions"
@@ -196,7 +193,9 @@ def _load(root, db, team=None, owner=None, channel=None):
         documents = db.execute(docs)
         hidden = db.execute(posts)
     elif channel is None:
-        documents = db.execute(docs + " WHERE team=? AND owner IN ('',?)", (team, owner))
+        # owner が空なら共有文書。会話や配信の照合だけ、本人と共有の両方を同じ版で読む。
+        documents = db.execute(docs + " WHERE team=? AND owner IN (?,?)",
+                               (team, owner or "", "" if include_shared else None))
         hidden = ()
     else:
         documents = ()
@@ -277,7 +276,7 @@ def _split(root, db, buckets, excluded, originals):
 
 
 @contextmanager
-def open_memory(path, *, create=False, write=False, team=None, owner=None, channel=None):
+def open_memory(path, *, create=False, write=False, team=None, owner=None, channel=None, include_shared=False):
     _private(path.lstat(), stat.S_ISDIR)
     root = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -285,7 +284,7 @@ def open_memory(path, *, create=False, write=False, team=None, owner=None, chann
         _private(os.fstat(root), stat.S_ISDIR)
         with _index(root, create) as db:
             _finish(root, db)
-            buckets, excluded, originals, edited = _load(root, db, team, owner, channel)
+            buckets, excluded, originals, edited = _load(root, db, team, owner, channel, include_shared)
             if create and _FILE in os.listdir(root):
                 buckets, excluded = _split(root, db, buckets, excluded, originals)
             # 直接編集した版を、古い承認ボタンの照合より先に確定する。

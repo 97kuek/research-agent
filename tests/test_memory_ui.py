@@ -19,8 +19,8 @@ class MemoryUITest(unittest.TestCase):
         self.refs = {"modified": True}
         self.blocked = set()
 
-        def access(client, owner, channel):
-            if (owner, channel) in self.blocked:
+        def access(client, owner, channel, *others, require=None):
+            if any((user, channel) in self.blocked for user in (owner, *others)):
                 raise ValueError
             return self.store, "T1", "folder-" + channel
 
@@ -75,7 +75,7 @@ class MemoryUITest(unittest.TestCase):
     def test_ambiguous_or_stale_requests_leave_settings_unchanged(self):
         self.personal("personal", text="表で比較", basis="stated")
         self.personal("personal", text="表で比較", audience="here", basis="stated")
-        original = self.store.own("T1", "U1")
+        original = self.store.personal("T1", "U1")
         self.assertEqual(len(original), 2)
         for options in [dict(previous="表で比較", action="forget"),
                         dict(previous="表で", text="文章で"),
@@ -85,11 +85,11 @@ class MemoryUITest(unittest.TestCase):
                         dict(text="文章で", refs={"team": "T1", "shared": [["id", 1]]})]:
             with self.subTest(options=options), self.assertRaises(ValueError):
                 self.personal("personal", basis="stated", **options)
-        self.assertEqual(self.store.own("T1", "U1"), original)
+        self.assertEqual(self.store.personal("T1", "U1"), original)
         self.personal("personal", previous="表で比較", action="forget", audience="here", basis="stated")
         with self.assertRaises(ValueError):
             self.personal("personal", previous="表で比較", action="forget", audience="here", basis="stated")
-        remaining, = self.store.own("T1", "U1")
+        remaining, = self.store.personal("T1", "U1")
         self.assertEqual(remaining["targets"], {})
 
     def test_stated_correction_wins_over_inference_and_stale_updates(self):
@@ -195,7 +195,7 @@ class MemoryUITest(unittest.TestCase):
         self.blocked.add(("U9", "C2"))
         with self.assertRaises(ValueError):
             self.show("share", user="U9", text="予約担当", channels="C1,C2")
-        self.assertFalse(self.store.own("T1", "U9"))
+        self.assertFalse(self.store.pending("T1"))
         self.blocked.clear()
         self.show("share", user="U9", channel="C9", text="予約担当", channels="C1,C2", expires="2100-03-31")
         self.assertEqual(self.client.chat_postEphemeral.call_count, 1)

@@ -870,8 +870,7 @@ def _show_memory(client, event, memories, **options):
     thread = event.get("thread_ts") or ts
     try:
         if memory.enabled():
-            for stamp in (ts, *memories.followups):
-                memory.exclude(channel, stamp)
+            memory.exclude(channel, ts, *memories.followups)
         if not options:
             post_reply(client, channel, thread, "共有申請を確認できませんでした。共有したい内容をもう一度教えてください。")
             return

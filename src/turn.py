@@ -82,11 +82,11 @@ class Turn:
         return self._operation_scope(self._session_scope(user, connection), self.model)
 
     def can_share(self):
-        if self.owner and self.owner not in self.allowed:
+        if (self.owner and self.owner not in self.allowed) or replies.members(self.allowed) != self.members:
             return False
         try:
-            memory.check(self.client, self.owner, self.channel, self.target, self.memories.refs)
-            return replies.destination(self.client, self.channel, self.owner, self.linked, self.target)
+            return replies.destination(self.client, self.channel, self.owner, self.linked, self.target,
+                                       refs=self.memories.refs)
         except Exception as exc:
             log.warning("reply destination unconfirmed (%s)", type(exc).__name__)
             return False

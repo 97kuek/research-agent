@@ -48,31 +48,37 @@ class Store:
         # 変更元が失効した共有案も一覧と承認の対象から外す。
         return bucket, {k: v for k, v in values.items() if "replaces" not in v or v["replaces"] in values}
 
-    def own(self, team, owner):
+    def personal(self, team, owner, *, channel=None, scope=None):
+        """本人の棚卸しは全件、会話は今の研究で有効な設定だけを読む。"""
+        if channel is not None:
+            _check(scope)
         with open_memory(self._directory, team=team, owner=owner) as (buckets, _):
-            _, personal = self._items(buckets, team, _check(owner))
-            _, shared = self._items(buckets, team)
-            return list(personal.values()) + [v for v in shared.values() if v["owner"] == owner]
+            return self._personal(buckets, team, owner, channel, scope)
+
+    def _personal(self, buckets, team, owner, channel, scope):
+        _, entries = self._items(buckets, team, _check(owner))
+        return [v for v in entries.values() if v["kind"] == "personal" and v["status"] == "active"
+                and (channel is None or not v["targets"] or v["targets"] == {channel: scope})]
 
     def visible(self, team, channel, scope, owner=None):
         """この研究で有効な本人の設定と共有事項を同じ版から読む。"""
         _check(scope)
-        with open_memory(self._directory, team=team, owner=owner) as (buckets, _):
-            personal = self._items(buckets, team, _check(owner))[1] if owner else {}
+        with open_memory(self._directory, team=team, owner=owner, include_shared=True) as (buckets, _):
+            personal = self._personal(buckets, team, owner, channel, scope) if owner else []
             _, shared = self._items(buckets, team)
-            return (
-                [v for v in personal.values() if v["kind"] == "personal" and v["status"] == "active"
-                 and (not v["targets"] or v["targets"] == {channel: scope})],
-                [v for v in shared.values() if v["status"] == "active" and v["targets"].get(channel) == scope],
-            )
+            return personal, [v for v in shared.values() if v["status"] == "active" and v["targets"].get(channel) == scope]
 
     def shared(self, team, channel, scope):
         return self.visible(team, channel, scope)[1]
 
-    def pending(self, team):
+    def shared_items(self, team):
+        """共有の申請と承認済みの文をまとめて確認する。"""
         with open_memory(self._directory, team=team) as (buckets, _):
             _, items = self._items(buckets, team)
-            return [v for v in items.values() if v["status"] == "pending"]
+            return items.values()
+
+    def pending(self, team):
+        return [v for v in self.shared_items(team) if v["status"] == "pending"]
 
     @staticmethod
     def _current(items, actor, id, version, admin):
@@ -82,13 +88,11 @@ class Store:
             raise ValueError(_STALE)
         return item
 
-    def _find(self, buckets, team, owner, id):
-        private = self._items(buckets, team, _check(owner))
-        return private if id in private[1] else self._items(buckets, team)
-
-    def get(self, team, owner, id, *, admin=False):
-        with open_memory(self._directory, team=team, owner=owner) as (buckets, _):
-            _, items = self._find(buckets, team, owner, id)
+    def get(self, team, owner, id, *, admin=False, shared=False):
+        _check(owner)
+        document_owner = None if shared else owner
+        with open_memory(self._directory, team=team, owner=document_owner) as (buckets, _):
+            _, items = self._items(buckets, team, document_owner)
             item = items.get(id)
             if item and (item["owner"] == owner or (admin and item["kind"] == "shared")):
                 return item
@@ -195,18 +199,22 @@ class Store:
             buckets[bucket] = items
             return item if approve else None
 
-    def delete(self, team, owner, id, version, *, admin=False):
-        with open_memory(self._directory, write=True, team=team, owner=owner) as (buckets, _):
-            bucket, items = self._find(buckets, team, owner, id)
+    def delete(self, team, owner, id, version, *, admin=False, shared=False):
+        _check(owner)
+        document_owner = None if shared else owner
+        with open_memory(self._directory, write=True, team=team, owner=document_owner) as (buckets, _):
+            bucket, items = self._items(buckets, team, document_owner)
             self._current(items, owner, id, version, admin)
             buckets[bucket] = {k: v for k, v in items.items() if k != id and v.get("replaces") != id}
 
-    def exclude(self, team, channel, ts):
+    def exclude(self, team, channel, ts, *followups):
         """設定時の投稿を、設定の削除後も会話の引き継ぎや検索から外す。"""
         with open_memory(self._directory, write=True, team=team, channel=channel) as (_, excluded):
-            ids = excluded.setdefault((_check(team), _check(channel)), [])
-            if _check(ts) not in ids:
-                ids.append(ts)
+            key = _check(team), _check(channel)
+            ids = dict.fromkeys(excluded.get(key, ()))
+            for stamp in (ts, *followups):
+                ids[_check(stamp)] = None
+            excluded[key] = list(ids)
 
     def excluded(self, team, channel):
         with open_memory(self._directory, team=team, channel=channel) as (_, excluded):

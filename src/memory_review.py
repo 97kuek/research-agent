@@ -62,10 +62,9 @@ def _review(client, run, run_turn, current, owner):
     store, team = memory._store, memory._team
     groups = {}
     expected = {}
-    for row in store.own(team, owner):
-        if row["kind"] == "personal" and row["status"] == "active":
-            expected[row["id"]] = row["version"]
-            groups.setdefault(tuple(row["targets"].items()), []).append(row)
+    for row in store.personal(team, owner):
+        expected[row["id"]] = row["version"]
+        groups.setdefault(tuple(row["targets"].items()), []).append(row)
 
     def allowed(scope):
         return (owner in config.ALLOWED_USER_IDS and current() and memory._team == team and memory._store is store
