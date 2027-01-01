@@ -445,7 +445,7 @@ class ExperimentTest(unittest.TestCase):
         require_local_socket(self.root)
         self.reader.side_effect = self.serve_reader
 
-    def test_report_reads_only_its_own_experiment_thread_and_keeps_the_notebook_factual(self):
+    def test_report_defaults_to_the_current_thread_and_keeps_the_notebook_factual(self):
         self.require_reader()
         self.client.auth_test.return_value = {"user_id": "UB", "bot_id": "BB"}
         self.client.conversations_history.return_value = {"messages": [
@@ -464,9 +464,7 @@ class ExperimentTest(unittest.TestCase):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
             token = env[request_tools.READER_KEY]
-            # CLI が手元のツール定義を書き換えても、依頼元の別スレッドは選べない。
-            chat = dict(ctx, report=False, research=True, improvements=False, timezone="UTC")
-            responses["other_thread"] = request_tools._call(root, chat, "read_thread", {"thread": self.key}, token)
+            responses["other_channel"] = request_tools._call(root, ctx, "read_thread", {"thread": "C2:100.1"}, token)
             responses["thread"] = request_tools._call(root, ctx, "read_thread", {}, token)
             responses["timings"] = request_tools._call(root, ctx, "read_experiment_timings", {}, token)
             responses["guide"] = request_tools._call(root, ctx, "read_research_guide", {"topic": "literature-review"}, token)
@@ -480,17 +478,19 @@ class ExperimentTest(unittest.TestCase):
         self.simulate_exit(question="合計は9以上か")
         threadstate.set_watch(self.run_key, "202.1", enabled=False)
         self.poll()
-        self.assertTrue(responses["other_thread"]["isError"])
+        self.assertTrue(responses["other_channel"]["isError"])
         self.assertTrue(responses["revoked"]["isError"])
         timing, = json.loads(responses["timings"]["content"][0]["text"])
         self.assertEqual(timing["title"], "合計を確認")
         self.assertNotIn("report_seconds", timing)  # 今回の報告はまだ投稿前。
         self.assertIn("literature-review", responses["prompt"])
+        self.assertIn("research-evaluation", responses["prompt"])
         self.assertFalse(responses["guide"]["isError"])
         papers = json.loads(responses["papers"]["content"][0]["text"])
         self.assertEqual(papers["posts"][0]["ids"], ["doi:10.1234/test"])
         self.assertNotIn("別の実験から", str(papers))
         self.client.conversations_replies.assert_called_once_with(channel="C1", ts="200.2", limit=100)
+        self.client.conversations_history.assert_called_once()  # 文献 ID の取得だけ
         result = json.loads(responses["thread"]["content"][0]["text"])
         self.assertEqual(result["thread_key"], self.run_key)
         self.assertIn("12以上", result["messages"][-2]["text"])
@@ -499,6 +499,74 @@ class ExperimentTest(unittest.TestCase):
         for path in (threadstate.THREADS_FILE, self.notebook):
             with self.subTest(db=path.name), closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
                 self.assertNotIn("12以上", "".join(db.iterdump()))
+
+    def test_report_checks_past_measurements_and_uses_only_visible_discussion_in_this_research(self):
+        self.require_reader()
+        self.client.auth_test.return_value = {"user_id": "UB", "bot_id": "BB"}
+        past = dict(id="older", channel="C1", owner="U2", scope=self.scope, title="候補数の比較",
+                    question="精度はどう変わるか", command="python sum.py 3", digest="older-script",
+                    gpu_index=-1, uuid=None, phase="sent", started=91, ended=95, code=0)
+        folder = self.root / "experiments" / past["id"]
+        self.write_exit(folder, 'METRIC {"name":"accuracy","value":83,"unit":"%"}\n'
+                                'METRIC {"name":"user@example.org","value":13,"unit":"s"}\n')
+        experiment_records.record(self.work, "C1:90.1", past, folder, code=0, finished=True)
+        threadstate.update("C1:90.1", experiment=past)
+        threadstate.update("C1:91.1", experiment=dict(past, scope="old"))
+        threadstate.update("C1:92.1", experiment=dict(past, owner="removed"))
+        threadstate.update("C2:93.1", experiment=dict(past, channel="C2"))
+        threadstate.set_watch("C1:90.1", "93.1", enabled=False)
+        threadstate.set_watch("C1:90.1", "94.1", enabled=True)
+        self.client.conversations_history.return_value = {"messages": [
+            dict(ts="90.1", user="U2", text="候補数の比較", reply_count=3),
+            dict(ts="91.1", user="U1", text="以前の作業場の基準", reply_count=1),
+        ]}
+        self.client.conversations_replies.return_value = {"messages": [
+            dict(ts="92.2", thread_ts="90.1", user="U1", text="基準は80% user@example.org"),
+            dict(ts="93.2", thread_ts="90.1", user="U1", text="停止中の基準"),
+            dict(ts="94.2", thread_ts="90.1", user="U2", text="本人用の基準", is_ephemeral=True),
+        ]}
+        results = {}
+
+        def analyze(prompt, profile, usage, env):
+            root = profile.request_dir
+            ctx = json.loads((root / "context.json").read_text())
+
+            def call(tool, **args):
+                return request_tools._call(root, ctx, tool, args, env[request_tools.READER_KEY])
+
+            results["notes"] = call("search_experiments", query="精度")
+            results["past"] = call("read_metrics", thread_key="C1:90.1")
+            results["current"] = call("read_metrics")
+            results["search"] = call("search_slack", query="基準")
+            results["thread"] = call("read_thread", thread="C1:90.1")
+            for key in ("C1:91.1", "C1:92.1", "C2:93.1"):
+                results[key] = call("read_metrics", thread_key=key)
+            with mock.patch.dict(self.info, is_ext_shared=True):
+                results["moved"] = call("search_experiments")
+                results["shared"] = call("search_slack", query="基準")
+            (folder / "output.log").write_text("記録の変更")
+            results["mismatch"] = call("read_metrics", thread_key="C1:90.1")
+            return "前回83%、今回90%です。", None, False
+
+        def data(name):
+            self.assertFalse(results[name]["isError"], name)
+            return json.loads(results[name]["content"][0]["text"])
+
+        self.turn.side_effect = analyze
+        self.simulate_exit('METRIC {"name":"accuracy","value":90,"unit":"%"}\n', question="精度はどう変わるか")
+        self.poll()
+        self.assertEqual([row["thread_key"] for row in data("notes")["matches"]], ["C1:90.1"])
+        self.assertEqual(data("past")["rows"][0]["value"], 83)
+        self.assertEqual(data("past")["command"], past["command"])
+        self.assertIn("incomplete", data("past"))
+        self.assertNotIn("user@example.org", str(data("past")))
+        self.assertEqual(data("current")["rows"][0]["value"], 90)
+        for name, field in (("search", "matches"), ("thread", "messages")):
+            post, = data(name)[field]
+            self.assertEqual((post["user"], post["text"]), ("依頼者", "基準は80% ［省略］"))
+        for name in ("C1:91.1", "C1:92.1", "C2:93.1", "moved", "shared", "mismatch"):
+            self.assertTrue(results[name]["isError"], name)
+        self.assertEqual([c.kwargs["ts"] for c in self.client.conversations_replies.call_args_list], ["90.1", "90.1"])
 
     def test_report_can_page_through_measurements_with_shared_memory(self):
         self.require_reader()

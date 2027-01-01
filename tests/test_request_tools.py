@@ -49,6 +49,13 @@ class RequestToolsTest(unittest.TestCase):
             self.assertIn(name, setup["result"]["content"][0]["text"])
         self.assertIn("error", invalid)
         self.assertIn("experiment-setup", skills.guides({"report": True, "experiments": True}))
+        for context in (CONTEXT, {"report": True}, {**CONTEXT, "experiments": False}):
+            files = skills.guides(context, "research-evaluation")
+            self.assertIn("research-evaluation", files)
+            for name in ("design", "evidence"):
+                self.assertIn(f"research-evaluation/references/{name}.md", files)
+        for context in ({"admin": True}, {"scheduled_research": True}, {"nightly_metrics": True}):
+            self.assertNotIn("research-evaluation", skills.guides(context))
         for context in ({"scheduled_research": True}, {**CONTEXT, "experiments": False}, {"report": True}):
             denied, = self.run_stdio(call("read_research_guide", topic="experiment-setup"), context=context)
             self.assertIn("error", denied)
@@ -142,6 +149,12 @@ class RequestToolsTest(unittest.TestCase):
         self.assertEqual({t["name"] for t in listing["result"]["tools"]},
                          {"read_research_guide", "propose_experiment", "read_metrics", "read_thread",
                           "read_experiment_timings"})
+        with self.assertRaises(ValueError):
+            request_tools._call(self.root, context, "read_metrics", {"thread_key": "C1:100.1"})
+        report = dict(context, research=True, experiments=False)
+        tools = {t["name"] for t in request_tools._tools(report)}
+        self.assertTrue({"search_experiments", "read_metrics", "search_slack", "read_thread"} <= tools)
+        self.assertNotIn("propose_experiment", tools)
         self.assertIn("error", denied)
         self.assertIn("error", invalid)
         self.assertEqual(read_requests(self.root, context), [{"name": "propose_experiment", "arguments": args}])

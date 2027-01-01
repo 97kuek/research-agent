@@ -82,15 +82,32 @@ def _identity(client, channel):
     return client.auth_test()
 
 
-def _pauses(channel, thread):
-    # Bot の設定とスレッドの状態は、夜間の棚卸しと実験の終了分析でだけ読む。
+def _pauses(state):
     from . import threadstate
 
-    state = threadstate.get(f"{channel}:{thread}")
     return [(Decimal(start), Decimal(end or "Infinity")) for start, end in threadstate.watch_pauses(state)]
 
 
-def _post(channel, message, allowed, bot, *, pauses=()):
+def _thread_info(key, channel, allowed, scope, requester):
+    """終了分析では検索の抜粋にも、スレッドを読むときと同じ閲覧範囲を適用する。"""
+    if scope is None and requester is None:
+        return (), {}
+    from . import controls, threadstate
+
+    state = threadstate.get(key)
+    run = state.get("experiment")
+    details = {}
+    if run and scope is not None:
+        if controls.readable_experiment(run, channel, allowed, scope):
+            details = {k: run[k] for k in ("question", "source_thread") if run.get(k)}
+            if requester is not None and "question" in details:
+                details["question"] = redact(details["question"])
+        elif requester is not None:
+            return None, {}
+    return _pauses(state) if requester is not None else (), details
+
+
+def _post(channel, message, allowed, bot, *, pauses=(), requester=None):
     # 検索結果を組み立てる Bot の中でだけ読み込み、CLI に設定や認証情報を渡さない。
     from . import memory
 
@@ -124,6 +141,10 @@ def _post(channel, message, allowed, bot, *, pauses=()):
                 instant = Decimal(ts)
                 if any(start < instant < end for start, end in pauses):
                     return None
+    if requester is not None:
+        if user != "Research Agent":
+            user = "依頼者" if user == requester else "他の参加者"
+        text = redact(text)
     # Slack の ts は照合用に保ち、期間を指定されたときに読み違えないよう日時も返す。
     posted = datetime.fromtimestamp(int(message["ts"].split(".")[0]), UTC)
     return {"ts": message["ts"], "posted_at": posted.isoformat(), "user": user, "text": text}
@@ -197,12 +218,24 @@ def contains_private_text(text):
     return bool(_PRIVATE.search(text))
 
 
+def public_metric(point):
+    """別の実験や夜間の棚卸しで引用できる指標名と単位に限る。"""
+    label = point["name"] + " " + point["unit"]
+    return not contains_private_text(label) and not any(c in label for c in "<>`")
+
+
+def redact(text):
+    return _PRIVATE.sub("［省略］", text)
+
+
 def _excerpt(text, limit):
-    text = _PRIVATE.sub("［省略］", text)
+    text = redact(text)
     return text if len(text) <= limit else text[:limit] + "…"
 
 
 def _context_posts(client, channel, thread, owner, bot, after, until, earlier):
+    from . import threadstate
+
     posts = deque(maxlen=6)
     # 前日分は期間を広げず、返信が翌日になった依頼の投稿 ID だけを指定する。
     for request in [None, *reversed(earlier)]:
@@ -212,7 +245,7 @@ def _context_posts(client, channel, thread, owner, bot, after, until, earlier):
                        latest=request or f"{until:.6f}", inclusive=True)
         for messages in pages:
             # Slack の応答を待つ間に返信設定が変わった場合も反映する。
-            pauses = _pauses(channel, thread)
+            pauses = _pauses(threadstate.get(f"{channel}:{thread}"))
             for message in messages:
                 ts = message["ts"]
                 if (message.get("channel", channel) != channel or (message.get("thread_ts") or ts) != thread
@@ -263,7 +296,7 @@ def nightly_conversations(client, channel, allowed, threads, *, after, until, ea
     return samples
 
 
-def search_slack(client, channel, allowed, query, before=None):
+def search_slack(client, channel, allowed, query, before=None, *, scope=None, requester=None):
     """親投稿を新しい順に検索する。返信を読める量と、モデルに返す抜粋の数を制限する。"""
     term = query.strip().casefold()
     if not term:
@@ -288,10 +321,18 @@ def search_slack(client, channel, allowed, query, before=None):
                 result["next_before"] = last
                 return json.dumps(result, ensure_ascii=False)
             last = parent["ts"]
+            if parent.get("channel", channel) != channel:
+                continue
             ts = parent.get("thread_ts") or last
             key = f"{channel}:{ts}"
+            has_replies = parent.get("reply_count") and ts == last
+            if not has_replies and term not in parent.get("text", "").casefold():
+                continue
+            pauses, _ = _thread_info(key, channel, allowed, scope, requester)
+            if pauses is None:
+                continue
             posts = [parent]
-            if parent.get("reply_count") and ts == last:
+            if has_replies:
                 threads += 1
                 try:
                     replies = client.conversations_replies(channel=channel, ts=ts, limit=100)
@@ -300,6 +341,10 @@ def search_slack(client, channel, allowed, query, before=None):
                     result["partial_threads"].append(key)
                     threads = 5  # 制限時に続けて API を呼ばず、取得済みの親投稿までは検索する。
                 else:
+                    if requester is not None:
+                        pauses, _ = _thread_info(key, channel, allowed, scope, requester)
+                        if pauses is None:
+                            continue
                     posts.extend(m for m in replies["messages"] if m.get("thread_ts") == ts and m["ts"] != ts)
                     if _more(replies):
                         result["partial_threads"].append(key)
@@ -307,7 +352,7 @@ def search_slack(client, channel, allowed, query, before=None):
                 # 「チャンネルにも送信」した返信は履歴と親の返信一覧の両方に現れる。
                 if message["ts"] in seen:
                     continue
-                post = _post(channel, message, allowed, bot)
+                post = _post(channel, message, allowed, bot, pauses=pauses, requester=requester)
                 if not post or (i := post["text"].casefold().find(term)) < 0:
                     continue
                 if len(matches) >= 10:
@@ -325,7 +370,7 @@ def search_slack(client, channel, allowed, query, before=None):
     return json.dumps(result, ensure_ascii=False)
 
 
-def read_thread(client, channel, allowed, thread, after=None, *, experiment=None, requester=None):
+def read_thread(client, channel, allowed, thread, after=None, *, scope=None, requester=None):
     """実験ノートのキー、親投稿の時刻、Slack リンクのいずれかから会話を読む。"""
     ts = _parent(channel, thread)
     options = {"oldest": _timestamp(after)} if after else {}
@@ -333,7 +378,10 @@ def read_thread(client, channel, allowed, thread, after=None, *, experiment=None
     key = f"{channel}:{ts}"
     posts = []
     result = {"as_of": datetime.now(UTC).isoformat(timespec="seconds"), "thread_key": key, "messages": posts}
-    if experiment and (details := experiment(key)):
+    pauses, details = _thread_info(key, channel, allowed, scope, requester)
+    if pauses is None:
+        raise ValueError("この研究の実験スレッドを指定してください。")
+    if details:
         result["experiment"] = details
     budget, last = 12000, after
     for _ in range(3):
@@ -346,13 +394,16 @@ def read_thread(client, channel, allowed, thread, after=None, *, experiment=None
             if last:
                 result["next_after"] = last
             return json.dumps(result, ensure_ascii=False)
-        pauses = _pauses(channel, ts) if requester is not None else ()
+        if requester is not None:
+            pauses, _ = _thread_info(key, channel, allowed, scope, requester)
+            if pauses is None:
+                raise ValueError("この実験の参照範囲が変わりました。")
         for message in page["messages"]:
             if message.get("channel", channel) != channel or (message.get("thread_ts") or message["ts"]) != ts:
                 continue
             if after and message["ts"] == ts:
                 continue
-            post = _post(channel, message, allowed, bot, pauses=pauses)
+            post = _post(channel, message, allowed, bot, pauses=pauses, requester=requester)
             if post:
                 if posts and (len(post["text"]) > budget or len(posts) >= 50):
                     result["next_after"] = last
@@ -360,10 +411,6 @@ def read_thread(client, channel, allowed, thread, after=None, *, experiment=None
                 if len(post["text"]) > budget:
                     post["text"] = post["text"][:budget]
                     post["truncated"] = True
-                if requester is not None:
-                    if post["user"] != "Research Agent":
-                        post["user"] = "依頼者" if post["user"] == requester else "他の参加者"
-                    post["text"] = _PRIVATE.sub("［省略］", post["text"])
                 posts.append(post)
                 budget -= len(post["text"])
             last = message["ts"]

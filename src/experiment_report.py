@@ -6,8 +6,8 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
-from . import config, controls, experiment_records, experiment_run, figure_candidates, figures
-from . import isolated, memory, request_tools, research_memory, skills, slack_reader
+from . import config, controls, experiment_records, experiment_run, experiment_runner, figure_candidates, figures
+from . import isolated, memory, request_tools, research_memory, skills, slack_reader, threadstate
 from .prompts import experiment_result, render
 from .usage import Usage
 
@@ -116,19 +116,71 @@ def _report_profile(profile, root, effort):
                    effort=effort, request_dir=root, transient=True)
 
 
+def _past_experiment(past, run):
+    return (controls.readable_experiment(past, run["channel"], config.ALLOWED_USER_IDS, run["scope"])
+            and past.get("id") and past["id"] != run["id"]
+            and past.get("code") is not None and past.get("ended") is not None)
+
+
+def _experiment_info(key, run):
+    return dict(thread_key=key, title=slack_reader.redact(run["title"]),
+                question=slack_reader.redact(run.get("question") or ""), ended_at=run["ended"],
+                status="succeeded" if run["code"] == 0 else "failed")
+
+
+def _search_experiments(run, query="", before=None):
+    """候補はスレッドの索引で探す。測定値と実行条件は指定された実験だけを照合する。"""
+    term = query.strip().casefold()
+    runs = threadstate.experiments(run["channel"])
+    if before and not _past_experiment(runs.get(before), run):
+        raise ValueError("実験の検索の続きを確認できません。")
+    matches = []
+    for key, past in runs.items():
+        if (not _past_experiment(past, run)
+                or before and (past["ended"], key) >= (runs[before]["ended"], before)):
+            continue
+        item = _experiment_info(key, past)
+        if term in item["title"].casefold() or term in item["question"].casefold():
+            matches.append(item)
+    matches.sort(key=lambda item: (item["ended_at"], item["thread_key"]), reverse=True)
+    result = {"matches": matches[:10]}
+    if len(matches) > 10:
+        result["next_before"] = result["matches"][-1]["thread_key"]
+    return json.dumps(result, ensure_ascii=False)
+
+
+def _past_metrics(work_dir, run, thread_key, **args):
+    if not thread_key.startswith(run["channel"] + ":"):
+        raise ValueError("同じ研究の実験を指定してください。")
+    past = threadstate.get(thread_key).get("experiment")
+    if not _past_experiment(past, run):
+        raise ValueError("この実験の結果を確認できません。")
+    folder = experiment_run.output_folder(past)
+    if (folder.name != past["id"] or folder.name == ".."
+            or experiment_runner.inspect_run(folder) != ("finished", past["code"])):
+        raise ValueError("実験の終了記録を確認できません。")
+    page = experiment_records.metric_page(work_dir, thread_key, past, folder, **args)
+    rows = page["rows"]
+    page["rows"] = [row for row in rows if slack_reader.public_metric(row)]
+    if len(page["rows"]) < len(rows):
+        page["incomplete"] = "共有できない指標名や単位を含む測定行を省きました。"
+    page.update(_experiment_info(thread_key, past), command=slack_reader.redact(past["command"]),
+                same_script=past["digest"] == run["digest"], gpu_index=past["gpu_index"],
+                permalink=past.get("permalink"))
+    return json.dumps(page, ensure_ascii=False, allow_nan=False)
+
+
 def _analyze(client, key, run, profile, tail, groups):
     """終了時のモデルで記録を分析し、本文、利用量、次の提案や確認済みの図を返す。"""
     channel, thread = key.split(":", 1)
     choice = run.get("report_settings", run)
     output = experiment_run.output_folder(run)
-    ctx = {"experiments": profile.experiments, "report": True}
+    ctx = {"experiments": profile.experiments, "report": True, "research": profile.research}
     # 参照権限は実験の設定と照合する。報告用の一時設定は CLI にだけ渡す。
     base_profile = profile
     memories = memory.prepare(client, run["owner"], channel, run["scope"], include_style=True)
     if memories.shared:
         ctx["shared_memory"] = True
-    if profile.research:
-        ctx["paper_thread"] = thread
     profile = controls.improved(profile, channel)
     if groups:
         ctx["metrics"] = figures.summary(groups)
@@ -158,14 +210,22 @@ def _analyze(client, key, run, profile, tail, groups):
                 return plots.call(name, args)
             if name == "read_research_note":
                 return research_memory.read_note(notes, **args)
-            if name == "read_paper_history":
-                experiment_run.current_profile(client, run)
-                return slack_reader.paper_history(client, channel, thread, **args)
-            if name == "read_thread":
-                return slack_reader.read_thread(client, channel, config.ALLOWED_USER_IDS, thread,
-                                                after=args.get("after"), requester=run["owner"])
+            if name == "read_metrics" and args.get("thread_key", key) == key:
+                query = {k: v for k, v in args.items() if k != "thread_key"}
+                return experiment_records.read_metrics(profile.work_dir, key, run, output, groups=groups, **query)
+            experiment_run.current_profile(client, run)
+            if name == "search_experiments":
+                return _search_experiments(run, **args)
             if name == "read_metrics":
-                return experiment_records.read_metrics(profile.work_dir, key, run, output, groups=groups, **args)
+                return _past_metrics(profile.work_dir, run, **args)
+            if name == "read_paper_history":
+                return slack_reader.paper_history(client, channel, thread, **args)
+            access = dict(scope=run["scope"], requester=run["owner"])
+            if name == "search_slack":
+                return slack_reader.search_slack(client, channel, config.ALLOWED_USER_IDS, **access, **args)
+            if name == "read_thread":
+                return slack_reader.read_thread(client, channel, config.ALLOWED_USER_IDS, args.get("thread", thread),
+                                                after=args.get("after"), **access)
             raise ValueError("この実験の会話か測定値を指定してください。")
 
         env = {"AGENT_THREAD": "experiment:" + run["id"]}

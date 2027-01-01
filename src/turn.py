@@ -302,11 +302,6 @@ class Turn:
 def serve_tools(client, channel, owner, allowed, target, directory, context, env, *,
                 connection=None, memories=None, pending_scope=None, request_ts=None):
     """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
-    def experiment(key):
-        run = threadstate.get(key).get("experiment")
-        if controls.readable_experiment(run, channel, allowed, target):
-            return {field: run[field] for field in ("question", "source_thread") if run.get(field)}
-
     def current_profile():
         profile = profiles.current(client, channel)
         if not profile or profile.external or controls.scope(profile) != target:
@@ -369,7 +364,7 @@ def serve_tools(client, channel, owner, allowed, target, directory, context, env
         if name == "search_slack":
             return slack_reader.search_slack(client, channel, allowed, **args)
         if name == "read_thread":
-            return slack_reader.read_thread(client, channel, allowed, experiment=experiment, **args)
+            return slack_reader.read_thread(client, channel, allowed, scope=target, **args)
         raise ValueError("研究チャンネルの読み取りツールを指定してください。")
 
     return request_tools.serve_reader(directory, context, env, read)

@@ -74,11 +74,6 @@ def _review_threads(threads, previous, after, due):
     return [(thread, user) for _, thread, user in recent], earlier
 
 
-def _public_metric(point):
-    label = point["name"] + " " + point["unit"]
-    return not slack_reader.contains_private_text(label) and not any(c in label for c in "<>`")
-
-
 def _materials(docs, evidence):
     """実測値は番号で選んでもらう。選んだ値と元の行番号は Bot が記録から引く。"""
     facts, experiments = {}, []
@@ -88,7 +83,7 @@ def _materials(docs, evidence):
         item["測定"] = {}
         for point in item.pop("metrics"):
             # モデルが選んだ後で転記に失敗し、同じ改善案を再送するのを防ぐ。
-            if not _public_metric(point):
+            if not slack_reader.public_metric(point):
                 continue
             key = f"m{len(facts) + 1}"
             item["測定"][key] = point
@@ -216,7 +211,7 @@ def _review_input(materials, profile, channel, evidence, facts):
         values = {}
         with lock:
             for point in page.pop("rows"):
-                if not _public_metric(point):
+                if not slack_reader.public_metric(point):
                     continue
                 label = ids.setdefault((key, point["line_no"]), f"m{len(facts) + 1}")
                 if label not in facts:

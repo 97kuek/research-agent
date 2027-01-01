@@ -97,18 +97,21 @@ ORDER BY e.started_at DESC, m.line_no;
 | 場面 | Bot が読める範囲 |
 | --- | --- |
 | 通常の相談 | 研究フォルダの実験ノートと、同じチャンネルの許可利用者・Bot 自身の投稿 |
-| 実験の終了分析 | 実験スレッドの議論。自動返信を止めている間に判定基準を変えるときは、Bot をメンションします。 |
+| 実験の終了分析 | 今回のスレッドと測定値。判断に必要なら、同じ研究の過去の実験ノートや Slack の議論を調べます。 |
 | 定期実行・コマンド承認後 | 対話用の Slack 検索は使えません。 |
 
 <details>
-<summary>Slack の検索範囲と続きを読む方法</summary>
+<summary>実験ノートと Slack の検索範囲、続きを読む方法</summary>
 
 | ツール | 1回の範囲 |
 | --- | --- |
+| `search_experiments` | 終了分析で過去の実験名と問いを部分一致で検索。検索語を省くと新しい順に10件。続きは `next_before`。 |
+| `read_metrics` | 終了分析では既定で今回の実測値。過去の `thread_key` を指定すると、実行条件と終了状態、元ログと照合した測定値を最大100行。続きは `next_after_line`。 |
 | `search_slack` | 大文字・小文字を区別せず部分一致で探します。新しい親投稿から最大2ページ、返信がある最大5スレッドの各先頭100件を読み、最大10件を抜粋。続きは `next_before`、返信を一部だけ読んだスレッドは `partial_threads`。 |
 | `read_thread` | `thread_key`、親投稿の時刻、Slack リンクから最大50件・計12,000字・3ページ。長い投稿の省略を明示し、続きは `next_after`。 |
 
-同じ作業場で本人の権限を確認できた実験では、保存済みの問いと元の相談スレッドのキーも返します。[自動返信の停止中](operations.md#毎晩の棚卸し)の雑談は終了分析から外れます。
+- 実験の検索には同じチャンネル・作業場で、現在も利用を許可された人の実行記録を使います。測定値の確認には実験ノートと元ログも必要です。検索で見つからなければ、実施の有無は未確認です。
+- 終了分析では Slack の検索結果も含め、[自動返信の停止中](operations.md#毎晩の棚卸し)の人同士の会話を除きます。停止中に判定基準を変えるときは、実験スレッドで Bot をメンションします。
 
 Bot の権限で[チャンネル履歴](https://docs.slack.dev/reference/methods/conversations.history/)と[スレッド](https://docs.slack.dev/reference/methods/conversations.replies/)を取得します。個人の[検索用トークン](https://docs.slack.dev/reference/methods/search.messages/)は不要です。[測定値と合意内容を区別できるか](validation.md#架空の実験での確認)
 
