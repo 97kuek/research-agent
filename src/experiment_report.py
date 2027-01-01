@@ -185,7 +185,7 @@ def _analyze(client, key, run, profile, tail, run_turn, groups):
             raise ValueError("この実験の会話か測定値を指定してください。")
 
         env = {"AGENT_THREAD": "experiment:" + run["id"]}
-        usage = Usage(key, choice["model"], review.effort, None, False, experiment=True)
+        usage = Usage(key, choice["model"], review.effort, task="experiment")
         try:
             with skill_execution.serve(root, ctx, env, read, profile=review, usage=usage, checkpoint=checkpoint,
                                        authorized=lambda: experiment_run.current_profile(client, run)):

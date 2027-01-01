@@ -20,6 +20,16 @@ _MODEL_ID = re.compile(r"[a-z0-9._+\[\]:-]{1,100}")
 _POST_TS = re.compile(r"[0-9]{1,16}\.[0-9]{1,6}")
 
 
+def task_flags(task):
+    """既存の usage.jsonl に合わせ、定期配信の週報は2項目を立てる。"""
+    active = ("weekly", "scheduled") if task == "scheduled_weekly" else (task,)
+    return {key: key in active for key in TASKS if key != "skill"}
+
+
+def _task(record):
+    return next((key for key in TASKS if record.get(key) is True), "normal")
+
+
 def _number(value):
     return type(value) is int and value >= 0
 
@@ -47,8 +57,7 @@ def weekly_models(runtime, channel, start, end):
             try:
                 if not isinstance(row["success"], bool):
                     raise ValueError
-                if not row["success"] or any(row.get(flag) for flag in (
-                        "probe", "review", "onboarding", "feedback", "weekly")):
+                if not row["success"] or _task(row) not in ("normal", "experiment", "scheduled"):
                     continue
                 when = datetime.fromisoformat(row["timestamp"])
                 if when.tzinfo is None:
@@ -96,12 +105,11 @@ def _metrics(record, *, skill=False):
     """表示できる項目だけに絞る。本文、エラーの詳細、照合用 ID は含めない。"""
     provider, model, effort = (record[key] for key in ("provider", "model", "effort"))
     duration, success = record["duration_seconds"], record["success"]
-    task = next((key for key in TASKS if record.get(key) is True), "normal")
     if (provider not in ("claude", "codex") or not _MODEL_ID.fullmatch(model)
             or effort not in ("low", "medium", "high", "xhigh", "max") or type(success) is not bool
             or type(duration) not in (float, int) or not math.isfinite(duration) or duration < 0):
         raise ValueError
-    metrics = dict(task=task, provider=provider, model=model, effort=effort, duration_seconds=duration,
+    metrics = dict(task=_task(record), provider=provider, model=model, effort=effort, duration_seconds=duration,
                    success=success, **_tokens(record))
     metrics.update({key: record[key] for key in STEPS if _number(record.get(key))})
     if _number(record.get("attempts")) and _number(record.get("timeouts")):

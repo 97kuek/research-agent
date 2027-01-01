@@ -55,7 +55,7 @@ def _analyze(client, run, run_turn, rows):
     if slack_reader.contains_credential(payload):
         raise ValueError
     key = f"memory-review:{run['run_id']}"
-    usage = Usage(key, model, effort, None, False, review=True)
+    usage = Usage(key, model, effort, task="review")
     error = True
     try:
         with tempfile.TemporaryDirectory() as folder:

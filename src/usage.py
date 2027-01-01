@@ -78,8 +78,7 @@ def _counts(provider, usage):
 class Usage:
     """1件の回答に使った CLI の全試行を計測する。生のイベントや例外文は保存しない。"""
 
-    def __init__(self, key, model, effort, resume, feedback_mode, *, scheduled=False, experiment=False,
-                 probe_provider=None, review=False, onboarding=False, channel=None, weekly=False,
+    def __init__(self, key, model, effort, resume=None, *, task="normal", probe_provider=None, channel=None,
                  parent=None, skill=None):
         self.started = time.monotonic()
         self.reply_id = secrets.token_hex(16)
@@ -88,17 +87,11 @@ class Usage:
         if channel is None and (match := re.fullmatch(r"([CG][A-Z0-9]+):[0-9]+(?:\.[0-9]+)?", key or "")):
             channel = match[1]
         self.channel = channel if re.fullmatch(r"[CG][A-Z0-9]+", channel or "") else None
-        self.weekly = weekly
-        self.probe = probe_provider is not None
-        self.provider = probe_provider if self.probe else MODELS[model]["provider"]
-        self.model = model if self.probe else MODELS[model]["id"]
+        self.task = task
+        self.provider = probe_provider if task == "probe" else MODELS[model]["provider"]
+        self.model = model if task == "probe" else MODELS[model]["id"]
         self.effort = effort
         self.resume = self.session = resume
-        self.feedback = feedback_mode
-        self.scheduled = scheduled
-        self.experiment = experiment
-        self.review = review
-        self.onboarding = onboarding
         self.footer = None
         self.counts = None
         self.attempts = self.timeouts = 0
@@ -115,7 +108,7 @@ class Usage:
     def for_skill(self, skill, model, effort):
         """別のセッションで扱うスキルの利用量も、依頼元の回答にまとめる。"""
         self.delegated = True
-        return Usage(self.key, model, effort, None, False, parent=self, skill=skill)
+        return Usage(self.key, model, effort, task="skill", parent=self, skill=skill)
 
     def start_attempt(self):
         if self.attempts:
@@ -165,7 +158,7 @@ class Usage:
 
     def _codex_delta(self):
         # Codex CLI 0.177.4 は resume の turn.completed にスレッドの累積を返す。
-        field = "feedback_codex_usage" if self.feedback else "codex_usage"
+        field = "feedback_codex_usage" if self.task == "feedback" else "codex_usage"
         previous = threadstate.get(self.key).get(field) or {}
         # 計測できなかったときも古い基準値を無効にして、次回に今回分が混ざるのを防ぐ。
         current = {"session": self.session, **self.counts} if self.session and self.counts else None
@@ -180,8 +173,7 @@ class Usage:
     def finish(self, is_error):
         elapsed = time.monotonic() - self.started
         counts = self.counts
-        if self.provider == "codex" and not (self._parent or self.scheduled or self.experiment or self.probe
-                                              or self.review or self.onboarding):
+        if self.provider == "codex" and self.task in ("normal", "feedback", "weekly"):
             try:
                 counts = self._codex_delta()
             except (OSError, ValueError, KeyError, AttributeError, TypeError):
@@ -208,9 +200,8 @@ class Usage:
         if self._parent:
             self._parent._skills.append({"skill": self._skill, **record})
             return
-        record.update(reply_id=self.reply_id, channel=self.channel, weekly=self.weekly,
-                      timestamp=datetime.now(UTC).isoformat(), feedback=self.feedback, scheduled=self.scheduled,
-                      experiment=self.experiment, onboarding=self.onboarding, probe=self.probe, review=self.review)
+        record.update(reply_id=self.reply_id, channel=self.channel, timestamp=datetime.now(UTC).isoformat(),
+                      **usage_report.task_flags(self.task))
         if self._skills:
             # 親の経過時間にはスキルの待ち時間も含まれる。加算するのはトークンだけ。
             main = {key: record[key] for key in usage_report.TOKENS}

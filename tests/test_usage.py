@@ -25,8 +25,8 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(summary("claude-opus-4-8", "high", 7, 12_345), "7s / Opus 4.8 (high) / 12.3K tokens")
         self.assertEqual(summary("<@U123>", "private", 1, None), "1s / モデル未取得 / トークン数未取得")
 
-    def codex(self, incoming, cached, outgoing, session="session-a", resume=None, feedback=False):
-        usage = Usage("thread", "sol", "medium", resume, feedback)
+    def codex(self, incoming, cached, outgoing, session="session-a", resume=None, task="normal"):
+        usage = Usage("thread", "sol", "medium", resume, task=task)
         usage.on_event({"type": "thread.started", "session_id": session})
         usage.on_event({"type": "turn.completed", "usage": {
             "input_tokens": incoming, "cached_input_tokens": cached, "output_tokens": outgoing,
@@ -35,7 +35,7 @@ class UsageTest(unittest.TestCase):
         return usage.finish(False)
 
     def test_claude_counts_result_once_and_excludes_the_conversation(self):
-        usage = Usage("C123:9876543210.123456", "opus", "high", "previous", False)
+        usage = Usage("C123:9876543210.123456", "opus", "high", "previous")
         counts = {"input_tokens": 42, "output_tokens": 31, "cache_creation_input_tokens": 8, "cache_read_input_tokens": 100}
         usage.on_event({"type": "system", "subtype": "init", "model": "claude-opus-4-8"})
         usage.on_event({"type": "assistant", "message": {"usage": counts, "text": "private prompt"}})
@@ -54,9 +54,9 @@ class UsageTest(unittest.TestCase):
 
     def test_only_this_codex_turn_counts_and_feedback_has_its_own_baseline(self):
         self.codex(10_000, 6_000, 300)
-        self.codex(900, 150, 21, session="b", feedback=True)
+        self.codex(900, 150, 21, session="b", task="feedback")
         self.codex(15_000, 9_000, 400, resume="session-a")
-        self.codex(1000, 200, 31, session="b", resume="b", feedback=True)
+        self.codex(1000, 200, 31, session="b", resume="b", task="feedback")
         records = self.records()
         self.assertNotIn("session-a", str(records))
         self.assertNotIn("thread", str(records))
@@ -64,10 +64,21 @@ class UsageTest(unittest.TestCase):
         self.assertEqual([(r["input_tokens"], r["output_tokens"], r["cache_tokens"]) for r in records[-2:]],
                          [(2_000, 100, 3_000), (50, 10, 50)])
 
+    def test_only_a_manual_weekly_report_advances_the_conversation_baseline(self):
+        self.codex(100, 50, 5)
+        self.codex(120, 55, 7, resume="session-a", task="weekly")
+        self.codex(40, 10, 6, session="scheduled", task="scheduled_weekly")
+        self.codex(130, 60, 8, resume="session-a")
+        _, manual, scheduled, answer = self.records()
+        self.assertEqual([r["total_tokens"] for r in (manual, scheduled, answer)], [22, 46, 11])
+        self.assertTrue(manual["weekly"] and scheduled["weekly"])
+        self.assertFalse(manual["scheduled"])
+        self.assertTrue(scheduled["scheduled"])
+
     def test_skill_runs_share_one_reply_and_leave_codex_session_totals_alone(self):
         key = "C1:100.1"
         threadstate.update(key, codex_usage=dict(session="previous", input_tokens=50, output_tokens=2, cache_tokens=50))
-        usage = Usage(key, "sol", "medium", "previous", False)
+        usage = Usage(key, "sol", "medium", "previous")
         usage.start_attempt()
         child = usage.for_skill("scientific-figures", "opus", "high")
         child.start_attempt()
@@ -114,7 +125,7 @@ class UsageTest(unittest.TestCase):
             self.assertIn(f"トークン {total}（", section)
 
     def test_unknown_skill_usage_preserves_measured_main_tokens_only_in_breakdown(self):
-        usage = Usage("thread", "opus", "medium", None, False)
+        usage = Usage("thread", "opus", "medium")
         child = usage.for_skill("literature-review", "sol", "high")
         child.failed(TimeoutError("private"))
         child.finish(True)
@@ -132,7 +143,7 @@ class UsageTest(unittest.TestCase):
         event = {"type": "result", "usage": {"input_tokens": 4, "output_tokens": 2,
                  "cache_read_input_tokens": 3, "cache_creation_input_tokens": 1}}
         for measured in (True, False):
-            usage = Usage("thread", "sonnet", "medium", None, False)
+            usage = Usage("thread", "sonnet", "medium")
             usage.start_attempt()
             if measured:
                 usage.on_event(event)
@@ -146,7 +157,7 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
     def test_incomplete_codex_retry_updates_the_baseline_without_reporting_a_partial_total(self):
-        usage = Usage("thread", "sol", "medium", None, False)
+        usage = Usage("thread", "sol", "medium")
         usage.start_attempt()
         usage.on_event({"type": "thread.started", "thread_id": "session-a"})
         usage.failed(TimeoutError("private"))
@@ -165,8 +176,9 @@ class UsageTest(unittest.TestCase):
         key = "C1:100.1"
         for i, (channel, thread) in enumerate([("C1", None), ("C1", "100.1"), ("C1", "100.1"),
                                                ("C2", "100.1"), ("C1", "100.2"), ("C1", "100.1")]):
+            task = "scheduled" if not thread else "experiment" if i == 1 else "normal"
             usage = Usage("scheduled:task" if not thread else f"{channel}:{thread}", "opus", "high",
-                          None, False, scheduled=not thread, channel=channel, experiment=i == 1)
+                          task=task, channel=channel)
             if i:
                 usage.on_event({"type": "result", "usage": {"input_tokens": i, "output_tokens": 2,
                                 "cache_read_input_tokens": 3, "cache_creation_input_tokens": 1}})

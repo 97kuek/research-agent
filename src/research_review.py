@@ -243,7 +243,7 @@ def _analyze(client, run, run_turn, channel, profile, materials, active, evidenc
     else:
         model, effort = model_updates.defaults_for(channel, profile)
     key = f"nightly-review:{run['run_id']}"
-    usage = Usage(key, model, effort, None, False, review=True)
+    usage = Usage(key, model, effort, task="review")
     error = True
     try:
         with tempfile.TemporaryDirectory() as folder:
