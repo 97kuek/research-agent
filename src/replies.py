@@ -13,7 +13,7 @@ def members(allowed):
     return hashlib.sha256(json.dumps(sorted(allowed)).encode()).hexdigest()
 
 
-def destination(client, channel, owner, linked, target, *, refs=None, retry=False):
+def destination(client, channel, owner, linked, target, *, refs=None):
     if refs:
         # メモリーの参照先と版を確かめる際に、同じチャンネルの Notion 利用可否も照合する。
         memory.check(client, owner, channel, target, refs,
@@ -23,13 +23,8 @@ def destination(client, channel, owner, linked, target, *, refs=None, retry=Fals
         profile = notion.checked_channel(client, owner, channel)
         if notion.connection(owner) != linked:
             return False
-    elif retry:
-        profile = profiles.current(client, channel)
     else:
-        profile = profiles.for_channel(client, channel)
-        if profile is None:
-            # for_channel は通信障害でも None を返す。再試行時に退室と区別する。
-            raise ConnectionError("返信先を確認できません。")
+        profile = profiles.current(client, channel)
     return profile is not None and controls.scope(profile) == target
 
 
@@ -54,7 +49,7 @@ def deliver(client, key, ts, reply, allowed, *, retry=False):
 
     def can_share():
         return (owner in allowed and members(allowed) == reply["members"]
-                and destination(client, channel, owner, reply["linked"], target, refs=refs, retry=retry))
+                and destination(client, channel, owner, reply["linked"], target, refs=refs))
 
     def save():
         # 配信待ちへの切替を一度の書き込みで確定する。再起動時に同じ依頼を実行させない。
@@ -65,20 +60,16 @@ def deliver(client, key, ts, reply, allowed, *, retry=False):
     if not retry:
         save()
     try:
-        while True:
+        while not reply.get("body_sent"):
             # 送信済みの個人設定は、設定の削除後も投稿 ID を照合して棚卸しから除く。
             # 受領待ちの間は履歴を読むだけ。次の本文や添付の送信前には再び権限を確認する。
-            confirming = (reply.get("receipt") and not reply.get("body_sent") and memory.personal_request(refs)
+            confirming = (reply.get("receipt") and memory.personal_request(refs)
                           and memory.enabled() and refs.get("team") == memory.workspace_id())
             if not confirming and not can_share():
                 raise PermissionError("返信先の利用条件が変わりました。")
-            if reply.get("body_sent"):
-                break
             if slack_delivery.send_chunk(client, channel, thread, reply, save):
                 reply["body_sent"] = True
                 save()
-                if not confirming:
-                    break
     except Exception as exc:
         if slack_delivery.temporary(exc):
             slack_delivery.defer(reply, exc)

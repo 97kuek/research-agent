@@ -42,7 +42,7 @@ class RestartTestCase(BotTestCase):
         self.during_claude = init
         self.enterContext(mock.patch.object(self.bot.config, "ALLOWED_USER_IDS", {"U1"}))
         self.mocks = {"stop_leftovers": mock.Mock()}
-        self.enterContext(mock.patch.object(profiles, "for_channel", lambda client, channel: self.profile))
+        self.enterContext(mock.patch.object(profiles, "current", lambda client, channel: self.profile))
         self.enterContext(mock.patch.multiple(
             self.bot, WORK_DIR=self.profile.work_dir,
             run_claude=self.fake_claude, stop_leftovers=self.mocks["stop_leftovers"]))

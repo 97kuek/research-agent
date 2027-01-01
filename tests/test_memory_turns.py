@@ -151,7 +151,6 @@ class MemoryTurnsTest(BotTestCase):
         self.assertEqual([m["本文"] for m in samples[0]["会話"]], ["研究の問い", "実験の結果"])
 
     def test_personal_reply_stays_excluded_when_setting_is_deleted_before_confirmation(self):
-        item = self.store.save("T1", "U2", "personal", "3年生")
         self.client.auth_test.return_value = {"bot_id": "B1"}
         self.client.chat_postMessage.side_effect = TimeoutError
 
@@ -159,18 +158,29 @@ class MemoryTurnsTest(BotTestCase):
             self.tools(profile, env)("read_memory", scope="personal")
             return "3年生です", "session", False
 
-        with patch.object(config, "SLACK_CHUNK", 3):
-            self.ask("U2", "101.1", "僕の学年は？", run)
-        reply = threadstate.get(self.KEY)["replies"]["101.1"]
-        post = dict(self.client.chat_postMessage.call_args.kwargs, ts="102.1", bot_id="B1")
-        self.client.conversations_replies.return_value = {"messages": [post]}
-        self.assertFalse(memory.excluded("C1", "102.1"))
-        self.assertEqual(slack_reader.nightly_conversations(
-            self.client, "C1", {"U1", "U2"}, [("100.1", "U1")], after=100, until=106), [])
-        self.store.delete("T1", "U2", item["id"], item["version"])
-        self.assertFalse(replies.deliver(self.client, self.KEY, "101.1", reply, config.ALLOWED_USER_IDS, retry=True))
-        self.assertTrue(memory.excluded("C1", "102.1"))
-        self.client.chat_postMessage.assert_called_once()
+        for chunk, ts, post_ts, complete in [(3, "101.1", "102.1", False), (100, "103.1", "104.1", True)]:
+            with self.subTest(complete=complete), patch.object(config, "SLACK_CHUNK", chunk):
+                self.client.reset_mock()
+                item = self.store.save("T1", "U2", "personal", "3年生")
+                self.ask("U2", ts, "僕の学年は？", run)
+                reply = threadstate.get(self.KEY)["replies"][ts]
+                post = dict(self.client.chat_postMessage.call_args.kwargs, ts=post_ts, bot_id="B1")
+                self.client.conversations_replies.return_value = {"messages": [post]}
+                self.assertFalse(memory.excluded("C1", post_ts))
+                self.assertEqual(slack_reader.nightly_conversations(
+                    self.client, "C1", {"U1", "U2"}, [("100.1", "U1")], after=100, until=106), [])
+                self.store.delete("T1", "U2", item["id"], item["version"])
+                outbox = self.profile.work_dir / "outbox" / f"reply-C1-{ts}"
+                outbox.mkdir(parents=True, exist_ok=True)
+                (outbox / "private.csv").write_text("3年生")
+                sent = replies.deliver(self.client, self.KEY, ts, reply, config.ALLOWED_USER_IDS, retry=True)
+                self.assertEqual(sent, complete)
+                self.assertEqual(threadstate.get(self.KEY)["deliveries"][ts]["status"],
+                                 "sent" if complete else "access_changed")
+                self.assertTrue(memory.excluded("C1", post_ts))
+                self.client.chat_postMessage.assert_called_once()
+                self.client.files_upload_v2.assert_not_called()
+                self.assertEqual(self.client.chat_postEphemeral.called, not complete)
 
     def test_unreadable_shared_record_does_not_block_personal_update_reply(self):
         self.share("共有事項")
@@ -337,6 +347,9 @@ class MemoryTurnsTest(BotTestCase):
         def run(prompt, resume, model, profile, on_event, env):
             call = self.tools(profile, env)
             previous = call("read_memory")["items"][0]["text"]
+            with self.assertRaisesRegex(ValueError, "認証情報"):
+                call("manage_memory", kind="share", text="password: dummy")
+            self.assertFalse((profile.request_dir / "memory.json").exists())
             call("manage_memory", kind="share", previous=previous, text="機器の予約は田中さん")
             return "申請します", "session", False
 

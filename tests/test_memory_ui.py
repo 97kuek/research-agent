@@ -92,6 +92,13 @@ class MemoryUITest(unittest.TestCase):
         remaining, = self.store.personal("T1", "U1")
         self.assertEqual(remaining["targets"], {})
         self.personal("personal", text="表で比較", section="返信", use="style", basis="stated")
+        edit = dict(previous="表で比較", text="比較は表で", basis="stated", audience="all")
+        with self.assertRaises(ValueError):
+            self.personal("personal", **edit)
+        self.personal("personal", **edit, section="返信", use="style")
+        self.assertEqual({row["use"]: row["text"] for row in self.store.personal("T1", "U1")},
+                         {"style": "比較は表で", "context": "表で比較"})
+        self.personal("personal", previous="比較は表で", text="表で比較", basis="stated")
         forget = dict(previous="表で比較", action="forget", audience="all", basis="stated")
         with self.assertRaises(ValueError):
             self.personal("personal", **forget)
@@ -124,6 +131,9 @@ class MemoryUITest(unittest.TestCase):
             self.personal("personal", previous=item["text"], action="forget", basis="inferred")
         with self.assertRaises(ValueError):
             self.personal("personal", basis="inferred", text="password: dummy")
+        self.assertIn("認証情報", self.show("share", text="password: dummy")["text"])
+        self.assertFalse(self.store.pending("T1"))
+        self.client.chat_postEphemeral.assert_not_called()
         ui.memory.check(self.client, "U1", "C1", "folder-C1", self.refs)
 
     def test_read_settings_keeps_text_intact_across_pages_and_only_returns_public_fields(self):
@@ -183,6 +193,11 @@ class MemoryUITest(unittest.TestCase):
         self.click(self.button())
         item, = self.store.shared("T1", "C1", "folder-C1")
         read = {"team": "T1", "shared": [[item["id"], item["version"]]]}
+        self.client.reset_mock()
+        self.show("share", previous=item["text"], text=item["text"], refs=read)
+        self.assertFalse(self.store.pending("T1"))
+        self.assertEqual(self.store.shared("T1", "C1", "folder-C1"), [item])
+        self.client.chat_postEphemeral.assert_not_called()
         self.personal("personal", text="結論を先に", basis="stated")
         self.client.reset_mock()
         for refs, options in [

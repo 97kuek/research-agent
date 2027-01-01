@@ -23,7 +23,7 @@ class ModelSelectionTest(BotTestCase):
         self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {"U1"}))
         self.enterContext(mock.patch.object(self.bot.feedback, "pending", return_value=None))
         self.enterContext(mock.patch.object(self.bot.slack_delivery, "post_reply", return_value="300.1"))
-        self.lookup = self.enterContext(mock.patch.object(profiles, "for_channel", return_value=self.profile))
+        self.lookup = self.enterContext(mock.patch.object(profiles, "current", return_value=self.profile))
         self.claude = self.enterContext(mock.patch.object(self.bot, "run_claude", return_value=("答え", "C", False)))
         self.codex = self.enterContext(mock.patch.object(self.bot, "run_codex", return_value=("答え", "X", False)))
 
@@ -376,7 +376,6 @@ class ModelSelectionTest(BotTestCase):
         config.ALLOWED_USER_IDS.add("U2")
         self.profile = profiles.load("research", {"work_dir": str(self.folder)})
         self.lookup.return_value = self.profile
-        self.enterContext(mock.patch.object(profiles, "current", return_value=self.profile))
         self.client.conversations_replies.return_value = {"messages": []}
         scope = controls.scope(self.profile)
         shown = "101.000003"

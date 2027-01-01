@@ -60,7 +60,7 @@ class FeedbackSlackTest(BotTestCase):
         profile = profiles.load("default", {"work_dir": str(self.folder)})
         threadstate.update(self.KEY, model="haiku", effort="low")
         with (mock.patch.object(config, "ADMIN_MODEL", "astra"),
-              mock.patch.object(profiles, "for_channel", return_value=profile),
+              mock.patch.object(profiles, "current", return_value=profile),
               mock.patch.object(self.bot.slack_delivery, "post_reply"),
               mock.patch.multiple(self.bot, post_proposal=mock.Mock(),
                                   StatusReporter=mock.Mock(), run_claude=mock.Mock(side_effect=AssertionError)),

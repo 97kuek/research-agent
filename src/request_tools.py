@@ -476,6 +476,7 @@ def _validate(name, args, context, schemas):
 
         args["reason"], args["instruction"] = validate_improvement(args["reason"], args["instruction"])
     if name == "manage_memory":
+        memory.check_content(*args.values())
         if args["kind"] == "personal":
             if "text" in args and "basis" not in args:
                 raise ValueError("本人の明言は stated、推測は inferred を basis に指定してください。")

@@ -20,6 +20,14 @@ class RequestError(ValueError):
     """保存内容や他の依頼者の情報を含まず、モデルに伝えられる案内。"""
 
 
+def check_content(*values):
+    """ツールの申請ファイルにも、保存先のメモリーにも同じ検査を使う。"""
+    from .slack_reader import contains_credential
+
+    if any(contains_credential(value) for value in values if value):
+        raise RequestError("認証情報を除いて、覚える内容だけを指定してください。")
+
+
 def start(client):
     from . import config, memory_protection
 

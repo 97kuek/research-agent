@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config, memory, slack_delivery, slack_reader
+from . import config, memory, slack_delivery
 from .slack_blocks import actions, plain
 
 log = logging.getLogger(__name__)
@@ -202,18 +202,16 @@ def _match(view, store, kind, previous, *, forget, audience="", use=None, sectio
         matches = [i for i in matches if i["status"] == "pending"]
     if shared:
         matches = [i for i in matches if [i["id"], i["version"]] in shared]
-    if audience and (forget or len(matches) > 1):
-        matches = [i for i in matches if bool(i["targets"]) == (audience == "here")]
-    if kind == "personal" and forget:
-        matches = [i for i in matches if (not use or i["use"] == use) and (not section or i["section"] == section)]
+    # 同じ文が1件だけなら、編集時の指定は変更後の設定として使う。
+    if kind == "personal" and (forget or len(matches) > 1):
+        matches = [i for i in matches if (not audience or bool(i["targets"]) == (audience == "here"))
+                   and (not use or i["use"] == use) and (not section or i["section"] == section)]
     if remove:
         matches = [i for i in matches if remove <= i["targets"].keys()]
     if len(matches) > 1:
         if kind == "shared":
             raise memory.RequestError("同じ文が複数あります。承認待ちの案と共有中の文のどちらですか？")
-        if forget:
-            raise memory.RequestError("同じ文が複数あります。read_memory で範囲（audience）・用途（use）・見出し（section）を確認して削除対象を指定してください。")
-        raise memory.RequestError("同じ文が複数あります。どの範囲の設定を変えますか？")
+        raise memory.RequestError("同じ文が複数あります。read_memory で範囲（audience）・用途（use）・見出し（section）を確認して対象を指定してください。")
     if not matches:
         raise memory.RequestError("対象を特定できませんでした。今の文をそのまま教えてください。")
     return matches[0]
@@ -253,8 +251,6 @@ def personal(client, owner, channel, *, kind, target, refs, text="", previous=""
     if (not target or refs is None or kind != "personal" or action not in ("save", "forget")
             or audience not in ("", "here", "all") or (text and basis not in ("stated", "inferred"))):
         raise memory.RequestError("本人の発言か推測か、適用範囲と一緒に確認してください。")
-    if slack_reader.contains_credential(text) or (section and slack_reader.contains_credential(section)):
-        raise memory.RequestError("認証情報を除いて、覚える内容だけを指定してください。")
     view, store = _open(client, owner, channel, target=target, refs=refs)
     if refs.get("shared"):
         raise memory.RequestError("共有事項を読んだ後は、その文だけを変更できます。")

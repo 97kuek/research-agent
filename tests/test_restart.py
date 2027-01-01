@@ -112,6 +112,10 @@ class ResumeTest(RestartTestCase):
                 self.assertEqual(threadstate.get(KEY)["deliveries"][ts]["status"], "no_retry")
 
     def test_a_deferred_reply_never_follows_a_changed_workspace(self):
+        with mock.patch.object(profiles, "current", return_value=None):
+            self.request(ts="200.0", profile=self.profile)
+        self.assertEqual(threadstate.get(KEY)["deliveries"]["200.0"]["status"], "access_changed")
+        self.assertNotIn("replies", threadstate.get(KEY))
         pending = self.defer_reply()
         with (mock.patch.object(profiles, "current", return_value=replace(self.profile, work_dir=self.folder)),
               mock.patch("time.time", return_value=pending["retry_at"] + 1)):

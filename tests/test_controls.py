@@ -29,7 +29,7 @@ class ControlsTest(BotTestCase):
         self.enterContext(mock.patch.object(config, "ADMIN_USER_IDS", {"U9"}))
         self.enterContext(mock.patch.object(config, "SCHEDULE_TIMEZONE", "Asia/Tokyo"))
         self.enterContext(mock.patch.object(self.bot, "StatusReporter"))
-        self.enterContext(mock.patch.object(profiles, "for_channel", return_value=self.profile))
+        self.enterContext(mock.patch.object(profiles, "current", return_value=self.profile))
         self.schedule = dict(task="実験ごとの結果を集計する", cron="0 8 * * 1-5", lead_minutes=10)
         self.runs = []
 
@@ -95,8 +95,7 @@ class ControlsTest(BotTestCase):
 
         self.client.chat_getPermalink.side_effect = lookup or link
         with (mock.patch.object(self.bot, "run_codex", run),
-              mock.patch.object(self.bot, "thread_brief", return_value=""),
-              mock.patch.object(profiles, "current", return_value=profiles.for_channel.return_value)):
+              mock.patch.object(self.bot, "thread_brief", return_value="")):
             self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts, "thread_ts": "100.1",
                                  "text": "<@BOT> astra 今、僕が決めることある？"}, self.client)
         reply, = results
@@ -108,7 +107,7 @@ class ControlsTest(BotTestCase):
 
     def test_pending_actions_only_links_live_cards_for_this_person_and_channel(self):
         self.profile = profiles.load("research", {"work_dir": str(self.folder)})
-        profiles.for_channel.return_value = self.profile
+        profiles.current.return_value = self.profile
         self.request("schedule_task", self.schedule)
         target = controls.scope(self.profile)
         now = time.time()
@@ -165,8 +164,7 @@ class ControlsTest(BotTestCase):
         scope = controls.scope(self.profile)
         context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", scope)
         env = {}
-        with (mock.patch.object(profiles, "current", return_value=self.profile),
-              serve_tools(self.client, "C1", self.owner, {"U1"}, scope, self.folder, context, env)):
+        with serve_tools(self.client, "C1", self.owner, {"U1"}, scope, self.folder, context, env):
             if not (self.folder / "reader.sock").is_socket():
                 self.skipTest("ローカルソケットが必要です")
             key = env[request_tools.READER_KEY]
@@ -431,7 +429,7 @@ class ControlsTest(BotTestCase):
 
     def test_new_schedules_follow_the_channel_except_for_explicit_fields(self):
         profile = profiles.load("research", {"work_dir": str(self.folder), "model": "sol"})
-        self.enterContext(mock.patch.object(profiles, "for_channel", return_value=profile))
+        self.enterContext(mock.patch.object(profiles, "current", return_value=profile))
         threadstate.update(self.KEY, model="sonnet", effort="low")
         threadstate.update(controls.model_updates.KEY, channels={
             "C1": dict(id="astra", base="sol", effort="high", base_effort="medium")})
@@ -473,7 +471,7 @@ class ControlsTest(BotTestCase):
     def test_schedule_confirmation_waits_for_lookup_and_rejects_a_changed_workspace(self):
         self.request("schedule_task", self.schedule)
         card = self.posted_card()
-        with mock.patch.object(profiles, "for_channel", return_value=None):
+        with mock.patch.object(profiles, "current", return_value=None):
             self.press(card)
         self.assertFalse(self.tasks())
         self.client.chat_postEphemeral.assert_not_called()
@@ -482,7 +480,7 @@ class ControlsTest(BotTestCase):
         self.press(card)
         self.assertEqual(len(self.tasks()), 1)
         self.request("schedule_task", self.schedule, "100.2")
-        with mock.patch.object(profiles, "for_channel", return_value=replace(self.profile, work_dir=self.folder / "new")):
+        with mock.patch.object(profiles, "current", return_value=replace(self.profile, work_dir=self.folder / "new")):
             self.press()
             self.assertIn("作業場", self.client.chat_update.call_args.kwargs["text"])
             self.request("list_tasks", {}, "100.3")
@@ -842,7 +840,6 @@ class ControlsTest(BotTestCase):
 
     def research_profile(self):
         research = profiles.load("research", {"work_dir": str(self.folder)})
-        self.enterContext(mock.patch.object(profiles, "for_channel", return_value=research))
         self.enterContext(mock.patch.object(profiles, "current", return_value=research))
         self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {self.owner}))
         self.client.conversations_replies.return_value = {"messages": []}
@@ -1037,8 +1034,7 @@ class ControlsTest(BotTestCase):
         research = profiles.load("research", {"work_dir": str(self.folder), "model": "opus"})
         self.client.conversations_replies.return_value = {"messages": []}
         threadstate.update("C1:150.1", model="sol")
-        with (mock.patch.object(profiles, "for_channel", return_value=research),
-              mock.patch.object(profiles, "current", return_value=research),
+        with (mock.patch.object(profiles, "current", return_value=research),
               mock.patch.object(config, "ALLOWED_USER_IDS", {self.owner}),
               mock.patch.object(controls.model_updates, "_available", return_value=True) as check):
             self.request("propose_default_model", {"effort": "high", "pending_message": "管理者に確認中です。",
@@ -1084,7 +1080,7 @@ class ControlsTest(BotTestCase):
                           command="python train.py", figure={"code": "fig.subplots()", "source": "hash", "width_mm": 100})
         threadstate.update(self.KEY, experiment=experiment)
         self.client.conversations_replies.return_value = {"messages": []}
-        with (mock.patch.object(profiles, "for_channel", return_value=research),
+        with (mock.patch.object(profiles, "current", return_value=research),
               mock.patch.object(self.bot.experiments, "publish_figure") as publish):
             for ts, model, paper in [("100.1", "opus", {}), ("100.2", "astra", {"width_mm": 85})]:
                 self.request("prepare_paper_figure", paper, ts, model)

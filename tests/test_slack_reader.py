@@ -144,19 +144,20 @@ class SlackReaderTest(unittest.TestCase):
 
     def test_memory_operations_are_hidden_in_search_history_and_experiment_reports(self):
         parent = message(PARENT, "架空のメモ", reply_count=3)
-        self.client.conversations_history.return_value = {"messages": [parent]}
+        broadcast = message("1700000003.000001", "架空の条件", thread_ts=PARENT, subtype="thread_broadcast")
+        self.client.conversations_history.return_value = {"messages": [broadcast, parent]}
         private = "1700000001.000001"
         self.client.conversations_replies.return_value = {"messages": [
             parent, message(private, "架空の設定", thread_ts=PARENT),
             message("1700000002.000001", "架空の本人画面", thread_ts=PARENT, is_ephemeral=True, bot_id="BBOT"),
-            message("1700000003.000001", "架空の条件", thread_ts=PARENT),
+            broadcast,
         ]}
         with mock.patch("src.memory.excluded", side_effect=lambda channel, ts: ts in (PARENT, private)):
             for raw in (slack_reader.search_slack(self.client, "C1", self.allowed, "架空"),
                         slack_reader.read_thread(self.client, "C1", self.allowed, PARENT),
                         slack_reader.read_thread(self.client, "C1", self.allowed, PARENT, requester="U1")):
                 result = content(raw)
-                self.assertIn("架空の条件", result)
+                self.assertEqual(result.count("架空の条件"), 1)
                 self.assertNotIn("メモ", result)
                 self.assertNotIn("設定", result)
                 self.assertNotIn("本人画面", result)

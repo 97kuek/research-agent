@@ -4,6 +4,7 @@ import secrets
 import time
 from pathlib import Path
 
+from .memory import check_content
 from .memory_markdown import group, open_memory
 
 _STALE = "メモリーが変わりました。今の設定をもう一度確認してください。"
@@ -138,10 +139,13 @@ class Store:
                         or basis not in ("stated", "inferred")
                         or basis == "inferred" and prior.get("basis") == "stated"):
                     raise ValueError("個人メモリーの見出し、使い方、根拠を確認してください。")
-            # 共有先を減らすだけなら、管理者が確認した本文と期限をそのまま使える。
-            reducing = (old and kind == "shared" and old["status"] == "active" and old["text"] == text
-                        and old["source"] == source and old["expires"] == expires
-                        and targets.items() < old["targets"].items())
+            check_content(text, section)
+            # 共有先の維持・縮小では、確認済みの文と期限をそのまま使える。
+            unchanged = (old and kind == "shared" and old["text"] == text
+                         and old["source"] == source and old["expires"] == expires)
+            if unchanged and targets == old["targets"]:
+                return old
+            reducing = unchanged and old["status"] == "active" and targets.items() < old["targets"].items()
             for row in list(items.values()):
                 if row["kind"] != kind or row["id"] == id:
                     continue

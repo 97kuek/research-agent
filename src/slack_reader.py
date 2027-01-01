@@ -271,6 +271,7 @@ def search_slack(client, channel, allowed, query, before=None):
     options = {"latest": _timestamp(before)} if before else {}
     bot = _identity(client, channel)
     matches = []
+    seen = set()
     result = {"as_of": datetime.now(UTC).isoformat(timespec="seconds"), "matches": matches, "partial_threads": []}
     last, threads = None, 0
     for _ in range(2):
@@ -303,6 +304,9 @@ def search_slack(client, channel, allowed, query, before=None):
                     if _more(replies):
                         result["partial_threads"].append(key)
             for message in posts:
+                # 「チャンネルにも送信」した返信は履歴と親の返信一覧の両方に現れる。
+                if message["ts"] in seen:
+                    continue
                 post = _post(channel, message, allowed, bot)
                 if not post or (i := post["text"].casefold().find(term)) < 0:
                     continue
@@ -311,6 +315,7 @@ def search_slack(client, channel, allowed, query, before=None):
                     break
                 post["text"] = post["text"][max(0, i - 100):i + len(term) + 140]
                 matches.append({"thread_key": key, **post})
+                seen.add(post["ts"])
         cursor = page.get("response_metadata", {}).get("next_cursor")
         if not cursor or threads >= 5 or len(matches) >= 10:
             break
