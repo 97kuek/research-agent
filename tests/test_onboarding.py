@@ -245,6 +245,14 @@ class InvitationTest(BotTestCase):
         self.generation = self.enterContext(patch.object(self.bot, "run_codex", return_value=(self.opening, None, False)))
         self.claude = self.enterContext(patch.object(self.bot, "run_claude", return_value=(self.opening, None, False)))
 
+    def invite(self):
+        self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
+
+    def reply(self, suffix, text):
+        event = {"channel": "C1", "thread_ts": "100.1", "ts": f"100.{suffix}", "user": "U1", "text": text}
+        with patch.object(self.bot, "post_reply", return_value=f"200.{suffix}"):
+            self.bot.on_thread_message(event, self.client, self.context)
+
     def test_bolt_passes_own_joins_but_filters_own_replies(self):
         manifest = yaml.safe_load((config.CONFIG_DIR / "slack-manifest.yaml").read_text())
         # 導入ガイドから作成したアプリでも、手動設定と同じイベントと権限を使う。
@@ -280,6 +288,7 @@ class InvitationTest(BotTestCase):
         self.assertEqual((model_id, profile.effort), (config.MODELS["sol"]["id"], "medium"))
         self.assertEqual(json.loads(data)["チャンネルの目的"], "比較を追試")
         self.assertEqual((resume, profile.request_dir, profile.name), (None, None, "onboarding"))
+        self.assertTrue(profile.transient)
         self.assertFalse(profile.work_dir.exists())
         self.assertEqual(set(env), {"AGENT_THREAD"})
         self.assertEqual(threadstate.get(self.KEY)["codex_usage"], {"session": "conversation"})
@@ -293,7 +302,7 @@ class InvitationTest(BotTestCase):
         self.assertTrue(threadstate.get(self.KEY)["research_intro"])
 
     def test_configured_channels_skip_empty_mentions_and_reply_to_questions_normally(self):
-        self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
+        self.invite()
         self.client.reset_mock()
         self.generation.reset_mock()
         for channel in ("C1", "C9"):
@@ -312,43 +321,39 @@ class InvitationTest(BotTestCase):
         self.client.chat_postEphemeral.assert_not_called()
 
     def test_research_reply_continues_across_models_without_mention(self):
-        self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
-        for suffix, engine, model in [(2, "run_claude", "sonnet"), (3, "run_codex", "astra")]:
-            threadstate.update(self.KEY, model=model)
-            with (patch.object(self.bot, engine, return_value=("比較する検索条件は？", None, False)) as run,
-                  patch.object(self.bot, "post_reply", return_value=f"200.{suffix}")):
-                text = "検索の精度を比べたい" if suffix == 2 else "上位5件と10件で比べたい"
-                self.bot.on_thread_message({"channel": "C1", "thread_ts": "100.1", "ts": f"100.{suffix}",
-                                            "user": "U1", "text": text}, self.client, self.context)
-                prompt = run.call_args.args[0]
-                if suffix == 2:
-                    self.assertIn("初回案内", prompt)
-                    self.assertIn(self.opening, prompt)
-                else:
-                    self.assertNotIn("初回案内", prompt)
-                    self.assertNotIn(self.opening, prompt)
-                    self.assertIn("比較する検索条件は？", prompt)
-                self.assertEqual(run.call_args.args[3].work_dir, self.folder / "research" / "paper-review")
+        self.invite()
+        self.claude.return_value = ("比較する検索条件は？", None, False)
+        threadstate.update(self.KEY, model="sonnet")
+        self.reply(2, "検索の精度を比べたい")
+        self.assertIn("初回案内", self.claude.call_args.args[0])
+        self.assertIn(self.opening, self.claude.call_args.args[0])
+
+        threadstate.update(self.KEY, model="astra")
+        self.reply(3, "上位5件と10件で比べたい")
+        prompt = self.generation.call_args.args[0]
+        self.assertNotIn("初回案内", prompt)
+        self.assertNotIn(self.opening, prompt)
+        self.assertIn("比較する検索条件は？", prompt)
+        for run in (self.claude, self.generation):
+            self.assertEqual(run.call_args.args[3].work_dir, self.folder / "research" / "paper-review")
 
     def test_first_admin_invite_gets_a_tutorial_and_model_reply_without_mention(self):
         config.ADMIN_CHANNEL_ID = ""
         self.generation.return_value = ("管理チャンネルです。何を試しますか？", None, False)
-        self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
+        self.invite()
         self.assertEqual(json.loads(self.generation.call_args.args[0])["用途"], "管理")
         self.assertEqual(self.generation.call_args.args[2], config.MODELS["astra"]["id"])
         self.assertEqual(self.generation.call_args.args[3].effort, "medium")
         self.assertTrue(sessions.is_registered(self.KEY))
-        with (patch.object(self.bot, "post_reply", return_value="200.3"),
-              patch.object(self.bot, "run_codex", return_value=("まず", None, False)) as turn):
-            self.bot.on_thread_message({"channel": "C1", "thread_ts": "100.1", "ts": "100.3",
-                                        "user": "U1", "text": "何ができる？"}, self.client, self.context)
-            self.assertIn("初回案内", turn.call_args.args[0])
-            self.assertIn("何を試しますか？", turn.call_args.args[0])
+        self.generation.return_value = ("まず", None, False)
+        self.reply(3, "何ができる？")
+        self.assertIn("初回案内", self.generation.call_args.args[0])
+        self.assertIn("何を試しますか？", self.generation.call_args.args[0])
 
     def test_failed_opening_explains_how_to_retry_without_publishing_cli_output(self):
         secret = "ntn_" + "x" * 32
         self.generation.side_effect = FileNotFoundError(secret)
-        self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
+        self.invite()
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         greeting = self.client.chat_postMessage.call_args.kwargs
         for part in ("Slack に接続", "管理者にこの投稿を共有", "このスレッド"):
@@ -361,9 +366,7 @@ class InvitationTest(BotTestCase):
         self.assertNotIn(secret, threadstate.get(self.KEY)["opening"])
         self.assertFalse(json.loads((self.folder / "usage.jsonl").read_text())["success"])
         self.generation.side_effect = None
-        with patch.object(self.bot, "post_reply", return_value="200.2"):
-            self.bot.on_thread_message({"channel": "C1", "thread_ts": "100.1", "ts": "100.2",
-                                        "user": "U1", "text": "次に何を試す？"}, self.client, self.context)
+        self.reply(2, "次に何を試す？")
         self.assertEqual(self.generation.call_count, 2)
         self.assertIn("次に何を試す？", self.generation.call_args.args[0])
 
@@ -381,13 +384,16 @@ class InvitationTest(BotTestCase):
                     self.assertIn(expected, message)
                     self.assertNotIn(text, message)
                     self.assertIsNone(usage)
+        records = (self.folder / "usage.jsonl").read_text().splitlines()
+        self.assertEqual(len(records), 4)
+        self.assertTrue(all(not json.loads(record)["success"] for record in records))
 
     def test_do_not_greet_if_channel_became_external_during_generation(self):
         def share(*args):
             self.client.conversations_info.return_value["channel"]["is_ext_shared"] = True
             return "案内", None, False
         self.generation.side_effect = share
-        self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
+        self.invite()
         self.client.chat_postMessage.assert_called_once()
         self.assertNotIn("opening", threadstate.get(self.KEY))
 
@@ -396,7 +402,7 @@ class InvitationTest(BotTestCase):
         self.client.conversations_info.return_value["channel"]["purpose"] = purpose
         self.client.chat_postMessage.side_effect = [{"ts": "100.1"}, {"ts": "100.2"}]
         with patch.object(onboarding.reply_records, "register") as register:
-            self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
+            self.invite()
         record = json.loads((self.folder / "usage.jsonl").read_text())
         self.assertTrue(record["onboarding"])
         register.assert_called_once_with("C1", "100.1", "100.2", record["reply_id"])

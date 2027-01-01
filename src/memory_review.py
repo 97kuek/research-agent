@@ -2,10 +2,8 @@
 
 import json
 import logging
-import tempfile
-from pathlib import Path
 
-from . import config, memory, model_updates, profiles, slack_reader, threadstate
+from . import config, isolated, memory, model_updates, profiles, slack_reader, threadstate
 from .prompts import render
 from .research_memory import fingerprint
 from .usage import Usage
@@ -55,25 +53,9 @@ def _analyze(client, run, run_turn, rows):
     if slack_reader.contains_credential(payload):
         raise ValueError
     key = f"memory-review:{run['run_id']}"
+    prompt = render("memory_review")
     usage = Usage(key, model, effort, task="review")
-    error = True
-    try:
-        with tempfile.TemporaryDirectory() as folder:
-            isolated = profiles.Profile("nightly-review", render("memory_review"), '{"autoMemoryEnabled":false}',
-                                        work_dir=Path(folder), effort=effort)
-            text, _, failed = run_turn(client, channel, None, payload, None, model, isolated, usage,
-                                       {"AGENT_THREAD": key}, 0)
-        if failed:
-            raise RuntimeError
-        drop = _drops(text, rows)
-        error = False
-        return drop
-    except Exception as exc:
-        if not usage.failure:
-            usage.failed(exc)
-        raise
-    finally:
-        usage.finish(error)
+    return isolated.run(client, run_turn, channel, model, usage, prompt, payload, lambda text: _drops(text, rows))
 
 
 def _review(client, run, run_turn, current, owner):

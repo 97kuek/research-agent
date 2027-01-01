@@ -73,16 +73,17 @@ class CodexTest(unittest.TestCase):
                "GITHUB_TOKEN": "hidden", "SLACK_BOT_TOKEN": "hidden", "SERVICE_API_KEY": "hidden"}
         with patch.object(cli, "CLI_ENV", env):
             for profile in (self.profile, research, replace(research, name="custom"),
-                            replace(self.profile, name="onboarding"),
-                            replace(self.profile, name="experiment-report"), replace(self.profile, name="research+feedback")):
+                            replace(self.profile, name="onboarding", transient=True),
+                            replace(self.profile, name="experiment-report", transient=True),
+                            replace(self.profile, name="research+feedback")):
                 with self.subTest(profile=profile.name):
                     args = codex.command("test", profile, None)
                     options = tomllib.loads("\n".join(args[i+1] for i, arg in enumerate(args) if arg == "-c"))
                     self.assertFalse(options["permissions"]["slack"]["network"]["enabled"])
                     self.assertEqual(options["shell_environment_policy"]["set"]["CUDA_VISIBLE_DEVICES"], "")
+                    self.assertEqual(args.count("--ephemeral"), int(profile.transient))
                     if profile.name == "onboarding":
                         self.assertEqual(options["web_search"], "disabled")
-                        self.assertIn("--ephemeral", args)
                         self.assertNotIn("mcp_servers", options)
                     if profile.guard or profile.name in ("experiment-report", "onboarding"):
                         for flag in ("shell_tool", "unified_exec", "hooks", "plugins"):

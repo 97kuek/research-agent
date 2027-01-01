@@ -2,11 +2,9 @@
 
 import json
 import logging
-import tempfile
 import threading
-from pathlib import Path
 
-from . import config, controls, model_updates, profiles, registry, reply_records, scheduler, sessions
+from . import config, controls, isolated, model_updates, profiles, registry, reply_records, scheduler, sessions
 from . import research_review, slack_delivery, slack_reader, threadstate, weekly_report
 from .prompts import render
 from .slack_blocks import actions, plain, posted_ts, context_line
@@ -60,6 +58,15 @@ def _connection_help(admin, model=None, failure=None):
             f"サーバーで {cli} のインストールとログインを確認し、このスレッドに質問を送ってください。")
 
 
+def _welcome(text):
+    text = text.strip()
+    if not text or text == "(返答なし)":
+        raise ValueError("初回の案内を確認できません。")
+    if len(text) > 240 or slack_reader.contains_private_text(text):
+        return None
+    return text
+
+
 def _opening(client, info, key, admin, run_turn):
     """初回は接続先や研究資料を開かず、チャンネルの情報だけで声をかける。"""
     channel, ts = key.split(":", 1)
@@ -75,27 +82,16 @@ def _opening(client, info, key, admin, run_turn):
         purpose = info.get("purpose") or {}
         if purpose.get("creator") in config.ALLOWED_USER_IDS and not slack_reader.contains_private_text(purpose.get("value", "")):
             details["チャンネルの目的"] = purpose.get("value", "")[:240]
+        prompt = render("welcome")
+        payload = json.dumps(details, ensure_ascii=False)
         usage = Usage(key, model, effort, task="onboarding")
-        with tempfile.TemporaryDirectory() as folder:
-            isolated = profiles.Profile("onboarding", render("welcome"), '{"autoMemoryEnabled":false}',
-                                        work_dir=Path(folder), effort=effort)
-            text, _, failed = run_turn(client, channel, ts, json.dumps(details, ensure_ascii=False), None, model,
-                                       isolated, usage, {"AGENT_THREAD": key}, 0)
-        text = text.strip()
-        if failed or not text or text == "(返答なし)":
-            raise ValueError("初回の案内を確認できません。")
-        if len(text) > 240 or slack_reader.contains_private_text(text):
-            usage.finish(True)
+        text = isolated.run(client, run_turn, channel, model, usage, prompt, payload, _welcome, thread=ts)
+        if text is None:
             question = "ここが管理チャンネルです。何を試しますか？" if admin else "この研究で何を確かめたいですか？"
             return f"{config.MODELS[model]['label']} から応答がありました。\n{question}", None
-        usage.finish(False)
         return text, usage
     except Exception as exc:
         log.warning("welcome generation failed (%s)", type(exc).__name__)
-        if usage:
-            if not usage.failure:
-                usage.failed(exc)
-            usage.finish(True)
         return _connection_help(admin, model, usage.failure if usage else None), None
 
 

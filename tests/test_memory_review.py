@@ -51,6 +51,7 @@ class MemoryReviewTest(BotTestCase):
             _, _, _, payload, resume, model, isolated, _, _, retries = call.args
             self.assertEqual((resume, model, isolated.name, retries), (None, "opus", "nightly-review", 0))
             self.assertIsNone(isolated.request_dir)
+            self.assertTrue(isolated.transient)
             self.assertFalse(isolated.work_dir.exists())
             self.assertEqual(len(json.loads(payload)), 2)
             self.assertEqual(sum(s in payload for s in ("研究室限定", "本文より図を先に読む", "休日は返信を控える")), 1)

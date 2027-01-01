@@ -22,13 +22,13 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
                        if profile.transient else profile.settings),
     ]
     if profile.name in ("nightly-review", "onboarding"):
-        cmd += ["--setting-sources", "", "--strict-mcp-config", "--tools", "", "--no-session-persistence"]
+        cmd += ["--setting-sources", "", "--strict-mcp-config", "--tools", ""]
     elif profile.name.endswith("+feedback") or profile.name == "experiment-report":
         cmd += ["--setting-sources", "user", "--strict-mcp-config"]
     elif profile.work_dir.resolve().is_relative_to(ROOT_DIR):
         # Bot 配下の作業場でも、開発用の .claude/skills を別経路で読み込まない。
         cmd += ["--setting-sources", "user"]
-    if profile.transient and "--no-session-persistence" not in cmd:
+    if profile.transient:
         cmd.append("--no-session-persistence")
     if profile.cancel and "--strict-mcp-config" not in cmd:
         cmd.append("--strict-mcp-config")

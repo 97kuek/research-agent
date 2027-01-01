@@ -3,16 +3,13 @@
 import json
 import logging
 import secrets
-import tempfile
 import threading
 import time
-from contextlib import nullcontext
 from datetime import datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_records, memory, memory_review, model_updates, profiles
-from . import request_tools, research_memory, slack_reader, threadstate
+from . import isolated, research_memory, slack_reader, threadstate
 from .improvements import plain_instruction
 from .research_memory import fingerprint
 from .usage import Usage
@@ -187,13 +184,13 @@ def _parse(text, materials, ids):
     return list(dict.fromkeys(selected)), data | local, admin
 
 
-def _review_input(materials, folder, env, profile, channel, evidence, facts):
+def _review_input(materials, profile, channel, evidence, facts):
     """処理対象の測定だけを公開する。省略した測定行は必要なときだけ実験ノートから読む。"""
     measurements = {run["thread_key"]: run["測定"] for run in materials["実験"] if run["測定"]}
     encoded = json.dumps(measurements, ensure_ascii=False, separators=(",", ":"))
     compact = len(encoded.encode()) > INLINE_METRICS_BYTES
     if not compact and not any("statistic" in point for _, point in facts.values()):
-        return materials, None, nullcontext()
+        return materials, None
     inputs = dict(materials)
     if compact:
         inputs["実験"] = [{**run, "測定": len(run["測定"])} for run in materials["実験"]]
@@ -225,9 +222,7 @@ def _review_input(materials, folder, env, profile, channel, evidence, facts):
                 values[label] = measurements[key][label]
         return json.dumps({"測定": values, **page}, ensure_ascii=False, allow_nan=False)
 
-    context = {"nightly_metrics": True}
-    request_tools.write_context(folder, context)
-    return inputs, folder, request_tools.serve_reader(folder, context, env, read)
+    return inputs, read
 
 
 def _analyze(client, run, run_turn, channel, profile, materials, active, evidence, facts):
@@ -243,29 +238,12 @@ def _analyze(client, run, run_turn, channel, profile, materials, active, evidenc
     else:
         model, effort = model_updates.defaults_for(channel, profile)
     key = f"nightly-review:{run['run_id']}"
+    prompt = (config.PROFILES_DIR / "research/nightly.md").read_text()
+    inputs, read = _review_input(materials, profile, channel, evidence, facts)
+    payload = json.dumps(inputs, ensure_ascii=False, separators=(",", ":"))
     usage = Usage(key, model, effort, task="review")
-    error = True
-    try:
-        with tempfile.TemporaryDirectory() as folder:
-            prompt = (config.PROFILES_DIR / "research/nightly.md").read_text()
-            env = {"AGENT_THREAD": key}
-            inputs, request_dir, reader = _review_input(materials, Path(folder), env, profile, channel, evidence, facts)
-            isolated = profiles.Profile("nightly-review", prompt, '{"autoMemoryEnabled":false}',
-                                        work_dir=Path(folder), effort=effort, request_dir=request_dir)
-            payload = json.dumps(inputs, ensure_ascii=False, separators=(",", ":"))
-            with reader:
-                text, _, failed = run_turn(client, channel, None, payload, None, model, isolated, usage, env, 0)
-        if failed:
-            raise RuntimeError("棚卸しに失敗しました。")
-        result = _parse(text, materials, ids)
-        error = False
-        return result
-    except Exception as exc:
-        if not usage.failure:
-            usage.failed(exc)
-        raise
-    finally:
-        usage.finish(error)
+    return isolated.run(client, run_turn, channel, model, usage, prompt, payload,
+                        lambda text: _parse(text, materials, ids), read_metrics=read)
 
 
 def _current(store, run):

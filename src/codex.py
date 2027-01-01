@@ -75,8 +75,8 @@ def command(model_id, profile, session_id):
         "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "--disable", "computer_use",
     ]
     if profile.name in ("nightly-review", "onboarding"):
-        args += ["--ephemeral", "-c", 'web_search="disabled"']
-    elif profile.transient:
+        args += ["-c", 'web_search="disabled"']
+    if profile.transient:
         args.append("--ephemeral")
     if profile.guard or profile.name in ("experiment-report", "nightly-review", "onboarding"):
         args += ["--disable", "shell_tool", "--disable", "unified_exec"]
