@@ -23,7 +23,6 @@ class SchedulerCase(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.root / "threads.sqlite3"))
-        self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.root / "sessions.json"))
         self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {"U1"}))
         work = self.root / "work"
         work.mkdir()
@@ -179,6 +178,7 @@ class SchedulerTest(SchedulerCase):
         run = self.prepare()
         _, _, _, prompt, resume, _, profile, _, _, _ = self.turn.call_args.args
         self.assertIsNone(resume)
+        self.assertTrue(profile.transient)
         self.assertNotIn("対話の内容", prompt + profile.prompt)
         self.assertNotIn("read_research_guide", prompt)
         self.assertNotIn("論文", prompt)
@@ -201,7 +201,7 @@ class SchedulerTest(SchedulerCase):
         self.post.assert_called_once_with(self.client, "C1", "100.1", "集計結果", metadata=mock.ANY,
                                           reply_id=mock.ANY, footer=mock.ANY)
         self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, can_share=mock.ANY)
-        self.assertEqual(sessions.load()[key]["codex"]["id"], "manual-session")
+        self.assertEqual(sessions.get(key)["codex"]["id"], "manual-session")
         self.prepare(offset=86400)
         self.assertNotEqual(self.turn.call_args.args[6].edit_dir, outbox)
 
@@ -374,7 +374,12 @@ class SchedulerTest(SchedulerCase):
             clock.time.return_value = at
             clock.monotonic.return_value = 100
             clock.sleep.side_effect = StopIteration
-            scheduler.start(self.client, self.turn, self.post, self.upload, mock.Mock())
+            retry = mock.Mock()
+            scheduler.start(self.client, self.turn, self.post, self.upload, retry)
+            worker = next(c.kwargs for c in workers.call_args_list if c.kwargs["name"] == "reply-retry")
+            with self.assertRaises(StopIteration):
+                worker["target"]()
+            retry.assert_called_once_with(self.client)
             delivery = next(c.kwargs for c in workers.call_args_list if c.kwargs["name"] == "schedule-delivery")
             with self.assertLogs(scheduler.log, level="ERROR"), self.assertRaises(StopIteration):
                 delivery["target"](*delivery["args"])
@@ -392,7 +397,7 @@ class SchedulerTest(SchedulerCase):
         refs = {"team": "T1", "shared": [["m1", 1]]}
         memories = scheduler.memory.Context("C1", "U1", target, shared=True, refs=refs)
         store = mock.Mock()
-        store.shared.return_value = [{"id": "m1", "version": 1}]
+        store.visible.return_value = [], [{"id": "m1", "version": 1}]
         self.enterContext(mock.patch.object(scheduler.memory, "access", return_value=(store, "T1", target)))
         with mock.patch.object(scheduler.memory, "prepare", return_value=memories):
             run = self.prepare()
@@ -520,7 +525,9 @@ class ScheduledNotionTest(SchedulerCase):
             reply = call("run_skill", skill="literature-review", task="今週の新着論文は？")
             self.assertEqual(reply["content"][0]["text"], "論文は2本です。")
 
-        with (mock.patch("src.claude.run_claude", side_effect=research) as child,
+        memories = scheduler.memory.Context("C1", "U1", self.params["scope"], style=["個人の返信設定"])
+        with (mock.patch.object(scheduler.memory, "prepare", return_value=memories),
+              mock.patch("src.claude.run_claude", side_effect=research) as child,
               mock.patch("src.codex.run_codex") as other):
             self.exercise(check)
         other.assert_not_called()
@@ -528,7 +535,11 @@ class ScheduledNotionTest(SchedulerCase):
         _, resume, model, worker, *_ = child.call_args.args
         self.assertEqual((resume, model, worker.effort), (None, "opus", "medium"))
         self.assertEqual(child_tools, {"read_research_guide", "read_paper_history"})
-        self.assertEqual(worker.edit_dir, self.turn.call_args.args[6].edit_dir)
+        parent = self.turn.call_args.args[6]
+        self.assertIn("個人の返信設定", parent.turn_hint)
+        self.assertNotIn("個人の返信設定", worker.turn_hint)
+        self.assertEqual(worker.edit_dir, parent.edit_dir)
+        self.assertIn(str(worker.edit_dir), worker.turn_hint)
         self.api.create.assert_not_called()
 
     def test_revocation_before_execution(self):

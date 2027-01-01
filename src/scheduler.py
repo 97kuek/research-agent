@@ -113,15 +113,11 @@ def execute(client, store, run, run_turn):
     model, effort = jobs.selection(run, model_updates.defaults_for(run["channel"], profile))
     profile = controls.improved(profile, run["channel"])
     outbox = _outbox(profile, run)
-    profile = profiles.with_outbox(profile, outbox)
-    settings = json.loads(profile.settings)
-    settings["autoMemoryEnabled"] = False
-    profile = replace(profile, settings=json.dumps(settings), effort=effort)
+    profile = replace(profiles.with_outbox(profile, outbox), effort=effort, transient=True)
     due = datetime.fromtimestamp(run["due_at"], ZoneInfo(run["timezone"]))
     prompt = render("scheduled", due=due, timezone=run["timezone"], task=run["task"])
     key = f"scheduled:{rid}"
-    usage = Usage(key, model, effort, None, False, scheduled=True,
-                  channel=run["channel"], weekly=weekly)
+    usage = Usage(key, model, effort, task="scheduled_weekly" if weekly else "scheduled", channel=run["channel"])
     memories = memory.prepare(client, run["owner"], run["channel"], run["scope"])
     try:
         if weekly:
@@ -131,10 +127,11 @@ def execute(client, store, run, run_turn):
                 return
             prompt += "\n\n" + summary
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
-        with _scheduled_tools(client, store, run, memories.profile(profile), env, memories,
+        # 個人の返信設定は回答をまとめる側だけに渡す。委任先とは今回の出力先を共有する。
+        with _scheduled_tools(client, store, run, profile, env, memories,
                               model=model, usage=usage) as prepared:
             result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, model,
-                                        prepared, usage, env, 0)
+                                        memories.profile(prepared), usage, env, 0)
     except Exception as exc:
         usage.failed(exc)
         log.error("scheduled CLI failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)
@@ -212,18 +209,22 @@ def start(client, run_turn, post_reply, upload_outbox, retry_replies):
     sync_review(store)
     reports = ThreadPoolExecutor(max_workers=2, thread_name_prefix="experiment-report")
 
+    def retry():
+        # 長い実験報告が並んでいても、作成済みの通常返信は先に届ける。
+        while True:
+            try:
+                retry_replies(client)
+            except Exception:
+                log.exception("reply retry failed")
+            time.sleep(5)
+
     def loop(claim, process, *callbacks):
         recover = True
-        next_reply_check = 0
-        pending_replies = None
         next_check = 0
         while True:
             run = None
             try:
                 if process is deliver:
-                    if time.monotonic() >= next_reply_check and (pending_replies is None or pending_replies.done()):
-                        next_reply_check = time.monotonic() + 5
-                        pending_replies = reports.submit(retry_replies, client)
                     try:
                         experiments.poll(client, run_turn, post_reply, reports.submit, recover=recover)
                         recover = False
@@ -247,6 +248,7 @@ def start(client, run_turn, post_reply, upload_outbox, retry_replies):
                         log.exception("could not record scheduled failure")
             time.sleep(2)
 
+    threading.Thread(target=retry, daemon=True, name="reply-retry").start()
     for index in range(2):
         threading.Thread(target=loop, args=(store.claim, execute, run_turn),
                          daemon=True, name=f"schedule-{index}").start()
