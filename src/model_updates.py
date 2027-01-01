@@ -106,7 +106,7 @@ def _available(candidate, effort):
 
 
 def _description(info):
-    current = config.MODELS[info["old"]]["id"]
+    current = info["old_id"]
     effort = info["effort"]
     before = labeled("変更前", f"{current}（{info.get('old_effort', effort)}）")
     after = labeled("変更後", f"{info['model']}（{effort}）")
@@ -118,7 +118,8 @@ def _notice(message, info):
 
 
 def _source(info):
-    return info["workspace"], info["old"], info.get("old_effort", info["effort"])
+    # 旧カードには表示した完全な ID がない。再表示して確認できるまで適用しない。
+    return info["workspace"], info["old"], info.get("old_id"), info.get("old_effort", info["effort"])
 
 
 def _effect(channels):
@@ -152,7 +153,7 @@ def _message(candidate, group, token):
             for channel in batch:
                 group[channel]["block"] = block_id
                 info = group[channel]["details"]
-                current = config.MODELS[info["old"]]["id"]
+                current = info["old_id"]
                 effort = info.get("old_effort", info["effort"])
                 label = f"<#{channel}>\n変更前\n{current}（{effort}）"
                 if "old_effort" in info:
@@ -171,6 +172,10 @@ def _publish(client, admin, candidate, group, ts):
     """表示と投稿先を確かめたカードにだけ、新しいボタンを紐付ける。"""
     token = secrets.token_hex(16)
     group = {ch: card.copy() for ch, card in group.items()}
+    for card in group.values():
+        info = card["details"]
+        if "old_id" not in info:
+            card["details"] = dict(info, old_id=config.MODELS[info["old"]]["id"])
     message = _message(candidate, group, token)
     posted = publish_card(client, admin, None, ts, unfurl_links=False, **message)
     for card in group.values():
@@ -229,7 +234,7 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
             if not automatic:
                 return "このチャンネルは指定のモデルとエフォートを使用中です。"
             continue
-        details = dict(channel=channel, admin=admin, old=old, model=model, effort=requested,
+        details = dict(channel=channel, admin=admin, old=old, old_id=current, model=model, effort=requested,
                        workspace=str(profile.work_dir.resolve()))
         if requested != old_effort:
             details["old_effort"] = old_effort
@@ -289,6 +294,7 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
         for ch, card in list(additions.items()):
             profile, old, old_effort = targets[ch]
             if (latest[ch] != profile or _defaults(ch, profile, channels.get(ch, {})) != (old, old_effort)
+                    or config.MODELS[old]["id"] != card["details"]["old_id"]
                     or admin != config.ADMIN_CHANNEL_ID):
                 if not automatic:
                     return "変更先の設定が変わりました。現在の設定を確認して再度依頼してください。"
@@ -410,9 +416,12 @@ def _validated(client, model, group, selected, effort_only):
     for channel in selected:
         info = group[channel]["details"]
         profile = _profile(client, channel)
-        old = info["old"]
-        if (not profile or _source(info) != (str(profile.work_dir.resolve()), *defaults_for(channel, profile))
-                or (effort_only and config.MODELS[old]["id"] != model)):
+        if not profile:
+            return None
+        old, old_effort = defaults_for(channel, profile)
+        old_id = config.MODELS[old]["id"]
+        if (_source(info) != (str(profile.work_dir.resolve()), old, old_id, old_effort)
+                or (effort_only and old_id != model)):
             return None
         changes[channel] = dict(id=old if effort_only else model, base=profile.model,
                                 effort=info["effort"], base_effort=profile.effort)
@@ -469,7 +478,7 @@ def _show_result(client, admin, ts, user, card_key, group, *, retry=False):
     except Exception as exc:
         log.warning("model result display failed (%s)", type(exc).__name__)
         status = "設定を反映しました。" if applied else "変更を見送りました。"
-        client.chat_postEphemeral(channel=admin, user=user, text=status + "同じボタンで結果の表示だけをやり直せます。")
+        slack_delivery.post_reply(client, admin, ts, status + "操作した管理者が同じボタンで結果の表示だけをやり直せます。")
         return
     # Slack の応答中に届いた別の提案を、前のカードで上書きしない。
     with _lock:
@@ -531,7 +540,8 @@ def respond(client, body):
     if action["action_id"] == "model_apply":
         selected = _selection(body, group)
         if not selected:
-            client.chat_postEphemeral(channel=admin, user=user, text="適用するチャンネルを選んでください。")
+            if slack_reader.internal_channel(client, admin):
+                slack_delivery.post_reply(client, admin, ts, "適用するチャンネルを選んでください。")
             return
         try:
             changes = _validated(client, model, group, selected, effort_only)
@@ -539,8 +549,9 @@ def respond(client, body):
             log.exception("model update validation failed")
             changes = None
         if changes is None:
-            client.chat_postEphemeral(channel=admin, user=user,
-                                      text="選択先の設定かモデルを確認できません。既定は変更していません。")
+            if slack_reader.internal_channel(client, admin):
+                slack_delivery.post_reply(client, admin, ts,
+                                          "選択先の設定かモデルを確認できません。既定は変更していません。変更を改めて依頼してください。")
             return
 
     if not slack_reader.internal_channel(client, admin):

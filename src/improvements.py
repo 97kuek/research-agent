@@ -421,7 +421,7 @@ class Improvements:
         # 反映後に Slack の更新だけ失敗しても、再クリックで現在の状態を表示できる。
         if current["state"] == "superseded":
             # 新版を取り消した場合、旧版のカードが再び使えるようにボタンを残す。
-            client.chat_postEphemeral(channel=channel, user=reviewer, text="この指示は変更済みです。最新のカードから取り消してください。")
+            slack_delivery.post_reply(client, channel, timestamp, "この指示は変更済みです。最新のカードから取り消してください。")
             return
         create = row["state"] == "proposed" and current["state"] == "code"
         # Git の準備中は書き込みロックを持たない。編集を始められなければ元のボタンを残す。
@@ -429,7 +429,7 @@ class Improvements:
             with self._db(write=True) as db:
                 db.execute("""UPDATE improvements SET state='proposed', reviewer=NULL, reviewed=NULL
                               WHERE id=? AND state='code'""", (row["id"],))
-            client.chat_postEphemeral(channel=channel, user=reviewer, text=failure)
+            slack_delivery.post_reply(client, channel, timestamp, failure)
             return
         try:
             client.chat_update(channel=channel, ts=timestamp, **_card(current, notice))

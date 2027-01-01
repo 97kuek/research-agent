@@ -8,7 +8,7 @@ from collections import defaultdict
 from . import approvals, config, feedback, sessions, slack_reader, threadstate
 from .config import APPROVE_ACTION, DIFF_MAX_LEN, REJECT_ACTION
 from .slack_blocks import actions, labeled, plain, publish_card
-from .slack_delivery import post_chunks, post_reply
+from .slack_delivery import post_chunks, post_reply, without_retries
 
 log = logging.getLogger(__name__)
 
@@ -65,8 +65,8 @@ def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
         lines = [labeled("保存先", destination), labeled("ブランチ", pending["branch"])]
         if len(diff) > DIFF_MAX_LEN:
             filename = f"changes-{review['digest'][:8]}.patch"
-            uploaded = client.files_upload_v2(channel=channel, thread_ts=thread_ts, content=diff,
-                                               filename=filename, title=filename)
+            uploaded = without_retries(client).files_upload_v2(
+                channel=channel, thread_ts=thread_ts, content=diff, filename=filename, title=filename)
             if not uploaded.get("ok") or not uploaded.get("files"):
                 raise RuntimeError("差分を添付できませんでした。")
             lines.insert(0, labeled("差分の全文", filename))
@@ -106,8 +106,7 @@ def show_feedback_result(client, key, card):
     try:
         publish_card(client, channel, thread_ts, card["ts"], **card["result"])
     except Exception:
-        client.chat_postEphemeral(channel=channel, thread_ts=thread_ts, user=card["owner"],
-                                  text="処理は完了しました。同じボタンを押すと結果の表示だけを再試行します。")
+        post_reply(client, channel, thread_ts, "処理は完了しました。同じボタンで結果の表示だけを再試行できます。")
     else:
         threadstate.update(key, feedback_card=None)
 

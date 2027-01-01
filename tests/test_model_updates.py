@@ -38,6 +38,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.clock = self.enterContext(patch.object(updates, "time"))
         self.clock.time.return_value = 1_800_000_000
         self.client = Mock()
+        self.notice = self.enterContext(patch.object(updates.slack_delivery, "post_reply"))
         self.admin = {"id": "C9", "is_member": True, "is_ext_shared": False}
         self.client.conversations_info.side_effect = lambda channel: {
             "channel": self.admin if channel == "C9" else {"id": channel, "is_member": True, "is_ext_shared": False}}
@@ -134,8 +135,9 @@ class ModelUpdateTest(unittest.TestCase):
         with patch.object(self.client, "chat_update", side_effect=TimeoutError) as first:
             self.press(select=["C1"])
         self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
-        self.client.chat_postEphemeral.assert_called_once()
-        self.assertEqual(self.client.chat_postEphemeral.call_args.kwargs["user"], "U9")
+        self.notice.assert_called_once()
+        self.assertEqual(self.notice.call_args.args[:3], (self.client, "C9", "200.1"))
+        self.assertNotIn("U9", self.notice.call_args.args[3])
         self.clock.time.return_value += updates.DAY + 1
         self.press(token="wrong")
         self.press(ts="201.1")
@@ -160,7 +162,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.offer_to_both_channels()
         with patch.object(self.client, "chat_update", return_value={"ts": "200.1", "channel": "C8"}):
             self.press(apply=False)
-        self.client.chat_postEphemeral.assert_called_once()
+        self.notice.assert_called_once()
         updates.request(self.client, "C1", "sol")
         self.press(number=1, select=["C2"])
         self.client.chat_update.assert_not_called()
@@ -225,6 +227,31 @@ class ModelUpdateTest(unittest.TestCase):
         self.press(number=2)
         self.assertEqual(updates.defaults_for("C1", self.profile), (SOL["id"], "high"))
         self.client.chat_update.assert_called_once()
+
+    def test_model_offer_cannot_downgrade_a_retargeted_alias(self):
+        updates.request(self.client, "C1", "sol")
+        before = threadstate.get(updates.KEY)["cards"]["C1"]["details"]
+        self.assertEqual(before["old_id"], config.MODELS["sol"]["id"])
+        with patch.dict(config.MODELS["sol"], id="gpt-6.4-sol"):
+            self.press()
+            self.assertEqual(self.default(), "sol")
+            self.client.chat_update.assert_not_called()
+            self.notice.assert_called_once()
+            self.assertEqual(self.notice.call_args.args[:3], (self.client, "C9", "200.1"))
+
+    def test_legacy_offer_needs_a_new_confirmation_of_the_full_source_id(self):
+        updates.request(self.client, "C1", "sol")
+        with threadstate.edit(updates.KEY) as data:
+            del data["cards"]["C1"]["details"]["old_id"]
+        self.press()
+        self.assertEqual(self.default(), "sol")
+        updates.request(self.client, "C1", "sol")
+        revised = self.client.chat_update.call_args.kwargs
+        self.assertIn(config.MODELS["sol"]["id"], revised["text"])
+        self.press()
+        self.assertEqual(self.default(), "sol")
+        self.press(updated=revised)
+        self.assertEqual(self.default(), SOL["id"])
 
     def test_joint_request_stays_pending_during_scan_and_needs_explicit_approval(self):
         self.assertIn("確認待ち", updates.request(self.client, "C1", "Sol 6.3", "low"))

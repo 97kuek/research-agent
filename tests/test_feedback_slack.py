@@ -95,17 +95,18 @@ class FeedbackSlackTest(BotTestCase):
             self.click(action)
             self.handle.assert_not_called()
             self.client.chat_update.assert_not_called()
-            notice = self.client.chat_postEphemeral.call_args.kwargs
-            self.assertEqual((notice["channel"], notice["user"]), ("C9", "U9"))
+            notice = self.client.chat_postMessage.call_args.kwargs
+            self.assertEqual((notice["channel"], notice["thread_ts"]), ("C9", "200.1"))
             self.assertIn("もう一度", notice["text"])
             self.assertEqual("https://example.org/other" in notice["text"], busy)
             self.assertNotIn("private", notice["text"])
         self.start.reset_mock()
         self.start.side_effect = self.begin
+        self.client.chat_postMessage.reset_mock()
         self.click(action)
         self.click(action)
         self.start.assert_called_once_with(self.KEY, "https://example.org/card")
-        self.client.chat_postMessage.assert_called_once()
+        self.client.chat_postMessage.assert_not_called()
         self.handle.assert_called_once()
         _, event, prompt, *_ = self.handle.call_args.args
         self.assertEqual((event["user"], event["channel"], event["thread_ts"]), ("U9", "C9", "200.1"))
@@ -232,7 +233,7 @@ class FeedbackSlackTest(BotTestCase):
         self.save.return_value = {"url": "https://example.org/pr/7", "number": 7, "diff": self.diff}
         with mock.patch.object(self.client, "chat_update", side_effect=TimeoutError()) as failed:
             self.click(action, ts=ts)
-        self.assertIn("結果の表示だけ", self.client.chat_postEphemeral.call_args.kwargs["text"])
+        self.assertIn("結果の表示だけ", self.client.chat_postMessage.call_args.kwargs["text"])
         self.set_draft(None)
         self.click(action, ts=ts)
         self.click(action, ts=ts)

@@ -127,7 +127,7 @@ def respond(client, body, reply=None):
 
     def announce(text):
         if shared:
-            client.chat_postMessage(channel=channel, thread_ts=item["shown"], text=text)
+            slack_delivery.without_retries(client).chat_postMessage(channel=channel, thread_ts=item["shown"], text=text)
         elif reply:
             reply(text=text, replace_original=False)
 
