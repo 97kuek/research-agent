@@ -15,6 +15,7 @@ TASKS = {"probe": "モデル確認", "review": "夜間の棚卸し", "feedback":
          "experiment": "実験分析", "onboarding": "初回案内", "skill": "スキル"}
 FAILURES = {"timeout": "時間切れ", "unavailable": "CLI なし", "execution": "実行例外", "cli": "CLI エラー"}
 TOKENS = ("input_tokens", "output_tokens", "cache_tokens", "total_tokens")
+STEPS = {"claude_turns": "Claude のターン", "web_search": "Web 検索", "mcp_tool_call": "MCP 呼び出し"}
 _MODEL_ID = re.compile(r"[a-z0-9._+\[\]:-]{1,100}")
 _POST_TS = re.compile(r"[0-9]{1,16}\.[0-9]{1,6}")
 
@@ -102,6 +103,7 @@ def _metrics(record, *, skill=False):
         raise ValueError
     metrics = dict(task=task, provider=provider, model=model, effort=effort, duration_seconds=duration,
                    success=success, **_tokens(record))
+    metrics.update({key: record[key] for key in STEPS if _number(record.get(key))})
     if _number(record.get("attempts")) and _number(record.get("timeouts")):
         metrics.update(attempts=record["attempts"], timeouts=record["timeouts"])
     if skill:
@@ -179,7 +181,7 @@ def thread_records(runtime, channel, thread, before=None):
 
 
 def _add_run(groups, metrics, failure):
-    stats = groups[metrics["task"], metrics["provider"], metrics["model"], metrics["effort"]]
+    stats = groups[metrics["task"], metrics.get("skill", ""), metrics["provider"], metrics["model"], metrics["effort"]]
     stats["runs"] += 1
     stats["seconds"] += metrics["duration_seconds"]
     if not metrics["success"]:
@@ -191,6 +193,10 @@ def _add_run(groups, metrics, failure):
     if metrics["total_tokens"] is not None:
         stats["measured"] += 1
         stats.update({key: metrics[key] for key in TOKENS})
+    for key in STEPS:
+        if key in metrics:
+            stats[key] += metrics[key]
+            stats[key + "_runs"] += 1
     return stats
 
 
@@ -211,10 +217,13 @@ def _add(groups, record, posted):
 
 
 def _lines(key, stats):
-    task, provider, model, effort = key
+    task, skill, provider, model, effort = key
     n = stats["runs"]
     failed = sum(stats[k] for k in FAILURES) + stats["unknown"]
-    yield f"{TASKS.get(task, '対話')} / {provider} / {model} / {effort}"
+    label = TASKS.get(task, "対話")
+    if skill:
+        label += f" {skill}"
+    yield f"{label} / {provider} / {model} / {effort}"
     yield f"  モデル実行成功 {n - failed}/{n}件　合計 {stats['seconds']:.3f}秒　平均 {stats['seconds']/n:.3f}秒"
     if failed:
         reasons = {**FAILURES, "unknown": "理由不明"}
@@ -226,6 +235,9 @@ def _lines(key, stats):
         incoming, outgoing, cache, total = (stats[k] for k in TOKENS)
         tokens = f"{total:,}（入力 {incoming:,}、出力 {outgoing:,}、キャッシュ {cache:,}）"
     yield f"  トークン {tokens}　計測 {stats['measured']}/{n}件"
+    for field, label in STEPS.items():
+        if tracked := stats[field + "_runs"]:
+            yield f"  {label} {stats[field]}回（記録 {tracked}/{n}件）"
     if task not in ("probe", "review", "skill"):
         yield f"  Slack 本文の投稿確認 {n - stats['unmatched']}/{n}件　照合なし {stats['unmatched']}件"
 

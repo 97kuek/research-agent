@@ -7,6 +7,7 @@ import re
 import secrets
 import subprocess
 import time
+from collections import Counter
 from datetime import UTC, datetime
 
 from . import model_catalog, threadstate, usage_report
@@ -107,6 +108,7 @@ class Usage:
         self._parent = parent
         self._skill = skill
         self._skills = []
+        self._steps = Counter()
         self.delegated = False
         log.info("usage start reply_id=%s provider=%s", self.reply_id, self.provider)
 
@@ -146,10 +148,20 @@ class Usage:
             elif kind == "result":
                 # modelUsage は過去の依頼や子エージェントも含み得る。今回の主処理は usage。
                 self.counts = _counts(self.provider, event.get("usage"))
+                turns = event.get("num_turns")
+                if type(turns) is int and turns >= 0:
+                    self._steps["claude_turns"] += turns
         elif kind == "thread.started":
             self.session = event.get("session_id") or event.get("thread_id")
+        elif kind == "item.completed":
+            # この起動で CLI が報告した処理だけ数える。検索語やツールの引数は残さない。
+            item = event.get("item")
+            if isinstance(item, dict) and (name := item.get("type")) in ("web_search", "mcp_tool_call"):
+                self._steps[name] += 1
         elif kind == "turn.completed":
             self.counts = _counts(self.provider, event.get("usage"))
+            self._steps.setdefault("web_search", 0)
+            self._steps.setdefault("mcp_tool_call", 0)
 
     def _codex_delta(self):
         # Codex CLI 0.177.4 は resume の turn.completed にスレッドの累積を返す。
@@ -190,6 +202,7 @@ class Usage:
             "attempts": self.attempts, "timeouts": self.timeouts,
             "failure": (self.failure or "cli") if is_error else None,
             "total_tokens": total, "tokens_missing": missing,
+            **self._steps,
             **(counts or {"input_tokens": None, "output_tokens": None, "cache_tokens": None}),
         }
         if self._parent:
