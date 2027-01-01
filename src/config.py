@@ -87,10 +87,10 @@ RESTART_GIVE_UP = "再起動が続いたため、自動再開を停止しまし�
 # 前の bot が残した CLI に SIGTERM を送ってから、止まるのを待つ時間（cli.stop_leftovers）
 STOP_WAIT_SEC = 10
 
-# 管理者の承認後に非公開 GitHub に PR を作る。両方空ならローカルに保存する。
-# GITHUB_TOKEN は fine-grained PAT（対象リポジトリの Contents と Pull requests を Read and write）
+# 自動反映は対象リポジトリの公開範囲まで指定した場合だけ使う。
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 GITHUB_REPO = os.environ.get("GITHUB_REPO", "")  # owner/name
+GITHUB_DEPLOY = os.environ.get("GITHUB_DEPLOY", "").strip()
 # 修正案を作る作業用の worktree と、積んでいる PR・確認待ちの状態を置く
 FEEDBACK_DIR = RUNTIME_DIR / "feedback"
 GIT_AUTHOR = ("research-agent", "research-agent@localhost")

@@ -5,7 +5,7 @@ import re
 import secrets
 from collections import defaultdict
 
-from . import approvals, config, feedback, sessions, slack_reader, threadstate
+from . import approvals, config, deployment, feedback, proposal_tests, sessions, slack_reader, threadstate
 from .config import APPROVE_ACTION, DIFF_MAX_LEN, REJECT_ACTION
 from .slack_blocks import actions, labeled, plain, publish_card, same_card
 from .slack_delivery import not_sent, post_chunks, post_reply, without_retries
@@ -52,7 +52,10 @@ def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
         token = secrets.token_hex(16)
         choices = []
         if review:
-            choices.append(("approve", "PR を作成" if pending["remote"] else "ブランチに保存"))
+            label = "PR を作成" if pending["remote"] else "ブランチに保存"
+            if pending.get("deploy"):
+                label = "公開・マージ・本番反映を承認" if pending["deploy"] == "public" else "マージ・本番反映を承認"
+            choices.append(("approve", label))
         elif retry:
             choices.append(("retry", "差分を再表示"))
         choices.append(("reject", "修正案を破棄"))
@@ -96,6 +99,12 @@ def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
             return
         destination = pending["destination"] if pending["remote"] else "ローカルの修正用リポジトリ"
         lines = [labeled("保存先", destination), labeled("ブランチ", pending["branch"])]
+        if pending.get("deploy"):
+            visibility = "公開" if pending["deploy"] == "public" else "非公開"
+            lines = [labeled("自動テストに合格", f"承認すると {destination}（{visibility}）に PR を作成し、"
+                             "GitHub のテスト成功後に main へマージして Bot を更新します。")]
+            if not feedback.enabled():
+                lines.append("承認には config/.env の GITHUB_TOKEN が必要です。")
         if len(diff) > DIFF_MAX_LEN:
             filename = f"changes-{review['digest'][:8]}.patch"
             uploaded = without_retries(client).files_upload_v2(
@@ -110,24 +119,32 @@ def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
             post_reply(client, channel, thread_ts, "差分の投稿を確認できません。「差分を再表示」と返信してください。")
             return
         unsupported = isinstance(exc, feedback.UnsupportedChange)
-        if not unsupported:
+        known = unsupported or isinstance(exc, proposal_tests.TestFailure)
+        if not known:
             log.exception("failed to post proposal")
         try:
-            problem = str(exc) if unsupported else "差分の検査か表示に失敗しました。"
+            problem = str(exc) if known else "差分の検査か表示に失敗しました。"
             publish(problem + "\n\n修正する内容をこのスレッドに返信できます。", retry=not (is_error or unsupported))
         except Exception:
             log.exception("failed to post recovery controls")
             post_reply(client, channel, thread_ts, "修正案を表示できませんでした。「差分を再表示」と返信してください。")
 
 
-def show_saved_feedback(client, key, pending):
+def show_saved_feedback(client, key, pending, reason=""):
     """提出済みの可能性があるため、再試行と受付の終了を明示的に選んでもらう。"""
     channel, thread_ts = key.split(":", 1)
     previous = threadstate.get(key).get("feedback_card") or {}
     token = secrets.token_hex(16)
     text = (f"PR の作成を確認できません。\n\n保存済みのブランチ\n{pending['branch']}\n\n"
             "承認した管理者が次の操作を選べます。依頼を閉じてもブランチと作成済みの PR は残ります。")
-    choices = (("approve", "PR 作成を再試行"), ("close", "ブランチを残して依頼を閉じる"))
+    retry_label = "PR 作成を再試行"
+    if pending.get("deploy"):
+        target = pending["destination"]
+        if number := pending.get("pr_number"):
+            target += f"/pull/{number}"
+        text = (reason or "GitHub と本番の反映状況を確認できませんでした。") + f"\nhttps://github.com/{target}"
+        retry_label = "公開・マージ・本番反映を再試行" if pending["deploy"] == "public" else "マージ・本番反映を再試行"
+    choices = (("approve", retry_label), ("close", "ブランチを残して依頼を閉じる"))
     try:
         ts = publish_card(client, channel, thread_ts, previous.get("ts"), text=text,
                           blocks=[plain(text), actions("feedback", token, choices)])
@@ -151,11 +168,31 @@ def show_feedback_result(client, key, card):
 def finish_feedback(client, key, card, action, user):
     channel, thread_ts = key.split(":", 1)
     blocks = []
+    restart = False
+
+    def confirm():
+        latest = threadstate.get(key).get("feedback_card")
+        if (user not in config.ADMIN_USER_IDS or user not in config.ALLOWED_USER_IDS
+                or channel != config.ADMIN_CHANNEL_ID or latest != card or not slack_reader.internal_channel(client, channel)):
+            raise deployment.Stopped("承認内容または管理チャンネルの権限が変わりました。")
+
+    def progress(number):
+        text = f"PR #{number} のテストと本番反映の状況を確認しています。"
+        try:
+            client.chat_update(channel=channel, ts=card["ts"], text=text, blocks=[plain(text)])
+        except Exception as exc:
+            log.warning("PR progress unavailable (%s)", type(exc).__name__)
+
     try:
         if action == "feedback_approve":
-            saved = feedback.approve(owner=user)
+            if (feedback.pending() or {}).get("deploy"):
+                saved = feedback.approve(owner=user, card_ts=card["ts"], confirm=confirm, progress=progress)
+            else:
+                saved = feedback.approve(owner=user)
             if saved.get("url"):
-                status = {"open": "確認待ち", "merged": "マージ済み", "closed": "未マージで終了"}
+                restart = saved["status"] == "deploying"
+                status = {"open": "確認待ち", "merged": "マージ済み", "closed": "未マージで終了",
+                          "deploying": "マージ済み。処理中の依頼が終わり次第、Bot を更新します。"}
                 text = f"<{saved['url']}|PR #{saved['number']}> {status[saved['status']]}"
             else:
                 text = labeled("ローカルに保存済み", f"`{saved['branch']}`")
@@ -167,16 +204,21 @@ def finish_feedback(client, key, card, action, user):
         else:
             feedback.discard(reviewed=bool(card["digest"]))
             text = "修正案を破棄しました。"
-    except Exception:
-        log.exception("failed to finish feedback")
+    except Exception as exc:
+        log.warning("failed to finish feedback (%s)", type(exc).__name__)
+        reason = str(exc) if isinstance(exc, deployment.Stopped) else ""
         pending = feedback.pending() or {}
         if pending.get("branch") == card["branch"] and pending.get("commit") and pending["remote"]:
-            return show_saved_feedback(client, key, pending)
-        post_reply(client, channel, thread_ts, "処理の完了を確認できません。保存先を確認し、変更があれば「差分を再表示」と返信してください。")
+            return show_saved_feedback(client, key, pending, reason)
+        post_reply(client, channel, thread_ts, reason or "処理の完了を確認できません。保存先を確認し、変更があれば「差分を再表示」と返信してください。")
         return
-    card.update(owner=user, result=dict(text=text, blocks=blocks))
-    threadstate.update(key, feedback_card=card)
-    show_feedback_result(client, key, card)
+    try:
+        card.update(owner=user, result=dict(text=text, blocks=blocks))
+        threadstate.update(key, feedback_card=card)
+        show_feedback_result(client, key, card)
+    finally:
+        if restart:
+            deployment.requested.set()
 
 
 def approval_buttons(ids):

@@ -3,7 +3,7 @@
 from unittest import mock
 
 from bot_case import BotTestCase
-from src import config, controls, feedback, profiles, sessions, threadstate
+from src import config, controls, deployment, feedback, profiles, proposal_tests, sessions, threadstate
 
 
 class FeedbackSlackTest(BotTestCase):
@@ -226,6 +226,46 @@ class FeedbackSlackTest(BotTestCase):
         self.assertIn("feedback/test", self.client.chat_update.call_args.kwargs["text"])
         self.save.assert_called_once_with(owner="U9")
         feedback._api.assert_not_called()
+
+    def test_public_deployment_approval_is_gated_and_confirmed_on_the_original_post(self):
+        self.begin(remote=True)
+        self.set_draft({**feedback.pending(), "deploy": "public"})
+        with mock.patch.object(proposal_tests, "run", side_effect=proposal_tests.TestFailure("テスト失敗")):
+            self.show()
+        self.assertNotIn("feedback_approve", str(self.client.chat_postMessage.call_args.kwargs))
+        with mock.patch.object(proposal_tests, "run"):
+            self.show()
+        ts = self.card()["ts"]
+        approval = self.client.chat_update.call_args.kwargs["blocks"][-1]["elements"][0]
+        self.assertIn("公開・マージ・本番反映", approval["text"]["text"])
+        self.click(approval, user="U8", ts=ts)
+        self.save.assert_not_called()
+        plan = self.folder / "plan.json"
+
+        def approve(*, owner, card_ts, confirm, progress):
+            confirm()
+            progress(7)
+            self.set_draft(None)
+            feedback.state_file.write(plan, dict(sha="sha", base="base", thread=self.KEY, card=card_ts,
+                                                 repo="team/bot", number=7))
+            return dict(status="deploying", number=7, url="https://github.com/team/bot/pull/7")
+
+        self.save.side_effect = approve
+        with mock.patch.object(deployment, "requested") as restart:
+            self.click(approval, ts=ts)
+            self.click(approval, ts=ts)
+            restart.set.assert_called_once()
+        self.save.assert_called_once()
+        self.assertIn("マージ済み", self.client.chat_update.call_args.kwargs["text"])
+        with mock.patch.multiple(deployment, PLAN=plan, _awaiting=True, _git=mock.Mock(return_value="sha")):
+            deployment.connected(self.client)
+            self.assertFalse(plan.exists())
+            self.assertEqual(self.client.chat_update.call_args.kwargs["ts"], ts)
+            self.assertIn("本番に反映", self.client.chat_update.call_args.kwargs["text"])
+            # この worker で次の更新が承認された直後に再接続しても、結果を先に通知しない。
+            with mock.patch.object(deployment, "_announce") as announce:
+                deployment.connected(self.client)
+                announce.assert_not_called()
 
     def test_retry_after_slack_outage_only_displays_the_finished_pr(self):
         self.begin(remote=True)

@@ -140,6 +140,7 @@ ORDER BY j.next_at, j.id;
 - **指示**　`pending` から提案元だけの `source`、全体の `all`、却下 `reject`、重複 `duplicate` に移る。
 - **変更・削除**　新しい行の `target_id` から旧文と範囲を照合する。承認後、旧行を `superseded` にし、削除なら新行を `deleted` にする。`undo` で元の指示を戻す。対象を失った案は `stale`。
 - **コード**　`proposed` は確認待ち、`code` は差分作成を依頼済み。準備に失敗したら `proposed` に戻す。反映は Git で確認する。
+- **本番更新**　`runtime/feedback/state*.json` に承認先、差分、承認者と CI が通ったコミットを記録。マージ後は `runtime/feedback/deployment.json` で版と通知先を次の Bot に渡し、元のカードの更新後に消す。
 - **投稿**　送信前に行を予約し、成功時に `message_ts` を記録。次の提案時に未確定のまま5分を過ぎた予約を削除する。
 - **重複の確認**　夜間は同じ研究・管理先の投稿済み `pending` と `proposed` の直近12件から種類・操作・内容・理由をモデルに渡す。再依頼時と夜間に、削除を確認できた未承認カードだけを `stale` にする。
 

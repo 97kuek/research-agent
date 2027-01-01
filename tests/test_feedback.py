@@ -5,10 +5,10 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import bot_case  # noqa: F401  本番設定を読み込む前に仮の設定を使う
-from src import feedback, profiles
+from src import deployment, feedback, profiles, proposal_tests
 
 
 def git(directory, *args):
@@ -127,6 +127,100 @@ class FeedbackTest(unittest.TestCase):
             self.assertIn("previous = 1", feedback.approve()["diff"])
             self.assertFalse(self.work.exists())
             self.assertIsNone(feedback.pending())
+
+    def test_deploy_requires_new_review_and_tests_before_approval(self):
+        self.start(remote=True)
+        self.write()
+        self.show()
+        with patch.object(feedback.config, "GITHUB_DEPLOY", "public"):
+            with self.assertRaisesRegex(RuntimeError, "設定"):
+                feedback.approve(owner="U1")
+            self.api.assert_not_called()
+            feedback.discard()
+            self.start(remote=True)
+            self.write()
+            with patch.object(proposal_tests, "run", side_effect=proposal_tests.TestFailure("失敗")):
+                with self.assertRaises(proposal_tests.TestFailure):
+                    feedback.proposal()
+            with self.assertRaisesRegex(RuntimeError, "提示"):
+                feedback.approve(owner="U1")
+            for name in ("pyproject.toml", "src/startup.py", "src/deployment.py"):
+                self.write(name, 'name="changed"')
+                with self.assertRaisesRegex(feedback.UnsupportedChange, "依存関係"):
+                    feedback.proposal()
+                (self.work / name).unlink()
+            self.assertFalse(self.pushes)
+
+    def test_approved_tree_is_installed_only_after_the_worker_stops(self):
+        git(self.root, "remote", "add", "origin", "git@github.com:team/bot.git")
+        self.enterContext(patch.multiple(deployment, ROOT=self.root, PLAN=self.root / "runtime/deployment.json"))
+        self.enterContext(patch.object(feedback.config, "GITHUB_DEPLOY", "public"))
+        self.start(remote=True)
+        self.write()
+        with patch.object(proposal_tests, "run") as check:
+            self.show()
+            p = feedback.pending()
+            tree = p["review"]["tree"]
+            check.assert_called_once_with(self.repo, tree)
+        repo = dict(full_name="team/bot", visibility="public", private=False)
+        confirm = Mock()
+        action = dict(owner="U1", card_ts="1.2", confirm=confirm)
+        (self.root / "extra.txt").write_text("local")
+        with self.assertRaisesRegex(deployment.Stopped, "作業中"):
+            feedback.approve(**action)
+        self.api.assert_not_called()
+        (self.root / "extra.txt").unlink()
+        head, main = {}, {"sha": self.base}
+        pr = dict(number=12, html_url="https://github.com/team/bot/pull/12", state="open", draft=False,
+                  head=head, base=dict(repo=repo, ref="main", sha=self.base), merged=False)
+
+        def api(method, path, body=None):
+            if path == "":
+                return repo
+            if path.startswith("/pulls?"):
+                return []
+            if path == "/commits/main":
+                return main
+            if path == "/pulls" and method == "POST":
+                head.update(repo=repo, ref=p["branch"], sha=feedback.pending()["commit"])
+                return pr
+            if path == "/pulls/12":
+                return pr
+            if path.startswith("/actions/"):
+                run = dict(id=1, event="pull_request", path=".github/workflows/ci.yml", head_repository=repo,
+                           head_branch=head["ref"], head_sha=head["sha"], pull_requests=[pr],
+                           status="completed", conclusion="success")
+                return {"workflow_runs": [run]}
+            if method == "PUT" and path == "/pulls/12/merge":
+                sha = git(self.repo, "commit-tree", tree, "-p", self.base, "-p", head["sha"], "-m", "Merge")
+                git(self.repo, "update-ref", "refs/heads/main", sha)
+                main.update(sha=sha, parents=[{"sha": self.base}, head], commit={"tree": {"sha": tree}})
+                return dict(merged=True, sha=sha)
+            self.fail(path)
+
+        local = feedback._git.side_effect
+
+        def fetch(directory, *args):
+            if directory == self.root and args[0] == "fetch":
+                return git(self.root, "fetch", "-q", str(self.repo), args[-1])
+            return local(directory, *args)
+
+        self.api.side_effect = api
+        feedback._git.side_effect = fetch
+        result = feedback.approve(**action)
+        self.assertEqual(result["status"], "deploying")
+        self.assertEqual(confirm.call_count, 3)
+        self.assertEqual(len(self.pushes), 1)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.base)
+        self.assertIsNone(feedback.pending())
+        plan = deployment.switch()
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), main["sha"])
+        self.assertEqual(git(self.root, "write-tree"), tree)
+        with self.assertRaises(deployment.Stopped):
+            deployment.switch()
+        deployment.restore(plan)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.base)
+        self.assertEqual(git(self.root, "rev-parse", "main"), main["sha"])
 
     def test_no_approval_without_showing_exact_diff(self):
         self.start()

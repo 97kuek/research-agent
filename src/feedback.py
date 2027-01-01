@@ -1,7 +1,7 @@
 """管理者が選んだ修正案を手元の HEAD から独立した作業コピーで準備する。
 
 Slack に提示したツリーだけを承認後に専用ブランチへ記録する。
-GitHub への送信は非公開リポジトリを設定した場合だけ。マージ・本番への反映は行わない。
+自動反映を明示した場合は、承認前の隔離テストと承認後の GitHub CI を両方確認する。
 """
 
 import base64
@@ -16,7 +16,9 @@ import threading
 import tomllib
 from pathlib import Path
 
-from . import config, state_file
+from dotenv import dotenv_values
+
+from . import config, deployment, github_merge, proposal_tests, state_file
 from .config import CLI_ENV, FEEDBACK_DIR, GIT_AUTHOR, GITHUB_REPO, GITHUB_TOKEN, PROFILES_DIR, ROOT_DIR
 from .profiles import Profile, base_settings, persona
 
@@ -39,8 +41,15 @@ _SECRET = re.compile(
 )
 
 
+def _token():
+    # 初回発行を待っている間も Slack の依頼を受けられるようにする。
+    if config.GITHUB_DEPLOY and not GITHUB_TOKEN:
+        return dotenv_values(config.ENV_FILE, interpolate=False).get("GITHUB_TOKEN") or ""
+    return GITHUB_TOKEN
+
+
 def enabled():
-    return bool(GITHUB_TOKEN and GITHUB_REPO)
+    return bool(GITHUB_REPO and _token())
 
 
 def _load():
@@ -87,7 +96,8 @@ def start(thread, permalink):
         _git(REPOSITORY, "worktree", "add", "-q", "--detach", str(worktree), base)
         state_file.write(path, {"pending": {
             "thread": thread, "permalink": permalink, "base": base, "branch": f"feedback/{secrets.token_hex(8)}",
-            "destination": GITHUB_REPO, "remote": enabled(), "session": None,
+            "destination": GITHUB_REPO, "remote": enabled() or bool(config.GITHUB_DEPLOY),
+            "deploy": config.GITHUB_DEPLOY, "session": None,
         }})
     return None
 
@@ -186,6 +196,8 @@ def _snapshot(p, worktree):
                 raise UnsupportedChange("HTML と JavaScript はスライド用の既存ファイルだけ編集できます。"
                                         "対象は template.html、components.html、check.js です。")
             raise UnsupportedChange("自動修正の対象外のファイルが含まれています。対象の変更を外して再度依頼してください。")
+        if p.get("deploy") and name in ("pyproject.toml", "uv.lock", "src/startup.py", "src/deployment.py"):
+            raise UnsupportedChange("依存関係や起動・更新処理は手動で更新してください。これらの変更を外すと自動反映できます。")
         paths.append(name)
         if not path.exists():
             continue
@@ -236,6 +248,10 @@ def proposal():
         if diff and not broken:
             digest = _digest(diff)
             shown = previous == {"tree": tree, "digest": digest, "shown": True}
+            if p.get("deploy") and not shown:
+                if p["deploy"] not in ("public", "private") or not p["destination"]:
+                    raise UnsupportedChange("GITHUB_REPO と GITHUB_DEPLOY の設定を確認してください。")
+                proposal_tests.run(REPOSITORY, tree)
             p["review"] = dict(tree=tree, digest=digest, shown=shown)
             state_file.write(path, state)
         return diff, broken
@@ -262,13 +278,24 @@ def _reviewed(p, worktree):
     return tree, diff
 
 
-def approve(*, owner=None):
+def approve(*, owner=None, card_ts=None, confirm=None, progress=None):
     with _lock:
         path, worktree, state = _load()
         p = state["pending"]
         tree, diff = _reviewed(p, worktree)
-        if GITHUB_REPO != p["destination"] or enabled() != p["remote"] or bool(GITHUB_REPO) != bool(GITHUB_TOKEN):
+        deploy = p.get("deploy", "")
+        if deploy and not _token():
+            raise deployment.Stopped("GitHub の認証待ちです。管理者が config/.env に GITHUB_TOKEN を保存後、同じボタンで承認できます。")
+        if (GITHUB_REPO != p["destination"] or config.GITHUB_DEPLOY != deploy
+                or enabled() != p["remote"] or bool(GITHUB_REPO) != bool(_token())):
             raise RuntimeError("GitHub の設定が不完全か変更されました。破棄してやり直してください。")
+        if p.get("approved_by") not in (None, owner):
+            raise RuntimeError("承認者が異なります。")
+        if deploy:
+            if not owner or not card_ts or not confirm:
+                raise RuntimeError("管理チャンネルから承認してください。")
+            deployment.check(p)
+            confirm()
         existing = _check_remote(p) if enabled() else None
         if not p.get("commit"):
             p["commit"] = _git(REPOSITORY, "commit-tree", tree, "-p", p["base"], "-m", "Update Research Agent")
@@ -280,6 +307,24 @@ def approve(*, owner=None):
             pr = existing or _publish(p)
             status = "merged" if pr.get("merged_at") or pr.get("merged") else pr["state"]
             result.update(number=pr["number"], url=pr["html_url"], status=status)
+            if deploy:
+                p["pr_number"] = pr["number"]
+                state_file.write(path, state)
+                if progress:
+                    progress(pr["number"])
+
+                def before_merge():
+                    deployment.check(p)
+                    confirm()
+                    p["ci_commit"] = p["commit"]
+                    state_file.write(path, state)
+
+                sha = github_merge.merge(_api, p, pr, before_merge=before_merge)
+                _git(ROOT_DIR, "fetch", "--no-tags", f"https://github.com/{GITHUB_REPO}.git",
+                     "refs/heads/main:refs/remotes/origin/main")
+                confirm()
+                deployment.prepare(p, pr, sha, card_ts)
+                result.update(status="deploying", sha=sha)
         state_file.write(path, {})
         try:
             _remove(worktree)
@@ -294,18 +339,23 @@ def _check_remote(p):
     if not re.fullmatch(r"[\w-]+/[\w.-]+", GITHUB_REPO, re.ASCII):
         raise RuntimeError("GITHUB_REPO は owner/name を指定してください。")
     repo = _api("GET", "")
-    if (repo.get("private") is not True or repo.get("visibility", "private") != "private"
+    visibility = p.get("deploy") or "private"
+    if (visibility not in ("public", "private") or repo.get("private") is not (visibility == "private")
+            or repo.get("visibility", "private") != visibility
             or repo.get("full_name", "").lower() != GITHUB_REPO.lower()):
-        raise RuntimeError("指定された非公開 GitHub リポジトリを確認できません。")
+        raise deployment.Stopped("GitHub の送信先または公開範囲（公開・非公開）が設定と異なります。")
     owner = GITHUB_REPO.split("/")[0]
     prs = _api("GET", f"/pulls?state=all&head={owner}:{p['branch']}")
     if prs:
         pr = prs[0]
-        if not p.get("commit") or pr["head"]["sha"] != p["commit"] or pr["base"]["ref"] != "main":
+        if (len(prs) != 1 or not p.get("commit") or pr["head"]["sha"] != p["commit"]
+                or pr["base"]["ref"] != "main" or p.get("pr_number", pr["number"]) != pr["number"]):
             raise RuntimeError("同じ名前の別の PR が見つかりました。")
         return pr
+    if p.get("pr_number"):
+        raise deployment.Stopped("前回作成した PR の状態を確認してください。")
     if _api("GET", "/commits/main").get("sha") != p["base"]:
-        raise RuntimeError("GitHub の main と変更の基点が異なります。管理者が版を確認してください。")
+        raise deployment.Stopped("GitHub の main と変更の基点が異なります。最新の版で修正案を作り直してください。")
 
 
 def _publish(p):
@@ -313,7 +363,8 @@ def _publish(p):
     _git(REPOSITORY, "push", "-q", f"https://github.com/{GITHUB_REPO}.git", f"{p['commit']}:refs/heads/{branch}")
     return _api("POST", "/pulls", {
         "title": "Research Agent の改善案", "head": branch, "base": "main",
-        "body": "管理者が差分を確認した変更です。本番への反映は別途行ってください。",
+        "body": ("管理者が承認した変更です。CI 成功後にマージし、本番に反映します。" if p.get("deploy")
+                 else "管理者が差分を確認した変更です。本番への反映は別途行ってください。"),
     })
 
 
@@ -349,8 +400,8 @@ def _git(cwd, *args):
     env = {k: v for k, v in CLI_ENV.items() if not k.startswith("GIT_")}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", LC_ALL="C",
                GIT_AUTHOR_NAME=name, GIT_AUTHOR_EMAIL=email, GIT_COMMITTER_NAME=name, GIT_COMMITTER_EMAIL=email)
-    if args[0] == "push":
-        basic = base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode()).decode()
+    if args[0] == "push" or (args[0] == "fetch" and cwd == ROOT_DIR):
+        basic = base64.b64encode(f"x-access-token:{_token()}".encode()).decode()
         env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
                    GIT_CONFIG_VALUE_0=f"Authorization: Basic {basic}")
     result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "http.followRedirects=false", *args],
@@ -367,7 +418,7 @@ def _api(method, path, body=None):
     try:
         connection.request(
             method, f"/repos/{GITHUB_REPO}{path}", body=None if body is None else json.dumps(body).encode(),
-            headers={"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json",
+            headers={"Authorization": f"Bearer {_token()}", "Accept": "application/vnd.github+json",
                      "User-Agent": "research-agent", "Content-Type": "application/json"},
         )
         response = connection.getresponse()
