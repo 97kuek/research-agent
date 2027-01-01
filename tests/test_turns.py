@@ -61,7 +61,7 @@ class ApprovalMessagesTest(BotTestCase):
 
     def ask(self, command="bash train.sh"):
         approvals.request(self.KEY, command, "GPU を使う実行。詳しい説明")
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        self.bot.post_approval_requests(self.client, self.KEY, can_share=lambda: True)
 
     def reply(self, text, ts="300.1", user="test"):
         event = {"channel": "C1", "ts": ts, "thread_ts": "100.1", "user": user}
@@ -108,14 +108,14 @@ class ApprovalMessagesTest(BotTestCase):
     def test_partial_withdrawal_invalidates_old_button_and_reposts_remaining_commands(self):
         first = approvals.request(self.KEY, "bash a.sh", "GPU を使う実行")
         second = approvals.request(self.KEY, "bash b.sh", "GPU を使う実行")
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        self.bot.post_approval_requests(self.client, self.KEY, can_share=lambda: True)
         approvals.withdraw(self.KEY, [first])
         self.press(self.bot.APPROVE_ACTION, "201.1")
         self.runner.assert_not_called()
         self.assertFalse(approvals.consume(self.KEY, "bash b.sh"))
         self.assertEqual([item["id"] for item in approvals.pending(self.KEY)], [second])
         approvals.request(self.KEY, "bash c.sh", "GPU を使う実行")
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        self.bot.post_approval_requests(self.client, self.KEY, can_share=lambda: True)
         self.assertEqual(self.deleted(), ["201.1"])
         text = self.posted()["text"]
         self.assertNotIn("bash a.sh", text)
@@ -151,13 +151,15 @@ class ApprovalMessagesTest(BotTestCase):
         self.runner.assert_not_called()
         self.assertFalse(approvals.consume(self.KEY, command))
         self.client.chat_postMessage.side_effect = [{"ts": "205.1"}, {"ts": "206.1"}]
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        self.bot.post_approval_requests(self.client, self.KEY, can_share=lambda: False)
+        self.assertNotIn("approval_messages", threadstate.get(self.KEY))
+        self.bot.post_approval_requests(self.client, self.KEY, can_share=lambda: True)
         self.approve_and_run("206.1", command, ids=request_id)
         self.assertEqual(self.deleted(), ["205.1", "206.1"])
 
     def test_preview_shows_the_card_once_and_expires_unused_permission(self):
         self.ask()
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        self.bot.post_approval_requests(self.client, self.KEY, can_share=lambda: True)
         self.client.chat_delete.assert_not_called()
         self.client.chat_postMessage.assert_called_once()
         kwargs = self.posted()
@@ -256,7 +258,7 @@ class ApprovalMessagesTest(BotTestCase):
         with mock.patch.dict(os.environ, AGENT_OWNER="peer"):
             second = approvals.request(self.KEY, "git push", "push")
         self.assertNotEqual(first, second)
-        self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+        self.bot.post_approval_requests(self.client, self.KEY, can_share=lambda: True)
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         self.reply("却下", user="peer")
         self.assertEqual(self.runner.call_args.args[0].splitlines()[0], "却下")

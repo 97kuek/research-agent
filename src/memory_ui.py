@@ -131,9 +131,9 @@ def _notify(client, item):
     return notified
 
 
-def _shared(view, store):
+def _shared(view, items):
     """申請者は依頼元でも取り消せる。管理者は共有先と管理チャンネルの承認待ちを扱える。"""
-    for item in store.shared_items(view.team):
+    for item in items:
         here = item["targets"].get(view.channel) == view.scope
         if item["owner"] == view.owner and (item["source"] == view.source or here):
             yield item
@@ -144,10 +144,7 @@ def _shared(view, store):
 
 
 def _pending_items(client, view, store):
-    rows = store.pending(view.team) if view.reviewing else _shared(view, store)
-    for item in rows:
-        if item["status"] != "pending":
-            continue
+    for item in _shared(view, store.pending(view.team)):
         if view.reviewing:
             try:
                 _check(client, view, store, item)
@@ -198,9 +195,9 @@ def _match(view, store, kind, previous, *, forget, audience="", use=None, sectio
         if forget:
             raise memory.RequestError("どの文を削除しますか？ 今の文をそのまま教えてください。")
         return {}
-    rows = (_shared(view, store) if kind == "shared"
+    rows = (_shared(view, store.shared_items(view.team)) if kind == "shared"
             else store.personal(view.team, view.owner, channel=view.channel, scope=view.scope))
-    matches = [i for i in rows if i["kind"] == kind and (not previous or i["text"] == previous)]
+    matches = [i for i in rows if i["kind"] == kind and i["text"] == previous]
     if pending:
         matches = [i for i in matches if i["status"] == "pending"]
     if shared:
@@ -217,9 +214,9 @@ def _match(view, store, kind, previous, *, forget, audience="", use=None, sectio
         if forget:
             raise memory.RequestError("同じ文が複数あります。read_memory で範囲（audience）・用途（use）・見出し（section）を確認して削除対象を指定してください。")
         raise memory.RequestError("同じ文が複数あります。どの範囲の設定を変えますか？")
-    if not matches and (previous or forget):
+    if not matches:
         raise memory.RequestError("対象を特定できませんでした。今の文をそのまま教えてください。")
-    return matches[0] if matches else {}
+    return matches[0]
 
 
 def _save(view, store, item, kind, text, targets, expires, **details):
@@ -288,9 +285,7 @@ def personal(client, owner, channel, *, kind, target, refs, text="", previous=""
     result = dict(kind=kind, action=action, audience="here" if item["targets"] else "all",
                   expires_on=memory.expires_on(item))
     if not forget:
-        current = [item["id"], item["version"]]
-        if current not in refs.get("personal", []):
-            refs["personal"] = [*refs.get("personal", []), current]
+        refs.setdefault("personal", []).append([item["id"], item["version"]])
         result.update(text=item["text"], section=item["section"], use=item["use"], basis=item["basis"])
     return result
 

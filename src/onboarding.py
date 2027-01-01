@@ -81,7 +81,7 @@ def _opening(info, key, admin, profile, configured):
         prompt = render("welcome")
         payload = json.dumps(details, ensure_ascii=False)
         usage = Usage(key, model, effort, task="onboarding")
-        text = isolated.run(model, usage, prompt, payload, _welcome)
+        text = isolated.run(usage, prompt, payload, _welcome)
         if text is None:
             question = "ここが管理チャンネルです。何を試しますか？" if admin else "この研究で何を確かめたいですか？"
             return f"{config.MODELS[model]['label']} から応答がありました。\n{question}", None
@@ -162,8 +162,8 @@ def ready_for_request(client, channel, owner, thread):
 def _finish_setup_cards(client, channel, admin):
     """別スレッドの案内も含め、初期設定が済んだチャンネルのボタンを閉じる。"""
     text = "管理チャンネルに設定しました。" if admin else "このチャンネルで研究を始められます。"
-    for key, state in threadstate.channel_threads(channel).items():
-        for owner, card in state.get("setup_cards", {}).items():
+    for key, cards in threadstate.channel_threads(channel, field="setup_cards").items():
+        for owner, card in cards.items():
             if not card.get("token") or "result" in card:
                 continue
             try:

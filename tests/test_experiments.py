@@ -143,8 +143,8 @@ class ExperimentTest(unittest.TestCase):
         experiments.poll(self.client, lambda fn, *args: fn(*args), recover=recover)
 
     def assert_report_model(self, model, effort):
-        _, actual_model, profile, *_ = self.turn.call_args.args
-        self.assertEqual((actual_model, profile.effort), (model, effort))
+        _, profile, usage, _ = self.turn.call_args.args
+        self.assertEqual((usage.model, profile.effort), (config.MODELS[model]["id"], effort))
 
     def propose_next(self):
         proposal = {"title": "再測定", "command": "python sum.py 6", "gpu_index": -1}
@@ -400,7 +400,7 @@ class ExperimentTest(unittest.TestCase):
             self.drawn.append(png)
             return png, digest
 
-        def analyze(prompt, model, profile, usage, env):
+        def analyze(prompt, profile, usage, env):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
 
@@ -460,7 +460,7 @@ class ExperimentTest(unittest.TestCase):
         ]}
         responses = {}
 
-        def analyze(prompt, model, profile, usage, env):
+        def analyze(prompt, profile, usage, env):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
             token = env[request_tools.READER_KEY]
@@ -506,7 +506,7 @@ class ExperimentTest(unittest.TestCase):
                          for n in (90, 91, 98, 92, 92)) + "x" * 13000
         pages = []
 
-        def analyze(prompt, model, profile, usage, env):
+        def analyze(prompt, profile, usage, env):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
             # 作図用に読み取った後でノートだけが変わっても、報告に別の値を渡さない。
@@ -595,7 +595,7 @@ class ExperimentTest(unittest.TestCase):
             "Path(os.environ['RESEARCH_FIGURE_DIR']) / (name+'.png'))\n"
         )
 
-        def select(prompt, model, profile, usage, env):
+        def select(prompt, profile, usage, env):
             folder = profile.request_dir
             ctx = json.loads((folder / "context.json").read_text())
             token = env[request_tools.READER_KEY]
@@ -674,11 +674,14 @@ class ExperimentTest(unittest.TestCase):
                 self.preview(2, question=question)
                 if legacy:
                     with threadstate.edit(self.key) as state:
-                        state["experiment_cards"]["U1"].pop("action")
+                        card = state["experiment_cards"]["U1"]
+                        card.pop("action")
+                        card["values"].pop("source_thread")
                 else:
                     self.assertNotIn(question, str(self.client.chat_postMessage.call_args.kwargs))
                 self.idle.side_effect = gpu.Busy(self.idle.return_value, "使用中")
                 self.press()
+                self.assertEqual(self.pending_cards()["U1"]["values"]["source_thread"], self.key)
                 self.assertNotIn(question, str(self.updated_card()))
                 buttons = self.updated_card()["blocks"][-1]["elements"]
                 self.assertEqual([b["text"]["text"] for b in buttons], ["開始", "取り消す"])
@@ -969,7 +972,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn("## 判定基準", context)
         self.assertIn("元ファイル", context)
 
-        def analyze(prompt, model, profile, usage, env):
+        def analyze(prompt, profile, usage, env):
             directory = profile.request_dir
             ctx = json.loads((directory / "context.json").read_text())
             self.assertEqual(ctx["research_notes"], ["AGENTS.md"])
@@ -997,7 +1000,7 @@ class ExperimentTest(unittest.TestCase):
         question = "合計が12を超える最小の範囲を確かめる"
         unknown = "この範囲では初めて測るので、報告時刻はまだ分からないよ。"
 
-        def analyze(prompt, model, profile, usage, env):
+        def analyze(prompt, profile, usage, env):
             directory = profile.request_dir
             context = json.loads((directory / "context.json").read_text())
             proposal = {"title": "範囲を変更", "command": "python sum.py 6", "gpu_index": -1, "question": question,
@@ -1031,7 +1034,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertLess(len(material), len(research.read_text()))
         self.assertIn("結果を見る", self.updated_card()["text"])
         self.assertNotIn("見込み", self.updated_card()["text"])
-        profile = self.turn.call_args.args[2]
+        profile = self.turn.call_args.args[1]
         self.assertTrue(profile.transient)
         self.assertTrue({"Bash", "Edit", "Write"}.issubset(json.loads(profile.settings)["permissions"]["deny"]))
         self.assertEqual(sessions.get(self.key)["claude"]["id"], "manual-session")
@@ -1116,7 +1119,7 @@ class ExperimentTest(unittest.TestCase):
         with mock.patch.object(memory, "prepare", return_value=style) as prepare:
             self.poll()
         prepare.assert_called_once_with(self.client, "U1", "C1", self.scope, include_style=True)
-        self.assertIn("気軽に話して", self.turn.call_args.args[2].turn_input(""))
+        self.assertIn("気軽に話して", self.turn.call_args.args[1].turn_input(""))
         prompt = self.turn.call_args.args[0]
         self.assertNotIn("他の研究の記録", prompt)
         record = json.loads(prompt.rsplit("\n", 1)[1])

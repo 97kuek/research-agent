@@ -156,7 +156,7 @@ def respond(client, key, owner, message_ts, action):
             controls.finish_card(client, key, owner, "experiment", card, card["result"])
             return
         run = card["values"]
-        if run["owner"] != owner or run["channel"] != channel or run.get("source_thread", key) != key:
+        if run["owner"] != owner or run["channel"] != channel or run.setdefault("source_thread", key) != key:
             return
         # クリックの遅延や再配信で、通信や GPU の空きが回復した直後に自動起動しない。
         if card.get("busy_at") and Decimal(action.get("action_ts") or 0) <= Decimal(card["busy_at"]):
@@ -170,7 +170,6 @@ def respond(client, key, owner, message_ts, action):
             return
         if not controls.matching_card(key, owner, "experiment", card["ts"], card["token"]):
             return
-        run.setdefault("source_thread", key)
         try:
             run_key, run = experiment_run.start(client, card)
         except experiment_run.RetryStart as exc:

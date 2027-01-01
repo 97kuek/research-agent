@@ -118,14 +118,14 @@ def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None
     return ts
 
 
-def upload_outbox(client, channel, thread_ts, outbox, *, can_share=None):
+def upload_outbox(client, channel, thread_ts, outbox, *, can_share):
     """対話も定期実行も、送信を確認できない資料は保留し、次の返信に混ぜない。"""
     from . import workspace
     from .config import MAX_ATTACHMENT_BYTES, MAX_UPLOADS
 
     def allowed():
         try:
-            return can_share is None or can_share()
+            return can_share()
         except Exception as exc:
             log.warning("attachment destination unconfirmed (%s)", type(exc).__name__)
             return False

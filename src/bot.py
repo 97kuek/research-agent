@@ -266,7 +266,7 @@ def _posted_approvals(state, event):
             if card.get("owner") == event["user"] and Decimal(card["ts"][-1]) < Decimal(event["ts"])]
 
 
-def finish_approval(client, event, model, effort, approve, ids, message_ts):
+def finish_approval(client, event, approve, ids, message_ts):
     """承認した操作だけ CLI で続ける。却下は次の会話に引き継ぐ。
 
     実行できるのは、ボタンを押したメッセージに全文を掲示した分だけ。
@@ -293,7 +293,7 @@ def finish_approval(client, event, model, effort, approve, ids, message_ts):
         commands = "\n".join(f"```\n{item['command']}\n```" for item in items)
         prompt = render("approved", now=time.strftime("%H:%M"), waited=waited, commands=commands)
         try:
-            handle_request(client, event, prompt, model, effort, approval=items)
+            handle_request(client, event, prompt, None, approval=items)
         finally:
             approvals.revoke_unused(key, items)
 
@@ -588,7 +588,7 @@ def _deliver_turn(turn, outcome, usage, status):
         # 本文の投稿失敗や未送信の添付で承認ボタンが消えないようにする。
         if not turn.feedback:
             try:
-                post_approval_requests(client, channel, thread, key, can_share=turn.can_share)
+                post_approval_requests(client, key, can_share=turn.can_share)
             except Exception:
                 log.exception("failed to post approval requests")
 
@@ -748,7 +748,7 @@ def on_approval(ack, body, client):
         "user": user,
     }
     approve = action["action_id"] == APPROVE_ACTION
-    args = (client, event, None, None, approve, action["value"].split(","), message["ts"])
+    args = (client, event, approve, action["value"].split(","), message["ts"])
     threading.Thread(target=finish_approval, args=args, daemon=True).start()
 
 

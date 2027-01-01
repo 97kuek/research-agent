@@ -245,7 +245,7 @@ def _analyze(client, run, channel, profile, materials, active, evidence, facts):
     inputs, read = _review_input(materials, profile, channel, evidence, facts)
     payload = json.dumps(inputs, ensure_ascii=False, separators=(",", ":"))
     usage = Usage(key, model, effort, task="review")
-    return isolated.run(model, usage, prompt, payload,
+    return isolated.run(usage, prompt, payload,
                         lambda text: _parse(text, materials, ids), read_metrics=read)
 
 

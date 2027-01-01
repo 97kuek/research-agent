@@ -57,7 +57,7 @@ def _analyze(client, run, rows):
     key = f"memory-review:{run['run_id']}"
     prompt = render("memory_review")
     usage = Usage(key, model, effort, task="review")
-    return isolated.run(model, usage, prompt, payload, lambda text: _drops(text, rows))
+    return isolated.run(usage, prompt, payload, lambda text: _drops(text, rows))
 
 
 def _review(client, run, current, owner):

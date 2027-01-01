@@ -169,7 +169,7 @@ class SchedulerTest(SchedulerCase):
         sessions.save(key, "manual-session", "codex")
         threadstate.update(key, model="astra", effort="medium", brief="対話の内容")
         run = self.prepare()
-        prompt, _, profile, _, _ = self.turn.call_args.args
+        prompt, profile, _, _ = self.turn.call_args.args
         self.assertTrue(profile.transient)
         self.assertNotIn("対話の内容", prompt + profile.prompt)
         self.assertNotIn("read_research_guide", prompt)
@@ -195,7 +195,7 @@ class SchedulerTest(SchedulerCase):
         self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, can_share=mock.ANY)
         self.assertEqual(sessions.get(key)["codex"]["id"], "manual-session")
         self.prepare(offset=86400)
-        self.assertNotEqual(self.turn.call_args.args[2].edit_dir, outbox)
+        self.assertNotEqual(self.turn.call_args.args[1].edit_dir, outbox)
 
     def test_scheduled_paper_history_defaults_to_delivery_thread_and_rechecks_channel_access(self):
         run = self.store.claim(self.start)
@@ -229,8 +229,8 @@ class SchedulerTest(SchedulerCase):
             self.client.conversations_replies.assert_called_once_with(channel="C1", ts="100.1", limit=100)
 
     def test_failed_turn_holds_partial_attachment(self):
-        def fail(*args):
-            outbox = args[2].edit_dir
+        def fail(prompt, profile, usage, env):
+            outbox = profile.edit_dir
             outbox.mkdir(parents=True)
             (outbox / "draft.txt").write_text("作成中")
             return "処理に失敗しました。", None, True
@@ -239,7 +239,7 @@ class SchedulerTest(SchedulerCase):
         self.deliver(self.prepare_delivery())
         self.upload.assert_not_called()
         self.assertEqual(self.saved(), ("failed", None))
-        outbox = self.turn.call_args.args[2].edit_dir
+        outbox = self.turn.call_args.args[1].edit_dir
         self.assertEqual((outbox / "held" / "draft.txt").read_text(), "作成中")
 
     def test_revoked_owner_cannot_start(self):
@@ -436,8 +436,7 @@ class ScheduledNotionTest(SchedulerCase):
         # テスト中の失敗が CLI の失敗として処理されないよう、実行が終わってから報告する。
         failures = []
 
-        def run(*args):
-            profile, env = args[2], args[4]
+        def run(prompt, profile, usage, env):
             try:
                 directory = profile.request_dir
                 self.assertIsNotNone(directory)
@@ -464,7 +463,7 @@ class ScheduledNotionTest(SchedulerCase):
         self.turn.assert_called_once()
         if failures:
             raise failures[0]
-        self.assertFalse(self.turn.call_args.args[2].request_dir.exists())
+        self.assertFalse(self.turn.call_args.args[1].request_dir.exists())
 
     def test_read_only_schedule_cannot_write_even_with_writable_binding(self):
         notes = discover_notion(notion.account(), "議事録")
@@ -479,7 +478,7 @@ class ScheduledNotionTest(SchedulerCase):
                 call("search_notion", database=notes.key, query="別の資料")
 
         self.exercise(check)
-        self.assertNotIn("add_notion_page", self.turn.call_args.args[2].prompt)
+        self.assertNotIn("add_notion_page", self.turn.call_args.args[1].prompt)
         self.api.search.assert_called_once_with(self.papers.source_id, query="比較")
         self.api.create.assert_not_called()
 

@@ -663,8 +663,6 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
     if name == "read_research_guide":
         skill = args["topic"].partition("/")[0]
         files = skills.guides(context, skill)
-        if args["topic"] not in files:
-            raise ValueError("この依頼では参照できない手順です。")
         return _result(skills.read(files, **args))
     if name == "list_tasks":
         if context is None:

@@ -132,7 +132,7 @@ def execute(client, store, run):
     try:
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
         with _scheduled_tools(client, store, run, profile, env, memories) as prepared:
-            result, _, error = isolated.run_once(prompt, model, memories.profile(prepared), usage, env)
+            result, _, error = isolated.run_once(prompt, memories.profile(prepared), usage, env)
     except Exception as exc:
         usage.failed(exc)
         log.error("scheduled CLI failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)

@@ -201,8 +201,9 @@ def approval_buttons(ids):
     }]
 
 
-def post_approval_requests(client, channel, thread_ts, key, *, can_share=None):
+def post_approval_requests(client, key, *, can_share):
     """取り下げた操作のカードを消し、残りのコマンド全文を依頼者ごとに掲示する。"""
+    channel, thread_ts = key.split(":", 1)
     # Slack への投稿が全部成功したときだけ、メッセージとその承認 ID を一緒に記録する。
     pending = {item["id"]: item for item in approvals.pending(key)}
     requests = threadstate.get(key).get("approval_messages", [])
@@ -215,7 +216,7 @@ def post_approval_requests(client, channel, thread_ts, key, *, can_share=None):
     for i, item in pending.items():
         if i not in shown and item["owner"] in config.ALLOWED_USER_IDS:
             groups[item["owner"]].append(item)
-    if groups and can_share is not None and not can_share():
+    if groups and not can_share():
         return
     for owner, items in groups.items():
         lines = [

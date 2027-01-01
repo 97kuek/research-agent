@@ -193,8 +193,7 @@ class Turn:
                                prompt=self.profile.prompt + "\n\n" + interactive(self.tools))
 
     def reader(self):
-        if not self.tools or not (self.tools.get("activity") or self.use_notion
-                                  or self.memories.interactive or self.memories.shared):
+        if not self.tools.get("activity"):
             return nullcontext()
         return serve_tools(
             self.client, self.channel, self.owner, self.allowed, self.target, self.directory, self.tools, self.env,

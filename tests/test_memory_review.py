@@ -52,8 +52,8 @@ class MemoryReviewTest(BotTestCase):
         self.assertEqual(self.notes.get("T1", "U1", keep["id"]), keep)
         self.assertEqual(len(self.notes.personal("T1", "U2")), 1)
         for call in self.turn.call_args_list:
-            payload, model, isolated, usage, env = call.args
-            self.assertEqual((model, isolated.name), ("opus", "nightly-review"))
+            payload, isolated, usage, env = call.args
+            self.assertEqual((usage.model, isolated.name), ("opus", "nightly-review"))
             self.assertEqual(env["AGENT_THREAD"], usage.key)
             self.assertIsNone(isolated.request_dir)
             self.assertTrue(isolated.transient)

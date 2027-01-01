@@ -456,12 +456,12 @@ class ModelSelectionTest(BotTestCase):
         self.client.chat_postMessage.side_effect = [{"ts": "102.1"}, {"ts": "102.2"}]
         with mock.patch.dict(os.environ, self.codex.call_args.args[-1]):
             first = approvals.request(self.KEY, "git push origin first", "送信")
-            self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+            self.bot.post_approval_requests(self.client, self.KEY, can_share=lambda: True)
             second = approvals.request(self.KEY, "git push origin second", "送信")
-            self.bot.post_approval_requests(self.client, "C1", "100.1", self.KEY)
+            self.bot.post_approval_requests(self.client, self.KEY, can_share=lambda: True)
         event = {"channel": "C1", "ts": "103.1", "user": "U1", "thread_ts": "100.1"}
         self.codex.reset_mock()
-        self.bot.finish_approval(self.client, event, None, None, False, [first], "102.1")
+        self.bot.finish_approval(self.client, event, False, [first], "102.1")
         self.codex.assert_not_called()
         self.reply("103.2", "いいえ")
         prompt, resume = self.codex.call_args.args[:2]
@@ -478,7 +478,7 @@ class ModelSelectionTest(BotTestCase):
         env = runner.call_args.args[-1]
         with mock.patch.dict(os.environ, env):
             rid = approvals.request(f"C1:{ts}", "git push origin topic", "push")
-        self.bot.post_approval_requests(self.client, "C1", ts, f"C1:{ts}")
+        self.bot.post_approval_requests(self.client, f"C1:{ts}", can_share=lambda: True)
         return rid
 
     def check_pending_questions(self, ts, name, runner, old):
@@ -540,10 +540,10 @@ class ModelSelectionTest(BotTestCase):
 
                 event = {"channel": "C1", "ts": "5000.1", "user": "U1", "thread_ts": ts}
                 runner.reset_mock()
-                self.bot.finish_approval(self.client, event, None, None, True, [old], "200.1")
+                self.bot.finish_approval(self.client, event, True, [old], "200.1")
                 runner.assert_not_called()
                 self.assertEqual(approvals.pending(key), [new])
-                self.bot.finish_approval(self.client, event, None, None, True, [new["id"]], "4200.2")
+                self.bot.finish_approval(self.client, event, True, [new["id"]], "4200.2")
                 runner.assert_called_once()
                 self.assertIn(command, runner.call_args.args[0])
                 if branch != "topic":
@@ -759,14 +759,14 @@ class ModelSelectionTest(BotTestCase):
                 with mock.patch.dict(os.environ, env):
                     rid = approvals.request(key, "git push", "承認")
                 self.client.chat_postMessage.return_value = {"ts": "200.1"}
-                self.bot.post_approval_requests(self.client, "C1", ts, key)
+                self.bot.post_approval_requests(self.client, key, can_share=lambda: True)
                 if "model" in change:
                     threadstate.update(key, **change)
                 else:
                     self.lookup.return_value = replace(self.profile, **change)
                 event = {"channel": "C1", "ts": "200.2", "user": "U1", "thread_ts": ts}
                 self.claude.reset_mock()
-                self.bot.finish_approval(self.client, event, None, None, True, [rid], "200.1")
+                self.bot.finish_approval(self.client, event, True, [rid], "200.1")
                 self.claude.assert_not_called()
                 self.codex.assert_not_called()
                 self.assertIn("再開しませんでした", self.bot.slack_delivery.post_reply.call_args.args[3])

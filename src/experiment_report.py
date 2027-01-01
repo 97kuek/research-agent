@@ -173,7 +173,7 @@ def _analyze(client, key, run, profile, tail, groups):
         try:
             with request_tools.serve_reader(root, ctx, env, read):
                 main = memories.profile(replace(review, prompt=review.prompt + skills.instructions(ctx)))
-                result, _, failed = isolated.run_once(prompt, choice["model"], main, usage, env)
+                result, _, failed = isolated.run_once(prompt, main, usage, env)
         except Exception as exc:
             usage.failed(exc)
             log.error("experiment analysis failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)

@@ -45,8 +45,8 @@ class DeliveryTest(BotTestCase):
                 else:
                     client.chat_postMessage.side_effect = TimeoutError()
 
-                self.bot.slack_delivery.upload_outbox(client, "C1", "100.1", outbox)
-                self.bot.slack_delivery.upload_outbox(client, "C1", "100.1", outbox)
+                self.bot.slack_delivery.upload_outbox(client, "C1", "100.1", outbox, can_share=lambda: True)
+                self.bot.slack_delivery.upload_outbox(client, "C1", "100.1", outbox, can_share=lambda: True)
                 attempted = [call.kwargs["filename"] for call in client.files_upload_v2.call_args_list]
                 self.assertEqual(attempted, names[:len(responses)])
                 sent = [names[i] for i in confirmed]

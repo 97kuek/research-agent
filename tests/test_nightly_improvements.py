@@ -59,8 +59,8 @@ class NightlyImprovementsTest(NightlyCase):
         self.assertEqual(self.night(), "sent")
         self.assertEqual(self.night(1), "skipped")
         self.turn.assert_called_once()
-        body, model, profile, usage, env = self.turn.call_args.args
-        self.assertEqual((model, profile.name), ("opus", "nightly-review"))
+        body, profile, usage, env = self.turn.call_args.args
+        self.assertEqual((usage.model, profile.name), ("opus", "nightly-review"))
         self.assertTrue(profile.transient)
         self.assertEqual(env["AGENT_THREAD"], usage.key)
         self.assertFalse(profile.work_dir.exists())
@@ -119,7 +119,7 @@ class NightlyImprovementsTest(NightlyCase):
                                  (json.dumps({"proposal": IDEA | dict(kind="code", basis="inferred")}), None, False)]
         self.assertEqual(self.night(), "sent")
         first, second = self.turn.call_args_list
-        self.assertEqual((first.args[1], second.args[1]), ("opus", "opus"))
+        self.assertEqual((first.args[2].model, second.args[2].model), ("opus", "opus"))
         self.assertNotIn("非公開の回答C9", first.args[0])
         self.assertNotIn("非公開の回答C1", second.args[0])
         self.client.chat_postMessage.assert_called_once()
@@ -161,7 +161,7 @@ class NightlyImprovementsTest(NightlyCase):
         self.info["C1"]["is_private"] = True
         self.track()
         self.assertEqual(self.night(), "reviewed")
-        self.assertEqual(self.turn.call_args.args[1], "astra")
+        self.assertEqual(self.turn.call_args.args[2].model, config.MODELS["astra"]["id"])
         self.assertFalse(json.loads(self.turn.call_args.args[0])["管理者に提案可能"])
         self.assertNotIn("共有済みの提案", self.turn.call_args.args[0])
         self.client.chat_postMessage.assert_not_called()
@@ -243,7 +243,7 @@ class NightlyImprovementsTest(NightlyCase):
     def test_both_clis_run_without_research_tools_or_session_persistence(self):
         self.track()
         self.night()
-        profile = self.turn.call_args.args[2]
+        profile = self.turn.call_args.args[1]
         with patch.object(codex, "CODEX_BIN", "/bin/true"):
             cmd = codex.command("test", profile, None)
         for flag in ("--ephemeral", "shell_tool", "unified_exec", 'web_search="disabled"'):

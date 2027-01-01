@@ -52,7 +52,7 @@ class ResearchReviewTest(NightlyCase):
         self.assertNotIn("TOP5ACCURACY", str(materials))
         self.assertNotIn("statistic", facts["m77"][1])
 
-        def review(prompt, model, profile, usage, env):
+        def review(prompt, profile, usage, env):
             self.assertIn("read_metrics", prompt)
             context = json.loads((profile.request_dir / "context.json").read_text())
             self.assertEqual([t["name"] for t in request_tools._tools(context)], ["read_metrics"])
@@ -77,14 +77,14 @@ class ResearchReviewTest(NightlyCase):
         with patch.object(research_review, "INLINE_METRICS_BYTES", 1):
             self.night()
         self.assertIn("variant　87 %（実験ノート C1:9.0、ログ 78 行目）", self.agents.read_text())
-        self.assertFalse(self.turn.call_args.args[2].request_dir.exists())
+        self.assertFalse(self.turn.call_args.args[1].request_dir.exists())
 
     def test_night_can_cite_an_intermediate_value_without_expanding_the_initial_summary(self):
         require_local_socket(self.work)
         self.evidence(metrics=[("score", n) for n in range(10, 140, 10)])
         observed = []
 
-        def review(prompt, model, profile, usage, env):
+        def review(prompt, profile, usage, env):
             initial = json.loads(prompt)["実験"][0]["測定"]
             self.assertEqual([p["value"] for p in initial.values()], [10, 130])
             context = json.loads((profile.request_dir / "context.json").read_text())

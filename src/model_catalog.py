@@ -123,7 +123,7 @@ def _section(markdown, title):
     return re.split(r"^##? ", section[1], maxsplit=1, flags=re.M)[0] if len(section) == 2 else ""
 
 
-def discover(*, provider=None, cache_path=None, now=None) -> dict[str, dict[str, str]]:
+def discover(*, provider=None, now=None) -> dict[str, dict[str, str]]:
     """手動の提案では指定の提供元だけ、定期確認では両方の公式一覧を調べる。"""
     result = {}
 
@@ -133,9 +133,8 @@ def discover(*, provider=None, cache_path=None, now=None) -> dict[str, dict[str,
                 result[alias] = {"provider": provider, "id": model_id, "url": url}
 
     if provider in (None, "codex"):
-        if cache_path is None:
-            cache_path = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
-        visible = _visible(Path(cache_path), time.time() if now is None else now)
+        cache_path = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
+        visible = _visible(cache_path, time.time() if now is None else now)
         if visible:
             featured = _section(_catalog(OPENAI), "Featured models")
             for model_id in re.findall(r"^- \[GPT-[^\]\n]+\]\(/api/docs/models/(gpt-[a-z0-9.-]+?)\.md\)", featured, re.M):
