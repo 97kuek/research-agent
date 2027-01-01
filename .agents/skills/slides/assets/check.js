@@ -1,11 +1,20 @@
 // Slide Craft の CHECK_JS を研究発表用に抜粋。ブラウザのページ上で式を評価する。
 (async () => {
+  const slides = document.querySelectorAll('.deck > section.slide:not(.memo-page)');
+  if (!document.querySelector('meta[name="storyboard-template"][content="lab-seminar"]') || !slides.length)
+    throw new Error('lab-seminar の雛形と .deck 直下の section.slide を確認してください');
+  if (slides.length !== document.querySelectorAll('.deck > section:not(.memo-page)').length)
+    throw new Error('slide クラスのないページがあります');
   await document.fonts.ready;
   const noto = name => name.split(',')[0].replace(/["']/g, '').trim() === 'Noto Sans JP';
   const loaded = [...document.fonts].some(face => noto(face.family) && face.status === 'loaded');
   const out = [], sizes = new Map();
-  document.querySelectorAll('.slide:not(.memo-page)').forEach((s, i) => {  // メモページは PDF に出ないので対象外
+  slides.forEach((s, i) => {
     const sr = s.getBoundingClientRect(), issues = [];
+    const required = s.matches('.cover') ? ['.ct .big', '.foot']
+      : s.matches('.section') ? ['.st'] : ['.ttl', '.lead', '.body', '.foot'];
+    for (const part of required)
+      if (!s.querySelector(':scope > ' + part)) issues.push('雛形の部品がありません ' + part);
     const zoom = sr.width / s.offsetWidth || 1;
     const ttl = s.querySelector('.ttl');
     if (!loaded || [s, ttl, s.querySelector('.big'), s.querySelector('.body')].some(
@@ -16,6 +25,9 @@
     const name = el => el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).join('.') : '');
     const lead = s.querySelector('.lead'), body = s.querySelector('.body');
     if (getComputedStyle(s).position !== 'relative' && getComputedStyle(s).position !== 'absolute') issues.push('THEME_MISSING');
+    if (ttl && (getComputedStyle(ttl).fontSize !== '30px' || getComputedStyle(ttl).borderBottomStyle !== 'solid'))
+      issues.push('lab-seminar の見出しと下線を確認');
+    if (lead && getComputedStyle(lead).fontSize !== '22px') issues.push('要点を雛形の22pxに戻す');
     if (lead) {
       const ls = getComputedStyle(lead), lh = parseFloat(ls.lineHeight) || parseFloat(ls.fontSize) * 1.45;
       const lines = Math.round((lead.clientHeight - parseFloat(ls.paddingTop) - parseFloat(ls.paddingBottom)) / lh);

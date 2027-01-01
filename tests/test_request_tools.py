@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -51,6 +52,24 @@ class RequestToolsTest(unittest.TestCase):
         for context in ({"scheduled_research": True}, {**CONTEXT, "experiments": False}, {"report": True}):
             denied, = self.run_stdio(call("read_research_guide", topic="experiment-setup"), context=context)
             self.assertIn("error", denied)
+
+    def test_slide_export_requires_the_standard_layout_unless_another_is_requested(self):
+        guide, = self.run_stdio(call("read_research_guide", topic="slides/assets/layout.md"))
+        assets = skills.ROOT / "slides" / "assets"
+        self.assertIn(str(assets), guide["result"]["content"][0]["text"])
+        draft, output = self.root / "draft.html", self.root / "slides.html"
+        command = [sys.executable, assets.parent / "scripts/embed_font.py", draft, output]
+        draft.write_text("<html><head></head><body><article><section>発表</section></article></body></html>")
+        rejected = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("lab-seminar", rejected.stderr)
+        self.assertFalse(output.exists())
+        subprocess.run([*command, "--custom-template"], check=True)
+        self.assertTrue(output.exists())
+        output.unlink()
+        draft.write_text((assets / "template.html").read_text())
+        subprocess.run(command, check=True)
+        self.assertIn('id="slide-fonts"', output.read_text())
 
     def test_reference_section_keeps_context_and_falls_back_to_the_complete_guide(self):
         topic = "scientific-figures/references/relationships.md"

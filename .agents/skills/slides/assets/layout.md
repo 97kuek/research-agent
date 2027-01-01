@@ -1,6 +1,6 @@
-# HTML の雛形と部品
+# lab-seminar の雛形と部品
 
-この資料と同じフォルダにある [template.html](template.html) を作業場に複製する。表紙と本文1枚が入っている。CSS は埋め込み済み。ファイル名、題、言語を資料に合わせ、所属・発表者・発表日・フッターには確認できた情報を使う。各ページは `.deck` 直下の `section.slide` にする。
+この資料と同じフォルダにある [template.html](template.html) を作業場に複製する。表紙と本文1枚が入っている。埋め込み済みの CSS と様式名を保ち、題、言語、`.deck` 直下の `section.slide` を編集する。所属・発表者・発表日には確認できた情報を使う。必要なフッターは別の `style` に `:root{--foot-text:"…"}` を追加する。
 
 ## ページの組み立て
 
@@ -24,17 +24,20 @@
 python3 "$assets/../scripts/embed_font.py" draft.html slides.html
 ```
 
-修正するときは作業用の HTML を直し、もう一度書き出す。
+修正するときは作業用の HTML を直し、もう一度書き出す。本人が別の様式を指定した場合だけ `--custom-template` を付け、その様式の見本と全ページを照合する。
 
 ## 点検して渡す
 
 ブラウザ幅を 1440px にして、画像とフォントの読み込み後に [check.js](check.js) をページ上で評価する。例えば Python の Playwright が使える場合は次の形で全ページを画像にする。検査用のコードは配布する HTML から分ける。
 
 ```python
-# page は作成した資料を開いたページ。assets と preview は Path。
+# page は完成版を開いたページ。expected は骨子の枚数。assets と preview は Path。
 page.set_viewport_size({"width": 1440, "height": 900})
 page.wait_for_load_state("load")
-print(page.evaluate((assets / "check.js").read_text(encoding="utf-8")))
+report = page.evaluate((assets / "check.js").read_text(encoding="utf-8"))
+assert len(report["slides"]) == expected, report
+assert not any(s["issues"] for s in report["slides"]), report
+assert not (report["drafts"] or report["unresolved"] or report["missing"]), report
 for i, slide in enumerate(page.locator(".deck > section.slide").all(), 1):
     slide.screenshot(path=preview / f"{i}.png")
 ```
