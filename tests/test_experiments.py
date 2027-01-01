@@ -7,7 +7,6 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -19,7 +18,7 @@ from unittest import mock
 from PIL import Image
 from slack_sdk.errors import SlackApiError
 
-from bot_case import config, require_local_socket
+from bot_case import config, install_venv, require_local_socket
 from src import controls, experiment_records, experiment_runner, experiments, figures, gpu
 from src import memory, model_updates, profiles, registry, reply_records, request_tools, sessions
 from src import skill_settings, threadstate
@@ -98,12 +97,6 @@ class ExperimentTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(experiment_runner.inspect_run(folder), ("finished", code))
         return folder
-
-    def install_venv(self):
-        python = self.work / ".venv/bin/python"
-        python.parent.mkdir(parents=True)
-        python.symlink_to(Path(sys.executable).resolve())
-        return python
 
     def run_to_exit(self, **options):
         self.preview(**options)
@@ -336,7 +329,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
 
     def test_preview_launch_and_notebook_use_the_same_argv(self):
-        python = self.install_venv()
+        python = install_venv(self.work)
         expected = [str(python), "-E", "-s", "sum.py", "5", "--label", "test 1"]
         self.preview(command="python sum.py 5 --label 'test 1'")
         self.assertEqual(self.pending_cards()["U1"]["values"]["execution"], shlex.join(expected))
@@ -957,7 +950,7 @@ class ExperimentTest(unittest.TestCase):
                 if resource == "gpu":
                     self.idle.return_value = "GPU-other"
                 else:
-                    self.install_venv()
+                    install_venv(self.work)
                 self.press()
                 self.assert_not_started()
                 self.assertFalse(self.pending_cards())

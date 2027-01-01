@@ -2,34 +2,22 @@
 
 import json
 import sqlite3
-import tempfile
-import unittest
 from contextlib import closing
-from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from bot_case import config, require_local_socket
+from bot_case import MIDNIGHT, NightlyCase, config, require_local_socket
 from src import controls, experiment_records, experiments, profiles, registry, request_tools
 from src import replies, research_memory, research_review, scheduler, threadstate
 
-MIDNIGHT = 1_800_025_200
 
-
-class ResearchReviewTest(unittest.TestCase):
+class ResearchReviewTest(NightlyCase):
     def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "threads.sqlite3"))
-        self.enterContext(patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, ADMIN_USER_IDS={"U1"},
-                                         ADMIN_CHANNEL_ID="C9", RUNTIME_DIR=root, RESEARCH_ROOT=root / "research"))
+        super().setUp()
         self.work = registry.create("C1", "lab")
         self.agents = self.work / "AGENTS.md"
         self.scope = controls.scope(profiles.load("research", dict(work_dir=self.work)))
-        self.client = Mock()
         self.info = dict(id="C1", name="lab", is_member=True, is_private=False, is_ext_shared=False)
         self.client.conversations_info.return_value = dict(channel=self.info)
-        self.store = controls.store()
-        self.store.sync_review(owner="U1", channel="C9", timezone="Asia/Tokyo", now=MIDNIGHT - 1)
-        self.turn = self.enterContext(patch("src.isolated.run_once", autospec=True))
         proposal = dict(kind="lesson", action="add", instruction="評価時に標本数を示す。", reason="差の解釈に必要。")
         result = dict(evidence=["m1"], open="別の標本でも再現するか。", question="この問いをここで区切りますか？", proposal=proposal)
         self.turn.return_value = (json.dumps(result), None, False)

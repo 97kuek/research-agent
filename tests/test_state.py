@@ -1,6 +1,5 @@
 """CLI セッションとスレッドの保存を、一時ファイルだけで確認する。"""
 
-import json
 import sqlite3
 import tempfile
 import threading

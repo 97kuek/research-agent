@@ -4,6 +4,7 @@ import importlib
 import logging
 import os
 import socket
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,6 +38,33 @@ def discover_notion(auth, title, *, kind="database"):
     target, = auth.discover("U1", "C1", [item], kind=kind, version=auth.version("U1"))
     _, binding = auth.authorize("U1", "C1", target["database"])
     return binding
+
+
+def install_venv(work):
+    """実験の承認時と実行時に照合する Python を一時作業場に用意する。"""
+    python = work / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(Path(sys.executable).resolve())
+    return python
+
+
+MIDNIGHT = 1_800_025_200  # 日本時間の0時
+
+
+class NightlyCase(unittest.TestCase):
+    """管理先で登録した0時の予定を、一時 DB と架空の Slack で実行する。"""
+
+    def setUp(self):
+        from src import controls
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.root / "threads.sqlite3"))
+        self.enterContext(mock.patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, ADMIN_USER_IDS={"U1"},
+                                              ADMIN_CHANNEL_ID="C9", RUNTIME_DIR=self.root,
+                                              RESEARCH_ROOT=self.root / "research"))
+        self.store = controls.store()
+        self.store.sync_review(owner="U1", channel="C9", timezone="Asia/Tokyo", now=MIDNIGHT - 1)
+        self.client = mock.Mock()
+        self.turn = self.enterContext(mock.patch("src.isolated.run_once", autospec=True))
 
 
 class BotTestCase(unittest.TestCase):

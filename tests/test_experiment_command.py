@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-import bot_case  # noqa: F401  本番設定を読み込む前に仮の設定を使う
+from bot_case import install_venv
 from src import experiment_command as commands
 from src.profiles import Profile
 
@@ -30,18 +30,12 @@ class ExperimentCommandTest(unittest.TestCase):
     def prepare(self, command="python train.py", gpu=-1, model="sonnet"):
         return commands.prepare(self.profile, model, command, gpu)
 
-    def install_venv(self):
-        python = self.work / ".venv/bin/python"
-        python.parent.mkdir(parents=True)
-        python.symlink_to(Path(sys.executable).resolve())
-        return python
-
     def test_replay_on_another_provider_does_not_import_the_experiment(self):
         package = self.work / "examples"
         package.mkdir()
         (package / "__init__.py").write_text("raise AssertionError('imported')")
         (package / "demo.py").write_text("raise AssertionError('imported')")
-        self.install_venv()
+        install_venv(self.work)
         argv, digest = self.prepare("python -m examples.demo --device cuda:0", gpu=2, model="astra")
         self.assertEqual(self.prepare(shlex.join(argv), gpu=2, model="opus"), (argv, digest))
 
@@ -58,7 +52,7 @@ class ExperimentCommandTest(unittest.TestCase):
         self.assertEqual(subprocess.check_output(argv, cwd=self.work, env={}, timeout=5), b"new\n")
 
     def test_recorded_form_still_requires_the_same_interpreter_flags_and_guard(self):
-        python = self.install_venv()
+        python = install_venv(self.work)
         for command in (f"{sys.executable} -E -s train.py", f"{python} -E train.py", f"{python} -E -s -c pass"):
             with self.subTest(command=command), self.assertRaises(ValueError):
                 self.prepare(command, gpu=0)
@@ -68,7 +62,7 @@ class ExperimentCommandTest(unittest.TestCase):
                 self.prepare(f"{python} -E -s train.py")
 
     def test_workspace_interpreter_and_untrusted_replacements(self):
-        exe = self.install_venv()
+        exe = install_venv(self.work)
         exe.unlink()
         exe.symlink_to("/bin/true")
         with self.assertRaises(ValueError):

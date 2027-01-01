@@ -2,32 +2,22 @@
 
 import json
 import sqlite3
-import tempfile
-import unittest
 from contextlib import closing
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 from slack_sdk.errors import SlackApiError
 
-from bot_case import config
-from src import claude, codex, controls, profiles, reply_records, research_review, scheduler, threadstate
+from bot_case import MIDNIGHT, NightlyCase, config
+from src import claude, codex, controls, profiles, reply_records, research_review, scheduler
 
 IDEA = dict(kind="instruction", action="add", basis="explicit", reason="条件をそろえると差を読み取れた。",
             instruction="比較表では条件と単位をそろえる。")
-MIDNIGHT = 1_800_025_200  # UTC の15時は日本の0時
 
 
-class NightlyImprovementsTest(unittest.TestCase):
+class NightlyImprovementsTest(NightlyCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(threadstate, "THREADS_FILE", self.root / "threads.sqlite3"))
-        self.enterContext(patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, ADMIN_USER_IDS={"U1"},
-                                         ADMIN_CHANNEL_ID="C9", RUNTIME_DIR=self.root))
-        self.store = controls.store()
-        self.store.sync_review(owner="U1", channel="C9", timezone="Asia/Tokyo", now=MIDNIGHT - 1)
+        super().setUp()
         self.due = self.store.list("U1", "C9", "rating-review")[0]["next_at"]
-        self.client = Mock()
         self.client.auth_test.return_value = {"bot_id": "B1", "user_id": "UB"}
         self.info = {c: {"id": c, "name": c, "is_member": True, "is_private": False, "is_ext_shared": False}
                      for c in ("C1", "C9")}
@@ -40,7 +30,6 @@ class NightlyImprovementsTest(unittest.TestCase):
             folder.mkdir()
             entries.append((channel, dict(profile="research", model=model, work_dir=folder)))
         self.enterContext(patch.object(profiles, "entries", return_value=entries))
-        self.turn = self.enterContext(patch("src.isolated.run_once", autospec=True))
         self.turn.return_value = (json.dumps({"proposal": IDEA}), "unused", False)
 
     def track(self, channel="C1"):
