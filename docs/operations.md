@@ -283,7 +283,7 @@ du -sh runtime .venv "$(uv cache dir)"
 | --- | --- |
 | [研究資料](research-memory.md#旧形式の研究資料を統合する) | 旧 `RESEARCH.md` の方針と夜間の記録は更新前に `AGENTS.md` に統合します。 |
 | [メモリー](database.md#メモリー) | `runtime/memory/` を権限ごと退避。旧単一ファイルと暗号化 DB は起動時に移行します。 |
-| 会話と操作 | 通常の依頼は中断後に1回だけ続行を試みます。承認済みの実行許可は失効します。権限不明の旧セッションは新しい会話に切り替わります。 |
+| 会話と操作 | 通常の依頼は作業場と権限が同じなら1回だけ再開します。変更や記録不足で止まったら、現在の設定を確認し、本人が改めて依頼します。承認済みの実行許可は失効します。 |
 | 実験と予定 | 現行のカード、開始済みの実験、配信待ちの結果を引き継ぎます。旧 `experiment_card` や依頼者・起動コマンドが欠けたカードは再提案を頼みます。[中断した予定](#予定が動かなかったとき) |
 | [旧設定](../.agents/README.md) | `CLAUDE_SETTINGS=config/claude-settings.json` は外すか `.agents/claude-settings.json` に変更。`git_sync` の自動 pull と `[feedback] report` の転送は廃止済みです。 |
 

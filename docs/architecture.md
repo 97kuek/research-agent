@@ -12,7 +12,7 @@
 
 | 変更したいこと | 担当コード | モデルが使うツール |
 | --- | --- | --- |
-| 手順・参考資料 | [skills.py](../src/skills.py) で読める資料を列挙。引数検査と読み取りで共用 | `read_research_guide` |
+| 手順・参考資料 | [skills.py](../src/skills.py) が最初に名前と概要を伝え、選ばれたスキルの資料だけを読み取り時に照合 | `read_research_guide` |
 | スキルごとのモデル | [skill_settings.py](../src/skill_settings.py) で本人の設定と利用できるスキルを照合し、[skill_execution.py](../src/skill_execution.py) で実行 | `manage_skill_model`、`run_skill` |
 | Slack 履歴・返信の停止 | [slack_reader.py](../src/slack_reader.py) で閲覧範囲を絞り、[threadstate.py](../src/threadstate.py) で停止期間を保存 | `search_slack`、`read_thread`、`set_thread_watch` |
 | 本人の判断待ち | [pending_actions.py](../src/pending_actions.py) で抽出し、`slack_reader.permalink` で投稿先を確認 | `read_pending_actions` |
@@ -38,7 +38,7 @@
 
 | 変更したいこと | 担当コード | モデルが使うツール |
 | --- | --- | --- |
-| 予定 | [jobs.py](../src/jobs.py) で登録・実行履歴を管理。[scheduler.py](../src/scheduler.py) で本文・添付の送信ごとに配信先と共有事項の版を照合 | `list_tasks`、`schedule_task`、`manage_task` |
+| 予定 | [jobs.py](../src/jobs.py) で登録・履歴を管理。予定一覧の時刻と適用モデルは照会時に計算。[scheduler.py](../src/scheduler.py) で本文・添付の送信ごとに配信先と共有事項の版を照合 | `list_tasks`、`schedule_task`、`manage_task` |
 | 週報 | 初回と再登録は `jobs.weekly_settings(timezone)`、手動と定期の集計は [weekly_report.py](../src/weekly_report.py) を共用 | `read_usage_report` |
 | 研究の棚卸し | [research_review.py](../src/research_review.py) で対象を選び、[research_memory.py](../src/research_memory.py) で未評価欄を更新。教訓は [review_card.py](../src/review_card.py) で本人が承認 | 途中の測定値は `read_metrics` |
 | 共通の改善 | [improvements.py](../src/improvements.py) で承認と適用先を管理。[feedback.py](../src/feedback.py) で別の作業コピーと差分を照合 | `propose_improvement` |
@@ -58,13 +58,13 @@ Notion は両 CLI が共通の MCP を使う。対話で `notion_search` が有�
 | 順番 | 入口と処理 |
 | --- | --- |
 | 1. 受付 | `bot.py` の `on_mention`、`on_thread_message`、`route` で重複・本人・メンション・返信設定を確認。スレッドごとに順番を保つ。 |
-| 2. 作業場 | [onboarding.py](../src/onboarding.py) が招待を受け、[registry.py](../src/registry.py) が研究フォルダを作成・照合。[profiles.py](../src/profiles.py) が参加状況・共有範囲・設定を確認。 |
+| 2. 作業場 | [onboarding.py](../src/onboarding.py) が招待時に [研究フォルダ](../src/registry.py) を決定。初回案内と週報で同じ設定を使い、送信前に [参加状況と作業場](../src/profiles.py) を再確認。 |
 | 3. 入力 | [turn.py](../src/turn.py) の `Turn` が設定・合意・[添付](../src/attachments.py)・[指示](../src/prompts.py)・ツールを用意。参照可能な親投稿を題にも使い、本文は一度だけ渡す。 |
 | 4. モデル | `bot.run_turn` が [cli.py](../src/cli.py) 経由で CLI を起動し、[進捗](../src/status.py) と [実行記録](../src/usage.py) を残す。 |
 | 5. 返信 | [replies.py](../src/replies.py) と [controls.py](../src/controls.py) で回答・操作確認・管理者への提案を分ける。[slack_blocks.py](../src/slack_blocks.py) で本文を組み、[approval_cards.py](../src/approval_cards.py) で差分とコマンドの確認を表示。[slack_delivery.py](../src/slack_delivery.py) で投稿と受領を確認。 |
 
 - [turn.serve_tools](../src/turn.py) は依頼者、参照先、使える操作を確かめてからツールを実行する。
-- [isolated.py](../src/isolated.py) は初回案内と夜間の棚卸しを、会話の履歴を引き継がず一時フォルダで実行する。
+- [isolated.run_once](../src/isolated.py) は初回案内、夜間の棚卸し、定期実行、実験報告、別モデルへの依頼を新しい会話で1回実行する。案内と棚卸しでは一時フォルダを使う。
 - 会話側は、[本人の指定](features.md#スキルごとにモデルを選ぶ)が今回のモデルやエフォートと異なる作業を、根拠の確認まで含めて `run_skill` に任せる。結果を待ち、判断に響く不足や矛盾を確認して返信する。
 
 スキルの参考資料は `read_research_guide` の `section` で節を選べる。`references/` の第2見出しが一つに絞れれば、冒頭・節一覧・該当節とその小見出しを渡す。省略時や曖昧な場合は全文を渡す。スキル本体と `assets/` の検査手順は常に全文を渡す。
@@ -114,14 +114,14 @@ Codex の MCP サーバー（`research`、`requests`）は専用の親から bub
 
 | 中断したところ | 復旧時の動き |
 | --- | --- |
-| 実行中 | [未処理の行](database.md#スレッドと管理設定)を確認。通常の会話は1回だけ再開を試み、承認済み操作の途中なら状況を通知する。実験は既存の出力フォルダを照合する。 |
+| 実行中 | [未処理の行](database.md#スレッドと管理設定)を確認。通常の会話は作業場と権限が依頼時に一致すれば1回だけ再開を試みる。承認済みの操作は中断状況を通知する。実験は既存の出力フォルダを照合する。 |
 | 同じイベントの再受信 | 受付中は直近4,096件を保持。再起動後も処理中・配信待ちと、各スレッドの直近20件および1日分の配信を照合。 |
 | 確認カードの送信前 | 操作を再実行しないよう、処理中の記録から配信記録へ移す。 |
 | 回答の作成後 | 通常・実験報告は `threads.sqlite3`、定期配信は [実行履歴](database.md#定期実行と週報) の本文を使う。 |
 | 投稿の結果が不明 | Bot の投稿と照合 ID を確認し、未配信分から続ける。承認カードと送信途中の添付は自動再送の対象外。 |
 | カードの更新失敗 | 定期実行・Notion の結果とモデル変更の選択・管理者を保存。同じボタンの再操作では権限を確認し、表示だけを更新する。 |
 
-通常返信の再送は実験報告の待ち行列から分ける。実験の開始時は、元カードの更新と報告見込みの返信を別々に確認する。予告の再送は未送信が確実な場合に限る。[ボタンと配信の復旧手順](operations.md#ボタンを押しても反応がないとき)
+本文と添付の送信は [slack_delivery.py](../src/slack_delivery.py) にまとめ、通常返信と実験報告は別々に再送を管理する。実験の開始時は、元カードの更新と報告見込みの返信を別々に確認する。予告の再送は未送信が確実な場合に限る。[ボタンと配信の復旧手順](operations.md#ボタンを押しても反応がないとき)
 
 ## モデルの利用量
 
