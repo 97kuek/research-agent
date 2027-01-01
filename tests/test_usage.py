@@ -1,13 +1,14 @@
 """実行単位の明細、累計からの差分と記録内容を確かめる。"""
 
+import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from bot_case import threadstate
-from src import reply_records, usage_report
+from bot_case import require_local_socket, threadstate
+from src import reply_records, request_tools, skills, usage_report
 from src.usage import Usage, summary, thread_usage
 
 
@@ -19,6 +20,36 @@ class UsageTest(unittest.TestCase):
 
     def records(self):
         return [json.loads(line) for line in self.path.read_text().splitlines()]
+
+    def test_guide_versions_follow_the_reply_across_retries_without_copying_arguments(self):
+        root = self.path.parent.parent
+        require_local_socket(root)
+        usage = Usage("C1:100.1", "opus", "medium")
+        context, env = {"research": True, "timezone": "UTC"}, {}
+        topic = "research-evaluation/references/evidence.md"
+        path = skills.ROOT / topic
+        with request_tools.serve_reader(root, context, env, self.fail, guide_reads=usage.guide_reads):
+            def read(name):
+                return request_tools._call(root, context, "read_research_guide",
+                                           {"topic": name, "section": "private"}, env[request_tools.READER_KEY])
+
+            usage.start_attempt()
+            self.assertTrue(read("private/password")["isError"])
+            usage.start_attempt()
+            self.assertFalse(read(topic)["isError"])
+        usage.finish(False)
+        reply_records.register("C1", "100.1", "102.2", usage.reply_id)
+        reply, = json.loads(thread_usage("C1:100.1"))["replies"]
+        self.assertEqual(reply["guide_reads"], [
+            dict(skill=None, file=None, version=None, success=False),
+            dict(skill="research-evaluation", file="references/evidence.md",
+                 version=hashlib.sha256(path.read_bytes()).hexdigest()[:16], success=True),
+        ])
+        self.assertNotIn("private", self.path.read_text())
+        self.assertNotIn(str(path), self.path.read_text())
+        self.assertNotIn(path.read_text().splitlines()[0], json.dumps(self.records(), ensure_ascii=False))
+        self.assertEqual(usage_report.weekly_models(self.path.parent, "C1", 0, float("inf")),
+                         ([(usage.model, 1)], False))
 
     def test_summary_uses_the_recorded_total_and_only_known_model_names(self):
         self.assertEqual(summary("gpt-6.2-sol", "medium", 141.9, 1_470_000), "2m 21s / Sol 6.2 (medium) / 1.47M tokens")

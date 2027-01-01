@@ -1,5 +1,6 @@
 """両 CLI が共通で使う手順。毎回説明だけを案内し、本文は要求されたときに読む。"""
 
+import hashlib
 import logging
 import re
 import stat
@@ -125,13 +126,21 @@ def _section(text, heading):
     return f"{sections[0]}節一覧　{titles}\n\n{matches[0]}"
 
 
-def read(files, topic, section=None):
+def read(files, topic, section=None, *, reads=None):
     """同じ呼び出しで検査した一覧を使い、開く直前にもファイルの種類と場所を確かめる。"""
     path = files.get(topic)
+    if reads is not None:
+        # 未登録の topic や節名には会話やパスが混ざり得る。実在を確認した名前だけを残す。
+        skill = topic.partition("/")[0]
+        entry = {"skill": skill if skill in files else None,
+                 "file": path.relative_to(ROOT / skill).as_posix() if path else None,
+                 "version": None, "success": False}
+        reads.append(entry)
     try:
         if path is None or not _regular(path) or path.resolve() != path.absolute():
             raise ValueError("この依頼では参照できない手順です。")
-        text = path.read_text(encoding="utf-8")
+        source = path.read_bytes()
+        text = source.decode("utf-8").replace("\r\n", "\n")
     except (OSError, UnicodeError):
         raise ValueError("スキルの資料を読み取れません。") from None
     if match := _HEADER.match(text):
@@ -145,4 +154,6 @@ def read(files, topic, section=None):
         text = _section(text, section)
     if path.parent.name == "assets":
         text += f"\n\nPython は {sys.executable}、assets は {path.parent}。"
+    if reads is not None:
+        entry.update(version=hashlib.sha256(source).hexdigest()[:16], success=True)
     return text

@@ -48,7 +48,7 @@ def _target(client, store, run, *, delivering=False):
 
 
 @contextmanager
-def _scheduled_tools(client, store, run, profile, env, memories=None):
+def _scheduled_tools(client, store, run, profile, env, memories=None, *, guide_reads=None):
     owner, channel, grant = run["owner"], run["channel"], run.get("notion")
     context = {}
     if memories and memories.shared:
@@ -79,7 +79,7 @@ def _scheduled_tools(client, store, run, profile, env, memories=None):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         request_tools.write_context(root, context)
-        with request_tools.serve_reader(root, context, env, call):
+        with request_tools.serve_reader(root, context, env, call, guide_reads=guide_reads):
             yield replace(profile, request_dir=root, prompt=profile.prompt + skills.instructions(context))
 
 
@@ -132,7 +132,7 @@ def execute(client, store, run):
     memories = memory.prepare(client, run["owner"], run["channel"], run["scope"])
     try:
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
-        with _scheduled_tools(client, store, run, profile, env, memories) as prepared:
+        with _scheduled_tools(client, store, run, profile, env, memories, guide_reads=usage.guide_reads) as prepared:
             result, _, error = isolated.run_once(prompt, memories.profile(prepared), usage, env)
     except Exception as exc:
         usage.failed(exc)

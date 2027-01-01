@@ -534,6 +534,7 @@ class ExperimentTest(unittest.TestCase):
             def call(tool, **args):
                 return request_tools._call(root, ctx, tool, args, env[request_tools.READER_KEY])
 
+            results["guide"] = call("read_research_guide", topic="research-evaluation")
             results["notes"] = call("search_experiments", query="精度")
             results["past"] = call("read_metrics", thread_key="C1:90.1")
             results["current"] = call("read_metrics")
@@ -555,6 +556,9 @@ class ExperimentTest(unittest.TestCase):
         self.turn.side_effect = analyze
         self.simulate_exit('METRIC {"name":"accuracy","value":90,"unit":"%"}\n', question="精度はどう変わるか")
         self.poll()
+        self.assertFalse(results["guide"]["isError"])
+        record = json.loads((self.root / "usage.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(record["guide_reads"][0]["skill"], "research-evaluation")
         self.assertEqual([row["thread_key"] for row in data("notes")["matches"]], ["C1:90.1"])
         self.assertEqual(data("past")["rows"][0]["value"], 83)
         self.assertEqual(data("past")["command"], past["command"])

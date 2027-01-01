@@ -105,6 +105,20 @@ def _tokens(record):
     return dict(zip(TOKENS, counts))
 
 
+def _guide_read(item):
+    """取得時に確かめた相対名と版だけを返す。古い記録や壊れた行から本文を転記しない。"""
+    if not isinstance(item, dict) or type(item.get("success")) is not bool:
+        return None
+    skill, file, version = (item.get(k) for k in ("skill", "file", "version"))
+    for value, pattern in ((skill, r"[a-z0-9-]{1,64}"), (file, r"SKILL\.md|(?:references|assets)/[\w. -]{1,255}\.md"),
+                           (version, r"[0-9a-f]{16}")):
+        if value is None and not item["success"]:
+            continue
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            return None
+    return dict(skill=skill, file=file, version=version, success=item["success"])
+
+
 def _metrics(record, *, skill=False):
     """表示できる項目だけに絞る。本文、エラーの詳細、照合用 ID は含めない。"""
     provider, model, effort = (record[key] for key in ("provider", "model", "effort"))
@@ -116,6 +130,8 @@ def _metrics(record, *, skill=False):
     metrics = dict(task=_task(record), provider=provider, model=model, effort=effort, duration_seconds=duration,
                    success=success, **_tokens(record))
     metrics.update({key: record[key] for key in STEPS if _number(record.get(key))})
+    if isinstance(record.get("guide_reads"), list):
+        metrics["guide_reads"] = [read for item in record["guide_reads"] if (read := _guide_read(item))]
     if _number(record.get("attempts")) and _number(record.get("timeouts")):
         metrics.update(attempts=record["attempts"], timeouts=record["timeouts"])
     if skill:

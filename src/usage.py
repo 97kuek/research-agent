@@ -99,6 +99,7 @@ class Usage:
         self._incomplete = False
         self._previous = {}
         self._steps = Counter()
+        self.guide_reads = []
         log.info("usage start reply_id=%s provider=%s", self.reply_id, self.provider)
 
     def start_attempt(self):
@@ -181,7 +182,7 @@ class Usage:
         record = {
             "duration_seconds": round(elapsed, 3),
             "provider": self.provider, "model": self.model, "effort": self.effort,
-            "resumed": bool(self.resume), "success": not is_error,
+            "resumed": bool(self.resume), "success": not is_error, "guide_reads": self.guide_reads,
             "attempts": self.attempts, "timeouts": self.timeouts,
             "failure": (self.failure or "cli") if is_error else None,
             "total_tokens": total, "tokens_missing": missing,

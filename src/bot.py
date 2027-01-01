@@ -536,7 +536,7 @@ def _execute_turn(turn, usage, status):
     try:
         if turn.memories.interactive and turn.resume:
             turn.save_session(turn.resume)
-        with turn.reader():
+        with turn.reader(usage.guide_reads):
             result, session, error = _run_conversation(turn, usage)
         if not error and turn.tools and turn.owner in config.ALLOWED_USER_IDS:
             result, requests = _prepare_actions(turn, result)

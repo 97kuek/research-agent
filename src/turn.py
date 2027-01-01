@@ -192,12 +192,12 @@ class Turn:
         self.profile = replace(self.profile, request_dir=self.directory,
                                prompt=self.profile.prompt + "\n\n" + interactive(self.tools))
 
-    def reader(self):
+    def reader(self, guide_reads):
         if not self.tools.get("activity"):
             return nullcontext()
         return serve_tools(
             self.client, self.channel, self.owner, self.allowed, self.target, self.directory, self.tools, self.env,
-            connection=self.linked, memories=self.memories, request_ts=self.ts,
+            connection=self.linked, memories=self.memories, request_ts=self.ts, guide_reads=guide_reads,
             pending_scope=lambda selected: self._operation_scope(self.scope, selected or self.defaults[0]),
         )
 
@@ -300,7 +300,7 @@ class Turn:
 
 
 def serve_tools(client, channel, owner, allowed, target, directory, context, env, *,
-                connection=None, memories=None, pending_scope=None, request_ts=None):
+                connection=None, memories=None, pending_scope=None, request_ts=None, guide_reads=None):
     """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
     def current_profile():
         profile = profiles.current(client, channel)
@@ -367,4 +367,4 @@ def serve_tools(client, channel, owner, allowed, target, directory, context, env
             return slack_reader.read_thread(client, channel, allowed, scope=target, **args)
         raise ValueError("研究チャンネルの読み取りツールを指定してください。")
 
-    return request_tools.serve_reader(directory, context, env, read)
+    return request_tools.serve_reader(directory, context, env, read, guide_reads=guide_reads)

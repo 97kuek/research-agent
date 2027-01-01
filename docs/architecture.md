@@ -145,7 +145,7 @@ Codex の MCP サーバー（`research`、`requests`）は専用の親から bub
 | `attachments/` | 受信資料をチャンネル・投稿別に保存。送信分は作業場の `outbox/` に依頼別に置き、[workspace.py](../src/workspace.py) が配信を確認 |
 | `experiments/<実行ID>/` | `runner.lock`、`output.log`、`returncode`、出力ファイル。[実験ノート](database.md#実験ノート) の `run_id` と照合 |
 | `feedback/` | 管理先ごとに `state-<チャンネルID>.json` と `worktree-<チャンネルID>/`。旧案は元の管理先で `state.json` と `worktree/` を使う。保存ブランチは `repository.git/` |
-| `usage.jsonl` | 実行の種類・時間・トークン数・失敗区分。回答 ID で [Slack 投稿](database.md#返信と実行記録) と照合 |
+| `usage.jsonl` | 実行の種類・時間・トークン数・失敗区分、取得したスキル資料の版と成否。回答 ID で [Slack 投稿](database.md#返信と実行記録) と照合 |
 | `bot.log`、`guard.log` | 接続・復旧、承認対象のコマンド |
 
 ## Python を使い続ける理由

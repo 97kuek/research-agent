@@ -231,7 +231,7 @@ def _analyze(client, key, run, profile, tail, groups):
         env = {"AGENT_THREAD": "experiment:" + run["id"]}
         usage = Usage(key, choice["model"], review.effort, task="experiment")
         try:
-            with request_tools.serve_reader(root, ctx, env, read):
+            with request_tools.serve_reader(root, ctx, env, read, guide_reads=usage.guide_reads):
                 main = memories.profile(replace(review, prompt=review.prompt + skills.instructions(ctx)))
                 result, _, failed = isolated.run_once(prompt, main, usage, env)
         except Exception as exc:

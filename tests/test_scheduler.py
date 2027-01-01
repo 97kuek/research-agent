@@ -254,7 +254,8 @@ class SchedulerTest(SchedulerCase):
             dict(ts="101.1", thread_ts="100.1", text="前回 <https://arxiv.org/abs/2401.12345>", bot_id="B1")
         ]}
         env = {}
-        with scheduler._scheduled_tools(self.client, self.store, run, self.profile, env) as profile:
+        reads = []
+        with scheduler._scheduled_tools(self.client, self.store, run, self.profile, env, guide_reads=reads) as profile:
             root = profile.request_dir
             context = json.loads((root / "context.json").read_text())
             self.assertEqual({t["name"] for t in request_tools._tools(context)},
@@ -263,6 +264,10 @@ class SchedulerTest(SchedulerCase):
             self.assertNotIn("research-evaluation", profile.prompt)
             if not (root / "reader.sock").is_socket():
                 self.skipTest("ローカルソケットを作成できない環境")
+
+            for topic in ("literature-review", "research-evaluation"):
+                request_tools._call(root, context, "read_research_guide", {"topic": topic}, env[request_tools.READER_KEY])
+            self.assertEqual([(item["skill"], item["success"]) for item in reads], [("literature-review", True), (None, False)])
 
             def read(**options):
                 return request_tools._call(root, context, "read_paper_history", options, env[request_tools.READER_KEY])

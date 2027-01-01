@@ -24,7 +24,7 @@ from .notion_api import NotionError
 log = logging.getLogger(__name__)
 NOTION_TOOLS = ("manage_notion", "find_notion_targets", "notion_schema", "search_notion", "read_notion", "add_notion_page")
 FIGURE_TOOLS = ("render_figure", "view_figure", "attach_figure")
-READERS = ("search_slack", "read_thread", "read_paper_history", "search_experiments", "read_metrics",
+READERS = ("read_research_guide", "search_slack", "read_thread", "read_paper_history", "search_experiments", "read_metrics",
            "read_research_note", "read_usage_report",
            "read_memory", "read_reply_usage", "read_experiment_timings",
            "read_pending_actions", *FIGURE_TOOLS, *NOTION_TOOLS)
@@ -40,7 +40,7 @@ FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propo
          "schedule.json": ("schedule_task", "manage_task"),
          "figure.json": ("prepare_paper_figure",)}
 FILE_BY_TOOL = {name: filename for filename, names in FILES.items() for name in names}
-NAMES = (*READERS, "list_tasks", "read_research_guide", *FILE_BY_TOOL)
+NAMES = (*READERS, "list_tasks", *FILE_BY_TOOL)
 MAX_BYTES = 16 * 1024
 SOCKET_BYTES = 96 * 1024  # 8,000文字の日本語本文と列の値を一緒に渡せる大きさ。
 
@@ -275,7 +275,8 @@ def _interactive_tools(context):
             _tool("read_pending_actions", "このチャンネルで本人の判断を待つ操作と元の投稿リンクを読む。"
                   "続きは next_offset を offset に指定。incomplete なら確認できた範囲で答える。承認は元の投稿で行う。",
                   {"offset": _integer(0, 100000)}),
-            _tool("read_reply_usage", "このスレッドの過去の回答ごとのモデル、エフォート、生成時間、トークンの内訳。"
+            _tool("read_reply_usage", "このスレッドの過去の回答ごとのモデル、エフォート、生成時間、トークンの内訳、"
+                  "その回答で取得を試みたスキルの資料と版、取得の成否（guide_reads）。"
                   "新しい順。続きは next_before を before に指定。未取得は null。",
                   {"before": _text(24)}),
         ])
@@ -577,12 +578,20 @@ def _direct(name, args):
                                and args.get("kind") == "personal")
 
 
+def _guide(context, args, reads=None):
+    files = skills.guides(context, args["topic"].partition("/")[0])
+    try:
+        return skills.read(files, **args, reads=reads)
+    except ValueError as exc:
+        raise RequestError(str(exc)) from None
+
+
 @contextmanager
-def serve_reader(directory, context, env, read):
+def serve_reader(directory, context, env, read, *, guide_reads=None):
     """依頼ごとの一時ソケットで Bot に資料の取得や Notion の操作を依頼する。"""
     key = secrets.token_hex(32)
     stopped = threading.Event()
-    schemas = _schemas(_tools(context, has_guides=False))
+    schemas = _schemas(_tools(context, has_guides=True))
 
     class Handler(socketserver.StreamRequestHandler):
         timeout = 5
@@ -601,7 +610,8 @@ def serve_reader(directory, context, env, read):
                 # CLI が持つファイルは信用せず、Bot が保持している設定で検査し直す。
                 checked = _validate(item["name"], item.get("arguments"), context, schemas)
                 name = checked["name"]
-                value = read(name, checked["arguments"])
+                args = checked["arguments"]
+                value = _guide(context, args, guide_reads) if name == "read_research_guide" else read(name, args)
                 result = value if name in FIGURE_TOOLS else _result(value)
             except (NotionError, memory.RequestError, RequestError) as exc:
                 result = _result(str(exc), True)
@@ -616,8 +626,6 @@ def serve_reader(directory, context, env, read):
                 pass  # モデル側で中断された。
 
     with ExitStack() as stack:
-        env[READER_KEY] = key
-        stack.callback(env.pop, READER_KEY, None)
         address = str(directory / "reader.sock")
         try:
             server = stack.enter_context(socketserver.ThreadingUnixStreamServer(address, Handler))
@@ -625,6 +633,8 @@ def serve_reader(directory, context, env, read):
             log.warning("reader unavailable (%s)", type(exc).__name__)
             yield
             return
+        env[READER_KEY] = key
+        stack.callback(env.pop, READER_KEY, None)
         server.daemon_threads = True
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -660,6 +670,9 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
     if schemas is None:
         schemas = _schemas(_tools(context, has_guides=name == "read_research_guide"))
     item = _validate(name, args, context, schemas)
+    if name == "read_research_guide" and reader_key is None:
+        # 単体の stdio 実行。Bot 経由では読み取った原本の版を返信と一緒に記録する。
+        return _result(_guide(context, args))
     if _direct(name, args):
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -667,15 +680,11 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
                 conn.connect(str(directory / "reader.sock"))
                 conn.sendall(json.dumps({**item, "key": reader_key}, ensure_ascii=False).encode() + b"\n")
                 with conn.makefile("rb") as response:
-                    # サムネイルは最大1200×1000、RGBA の PNG を Base64 で受け取る。
-                    limit = 8 * 1024**2 if name in FIGURE_TOOLS else 256 * 1024
+                    # 作図のプレビューと、原文で最大256KiBのガイドは JSON 化すると通常の上限を超える。
+                    limit = 8 * 1024**2 if name in FIGURE_TOOLS or name == "read_research_guide" else 256 * 1024
                     return json.loads(response.readline(limit))
         except (OSError, ValueError):
             return _reader_error(name, "資料の読み取り依頼を完了できませんでした。")
-    if name == "read_research_guide":
-        skill = args["topic"].partition("/")[0]
-        files = skills.guides(context, skill)
-        return _result(skills.read(files, **args))
     if name == "list_tasks":
         if context is None:
             return _result("定期実行の設定を確認できませんでした。", True)
