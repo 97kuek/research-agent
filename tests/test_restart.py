@@ -241,7 +241,7 @@ class StartupTest(RestartTestCase):
               mock.patch.object(self.bot, "_receive_slack", side_effect=[
                   SlackApiError("retry", {"error": "internal_error"}),
                   SlackApiError("stop", {"error": "invalid_auth"}),
-              ]), mock.patch.object(self.bot.time, "sleep") as wait):
+              ]), mock.patch.object(self.bot.deployment.requested, "wait") as wait):
             with self.assertRaises(SlackApiError):
                 self.bot._serve_slack()
         wait.assert_called_once_with(10)
@@ -273,6 +273,7 @@ class StartupTest(RestartTestCase):
         with (mock.patch.object(self.bot, "SocketModeHandler", side_effect=[first, second]),
               mock.patch.object(self.bot, "time") as clock,
               mock.patch.object(self.bot, "threading") as threads,
+              mock.patch.object(self.bot.deployment.requested, "wait", side_effect=order.append),
               mock.patch.object(self.bot, "log") as log):
             threads.Event.side_effect = [event, threading.Event()]
             clock.sleep.side_effect = lambda seconds: order.append(seconds)
@@ -285,6 +286,33 @@ class StartupTest(RestartTestCase):
         self.bot.scheduler.start.assert_not_called()
         log.info.assert_called_once_with("Slack Socket Mode hello received")
         self.assertNotIn("private", str(log.mock_calls))
+
+    def test_release_closes_slack_and_waits_for_accepted_work(self):
+        handler = mock.Mock()
+        handler.client.message_listeners = []
+        stop = threading.Event()
+        closed = threading.Event()
+        done = []
+
+        def notice(client):
+            if closed.wait(5):
+                done.append(client)
+
+        def connect():
+            handler.client.message_listeners[0](handler.client, {"type": "hello"}, "")
+            stop.set()
+
+        handler.connect.side_effect = connect
+        handler.close.side_effect = closed.set
+        with (mock.patch.object(self.bot, "SocketModeHandler", return_value=handler) as create,
+              mock.patch.object(self.bot, "_listeners") as listeners,
+              mock.patch.multiple(self.bot.deployment, requested=stop, connected=notice)):
+            self.bot.main()
+        create.assert_called_once()
+        handler.close.assert_called_once()
+        listeners.shutdown.assert_called_once()
+        self.bot.scheduler.start.return_value.assert_called_once()
+        self.assertEqual(done, [self.client])
 
 
 class StopLeftoversTest(unittest.TestCase):

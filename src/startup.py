@@ -7,10 +7,13 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import deployment
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_ERROR = os.EX_CONFIG
@@ -129,7 +132,7 @@ def _worker(detailed):
     except (RuntimeError, ValueError) as exc:
         print(f"起動を停止しました（{type(exc).__name__}）。二重起動、保存先とメモリーの状態を確認してください。")
         return CONFIG_ERROR
-    return 0
+    return deployment.RESTART if deployment.requested.is_set() else 0
 
 
 def _open_log():
@@ -149,6 +152,7 @@ def _serve():
         print("runtime と bot.log の保存先や権限を確認してください。")
         return CONFIG_ERROR
     with log:
+        verifying = None
         while True:
             stopping = False
             with subprocess.Popen([sys.executable, "-I", "-u", "-m", "src.startup", "--worker"],
@@ -159,15 +163,41 @@ def _serve():
                     stopping = True
                     child.terminate()
                 previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+                timer = None
+                if verifying:
+                    timer = threading.Timer(90, child.terminate)
+                    timer.start()
                 try:
                     for line in child.stdout:
+                        if verifying and line.rstrip().endswith(" INFO src.bot Slack Socket Mode hello received"):
+                            timer.cancel()
+                            verifying = None
                         log.write(line)
                         print(line, end="", flush=True)
                     code = child.wait()
                 finally:
+                    if timer:
+                        timer.cancel()
                     for sig, handler in previous.items():
                         signal.signal(sig, handler)
-            if stopping or code in (-signal.SIGTERM, -signal.SIGHUP, -signal.SIGINT):
+            if stopping:
+                return 0
+            if verifying:
+                try:
+                    deployment.restore(verifying)
+                except Exception as exc:
+                    log.write(f"本番更新後に旧版へ戻せませんでした（{type(exc).__name__}）。作業状態を確認してください。\n")
+                    return CONFIG_ERROR
+                verifying = None
+                log.write("Slack に再接続できず、旧版を起動します。\n")
+                continue
+            if code == deployment.RESTART:
+                try:
+                    verifying = deployment.switch()
+                except Exception as exc:
+                    log.write(f"本番更新を停止しました（{type(exc).__name__}）。現在の版を起動します。\n")
+                continue
+            if code in (-signal.SIGTERM, -signal.SIGHUP, -signal.SIGINT):
                 return 0
             if code in (0, CONFIG_ERROR):
                 return code

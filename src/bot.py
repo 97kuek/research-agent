@@ -13,14 +13,14 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from weakref import WeakValueDictionary
+from weakref import WeakSet, WeakValueDictionary
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_bolt.middleware.ignoring_self_events import IgnoringSelfEvents
 from slack_sdk.errors import SlackApiError, SlackClientError
 
-from . import approvals, attachments, config, controls, experiments, feedback, model_updates
+from . import approvals, attachments, config, controls, deployment, experiments, feedback, model_updates
 from . import memory, memory_ui, notion, onboarding, profiles, reply_records, request_tools, review_card
 from . import replies, scheduler, sessions, slack_delivery, slack_reader, threadstate, workspace
 from .approval_cards import (
@@ -74,7 +74,8 @@ class IgnoreSelfExceptJoin(IgnoringSelfEvents):
         return super().process(req=req, resp=resp, next=next)
 
 
-app = App(token=SLACK_BOT_TOKEN, listener_executor=ThreadPoolExecutor(max_workers=LISTENER_WORKERS),
+_listeners = ThreadPoolExecutor(max_workers=LISTENER_WORKERS)
+app = App(token=SLACK_BOT_TOKEN, listener_executor=_listeners,
           ignoring_self_events_enabled=False)
 app.use(IgnoreSelfExceptJoin())
 memory_ui.register(app)
@@ -83,6 +84,15 @@ _seen_events = OrderedDict()
 RECENT_EVENT_LIMIT = 4096
 _events_lock = threading.Lock()
 _uploads = {}
+_background = WeakSet()
+
+
+def _run_background(target, args, name):
+    """受信処理から切り離した作業も、更新時は完了を待ってから DB を閉じる。"""
+    worker = threading.Thread(target=target, args=args, daemon=True, name=name)
+    with _events_lock:
+        _background.add(worker)
+    worker.start()
 
 
 def thread_lock(key):
@@ -758,7 +768,7 @@ def on_approval(ack, body, client):
     }
     approve = action["action_id"] == APPROVE_ACTION
     args = (client, event, approve, action["value"].split(","), message["ts"])
-    threading.Thread(target=finish_approval, args=args, daemon=True).start()
+    _run_background(finish_approval, args, "finish-approval")
 
 
 @app.action(re.compile(r"^(model_targets|setup_guide|experiment_details|rate_reply(?:_up|_down)?)$"))
@@ -943,11 +953,14 @@ def _receive_slack(handler):
     def on_message(client, message, raw):
         if message.get("type") == "hello":
             log.info("Slack Socket Mode hello received")
+            _run_background(deployment.connected, (app.client,), "deployment-notice")
 
     handler.client.on_error_listeners.append(on_error)
     handler.client.message_listeners.append(on_message)
     handler.connect()
-    while restart.wait():
+    while not deployment.requested.is_set():
+        if not restart.wait(timeout=1):
+            continue
         restart.clear()
         # SDK はエラー通知の直後に同じソケットを閉じる。二重に閉じず、復旧済みなら残す。
         for _ in range(20):
@@ -958,7 +971,7 @@ def _receive_slack(handler):
 
 
 def _serve_slack():
-    while True:
+    while not deployment.requested.is_set():
         handler = SocketModeHandler(app, SLACK_APP_TOKEN)
         try:
             _receive_slack(handler)
@@ -970,7 +983,7 @@ def _serve_slack():
         finally:
             # SDK の受信スレッドから close すると自分自身の終了待ちになる。
             handler.close()
-        time.sleep(10)
+        deployment.requested.wait(10)
 
 
 def main():
@@ -991,7 +1004,13 @@ def _start():
         notion.account()  # 削除・変更された鍵に紐づく連携を無効にする。
     model_updates.restore()
     unfinished = threadstate.take_unfinished_turns()
-    scheduler.start(app.client, retry_replies)
+    drain = scheduler.start(app.client, retry_replies, stop=deployment.requested)
     for key, turns in unfinished.items():
-        threading.Thread(target=resume_thread, args=(key, turns), daemon=True, name=f"resume-{key}").start()
+        _run_background(resume_thread, (key, turns), f"resume-{key}")
     _serve_slack()
+    if deployment.requested.is_set():
+        # 受信を閉じてから、受け付け済みの操作と定期実行を最後まで処理する。
+        _listeners.shutdown()
+        for worker in list(_background):
+            worker.join()
+        drain()

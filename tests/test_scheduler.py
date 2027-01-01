@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from dataclasses import replace
@@ -418,9 +419,10 @@ class SchedulerTest(SchedulerCase):
         with mock.patch.object(scheduler.threading, "Thread") as workers, mock.patch.object(scheduler, "time") as clock:
             clock.time.return_value = at
             clock.monotonic.return_value = 100
-            clock.sleep.side_effect = StopIteration
+            stop = threading.Event()
+            self.enterContext(mock.patch.object(stop, "wait", side_effect=StopIteration))
             retry = mock.Mock()
-            scheduler.start(self.client, retry)
+            scheduler.start(self.client, retry, stop=stop)
             worker = next(c.kwargs for c in workers.call_args_list if c.kwargs["name"] == "reply-retry")
             with self.assertRaises(StopIteration):
                 worker["target"]()
@@ -435,6 +437,29 @@ class SchedulerTest(SchedulerCase):
             self.delivery_loop(self.due)
         self.post.assert_called_once()
         self.assertEqual(self.saved(), ("sent", None))
+
+    def test_release_finishes_claimed_work_and_leaves_the_result_for_the_next_worker(self):
+        stop = threading.Event()
+
+        def finish(*args):
+            stop.set()
+            return "引き継ぐ結果", None, False
+
+        self.turn.side_effect = finish
+        with (mock.patch.object(scheduler, "time") as clock,
+              mock.patch.object(scheduler.experiments, "poll"),
+              mock.patch.object(config, "ADMIN_CHANNEL_ID", "")):
+            clock.time.return_value = self.start
+            clock.monotonic.return_value = 100
+            drain = scheduler.start(self.client, mock.Mock(), stop=stop)
+            started = stop.wait(5)
+            stop.set()
+            drain()
+        self.assertTrue(started)
+        self.store.recover()
+        self.deliver(self.store.take_ready(self.due))
+        self.assertEqual(self.post.call_args.args[3], "引き継ぐ結果")
+        self.turn.assert_called_once()
 
     def test_unconfirmed_delivery_checks_history_without_reposting(self):
         # 参照した共有事項が有効なら、受領不明の本文を照合用に残す。

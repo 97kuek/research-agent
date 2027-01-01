@@ -74,3 +74,24 @@ class StartupTest(unittest.TestCase):
             self.assertEqual(startup._serve(), 0)
             worker.terminate.assert_called_once()
             wait.assert_not_called()
+
+    def test_only_a_fresh_slack_connection_confirms_the_new_worker(self):
+        for hello in (False, True):
+            with (self.subTest(hello=hello),
+                  patch.object(startup.deployment, "switch", return_value={"sha": "latest"}),
+                  patch.object(startup.deployment, "restore") as rollback,
+                  patch.object(startup.threading, "Timer") as timer,
+                  patch.object(startup.subprocess, "Popen") as popen):
+                online = ["date INFO src.bot Slack Socket Mode hello received\n"]
+                exits = [(startup.deployment.RESTART, online), (startup.CONFIG_ERROR, online if hello else [])]
+                if not hello:
+                    exits.append((startup.CONFIG_ERROR, online))
+                popen.side_effect = [MagicMock(__enter__=MagicMock(return_value=MagicMock(
+                    stdout=lines, wait=MagicMock(return_value=code)))) for code, lines in exits]
+                self.assertEqual(startup._serve(), startup.CONFIG_ERROR)
+                timer.assert_called_once()
+                timer.return_value.cancel.assert_called()
+                if hello:
+                    rollback.assert_not_called()
+                else:
+                    rollback.assert_called_once_with({"sha": "latest"})

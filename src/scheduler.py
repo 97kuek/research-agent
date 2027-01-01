@@ -213,7 +213,7 @@ def _check(check, *args):
         log.warning("%s.%s failed (%s)", check.__module__, check.__name__, type(exc).__name__)
 
 
-def start(client, retry_replies):
+def start(client, retry_replies, *, stop):
     """起動時に一度だけ復旧する。CLI の完了を待つ間も準備済みの結果は配信できる。"""
     store = controls.store()
     store.recover()
@@ -224,19 +224,19 @@ def start(client, retry_replies):
 
     def retry():
         # 長い実験報告が並んでいても、作成済みの通常返信は先に届ける。
-        while True:
+        while not stop.is_set():
             try:
                 retry_replies(client)
             except Exception:
                 log.exception("reply retry failed")
-            time.sleep(5)
+            stop.wait(5)
 
     def loop(claim, process):
         if process is execute:
             initial.result()
         recover = True
         next_check = 0
-        while True:
+        while not stop.is_set():
             run = None
             try:
                 if process is deliver:
@@ -251,6 +251,8 @@ def start(client, retry_replies):
                         next_check = time.monotonic() + 3600
                         if config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS:
                             reports.submit(_check, model_updates.scan, client)
+                if stop.is_set():
+                    return
                 run = claim(time.time())
                 if run:
                     process(client, store, run)
@@ -262,11 +264,21 @@ def start(client, retry_replies):
                         store.finish(run["run_id"], "unconfirmed")
                     except Exception:
                         log.exception("could not record scheduled failure")
-            time.sleep(2)
+            stop.wait(2)
 
-    threading.Thread(target=retry, daemon=True, name="reply-retry").start()
-    for index in range(2):
-        threading.Thread(target=loop, args=(store.claim, execute),
-                         daemon=True, name=f"schedule-{index}").start()
-    threading.Thread(target=loop, args=(store.take_ready, deliver),
-                     daemon=True, name="schedule-delivery").start()
+    workers = [
+        threading.Thread(target=retry, daemon=True, name="reply-retry"),
+        *(threading.Thread(target=loop, args=(store.claim, execute), daemon=True, name=f"schedule-{i}")
+          for i in range(2)),
+        threading.Thread(target=loop, args=(store.take_ready, deliver), daemon=True, name="schedule-delivery"),
+    ]
+    for worker in workers:
+        worker.start()
+
+    def drain():
+        # 新しい予定を取らず、実行中の結果を次の Bot が配信できる状態まで保存する。
+        for worker in workers:
+            worker.join()
+        reports.shutdown()
+
+    return drain
