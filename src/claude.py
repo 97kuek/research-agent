@@ -5,7 +5,7 @@ import tempfile
 
 from . import memory_protection
 from .cli import request_server, stream
-from .config import CLAUDE_BIN, ROOT_DIR
+from .config import CLAUDE_BIN, ROOT_DIR, TIMEOUT_SEC
 
 
 def run_claude(prompt, session_id, model, profile, on_event, env=None):
@@ -28,8 +28,10 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
     elif profile.work_dir.resolve().is_relative_to(ROOT_DIR):
         # Bot 配下の作業場でも、開発用の .claude/skills を別経路で読み込まない。
         cmd += ["--setting-sources", "user"]
-    if profile.transient:
+    if profile.transient and "--no-session-persistence" not in cmd:
         cmd.append("--no-session-persistence")
+    if profile.cancel and "--strict-mcp-config" not in cmd:
+        cmd.append("--strict-mcp-config")
     if profile.request_dir:
         server, names = request_server(profile.request_dir)
         cmd += ["--mcp-config", json.dumps({"mcpServers": {"requests": server}}),
@@ -50,8 +52,11 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         instructions.flush()
         cmd += ["--append-system-prompt-file", instructions.name]
         options = {"timeout": 25} if profile.name == "onboarding" else {}
+        if profile.cancel:
+            options["cancel"] = profile.cancel
         code = stream(memory_protection.command(cmd), profile.turn_input(prompt), profile.work_dir,
-                      {"MCP_CONNECTION_NONBLOCKING": "0", **(env or {})}, receive, **options)
+                      {"MCP_CONNECTION_NONBLOCKING": "0", "MCP_TOOL_TIMEOUT": str(TIMEOUT_SEC * 1000),
+                       **(env or {})}, receive, **options)
     if result is None:
         return f"Claude Code が結果を返さずに終了しました (exit {code})。", session_id, True
     return result.get("result") or "(返答なし)", session_id, bool(code or result.get("is_error"))

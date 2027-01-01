@@ -8,7 +8,7 @@ from uuid import UUID
 
 from . import memory_protection
 from .cli import environment, python_server, request_server, stream
-from .config import ATTACHMENTS_DIR, CODEX_BIN, PROFILES_DIR, ROOT_DIR
+from .config import ATTACHMENTS_DIR, CODEX_BIN, PROFILES_DIR, ROOT_DIR, TIMEOUT_SEC
 from .guarded_shell import shell_environment
 
 log = logging.getLogger(__name__)
@@ -90,6 +90,7 @@ def command(model_id, profile, session_id):
         args += ["-c", _mcp_config("research", server, ["run_command"])]
     if profile.request_dir:
         server, tools = request_server(profile.request_dir)
+        server["tool_timeout_sec"] = TIMEOUT_SEC
         if profile.research or profile.name == "experiment-report" or (profile.request_dir / "reader.sock").is_socket():
             from .request_tools import READER_KEY
             server["env_vars"] = [READER_KEY]
@@ -126,6 +127,8 @@ def run_codex(prompt, session_id, model, profile, on_event, env=None):
         on_event(event)
 
     options = {"timeout": 25} if profile.name == "onboarding" else {}
+    if profile.cancel:
+        options["cancel"] = profile.cancel
     code = stream(cmd, text, profile.work_dir, env, receive, **options)
     # ツールが提案を保存したターンでは、本文を返さず正常終了することがある。
     if not reply and not code and completed and not failed and profile.request_dir and profile.name != "experiment-report":

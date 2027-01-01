@@ -37,7 +37,7 @@ def environment(extra=None):
     }
 
 
-def stream(cmd, prompt, cwd, env, receive, *, timeout=None):
+def stream(cmd, prompt, cwd, env, receive, *, timeout=None, cancel=None):
     """依頼を標準入力で渡す。引数、ログ、Slack のエラー文に依頼や標準エラーを含めない。"""
     timeout = TIMEOUT_SEC if timeout is None else min(timeout, TIMEOUT_SEC)
     timed_out = threading.Event()
@@ -54,11 +54,16 @@ def stream(cmd, prompt, cwd, env, receive, *, timeout=None):
                 except ProcessLookupError:
                     pass
 
-            def expire():
-                timed_out.set()
-                stop()
+            def watch():
+                deadline = time.monotonic() + timeout
+                while not done.wait(0.2 if cancel else timeout):
+                    if (cancel and cancel.is_set()) or time.monotonic() >= deadline:
+                        timed_out.set()
+                        stop()
+                        return
 
-            timer = threading.Timer(timeout, expire)
+            done = threading.Event()
+            timer = threading.Thread(target=watch)
             timer.start()
             try:
                 for line in proc.stdout:
@@ -73,7 +78,8 @@ def stream(cmd, prompt, cwd, env, receive, *, timeout=None):
                 stop()
                 raise
             finally:
-                timer.cancel()
+                done.set()
+                timer.join()
             if timed_out.is_set():
                 raise subprocess.TimeoutExpired(cmd[0], timeout)
             return code

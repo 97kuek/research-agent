@@ -13,6 +13,7 @@ import json
 import logging
 import shlex
 import sys
+import threading
 import tomllib
 import unicodedata
 from dataclasses import dataclass, replace
@@ -54,6 +55,7 @@ class Profile:
     experiments: bool = True  # Bot の開始カードによる新規実験だけを切り替える。
     turn_hint: str = ""
     transient: bool = False  # 一度だけ実行する処理は CLI の履歴に残さない。
+    cancel: threading.Event | None = None  # 呼び出し元が終了したら、担当スキルの CLI も止める。
 
     def turn_input(self, text):
         """再開時も、変わり得る設定と添付先を依頼本文と一緒に渡す。"""
