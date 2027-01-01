@@ -111,11 +111,10 @@ def prepare(client, key, run, profile, tail, points, run_turn):
 def _report_profile(profile, root, effort):
     """対話の権限を引き継がず、終了報告で必要なスキルと読み取り専用のツールを渡す。"""
     settings = json.loads(profile.settings)
-    settings["autoMemoryEnabled"] = False
     settings["permissions"]["allow"] = []
     settings["permissions"]["deny"].extend(["Bash", "Edit", "Write", "WebFetch", "WebSearch", "Agent"])
     return replace(profile, name="experiment-report", guard=False, settings=json.dumps(settings),
-                   effort=effort, request_dir=root)
+                   effort=effort, request_dir=root, transient=True)
 
 
 def _analyze(client, key, run, profile, tail, run_turn, groups):
@@ -129,7 +128,6 @@ def _analyze(client, key, run, profile, tail, run_turn, groups):
     memories = memory.prepare(client, run["owner"], channel, run["scope"], include_style=True)
     if memories.shared:
         ctx["shared_memory"] = True
-    profile = memories.profile(profile)
     if profile.research:
         ctx["paper_thread"] = thread
         skill_settings.configure(ctx, run["owner"], choice["model"], choice["effort"])
@@ -189,7 +187,8 @@ def _analyze(client, key, run, profile, tail, run_turn, groups):
         try:
             with skill_execution.serve(root, ctx, env, read, profile=review, usage=usage, checkpoint=checkpoint,
                                        authorized=lambda: experiment_run.current_profile(client, run)):
-                main = replace(review, prompt=review.prompt + skills.instructions(ctx))
+                # 呼び名・口調やメモリーの参照方法は、返信を作るモデルだけに渡す。
+                main = memories.profile(replace(review, prompt=review.prompt + skills.instructions(ctx)))
                 result, _, failed = run_turn(client, channel, thread, prompt, None, choice["model"], main, usage, env, 0)
         except Exception as exc:
             usage.failed(exc)

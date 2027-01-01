@@ -591,6 +591,8 @@ class ExperimentTest(unittest.TestCase):
         folder.mkdir()
         Image.new("RGB", (60, 30), "blue").save(folder / "plot.png")
         self.enterContext(mock.patch.object(memory, "workspace_id", return_value="T1"))
+        preferences = memory.Context("C1", "U1", self.scope, shared=True, style=[{"内容": "架空の呼び名"}])
+        self.enterContext(mock.patch.object(memory, "prepare", return_value=preferences))
         skill_settings.manage("U1", dict(action="set", skill="scientific-figures", model="astra", effort="medium"),
                               {"research": True})
         tools = set()
@@ -622,7 +624,13 @@ class ExperimentTest(unittest.TestCase):
         _, resume, model, worker, *_ = child.call_args.args
         self.assertEqual((resume, model, worker.effort, worker.name),
                          (None, config.MODELS["astra"]["id"], "medium", "experiment-report"))
-        self.assertFalse(tools & {"run_skill", "propose_experiment", "manage_skill_model"})
+        main = self.turn.call_args.args[6]
+        self.assertIn("架空の呼び名", main.turn_hint)
+        self.assertIn("read_memory", main.turn_hint)
+        self.assertTrue(worker.transient)
+        self.assertNotIn("架空の呼び名", worker.turn_hint)
+        self.assertNotIn("read_memory", worker.turn_hint)
+        self.assertFalse(tools & {"run_skill", "propose_experiment", "manage_skill_model", "read_memory"})
         self.client.files_upload_v2.assert_called_once()
         self.assert_upload(".png", b"\x89PNG")
 
@@ -1031,6 +1039,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn("結果を見る", self.updated_card()["text"])
         self.assertNotIn("見込み", self.updated_card()["text"])
         profile = self.turn.call_args.args[6]
+        self.assertTrue(profile.transient)
         self.assertTrue({"Bash", "Edit", "Write"}.issubset(json.loads(profile.settings)["permissions"]["deny"]))
         self.assertEqual(sessions.get(self.key)["claude"]["id"], "manual-session")
         self.post.assert_called_once()
