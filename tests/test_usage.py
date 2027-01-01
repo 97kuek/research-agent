@@ -97,7 +97,7 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(answer["total_tokens"], 33)
         self.assertEqual(answer["skills"][0]["total_tokens"], 10)
         self.assertEqual(usage_report.weekly_models(self.path.parent, "C1", 0, float("inf")),
-                         [("claude-opus-4-8", 1), ("gpt-6.2-sol", 1)])
+                         ([("claude-opus-4-8", 1), ("gpt-6.2-sol", 1)], False))
         self.assertIn("スキル scientific-figures / ", usage_report.report(self.path.parent))
 
     def test_retries_accumulate_measured_claude_calls_but_never_estimate_missing_usage(self):

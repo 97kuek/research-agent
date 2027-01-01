@@ -204,6 +204,11 @@ class Store:
                           SELECT channel, owner, scope, 1, revision FROM deleted_weekly""")
             db.execute("DROP TABLE deleted_weekly")
 
+    @staticmethod
+    def _cancel_weekly(db, job_id):
+        # 旧設定の配信待ちだけを取り消し、配信済みの履歴は保つ。
+        db.execute(f"UPDATE runs SET status='cancelled', result=NULL WHERE job_id=? AND {_PENDING}", (job_id,))
+
     def consolidate_weekly(self, admin):
         """標準の週報だけを管理先に集約。時刻・停止・削除と、各研究の招待者や実行履歴は保つ。"""
         if not admin:
@@ -215,8 +220,7 @@ class Store:
                 if job["channel"] == admin and totals_only(dict(job)):
                     continue
                 # 旧版の配信待ち本文には研究名やリンクが含まれ得る。
-                db.execute(f"UPDATE runs SET status='cancelled', result=NULL WHERE job_id=? AND {_PENDING}",
-                           (job["id"],))
+                self._cancel_weekly(db, job["id"])
                 if job["channel"] == admin:
                     db.execute("""UPDATE jobs SET task=?, model=NULL, effort=NULL, notion='', lead_minutes=0,
                                   revision=revision+1 WHERE id=?""", (WEEKLY_TASK, job["id"]))
@@ -267,22 +271,32 @@ class Store:
         with self._db() as db:
             return {row["channel"]: dict(row) for row in db.execute("SELECT * FROM weekly")}
 
-    def ensure_weekly(self, *, owner, channel, scope, timezone, now):
-        """チャンネルに週報を一度だけ登録する。以降の変更・停止・削除は本人の設定を保つ。"""
+    def ensure_weekly(self, *, owner, channel, scope, timezone, now, previous=None):
+        """管理先の週報を一度だけ登録し、担当の交代後も時刻・停止・削除を保つ。"""
         settings = weekly_settings(timezone)
         if not all(isinstance(v, str) and v.strip() for v in (owner, channel, settings["task"], scope)):
             raise ValueError("週報の内容、依頼者、チャンネル、作業場を確認してください。")
+        job_id = weekly_id(channel)
         with self._db(write=True) as db:
             # 予定を削除しても初期登録した事実だけは残す。登録に失敗すれば両方をロールバックする。
             if not db.execute("""INSERT INTO weekly(channel,owner,scope,registered) VALUES (?,?,?,1)
                                  ON CONFLICT(channel) DO UPDATE SET registered=1, owner=excluded.owner,
                                      scope=excluded.scope WHERE registered=0""",
                               (channel, owner, scope)).rowcount:
+                # 通常の再招待は担当を変えない。管理先を照合した同期でだけ引き継ぐ。
+                if not previous or (previous["owner"], previous["scope"]) == (owner, scope):
+                    return False
+                if db.execute("""UPDATE weekly SET owner=?, scope=?, deleted_revision=deleted_revision+1
+                                 WHERE channel=? AND owner IS ? AND scope IS ?""",
+                              (owner, scope, channel, previous["owner"], previous["scope"])).rowcount:
+                    self._cancel_weekly(db, job_id)
+                    db.execute("""UPDATE jobs SET owner=?, scope=?, revision=revision+1
+                                  WHERE id=? AND channel=? AND thread=''""", (owner, scope, job_id, channel))
                 return False
             due = next_time(settings["cron"], settings["timezone"], settings["lead_minutes"], now)
             db.execute("""INSERT INTO jobs VALUES (:id,1,1,:owner,:channel,'',:task,:cron,:timezone,
                           :lead_minutes,NULL,NULL,:scope,:due,'')""",
-                       dict(settings, id=weekly_id(channel), owner=owner, channel=channel, scope=scope, due=due))
+                       dict(settings, id=job_id, owner=owner, channel=channel, scope=scope, due=due))
             return True
 
     def deleted_weekly(self, owner, channel, scope):

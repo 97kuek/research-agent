@@ -43,7 +43,7 @@ class UsageReportTest(unittest.TestCase):
             log(flag, channel="C1", **{flag: True})
         with self.usage.open("ab") as out:
             out.write(b"\xff\nnull\n{\n")
-        self.assertEqual(weekly_models(self.root, "C1", 10, 20), [("gpt-6.3-astra", 1)])
+        self.assertEqual(weekly_models(self.root, "C1", 10, 20), ([("gpt-6.3-astra", 1)], True))
         self.assertFalse(self.db.exists())
         with closing(sqlite3.connect(self.db)) as db:
             db.executescript("""
@@ -55,9 +55,9 @@ class UsageReportTest(unittest.TestCase):
         log("fourth", channel="C1", model="gpt-6-luna")
         log("experiment", channel="C1", experiment=True, model="claude-opus-5-5", provider="claude")
         self.assertEqual(weekly_models(self.root, "C1", 10, 20),
-                         [("gpt-6.2-sol", 3), ("gpt-6.3-astra", 2), ("claude-opus-5-5", 1), ("gpt-6-luna", 1)])
-        self.assertEqual(weekly_models(self.root, "C2", 10, 20), [("gpt-6.3-astra", 1)])
-        self.assertIsNone(weekly_models(self.root, "C3", 10, 20))
+                         ([("gpt-6.2-sol", 3), ("gpt-6.3-astra", 2), ("claude-opus-5-5", 1), ("gpt-6-luna", 1)], True))
+        self.assertEqual(weekly_models(self.root, "C2", 10, 20), ([("gpt-6.3-astra", 1)], True))
+        self.assertEqual(weekly_models(self.root, "C3", 10, 20), ([], True))
 
     def test_receipts_match_usage_without_reporting_legacy_votes_or_ids(self):
         with closing(sqlite3.connect(self.db)) as db:
@@ -70,6 +70,7 @@ class UsageReportTest(unittest.TestCase):
                 INSERT INTO ratings VALUES ('C456','1','U123',NULL);
             """)
         self.log(reply_id="first", text="非公開の依頼", attempts=2, timeouts=1)
+        self.log(reply_id="first", text="非公開の依頼", attempts=2, timeouts=1)
         self.log(reply_id="second", success=False, failure="timeout", attempts=2, timeouts=2)
         self.log(reply_id="third", input_tokens=None, output_tokens=None, cache_tokens=None, total_tokens=None)
         before = self.db.read_bytes()
@@ -80,6 +81,11 @@ class UsageReportTest(unittest.TestCase):
             self.assertIn(part, result)
         for private in ("ボタン評価", "票なし", "👍", "👎", "first", "second", "third", "非公開", "C123", "U123", "U456"):
             self.assertNotIn(private, result)
+        self.log()
+        self.log()
+        self.assertIn("実行 5件", report(self.root))
+        self.usage.unlink()
+        self.assertEqual(weekly_models(self.root, "C123", 10, 20), ([], True))
 
     def test_missing_or_ambiguous_usage_keeps_the_original_place_in_the_thread(self):
         self.assertTrue(thread_records(self.root, "C1", "9.1")["incomplete"])

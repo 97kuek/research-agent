@@ -1,5 +1,6 @@
 """python -m src.usage_report で実行記録と Slack 本文の投稿状況を読み取り専用で集計する。"""
 
+import hashlib
 import json
 import math
 import re
@@ -43,20 +44,18 @@ def _records(runtime):
             yield row if isinstance(row, dict) else {}
 
 
-def weekly_models(runtime, channel, start, end):
-    """完了した回答をモデル別に集計する。0件を確認できたら空配列、確認できなければ None。"""
+def weekly_models(runtime, channel, start, end, *, active=False):
+    """集計できた回答数と欠損の有無を返す。他の研究や対象期間外の欠損は除く。"""
     channels = {channel} if isinstance(channel, str) else channel
     if not channels:
-        return None
+        return [], False
     legacy = None
     replies = {}
     incomplete = False
     try:
         for row in _records(runtime):
             try:
-                if not isinstance(row["success"], bool):
-                    raise ValueError
-                if not row["success"] or _task(row) not in ("normal", "experiment", "scheduled"):
+                if row.get("success") is False or _task(row) not in ("normal", "experiment", "scheduled"):
                     continue
                 when = datetime.fromisoformat(row["timestamp"])
                 if when.tzinfo is None:
@@ -67,10 +66,12 @@ def weekly_models(runtime, channel, start, end):
                 rid = row["reply_id"]
                 models = {row["model"]}
                 models.update(item["model"] for item in row.get("skills", ()) if item["success"] is True)
-                if not isinstance(rid, str) or not rid.strip() or not all(map(_MODEL_ID.fullmatch, models)):
+                if (row.get("success") is not True or not isinstance(rid, str)
+                        or not rid.strip() or not all(map(_MODEL_ID.fullmatch, models))):
                     raise ValueError
             except (KeyError, TypeError, ValueError, OverflowError):
-                incomplete = True
+                if not isinstance(row.get("channel"), str) or row["channel"] in channels:
+                    incomplete = True
                 continue
             if "channel" not in row:
                 if legacy is None:
@@ -78,17 +79,21 @@ def weekly_models(runtime, channel, start, end):
                 row["channel"] = legacy.get(rid)
             if not isinstance(row["channel"], str) or not row["channel"]:
                 incomplete = True
+                continue
             # 再記録は1件。投稿先やモデルが食い違う回答はどちらにも入れない。
             item = (row["channel"], models)
-            if replies.setdefault(rid, item) != item:
+            previous = replies.setdefault(rid, item)
+            if previous != item:
                 replies[rid] = None
-                incomplete = True
+                if item[0] in channels or previous and previous[0] in channels:
+                    incomplete = True
+    except FileNotFoundError:
+        # 初めての利用前はファイルが存在しない。返信や実験などの実績があれば欠損とする。
+        return [], active or not channels.isdisjoint(reply_records.channels(runtime).values())
     except OSError:
-        return None
+        return [], True
     counts = Counter(model for item in replies.values() if item and item[0] in channels for model in item[1])
-    if not counts and incomplete:
-        return None
-    return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+    return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0])), incomplete
 
 
 def _tokens(record):
@@ -253,11 +258,18 @@ def report(runtime):
     groups = defaultdict(Counter)
     posted, notice = reply_records.posted_ids(runtime)
     skipped = 0
+    seen = set()
     try:
         for row in _records(runtime):
             try:
+                # 同一回答の同一行だけを除く。回答 ID のない古い記録は区別できない。
+                if row.get("reply_id"):
+                    key = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).digest()
+                    if key in seen:
+                        continue
+                    seen.add(key)
                 _add(groups, row, posted)
-            except (KeyError, TypeError, ValueError, OverflowError):
+            except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
                 skipped += 1
     except FileNotFoundError:
         return "実行記録はまだありません。"

@@ -93,28 +93,29 @@ def execute(client, store, run):
         store.finish(run["run_id"], research_review.execute(client, store, run))
         return
     rid = run["run_id"]
-    # モデルの呼び出しや Notion の書き込みに進む前だけ、同じ回の確認をやり直せる。
+    weekly = jobs.is_weekly(run)
+    # 週報の集計も読み取りだけ。モデルの呼び出しや Notion の書き込みに進む前だけ再試行する。
     try:
         profile = _target(client, store, run)
+        if profile is None:
+            store.finish(rid, "access_changed")
+            return
+        if weekly:
+            summary = weekly_report.totals(client, store, run["due_at"], run["timezone"], scheduled=True)
     except Exception as exc:
         if not slack_delivery.temporary(exc):
-            raise
+            if not weekly:
+                raise
+            log.warning("weekly aggregation failed run_id=%s (%s)", rid, type(exc).__name__)
+            store.complete(rid, json.dumps({"error": True, "text": "今週の利用記録を集計できませんでした。"}), time.time())
+            return
         retry = json.loads(run["result"] or "{}")
         now = time.time()
         slack_delivery.defer(retry, exc, now=now)
         store.complete(rid, json.dumps(retry), now, retry_start=True)
         log.warning("scheduled start deferred run_id=%s (%s)", rid, type(exc).__name__)
         return
-    if profile is None:
-        store.finish(rid, "access_changed")
-        return
-    if jobs.is_weekly(run):
-        try:
-            summary = weekly_report.totals(client, store, run["due_at"], run["timezone"], scheduled=True)
-        except Exception as exc:
-            log.warning("weekly aggregation failed run_id=%s (%s)", rid, type(exc).__name__)
-            store.complete(rid, json.dumps({"error": True, "text": "今週の利用記録を集計できませんでした。"}), time.time())
-            return
+    if weekly:
         if summary is None:
             store.finish(rid, "skipped")
         else:
@@ -204,12 +205,22 @@ def sync_defaults(store):
                       timezone=config.SCHEDULE_TIMEZONE, now=time.time())
 
 
+def _check(check, *args):
+    """別スレッドの失敗も、利用者の情報を含めずに記録する。"""
+    try:
+        check(*args)
+    except Exception as exc:
+        log.warning("%s.%s failed (%s)", check.__module__, check.__name__, type(exc).__name__)
+
+
 def start(client, retry_replies):
     """起動時に一度だけ復旧する。CLI の完了を待つ間も準備済みの結果は配信できる。"""
     store = controls.store()
     store.recover()
     sync_defaults(store)
     reports = ThreadPoolExecutor(max_workers=2, thread_name_prefix="experiment-report")
+    # 期限を過ぎた週報も新しい担当者で実行する。Slack の起動は待たせない。
+    initial = reports.submit(_check, weekly_report.sync, client, store, True)
 
     def retry():
         # 長い実験報告が並んでいても、作成済みの通常返信は先に届ける。
@@ -221,6 +232,8 @@ def start(client, retry_replies):
             time.sleep(5)
 
     def loop(claim, process):
+        if process is execute:
+            initial.result()
         recover = True
         next_check = 0
         while True:
@@ -233,10 +246,11 @@ def start(client, retry_replies):
                     except Exception:
                         log.exception("experiment polling failed")
                     if time.monotonic() >= next_check:
+                        if next_check:
+                            reports.submit(_check, weekly_report.sync, client, store)
                         next_check = time.monotonic() + 3600
-                        reports.submit(weekly_report.sync, client, store)
                         if config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS:
-                            reports.submit(model_updates.scan, client)
+                            reports.submit(_check, model_updates.scan, client)
                 run = claim(time.time())
                 if run:
                     process(client, store, run)

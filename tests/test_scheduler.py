@@ -98,12 +98,14 @@ class SchedulerTest(SchedulerCase):
         due = job["next_at"]
         self.assertEqual(job["cron"], "0 19 * * 5")
         path = self.root / "usage.jsonl"
-        path.write_text("")
+        self.assertFalse(path.exists())
         scheduler.execute(self.client, self.store, self.store.claim(due))
         self.assertIsNone(self.store.take_ready(due))
         job, = self.store.list("U1", "C9")
         self.assertEqual((job["last_status"], job["next_at"]), ("skipped", due + 7 * 86400))
         due = job["next_at"]
+        # 最後の発言者が退室しても、招待者の有効な研究は集計する。
+        threadstate.update("_research_review:C1", owner="U2", scope=scope)
         for i, (channel, when, scope_id, code) in enumerate([
             ("C1", due - 7 * 86400, scope, 0), ("C1", due - 5, scope, 1),
             ("C2", due - 10, scope, 0), ("C1", due - 30, "other", 0), ("C1", due, scope, 0),
@@ -163,6 +165,54 @@ class SchedulerTest(SchedulerCase):
         for hidden in ("C1", "C2", "確認", "変更", "https", "study-name", "Opus", "U1"):
             self.assertNotIn(hidden, text)
         self.assertEqual(self.store.list("U1", "C9")[0]["last_status"], "sent")
+
+    def test_weekly_rechecks_admin_and_retries_only_transient_source_errors(self):
+        self.store.change(self.job["id"], 1, "U1", "C1", "100.1", "delete", self.start)
+        self.enterContext(mock.patch.multiple(config, ADMIN_CHANNEL_ID="C9", ADMIN_USER_IDS={"U1"}))
+        self.lookup.side_effect = lambda info: profiles.load("default") if info["id"] == "C9" else self.profile
+        problem = TimeoutError()
+
+        def info(channel):
+            if channel == "C2":
+                raise problem
+            return {"channel": dict(self.info, id=channel)}
+
+        self.client.conversations_info.side_effect = info
+        for channel in ("C1", "C2"):
+            self.store.remember_inviter(channel, "U1", self.params["scope"])
+        with mock.patch.object(weekly_report.time, "time", return_value=self.start):
+            weekly_report.sync(self.client, self.store)
+        old, = self.store.list("U1", "C9")
+        config.ALLOWED_USER_IDS = {"U1", "U2"}
+        config.ADMIN_USER_IDS = {"U2"}
+        weekly_report.sync(self.client, self.store)
+        self.assertFalse(self.store.list("U1", "C9"))
+        job, = self.store.list("U2", "C9")
+        self.assertEqual((job["next_at"], job["revision"]), (old["next_at"], old["revision"] + 1))
+        due = job["next_at"]
+        stamp = datetime.fromtimestamp(due - 1).astimezone().isoformat()
+        items = [dict(channel="C1", model=model, timestamp=stamp, reply_id=str(i), success=True)
+                 for i, model in enumerate(("gpt-6.2-sol", None))]
+        (self.root / "usage.jsonl").write_text("".join(json.dumps(item) + "\n" for item in items))
+
+        with mock.patch.object(scheduler.time, "time", return_value=due), self.assertLogs(scheduler.log):
+            scheduler.execute(self.client, self.store, self.store.claim(due))
+        self.assertIsNone(self.store.claim(due + 29))
+        self.assertIsNone(self.store.take_ready(due))
+        problem = SlackApiError("旧研究", {"error": "channel_not_found"})
+        scheduler.execute(self.client, self.store, self.store.claim(due + 30))
+        self.deliver(self.store.take_ready(due + 30))
+        self.post.assert_called_once()
+        text = self.post.call_args.args[-1]
+        for part in ("参照できた研究", "集計できた分", "Sol 6.2　1回"):
+            self.assertIn(part, text)
+        self.assertNotIn("旧研究", text)
+        self.turn.assert_not_called()
+        with (mock.patch.object(self.store, "weekly_sources", side_effect=sqlite3.OperationalError("internal")),
+              self.assertLogs(scheduler.log) as logs):
+            scheduler._check(weekly_report.sync, self.client, self.store)
+        self.assertIn("weekly_report.sync failed (OperationalError)", logs.output[0])
+        self.assertNotIn("internal", logs.output[0])
 
     def test_each_run_uses_a_fresh_session_and_outbox(self):
         key = sessions.thread_key("C1", "100.1")
