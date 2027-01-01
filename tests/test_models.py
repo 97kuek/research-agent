@@ -111,6 +111,14 @@ class ModelSelectionTest(BotTestCase):
                 self.assertEqual(len(self.bot._seen_events), 2)
                 self.assertFalse(self.bot.accept(event))
             self.assertTrue(self.bot.accept(dict(event, channel="C2")))
+        with mock.patch.object(threadstate.time, "time", return_value=200), threadstate.edit(self.KEY) as state:
+            for i in range(101, 125):
+                threadstate.record_delivery(state, f"{i}.1", "reply", "sent")
+        self.bot._seen_events.clear()
+        self.assertFalse(self.bot.accept(event))
+        with threadstate.edit(self.KEY) as state:
+            threadstate.record_delivery(state, "999999.1", "reply", "sent")
+            self.assertEqual(len(state["deliveries"]), 20)
 
     def test_replacement_file_and_correction_arrive_before_answer(self):
         report = self.folder / "正しい資料.pptx"

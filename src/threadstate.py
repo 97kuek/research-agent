@@ -11,6 +11,7 @@
 
 import json
 import logging
+import time
 from contextlib import contextmanager
 from decimal import Decimal
 
@@ -137,8 +138,13 @@ def record_delivery(state, ts, reply_id, status):
     deliveries = state.setdefault("deliveries", {})
     deliveries.pop(ts, None)
     deliveries[ts] = {"reply_id": reply_id, "status": status}
+    # 短時間に投稿が集中しても、直近1日分はプロセスをまたいで照合する。
+    cutoff = time.time() - 86400
     while len(deliveries) > 20:
-        del deliveries[next(iter(deliveries))]
+        first = next(iter(deliveries))
+        if float(first) >= cutoff:
+            break
+        del deliveries[first]
 
 
 def take_followups(key, ts, reply_id):
@@ -192,9 +198,12 @@ def take_unfinished_turns():
     with thread_store.connect(THREADS_FILE, write=True) as db:
         for key, state in thread_store.pending(db).items():
             if state.get("turns"):
-                unfinished[key] = state.pop("turns")
-                # 復旧中の再配信や、再開を見送った承認済みの依頼も新規扱いしない。
-                for ts in unfinished[key]:
+                # 旧版で処理中と配信記録が両方残った場合は、配信だけを続ける。
+                for ts, entry in state.pop("turns").items():
+                    prior = state.get("deliveries", {}).get(ts)
+                    if ts in state.get("replies", {}) or (prior and prior.get("status") != "interrupted"):
+                        continue
+                    unfinished.setdefault(key, {})[ts] = entry
                     record_delivery(state, ts, None, "interrupted")
                 thread_store.put(db, key, state)
     return unfinished
