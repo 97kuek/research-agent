@@ -46,7 +46,6 @@ class ExperimentTest(unittest.TestCase):
         self.enterContext(mock.patch.object(profiles, "CHANNELS_FILE", channels))
         self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.root / "threads.sqlite3"))
         self.enterContext(threadstate.running())
-        self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.root / "sessions.json"))
         self.enterContext(mock.patch.multiple(config, ALLOWED_USER_IDS={"U1", "U2"}, CLI_ENV={"LANG": "C.UTF-8"}))
         self.info = {"id": "C1", "name": "lab", "is_member": True, "is_ext_shared": False}
         self.scope = controls.scope(profiles.from_info(self.info))
@@ -1033,7 +1032,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertNotIn("見込み", self.updated_card()["text"])
         profile = self.turn.call_args.args[6]
         self.assertTrue({"Bash", "Edit", "Write"}.issubset(json.loads(profile.settings)["permissions"]["deny"]))
-        self.assertEqual(sessions.load()[self.key]["claude"]["id"], "manual-session")
+        self.assertEqual(sessions.get(self.key)["claude"]["id"], "manual-session")
         self.post.assert_called_once()
         self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.2"))
         self.assertEqual("合計は10です。", self.post.call_args.args[3])

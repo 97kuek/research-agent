@@ -24,12 +24,11 @@ class OnboardingTest(unittest.TestCase):
         self.enterContext(patch.multiple(
             config, RUNTIME_DIR=runtime, RESEARCH_ROOT=self.research, WORK_DIR=runtime / "workspace",
             ENV_FILE=self.root / "unused", NOTION_TOKENS={},
-            THREADS_FILE=runtime / "threads.sqlite3", SESSIONS_FILE=runtime / "sessions.json",
+            THREADS_FILE=runtime / "threads.sqlite3",
             CHANNELS_FILE=self.root / "channels.toml", ADMIN_CHANNEL_ID="",
             ADMIN_USER_IDS={"U1"}, ALLOWED_USER_IDS={"U1", "U2"},
         ))
         self.enterContext(patch.object(threadstate, "THREADS_FILE", config.THREADS_FILE))
-        self.enterContext(patch.object(sessions, "SESSIONS_FILE", config.SESSIONS_FILE))
         self.enterContext(patch.multiple(profiles, CHANNELS_FILE=config.CHANNELS_FILE, WORK_DIR=config.WORK_DIR))
         self.channels = {
             "C1": self.info("C1", "lab-management"),
@@ -151,13 +150,13 @@ class OnboardingTest(unittest.TestCase):
             self.join("C2")
         self.join("C2", inviter="U2", subtype="channel_join")
         self.client.chat_postMessage.assert_called_once()
-        self.assertFalse(sessions.load())
+        self.assertFalse(sessions.is_registered("C2:100.1"))
         store = controls.store()
         weekly, = store.list("U1", "C2", "any")
         self.assertEqual(weekly["id"], jobs.weekly_id("C2"))
         onboarding.offer_setup(self.client, "C2", "U2")
         self.client.chat_postEphemeral.assert_not_called()
-        self.assertFalse(sessions.load())
+        self.assertFalse(sessions.is_registered("C2:100.1"))
         self.assertEqual(threadstate.review_targets()["C2"]["owner"], "U1")
         onboarding.weekly_report.sync(self.client, store)
         self.assertEqual(store.list("U1", "C2", "any"), [weekly])
