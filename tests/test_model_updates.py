@@ -475,11 +475,12 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual((self.default(), self.default("C2")), (config.MODELS["astra"]["id"], SOL["id"]))
 
     def test_claude_requires_the_exact_id_in_model_usage(self):
-        for actual in ("claude-opus-5-5", OPUS["id"]):
-            result = json.dumps({"result": "OK", "is_error": False, "modelUsage": {actual: {}}})
+        for actual, subtype in (("claude-opus-5-5", "success"), (OPUS["id"], "error_max_turns"),
+                                (OPUS["id"], "success")):
+            result = json.dumps({"result": "OK", "is_error": False, "subtype": subtype, "modelUsage": {actual: {}}})
             self.run.return_value = Mock(returncode=0, stdout=result)
             updates.request(self.client, "C1", "Claude Opus 5.6")
-            if actual != OPUS["id"]:
+            if actual != OPUS["id"] or subtype != "success":
                 self.client.chat_postMessage.assert_not_called()
         argv = self.run.call_args.args[0]
         self.discover.assert_called_with(provider="claude")

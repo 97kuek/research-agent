@@ -19,6 +19,11 @@ def probe_command(model, effort):
     return _command(model, effort, isolated=True) + ["--no-session-persistence", "--output-format", "json"]
 
 
+def succeeded(code, result):
+    """上限で打ち切られた場合は、途中の本文が返っても完了扱いにしない。"""
+    return code == 0 and not result.get("is_error") and result.get("subtype", "success") == "success"
+
+
 def run_claude(prompt, session_id, model, profile, on_event, env=None):
     """claude -p を stream-json で実行し、イベントを on_event に流しながら (返答, セッションID, エラーか) を返す。
 
@@ -64,7 +69,7 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
     if result is None:
         return f"Claude Code が結果を返さずに終了しました (exit {code})。", session_id, True
     text = result.get("result") or ""
-    failed = bool(code or result.get("is_error") or result.get("subtype", "success") != "success")
+    failed = not succeeded(code, result)
     if not failed and not text.strip():
         from .request_tools import has_proposal
         return "", session_id, not has_proposal(profile)

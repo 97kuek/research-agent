@@ -605,6 +605,23 @@ class ControlsTest(BotTestCase):
                 self.assertEqual(row["model"], config.MODELS["opus"]["id"])
             self.assertEqual(self.tasks()[0]["revision"], 1)
 
+    def test_failed_answer_cannot_keep_an_old_schedule_approval_alive(self):
+        from slack_sdk.errors import SlackApiError
+
+        job = self.register_schedule()
+        for index, cron in enumerate((job["cron"], "0 10 * * *"), 1):
+            self.request("schedule_task", {"job_id": job["id"], "cron": "0 9 * * *"}, f"10{index}.1")
+            old = self.posted_card()
+            revised = {"job_id": job["id"], "cron": cron, "include_answer": True}
+            failure = SlackApiError("rate limit", {"error": "ratelimited"})
+            with mock.patch.object(self.client, "chat_postMessage", side_effect=failure):
+                self.request("schedule_task", revised, f"10{index}.2")
+            self.press(old)
+            self.assertEqual(self.tasks()[0]["cron"], job["cron"])
+            if cron != job["cron"]:
+                self.press(self.client.chat_update.call_args.kwargs)
+                self.assertEqual(self.tasks()[0]["cron"], cron)
+
     def test_deleted_weekly_is_manual_until_owner_confirms_reinstatement(self):
         profile = self.research_profile()
         store = controls.store()
@@ -711,10 +728,16 @@ class ControlsTest(BotTestCase):
         self.request("schedule_task", {"job_id": job["id"], "model": "gpt-6.2-sol", "effort": "medium",
                                        "cron": "0 10 * * 1"}, "100.3")
         self.assertEqual(self.tasks()[0]["model"], "astra")
+        self.assertIn("gpt-6.2-sol（medium）", self.posted_card()["blocks"][0]["text"]["text"])
+        self.enterContext(mock.patch.dict(config.MODELS["sol"], id="gpt-6.3-sol"))
         self.press()
         job, = self.tasks()
         self.assertEqual((job["model"], job["effort"], job["cron"], job["task"]),
-                         ("sol", "medium", "0 10 * * 1", after))
+                         ("gpt-6.2-sol", "medium", "0 10 * * 1", after))
+        self.request("schedule_task", {"job_id": job["id"], "cron": "0 11 * * 1"}, "100.4")
+        self.press()
+        edited, = self.tasks()
+        self.assertEqual((edited["model"], edited["cron"]), ("gpt-6.2-sol", "0 11 * * 1"))
 
     def test_pending_schedule_task_and_time_change_keeps_settings_until_confirmation(self):
         task = "論文を紹介する（対象は予測。手法は問わない）。出典を確認する。既出は除く。"
@@ -921,6 +944,49 @@ class ControlsTest(BotTestCase):
         self.assertNotIn("応答", notice)
         self.assertNotIn("応答", threadstate.get(self.KEY)["context"]["exchanges"][-1]["text"])
         self.assertNotIn("experiment_cards", threadstate.get(self.KEY))
+
+        proposals = [dict(name="propose_experiment", arguments={**args, "command": "python -c pass"}),
+                     dict(name="set_thread_watch", arguments={"enabled": False})]
+        with mock.patch.object(request_tools, "read_requests", return_value=proposals):
+            self.request(None, {}, ts="100.2")
+        self.assertTrue(threadstate.get(self.KEY)["mentions_only"])
+        notice = self.client.chat_postMessage.call_args.kwargs["text"]
+        self.assertIn("@Research Agent", notice)
+        self.assertIn("メンションされたときだけ", notice)
+        self.assertNotIn("応答", notice)
+
+    def test_paper_figure_alone_is_delivered_on_both_clis(self):
+        from src import claude, codex
+
+        profile = self.research_profile()
+        self.enterContext(mock.patch.object(codex, "CODEX_BIN", "/bin/true"))
+        self.enterContext(mock.patch.object(self.bot.Turn, "reader", return_value=nullcontext()))
+        self.enterContext(mock.patch.object(self.bot.experiments, "can_publish", return_value=True))
+        size = {"width_mm": 85}
+
+        def stream(cmd, prompt, cwd, env, receive, **options):
+            root = runner.call_args.args[3].request_dir
+            context = json.loads((root / "context.json").read_text())
+            request_tools._call(root, context, "prepare_paper_figure", size)
+            receive(event)
+            return code
+
+        for i, (cli, run, name, event) in enumerate((
+            (claude, claude.run_claude, "opus", {"type": "result", "subtype": "success", "result": ""}),
+            (codex, codex.run_codex, "astra", {"type": "turn.completed"}),
+        ), 1):
+            for code in (0, 1):
+                with (mock.patch.object(cli, "stream", stream),
+                      mock.patch.object(self.bot, run.__name__, wraps=run) as runner,
+                      mock.patch.object(self.bot.experiments, "publish_figure") as publish):
+                    self.client.chat_postMessage.reset_mock()
+                    self.bot.on_mention({"user": self.owner, "channel": "C1", "thread_ts": "100.1",
+                                         "ts": f"11{i}.{code}", "text": f"<@BOT> {name} 幅85mmで出して"}, self.client)
+                    if code:
+                        publish.assert_not_called()
+                    else:
+                        publish.assert_called_once_with(self.client, self.KEY, self.owner, controls.scope(profile), size)
+                        self.client.chat_postMessage.assert_not_called()
 
     def test_invalid_experiment_does_not_hide_answer_before_valid_schedule(self):
         experiment = {**self.experiment_args(), "command": "python -c pass"}

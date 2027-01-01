@@ -40,8 +40,6 @@ FILES = {"experiment.json": ("propose_experiment",), "improvement.json": ("propo
          "figure.json": ("prepare_paper_figure",)}
 FILE_BY_TOOL = {name: filename for filename, names in FILES.items() for name in names}
 NAMES = (*READERS, "list_tasks", "read_research_guide", *FILE_BY_TOOL)
-# 本文なしでも Bot がカードや本人向けの回答を表示できる。
-PROPOSAL_FILES = {FILE_BY_TOOL[name] for name in (*CARD_KINDS, *ADMIN_REQUESTS, "manage_memory", "set_thread_watch")}
 MAX_BYTES = 16 * 1024
 SOCKET_BYTES = 96 * 1024  # 8,000文字の日本語本文と列の値を一緒に渡せる大きさ。
 
@@ -360,6 +358,7 @@ def _schedule_tools(context):
         description += ("確認待ちの案は変更する項目だけ指定。別の予定を新規登録するときは "
                         "revise_pending=false と task・cron を指定。")
     description += ("変更しない設定は省略。model と effort は定期実行用に依頼された項目だけ指定。"
+                    "版の指定は完全なモデル ID で固定し、呼び名だけなら今後の更新に従う。"
                     "新規は今回のメンションでの指定を優先し、省略した項目はチャンネルの既定に従う。"
                     "model・effort に channel を指定すると、その項目はチャンネルの既定に戻る。"
                     f"cron は分・時・日・月・曜日の数値5項目。新規の既定は {context['timezone']}、"
@@ -536,10 +535,10 @@ def read_requests(directory: Path, context: dict) -> list[dict]:
 
 
 def has_proposal(profile) -> bool:
-    """本文を省けるのは対話の操作だけ。内容と権限は適用前に検査する。"""
+    """対話ではカード、操作結果、論文用 PDF だけでも返せる。内容と権限は適用前に検査する。"""
     directory = profile.request_dir
     return bool(directory and profile.name != "experiment-report"
-                and any((directory / filename).is_file() for filename in PROPOSAL_FILES))
+                and any((directory / filename).is_file() for filename in FILES))
 
 
 def write_context(directory, context):

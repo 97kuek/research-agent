@@ -16,6 +16,7 @@ from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 
 log = logging.getLogger(__name__)
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
+MENTIONS_ONLY = "このスレッドではメンションされたときだけ返信します。"
 CARD_TTL = 3600  # 実験の開始と Notion の更新を確認できる時間
 _store = lru_cache(maxsize=1)(jobs.Store)
 
@@ -136,7 +137,7 @@ def _schedule_fields(values, defaults, *, identify_target):
     zone = _zone(values["timezone"])
     note = f"に配信予定（{zone}）\n・準備は{lead}分前に開始" if lead else f"に開始（{zone}）"
     model, effort = jobs.selection(values, defaults)
-    selection = f"{config.MODELS[model]['label']}（{effort}）"
+    selection = f"{model_catalog.model_spec(model, config.MODELS)['label']}（{effort}）"
     if values["model"] is None and values["effort"] is None:
         selection += "　チャンネルの既定"
     elif values["model"] is None:
@@ -202,12 +203,12 @@ def show_card(client, key, owner, kind, *, title, body, choices, values, action=
     if destination:
         blocks.append(destination)
     blocks.append(actions(kind, token, choices))
-    if before_card:
-        before_card()
     if ts:
-        # Slack が更新した直後に通信が切れても、旧条件での実行は許可しない。
+        # 本文やカードの送信前に旧ボタンを無効にする。
         cards[owner] = {"ts": ts}
         threadstate.update(key, **{f"{kind}_cards": cards})
+    if before_card:
+        before_card()
     try:
         posted = publish_card(client, channel, thread, ts, text=title, blocks=blocks)
     except Exception as exc:
@@ -245,11 +246,19 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
         # カードは依頼を受けたスレッドに出し、配信先は元の予定から引き継ぐ。
         values.update(job_id=previous["id"], revision=previous["revision"], thread=previous["thread"] or thread)
     if action in ("save", "update"):
-        model = (args.get("model", model) or "channel").lower()
+        model = (args.get("model", model) or "channel").strip().lower()
         effort = (args.get("effort", effort) or "channel").lower()
-        selected = None if model == "channel" else model_catalog.resolve_registered(model, config.MODELS)
-        if (model != "channel" and not selected) or (effort != "channel" and effort not in config.EFFORTS):
+        if effort != "channel" and effort not in config.EFFORTS:
             raise ValueError("モデル名とエフォートを確認してください。")
+        selected = None if model == "channel" else model_catalog.resolve_registered(model, config.MODELS)
+        if model != "channel" and not selected:
+            # 時刻などを直すときは、既存の予定や承認待ちの案の固定版を引き継ぐ。
+            pending = _cards(key, "schedule").get(owner, {}).get("values", {})
+            revising = (args.get("revise_pending", True) and pending.get("scope") == target
+                        and pending.get("job_id") == args.get("job_id") and pending.get("model") == model)
+            if not model_catalog.family(model) or not (revising or (previous or {}).get("model") == model):
+                raise ValueError("登録済みのモデル名か版を指定してください。")
+            selected = model
         values.update(**{k: args[k] for k in ("cron", "timezone", "lead_minutes", "task")},
                       model=selected, effort=None if effort == "channel" else effort)
         if args.get("notion", "none") != "none":
@@ -289,13 +298,16 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
         values.pop("cancel_due_at", None)
         if action == "update" and jobs.same_schedule(previous, values):
             note = _unchanged(previous)
-            if before_card:
-                before_card()
             # 確認中の変更を元の条件に戻したときだけ、その案を閉じる。別の案は残す。
             pending = _cards(key, "schedule").get(owner, {})
+            receipt = None
             if (revise_pending and pending.get("action") == "update"
                     and all(pending["values"].get(k) == values[k] for k in ("job_id", "revision", "scope"))):
-                return finish_card(client, key, owner, "schedule", pending, note)
+                receipt = finish_card(client, key, owner, "schedule", pending, note)
+            if before_card:
+                before_card()
+            if receipt:
+                return receipt
             raise ValueError(note)
     profile = profiles.for_channel(client, values["channel"])
     if not profile or scope(profile) != values["scope"]:
@@ -495,8 +507,7 @@ def prepare_reply(key, ts, directory, context, answer, *, can_share):
         if not threadstate.set_watch(key, ts, **watch["arguments"]):
             answer = "新しい依頼で指定した返信範囲を維持しています。"
         elif not answer:
-            answer = ("このスレッドの自動返信を再開しました。" if watch["arguments"]["enabled"]
-                      else "このスレッドではメンションされたときだけ返信します。")
+            answer = "このスレッドの自動返信を再開しました。" if watch["arguments"]["enabled"] else MENTIONS_ONLY
     return answer or None, list(requests.values())
 
 

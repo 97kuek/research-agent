@@ -66,7 +66,7 @@ def prepare_preview(client, key, owner, model, effort, target, args):
     except ValueError as exc:
         log.warning("experiment preparation rejected (%s)", exc)
         raise ValueError("実行方法を確認できず、開始カードを作れませんでした。実験は始まっていません。"
-                         "このスレッドで「実行方法を直して再提案して」と依頼できます。") from None
+                         "このスレッドで「@Research Agent 実行方法を直して再提案して」と依頼できます。") from None
     run["execution"] = shlex.join(argv)
     return run, notice
 

@@ -28,8 +28,8 @@ def restore(versions=None):
     if versions is None:
         versions = threadstate.get(KEY).get("versions", [])
     for model in versions:
-        if family := model_catalog.family(model):
-            config.MODELS[model] = {"provider": config.MODELS[family]["provider"], "id": model, "label": model}
+        if model_catalog.family(model):
+            config.MODELS[model] = model_catalog.model_spec(model, config.MODELS)
 
 
 def _defaults(channel, profile, choice):
@@ -90,7 +90,7 @@ def _available(candidate, effort):
             # 既定が sonnet などの呼び名なら、CLI が返した実際の版と系統を照合する。
             matches = any(actual == model or model_catalog.family(actual) == model
                           for actual in reply.get("modelUsage", {}))
-            available = not check.returncode and not reply.get("is_error") and matches and bool(reply.get("result"))
+            available = claude.succeeded(check.returncode, reply) and matches and bool((reply.get("result") or "").strip())
         else:
             events = [json.loads(line) for line in check.stdout.splitlines() if line]
             for event in events:

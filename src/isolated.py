@@ -4,12 +4,12 @@ import tempfile
 from contextlib import nullcontext
 from pathlib import Path
 
-from . import claude, codex, config, profiles, request_tools
+from . import claude, codex, config, model_catalog, profiles, request_tools
 
 
 def run_once(prompt, model, profile, usage, env):
     """会話を引き継がずに1回だけ実行する。失敗時の扱いは依頼元が決める。"""
-    spec = config.MODELS[model]
+    spec = model_catalog.model_spec(model, config.MODELS)
     runner = codex.run_codex if spec["provider"] == "codex" else claude.run_claude
     usage.start_attempt()
     return runner(prompt, None, spec["id"], profile, usage.on_event, env)

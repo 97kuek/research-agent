@@ -33,7 +33,7 @@ def model_name(model_id):
     return f"{family.title()} {version}"
 
 
-def _model_label(model, effort):
+def model_label(model, effort=None):
     """CLI から受け取った任意の文字列を Slack に出さず、表示用の値だけに絞る。"""
     name = model_name(model) if model in MODELS or model_catalog.family(model) else "モデル未取得"
     if effort in model_catalog.EFFORTS:
@@ -42,7 +42,7 @@ def _model_label(model, effort):
 
 
 def summary(model, effort, duration_seconds, total_tokens):
-    name = _model_label(model, effort)
+    name = model_label(model, effort)
     minutes, seconds = divmod(int(duration_seconds), 60)
     duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
     if total_tokens is None:
@@ -85,8 +85,11 @@ class Usage:
             channel = match[1]
         self.channel = channel if re.fullmatch(r"[CG][A-Z0-9]+", channel or "") else None
         self.task = task
-        self.provider = probe_provider if task == "probe" else MODELS[model]["provider"]
-        self.model = model if task == "probe" else MODELS[model]["id"]
+        if task == "probe":
+            self.provider, self.model = probe_provider, model
+        else:
+            spec = model_catalog.model_spec(model, MODELS)
+            self.provider, self.model = spec["provider"], spec["id"]
         self.effort = effort
         self.resume = self.session = resume
         self.footer = None

@@ -18,6 +18,7 @@ from src import controls, notion, profiles, request_tools, scheduler, sessions
 from src import threadstate, weekly_report, workspace
 from src.turn import serve_tools
 from src.prompts import render
+from src.isolated import run_once
 
 
 class SchedulerCase(unittest.TestCase):
@@ -70,6 +71,16 @@ class SchedulerCase(unittest.TestCase):
 
 
 class SchedulerTest(SchedulerCase):
+    def test_fixed_model_runs_and_is_logged_with_the_selected_version_after_an_alias_update(self):
+        fixed = "gpt-6.2-sol"
+        self.store.save(**{**self.params, "model": fixed}, job_id=self.job["id"], revision=1)
+        self.turn.side_effect = run_once
+        with (mock.patch.dict(config.MODELS["sol"], id="gpt-6.3-sol"),
+              mock.patch("src.isolated.codex.run_codex", return_value=("集計結果", None, False)) as cli):
+            self.prepare()
+        self.assertEqual(cli.call_args.args[2], fixed)
+        self.assertEqual(json.loads((self.root / "usage.jsonl").read_text())["model"], fixed)
+
     def test_only_idle_standard_weekly_delivery_is_skipped_and_next_week_still_runs(self):
         self.store.change(self.job["id"], 1, "U1", "C1", "100.1", "delete", self.start)
         with mock.patch.object(weekly_report.time, "time", return_value=self.start):

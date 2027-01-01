@@ -121,9 +121,15 @@ def _pick_prefix(prompt, choices):
     if words:
         name, sep, rest = words[0].partition("で")
         value = unicodedata.normalize("NFKC", name).lower()
-        # 「Opusでは」「Opusでの比較」「Opusでなく」は本文に残す。
-        if value in choices and not re.match(r"は|の|なく|も(?!う)|す(?:$|[。？?か])|した|き(?:る|ない|ます)", rest):
-            return value, prompt[len(name) + len(sep):].lstrip()
+        # 空白区切りは明示指定。続けて書いた質問や比較はモデル名ごと本文に残す。
+        if value in choices:
+            body = prompt[len(name):]
+            if not sep:
+                return value, body.lstrip()
+            if rest and (prompt.endswith(("?", "？")) or rest in ("す", "す。", "きる")
+                         or rest.startswith(("の", "なく", "ない", "なければ", "はな", "は無", "すか", "した", "きない", "きます"))):
+                return None, prompt
+            return value, body if body.startswith("できるだけ") else body[1:].lstrip("、,，").lstrip()
     return None, prompt
 
 
@@ -631,7 +637,14 @@ def _deliver_answer(client, key, answer, requests, usage, status, *, owner, mode
         nonlocal answer, recorded
         # 受領が不明な本文を次のカードでもう一度送らない。
         text, answer = answer, None
-        slack_delivery.post_reply(client, channel, thread, text, personal=personal, **usage.reply_fields())
+        try:
+            slack_delivery.post_reply(client, channel, thread, text, personal=personal, **usage.reply_fields())
+        except Exception as exc:
+            # 本文の送達が不明でも、カードの差し替えや撤回は進める。
+            if not cards:
+                raise
+            log.warning("answer before card unconfirmed (%s)", type(exc).__name__)
+            return
         recorded = True
         shown.append(text)
 
@@ -655,6 +668,8 @@ def _deliver_answer(client, key, answer, requests, usage, status, *, owner, mode
     if answer is not None and (admin or not cards):
         send_answer()
     if not cards:
+        if figure is not None and not recorded:
+            status.clear()
         return "\n".join(shown), figure
 
     for item in cards:
@@ -665,6 +680,9 @@ def _deliver_answer(client, key, answer, requests, usage, status, *, owner, mode
         receipt, notice = controls.offer_card(client, key, owner, *choice, target, item, rows, before_card=before)
         log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id, "not_confirmed" if notice else "sent")
         if notice:
+            # カードの検査で本文を止めても、確定済みの返信範囲は伝える。
+            if not recorded and item is cards[-1] and threadstate.get(key).get("mentions_only"):
+                notice += "\n" + controls.MENTIONS_ONLY
             slack_delivery.post_reply(client, channel, thread, notice, personal=personal)
             shown.append(notice)
             continue

@@ -55,13 +55,19 @@ def normalize_name(name: str) -> str:
 
 
 def resolve_registered(value, models):
-    """登録名を優先し、完全な ID でも同じ実行モデルを選べるようにする。"""
+    """呼び名はそのまま、登録済みの版指定は完全な ID で返す。"""
     if not isinstance(value, str):
         return None
     name = normalize_name(value)
-    if name in models:
+    if name in models or models.get(family(name), {}).get("id") == name:
         return name
-    return next((alias for alias, model in models.items() if model["id"] == name), None)
+
+
+def model_spec(name, models):
+    """保存済みの固定版は、呼び名の参照先が変わっても同じ CLI と ID で使う。"""
+    if name in models:
+        return models[name]
+    return {"provider": models[family(name)]["provider"], "id": name, "label": name}
 
 
 def is_newer(candidate_id, current_id):
