@@ -150,6 +150,21 @@ class RequestToolsTest(unittest.TestCase):
         for reply in self.run_stdio(render, attach):
             self.assertEqual(reply["error"]["code"], -32602)
 
+    def test_shared_memory_and_other_proposals_keep_the_first_in_either_order(self):
+        context = dict(CONTEXT, memory=True)
+        share = call("manage_memory", kind="share", text="ゼミは金曜")
+        experiment = call("propose_experiment", title="比較", command="python run.py", gpu_index=-1,
+                          start_message="計算時間はまだ分かりません。")
+        for other in (experiment, call("schedule_task", **SCHEDULE)):
+            for first, second in ((share, other), (other, share)):
+                with self.subTest(first=first, second=second), tempfile.TemporaryDirectory() as root:
+                    self.root = Path(root)
+                    accepted, rejected = self.run_stdio(first, second, context=context)
+                    self.assertFalse(accepted["result"]["isError"])
+                    self.assertTrue(rejected["result"]["isError"])
+                    saved, = read_requests(self.root, context)
+                    self.assertEqual(saved["name"], first["params"]["name"])
+
     def test_schedule_new_or_different_job_skips_pending_settings(self):
         listing, denied = self.run_stdio(LIST, call("manage_task", action="pause", job_id="job1"),
                                          context={**CONTEXT, "jobs": []})

@@ -1,5 +1,6 @@
 """依頼ごとに許可された MCP ツール。宛先の決定、権限確認と実行は Bot が行う。"""
 
+import fcntl
 import json
 import logging
 import os
@@ -396,6 +397,9 @@ def _schedule_tools(context):
     return tools
 
 
+SCHEDULE_FIELDS = ("task", "cron", "timezone", "lead_minutes", "model", "effort")
+
+
 def _schedule_args(args, context):
     """確認中の案、または指定された登録済みの予定から省略した条件を補う。"""
     if not args.keys() - {"job_id", "revise_pending", "include_answer"}:
@@ -415,9 +419,10 @@ def _schedule_args(args, context):
         if "job_id" in args:
             raise ValueError("週報の再登録は、登録済みの予定と分けて依頼してください。")
         defaults.update(weekly_settings(context["timezone"]))
-    for key in ("task", "cron", "timezone", "lead_minutes"):
+    # 一覧に表示した現在値と、チャンネルに追従する設定を区別する。
+    for key in SCHEDULE_FIELDS:
         if key in previous:
-            defaults[key] = previous[key]
+            defaults[key] = "channel" if key in previous.get("channel_defaults", ()) else previous[key]
     if previous.get("notion"):
         defaults["notion"] = previous["notion"]
     values = {**defaults, **args}
@@ -648,6 +653,22 @@ def serve_reader(directory, context, env, read):
             worker.join()
 
 
+def _save_proposal(directory, item):
+    """共有申請は公開する案と分ける。同時に届いても先に受け付けた案を保つ。"""
+    filename = FILE_BY_TOOL[item["name"]]
+    root = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(root, fcntl.LOCK_EX)
+        pending = FILES.keys() & set(os.listdir(root))
+        if pending and ("memory.json" in pending) != (filename == "memory.json"):
+            raise RequestError("先の提案を残しました。メモリーの共有手続きと他の提案は別の依頼に分けてください。")
+        fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=root)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(item, f, ensure_ascii=False)
+    finally:
+        os.close(root)
+
+
 def _call(directory, context, name, args, reader_key=None, *, schemas=None):
     # 利用可能な手順は読む時点でも確かめ、他の操作ではスキルを探索しない。
     files = skills.guides(context) if name == "read_research_guide" and context else {}
@@ -681,11 +702,10 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
         if pending := context.get("pending_schedule"):
             tasks.append({"pending": True, **pending})
         return _result(json.dumps(tasks, ensure_ascii=False))
-    filename = FILE_BY_TOOL[name]
     try:
-        fd = os.open(directory / filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(item, f, ensure_ascii=False)
+        _save_proposal(directory, item)
+    except RequestError as exc:
+        return _result(str(exc), True)
     except FileExistsError:
         return _result("同じ種類の提案は1回の依頼につき1件までです。先の提案を残しました。", True)
     except OSError:
