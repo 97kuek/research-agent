@@ -428,27 +428,28 @@ def respond_schedule(client, key, owner, message_ts, action):
     finish_card(client, key, owner, "schedule", card, text)
 
 
-def _save_result(key, owner, kind, card, text):
+def save_card_result(key, owner, kind, card, text):
     """実行内容を手放し、同じ投稿の表示を直すための情報だけを残す。"""
     values = {} if kind == "setup" else {"scope": card["values"]["scope"]}
     if kind == "notion":
         values["database"] = card["values"]["args"]["database"]
+    closed = dict(ts=card["ts"], token=card["token"], values=values, result=text)
     with threadstate.edit(key) as state:
-        state.setdefault(f"{kind}_cards", {})[owner] = dict(
-            ts=card["ts"], token=card["token"], values=values, result=text)
+        state.setdefault(f"{kind}_cards", {})[owner] = closed
+    return closed
 
 
 def finish_card(client, key, owner, kind, card, text):
     channel, thread = key.split(":", 1)
     message_ts = card["ts"]
     if "result" not in card:
-        _save_result(key, owner, kind, card, text)
+        save_card_result(key, owner, kind, card, text)
     try:
         updated = client.chat_update(channel=channel, ts=message_ts, text=text, blocks=[plain(text)])
         posted_ts(updated, channel, expected=message_ts)
     except Exception as exc:
         log.warning("%s card update failed (%s)", kind, type(exc).__name__)
-        notice = "カードの表示を更新できませんでした。操作した本人が同じボタンで結果を確認できます。"
+        notice = "カードの表示を更新できませんでした。同じボタンを押すと結果だけを表示します。"
         slack_delivery.post_reply(client, channel, thread, notice)
         return CardReceipt(notice)
     matching_card(key, owner, kind, message_ts, card["token"])
@@ -498,7 +499,7 @@ def respond_notion(client, key, owner, message_ts, action):
             # PATCH の直前に実行権を消す。送信中に停止しても、再押下で許すのは結果表示だけ。
             if match() != card:
                 return False
-            _save_result(key, owner, "notion", card, unknown)
+            save_card_result(key, owner, "notion", card, unknown)
             return True
 
         try:
@@ -533,8 +534,13 @@ def prepare_reply(key, ts, directory, context, answer, *, can_share):
             return "返信先を確認できなかったため、返信範囲を維持しました。", []
         if not threadstate.set_watch(key, ts, **watch["arguments"]):
             answer = "新しい依頼で指定した返信範囲を維持しています。"
-        elif not answer:
-            answer = "このスレッドの自動返信を再開しました。" if watch["arguments"]["enabled"] else MENTIONS_ONLY
+        else:
+            context["watch_notice"] = "このスレッドの自動返信を再開しました。" if watch["arguments"]["enabled"] else MENTIONS_ONLY
+            answer = answer or context["watch_notice"]
+    if not answer and not requests:
+        if (Path(directory) / "figure.json").exists():
+            return "作図の指定を読み取れませんでした。もう一度、図の書き出しを依頼してください。", []
+        return "回答を読み取れませんでした。このスレッドで進み具合を確認してください。", []
     return answer or None, list(requests.values())
 
 

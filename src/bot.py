@@ -126,7 +126,9 @@ def _pick_prefix(prompt, choices):
             body = prompt[len(name):]
             if not sep:
                 return value, body.lstrip()
-            if rest and (prompt.endswith(("?", "？")) or rest in ("す", "す。", "きる")
+            first_line = prompt.partition("\n")[0].rstrip()
+            question = first_line.endswith(("?", "？")) or prompt.endswith(("?", "？"))
+            if rest and (question or rest in ("す", "す。", "きる")
                          or rest.startswith(("の", "なく", "ない", "なければ", "はな", "は無", "すか", "した", "きない", "きます"))):
                 return None, prompt
             return value, body if body.startswith("できるだけ") else body[1:].lstrip("、,，").lstrip()
@@ -443,8 +445,15 @@ def handle_request(client, event, prompt, model, effort=None, *, feedback_mode=F
     if saved is not None and (turn.scope != saved.get("scope") or turn.target != saved.get("target")):
         slack_delivery.post_reply(client, channel, thread, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
-    if not feedback_mode and ("model" not in selected or "effort" not in selected):
-        threadstate.update(key, model=turn.model, effort=turn.profile.effort)
+    # 直接受け取った明示指定だけ補う。受付時の既定値で、その後の承認を上書きしない。
+    if not feedback_mode and saved is None and (
+        (model and "model" not in selected) or (effort and "effort" not in selected)
+    ):
+        with threadstate.edit(key) as state:
+            if model:
+                state.setdefault("model", model)
+            if effort:
+                state.setdefault("effort", effort)
     if any(item.get("scope") != turn.approval_scope for item in approval):
         _cancel_approval(turn, "実行先、権限、モデルのいずれかが変わったため、承認した操作を再開しませんでした。")
         return
@@ -598,7 +607,7 @@ def _deliver_actions(turn, outcome, usage, status):
     result, figure = _deliver_answer(
         client, key, outcome.text, outcome.requests, usage, status,
         owner=owner, model=turn.model, schedule_selection=turn.schedule_selection, target=turn.target, rows=turn.rows,
-        personal=memory.personal_request(turn.memories.refs),
+        personal=memory.personal_request(turn.memories.refs), watch_notice=turn.tools.get("watch_notice"),
     )
     if owner in config.ALLOWED_USER_IDS and not turn.memories.restricted:
         replies.remember(key, turn.ts, turn.reply(result, usage, outcome.error))
@@ -627,7 +636,7 @@ def retry_replies(client):
 
 
 def _deliver_answer(client, key, answer, requests, usage, status, *, owner, model, schedule_selection,
-                    target, rows, personal=False):
+                    target, rows, personal=False, watch_notice=None):
     """実際に表示した回答と、回答後に送る論文用の図の指定を返す。"""
     channel, thread = key.split(":", 1)
     shown = []
@@ -681,8 +690,8 @@ def _deliver_answer(client, key, answer, requests, usage, status, *, owner, mode
         log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id, "not_confirmed" if notice else "sent")
         if notice:
             # カードの検査で本文を止めても、確定済みの返信範囲は伝える。
-            if not recorded and item is cards[-1] and threadstate.get(key).get("mentions_only"):
-                notice += "\n" + controls.MENTIONS_ONLY
+            if not recorded and item is cards[-1] and watch_notice:
+                notice += "\n" + watch_notice
             slack_delivery.post_reply(client, channel, thread, notice, personal=personal)
             shown.append(notice)
             continue
@@ -879,7 +888,7 @@ def on_mention(event, client, context=None):
             current_model, current_effort = thread_settings(model_updates.defaults_for(channel, defaults),
                                                              defaults, selected)
             changing = approvals.pending(key) and (
-                (model and model != selected.get("model"))
+                (model and model != current_model)
                 or (effort and effort != current_effort)
             )
             if changing or (feedback.pending() or {}).get("thread") == key:

@@ -152,7 +152,7 @@ def respond(client, key, owner, message_ts, action):
             log.info("experiment button ignored: no matching proposal")
             return
         if "result" in card:
-            # 取り消し後に表示だけ失敗した場合、古い「開始」が届いても結果だけを再表示する。
+            # 古い「開始」が届いても確定済みの結果だけを再表示する。
             controls.finish_card(client, key, owner, "experiment", card, card["result"])
             return
         run = card["values"]
@@ -191,8 +191,7 @@ def respond(client, key, owner, message_ts, action):
             _update_card(client, run_key, run, just_started=True)
             return
         _close_parent(client, run)
-        text = run["title"] + "\n" + notice
-        client.chat_update(channel=channel, ts=card["ts"], text=text, blocks=[plain(text)])
+        controls.finish_card(client, key, owner, "experiment", card, run["title"] + "\n" + notice)
 
 
 def _send_figure(client, key, run, content, *, paper=None):
@@ -515,9 +514,11 @@ def _poll_one(client, key, run, submit, recover):
         submit(_finish, client, key, run)
 
 
-def _expire_card(client, run, ts):
+def _expire_card(client, key, owner, run, card):
     _close_parent(client, run)
-    _close_message(client, run["channel"], ts, f"{run['title']}\n期限切れ")
+    with _lock:
+        if controls.matching_card(key, owner, "experiment", card["ts"], card["token"], consume=False):
+            controls.finish_card(client, key, owner, "experiment", card, card["result"])
 
 
 def poll(client, submit, *, recover=False):
@@ -534,8 +535,11 @@ def poll(client, submit, *, recover=False):
                     pending = card["values"]
                     if (now - pending["at"] > controls.CARD_TTL
                             and pending["channel"] == key.split(":", 1)[0] and pending["owner"] == owner
-                            and controls.matching_card(key, owner, "experiment", card["ts"], card["token"])):
-                        submit(_expire_card, client, pending, card["ts"])
+                            and controls.matching_card(key, owner, "experiment", card["ts"], card["token"],
+                                                       consume=False)):
+                        # 表示を待つ間に再起動やクリックがあっても、開始権は復活させない。
+                        closed = controls.save_card_result(key, owner, "experiment", card, f"{pending['title']}\n期限切れ")
+                        submit(_expire_card, client, key, owner, pending, closed)
             except Exception:
                 # 1件の記録不備で復旧全体を繰り返すと、登録済みの報告も二重に処理される。
                 log.exception("experiment poll failed for %s", key)

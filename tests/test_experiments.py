@@ -905,17 +905,27 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
         self.assert_not_started()
 
-    def test_failed_dismissal_display_cannot_start_the_experiment(self):
-        self.preview()
-        with (mock.patch.object(self.client, "chat_update", side_effect=TimeoutError()),
-              self.assertLogs(controls.log, "WARNING")):
-            self.press(dismiss=True)
-        self.assertIn("result", self.pending_cards()["U1"])
-        self.poll(recover=True)
-        self.press()
-        self.assertIn("取り消しました", self.updated_card()["text"])
-        self.assertFalse(self.pending_cards())
-        self.assert_not_started()
+    def test_failed_closure_only_retries_the_display(self):
+        for reason in ("取り消しました", "期限切れ", "開始していません"):
+            with self.subTest(reason=reason):
+                self.preview()
+                created = self.pending_cards()["U1"]["values"]["at"]
+                with (mock.patch.object(self.client, "chat_update", side_effect=TimeoutError()),
+                      self.assertLogs(controls.log, "WARNING")):
+                    if reason == "期限切れ":
+                        with mock.patch.object(experiments.time, "time", return_value=created + 3601):
+                            self.poll()
+                    elif reason == "開始していません":
+                        with mock.patch.object(experiments.experiment_run, "start", side_effect=ValueError("変更済み")):
+                            self.press()
+                    else:
+                        self.press(dismiss=True)
+                self.assertIn(reason, self.pending_cards()["U1"]["result"])
+                self.poll(recover=True)
+                self.press()
+                self.assertIn(reason, self.updated_card()["text"])
+                self.assertFalse(self.pending_cards())
+                self.assert_not_started()
 
     def test_busy_does_not_extend_ttl_and_dismiss_still_works(self):
         for dismiss in (False, True):

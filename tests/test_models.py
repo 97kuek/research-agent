@@ -248,6 +248,8 @@ class ModelSelectionTest(BotTestCase):
             ("Opusではどう？", self.codex, "astra", "medium", "Opusではどう？"),
             ("Opusでないと難しい？", self.codex, "astra", "medium", "Opusでないと難しい？"),
             ("Opusで試した方がいい？", self.codex, "astra", "medium", "Opusで試した方がいい？"),
+            ("Opusで試した方がいい？\n理由も教えて", self.codex, "astra", "medium", "Opusで試した方がいい？"),
+            ("Opusで試した方が\nいい？", self.codex, "astra", "medium", "Opusで試した方が"),
             ("Opusでの結果と比較", self.codex, "astra", "medium", "Opusでの結果と比較"),
             ("OpusではなくSolで", self.codex, "astra", "medium", "OpusではなくSolで"),
             ("Opusです。", self.codex, "astra", "medium", "Opusです。"),
@@ -288,6 +290,13 @@ class ModelSelectionTest(BotTestCase):
         self.assertEqual(self.claude.call_args.args[3].effort, "medium")
 
     def test_live_channel_defaults_and_thread_choice_are_distinct_on_resume(self):
+        # 最初の実行が既定を読んだ直後に承認が確定しても、古い既定で上書きしない。
+        with mock.patch.object(self.bot.model_updates, "defaults_for", return_value=("opus", "medium")) as defaults:
+            self.mention("99.1", "要約して", thread=None)
+            defaults.return_value = ("astra", "high")
+            self.reply("99.2", "続きをお願い", thread="99.1")
+            self.assertEqual(self.codex.call_args.args[2], config.MODELS["astra"]["id"])
+            self.assertEqual(self.codex.call_args.args[3].effort, "high")
         with mock.patch.object(self.bot.model_updates, "defaults_for", return_value=("astra", "high")) as defaults:
             self.mention("100.1", "sol low 既定と今のモデルは？", thread=None)
             current = self.codex.call_args.args[3].turn_input("")

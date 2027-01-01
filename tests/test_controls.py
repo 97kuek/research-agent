@@ -936,6 +936,12 @@ class ControlsTest(BotTestCase):
         self.assertIn("@Research Agent", notice)
         self.assertIn("メンションされたときだけ", notice)
         self.assertNotIn("応答", notice)
+        self.request("propose_experiment", {**args, "command": "python -c pass"}, ts="100.3")
+        self.assertNotIn("メンションされたときだけ", self.client.chat_postMessage.call_args.kwargs["text"])
+        proposals[-1]["arguments"]["enabled"] = True
+        with mock.patch.object(request_tools, "read_requests", return_value=proposals):
+            self.request(None, {}, ts="100.4")
+        self.assertIn("自動返信を再開", self.client.chat_postMessage.call_args.kwargs["text"])
 
     def test_paper_figure_alone_is_delivered_on_both_clis(self):
         from src import claude, codex
@@ -950,6 +956,8 @@ class ControlsTest(BotTestCase):
             root = runner.call_args.args[3].request_dir
             context = json.loads((root / "context.json").read_text())
             request_tools._call(root, context, "prepare_paper_figure", size)
+            if broken:
+                (root / "figure.json").write_text("{")
             receive(event)
             return code
 
@@ -957,15 +965,17 @@ class ControlsTest(BotTestCase):
             (claude, claude.run_claude, "opus", {"type": "result", "subtype": "success", "result": ""}),
             (codex, codex.run_codex, "astra", {"type": "turn.completed"}),
         ), 1):
-            for code in (0, 1):
+            for code, broken in ((0, False), (1, False), (0, True)):
                 with (mock.patch.object(cli, "stream", stream),
                       mock.patch.object(self.bot, run.__name__, wraps=run) as runner,
                       mock.patch.object(self.bot.experiments, "publish_figure") as publish):
                     self.client.chat_postMessage.reset_mock()
                     self.bot.on_mention({"user": self.owner, "channel": "C1", "thread_ts": "100.1",
-                                         "ts": f"11{i}.{code}", "text": f"<@BOT> {name} 幅85mmで出して"}, self.client)
-                    if code:
+                                         "ts": f"11{i}.{2 if broken else code}", "text": f"<@BOT> {name} 幅85mmで出して"}, self.client)
+                    if code or broken:
                         publish.assert_not_called()
+                        if broken:
+                            self.assertIn("作図の指定", self.client.chat_postMessage.call_args.kwargs["text"])
                     else:
                         publish.assert_called_once_with(self.client, self.KEY, self.owner, controls.scope(profile), size)
                         self.client.chat_postMessage.assert_not_called()
