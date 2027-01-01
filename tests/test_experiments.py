@@ -835,6 +835,17 @@ class ExperimentTest(unittest.TestCase):
         self.assertTrue(sessions.is_registered(self.run_key))
         self.post.assert_called_once()
 
+    def test_failed_thread_registration_keeps_the_estimate_and_report(self):
+        with (mock.patch.object(sessions, "register", side_effect=sqlite3.OperationalError("busy")),
+              self.assertLogs(experiments.experiment_run.log, level="WARNING")):
+            self.simulate_exit()
+            self.assert_started(2, "▶︎合計を確認")
+            self.poll()
+        self.poll(recover=True)
+        self.launch.assert_called_once()
+        self.post.assert_called_once()
+        self.assertEqual(self.current_run()["phase"], "sent")
+
     def test_busy_notebook_during_cancel_only_retries_the_provisional_record(self):
         self.preview(2)
         self.idle.side_effect = [self.idle.return_value, gpu.Busy(self.idle.return_value.uuid, "使用中")]

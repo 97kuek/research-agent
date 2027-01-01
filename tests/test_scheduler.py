@@ -102,8 +102,13 @@ class SchedulerTest(SchedulerCase):
         with mock.patch.object(weekly_report.time, "time", return_value=next_due):
             scheduler.execute(self.client, self.store, self.store.claim(next_due), self.turn)
         self.turn.assert_called_once()
-        self.deliver(self.store.take_ready(next_due))
+        # 配信済みの週報は、自動返信の登録だけが失敗しても添付まで届ける。
+        with (mock.patch.object(sessions, "register", side_effect=sqlite3.OperationalError("busy")),
+              self.assertLogs(scheduler.log, level="WARNING")):
+            self.deliver(self.store.take_ready(next_due))
         self.post.assert_called_once()
+        self.upload.assert_called_once()
+        self.assertEqual(self.store.list("U1", "C1", "")[0]["last_status"], "sent")
 
     def test_weekly_report_uses_only_this_research_and_posts_a_new_thread(self):
         self.store.change(self.job["id"], 1, "U1", "C1", "100.1", "delete", self.start)

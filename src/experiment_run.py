@@ -3,6 +3,7 @@
 import json
 import logging
 import shlex
+import sqlite3
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -239,7 +240,7 @@ def register_started(key):
     """返信設定の保存に失敗しても、起動した実験の記録と報告を続ける。"""
     try:
         sessions.register(key)
-    except (OSError, ValueError):
+    except (OSError, ValueError, sqlite3.Error):
         log.warning("could not register experiment thread %s", key)
 
 
