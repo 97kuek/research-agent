@@ -117,7 +117,63 @@ def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None
     return ts
 
 
-def send_chunk(client, channel, thread, report, post_reply, save):
+def upload_outbox(client, channel, thread_ts, outbox, *, can_share=None):
+    """対話も定期実行も、送信を確認できない資料は保留し、次の返信に混ぜない。"""
+    from . import workspace
+    from .config import MAX_ATTACHMENT_BYTES, MAX_UPLOADS
+
+    def allowed():
+        try:
+            return can_share is None or can_share()
+        except Exception as exc:
+            log.warning("attachment destination unconfirmed (%s)", type(exc).__name__)
+            return False
+
+    try:
+        files = workspace.unsent(outbox)
+    except (OSError, ValueError):
+        log.exception("failed to list attachments")
+        workspace.hold(outbox)
+        return
+    notices = []
+    blocked = False
+    for index, path in enumerate(files):
+        sent = False
+        try:
+            if blocked or index >= MAX_UPLOADS:
+                continue
+            if path.stat().st_size > MAX_ATTACHMENT_BYTES:
+                notices.append(f"{path.name} は容量の上限を超えたため添付しませんでした。")
+            elif not allowed():
+                blocked = True
+            else:
+                response = client.files_upload_v2(channel=channel, thread_ts=thread_ts, file=str(path),
+                                                  filename=path.name, title=path.name)
+                sent = response.get("ok") is True
+                if not sent:
+                    notices.append(f"{path.name} の添付を確認できませんでした。")
+        except Exception:
+            log.exception("failed to upload %s", path)
+            notices.append(f"{path.name} の添付を確認できませんでした。")
+        finally:
+            try:
+                workspace.archive(path, sent=sent)
+            except (OSError, ValueError):
+                log.exception("failed to archive %s", path)
+                notices.append(f"{path.name} の送信状態を記録できませんでした。")
+    if extra := files[MAX_UPLOADS:]:
+        names = "、".join(path.name for path in extra[:3])
+        rest = f" ほか{len(extra) - 3}件" if len(extra) > 3 else ""
+        notices.append(f"添付上限（{MAX_UPLOADS}件）を超えたため保留しました。{names}{rest}")
+    if notices and not blocked and allowed():
+        # 補足通知の通信エラーで、配信済みの本文を「送信結果不明」に戻さない。
+        try:
+            post_reply(client, channel, thread_ts, "\n".join(notices))
+        except Exception:
+            log.exception("failed to post attachment notice")
+
+
+def send_chunk(client, channel, thread, report, save):
     """1件確認ごとに残りの本文を保存する。最後まで届いたら True を返す。"""
     # モデル用ツールも送信失敗の判定を使う。Bot の設定は実際の配信時だけ読み込む。
     from . import config

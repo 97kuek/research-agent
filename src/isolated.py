@@ -1,13 +1,21 @@
-"""初回案内と夜間の棚卸しを、会話の履歴や研究フォルダから切り離して1回だけ実行する。"""
+"""定期実行や実験報告を新しい会話で開始する。案内と棚卸しは作業場も分ける。"""
 
 import tempfile
 from contextlib import nullcontext
 from pathlib import Path
 
-from . import profiles, request_tools
+from . import claude, codex, config, profiles, request_tools
 
 
-def run(client, run_turn, channel, model, usage, prompt, payload, parse, *, thread=None, read_metrics=None):
+def run_once(prompt, model, profile, usage, env):
+    """会話を引き継がずに1回だけ実行する。失敗時の扱いは依頼元が決める。"""
+    spec = config.MODELS[model]
+    runner = codex.run_codex if spec["provider"] == "codex" else claude.run_claude
+    usage.start_attempt()
+    return runner(prompt, None, spec["id"], profile, usage.on_event, env)
+
+
+def run(model, usage, prompt, payload, parse, *, read_metrics=None):
     """返答の検査までを1件として記録する。公開できない返答は parse が None を返す。"""
     name = "onboarding" if usage.task == "onboarding" else "nightly-review"
     env = {"AGENT_THREAD": usage.key}
@@ -23,7 +31,7 @@ def run(client, run_turn, channel, model, usage, prompt, payload, parse, *, thre
                 profile.request_dir = root
                 reader = request_tools.serve_reader(root, context, env, read_metrics)
             with reader:
-                text, _, failed = run_turn(client, channel, thread, payload, None, model, profile, usage, env, 0)
+                text, _, failed = run_once(payload, model, profile, usage, env)
         if failed:
             raise RuntimeError
         result = parse(text)

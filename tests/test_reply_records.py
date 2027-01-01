@@ -23,11 +23,11 @@ class ReplyRecordsTest(BotTestCase):
             return db.execute(query).fetchall()
 
     def test_only_the_last_chunk_shows_usage_and_links_to_the_record(self):
-        self.bot.post_reply(self.client, "C1", "100.1", "通知")
+        slack_delivery.post_reply(self.client, "C1", "100.1", "通知")
         self.assertFalse(self.db.exists())
         footer = "2m 21s / Sol 6.2 (medium) / 1.47M tokens"
-        ts = self.bot.post_reply(self.client, "C1", "100.1", "x" * (self.bot.config.SLACK_CHUNK + 1),
-                                 reply_id="example", footer=footer)
+        ts = slack_delivery.post_reply(self.client, "C1", "100.1", "x" * (self.bot.config.SLACK_CHUNK + 1),
+                                       reply_id="example", footer=footer)
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
         for call in self.client.chat_postMessage.call_args_list[:-1]:
             self.assertEqual([b["type"] for b in call.kwargs["blocks"]], ["markdown"])
@@ -52,7 +52,7 @@ class ReplyRecordsTest(BotTestCase):
             with self.subTest(failure=type(failure).__name__):
                 self.client.chat_postMessage.side_effect = failure
                 with self.assertRaises(type(failure)):
-                    self.bot.post_reply(self.client, "C1", "100.1", "本文")
+                    slack_delivery.post_reply(self.client, "C1", "100.1", "本文")
                 self.client.chat_postMessage.assert_called_once()
                 self.client.reset_mock()
         self.assertFalse(self.db.exists())
@@ -64,7 +64,7 @@ class ReplyRecordsTest(BotTestCase):
         usage = self.bot.Usage("C1:100.1", "opus", "high")
         text = "本文" * 1700
         usage.finish(False)
-        self.bot.post_reply(self.client, "C1", "100.1", text, **usage.reply_fields())
+        slack_delivery.post_reply(self.client, "C1", "100.1", text, **usage.reply_fields())
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         last = self.client.chat_postMessage.call_args.kwargs
         self.assertNotIn(usage.reply_id, str(last))
@@ -95,7 +95,7 @@ class ReplyRecordsTest(BotTestCase):
 
         run = dict(channel="C1", phase="sending", report=dict(text="結果", reply_id="internal"))
         with mock.patch.object(WebClient, "api_call", api), mock.patch.object(experiments, "_profile"):
-            experiments._deliver(client, self.KEY, run, self.bot.post_reply)
+            experiments._deliver(client, self.KEY, run)
         self.assertEqual(len(messages), 1)
         self.assertNotIn("internal", str(messages))
         self.assertEqual(threadstate.get(self.KEY)["experiment"]["phase"], "sent")
@@ -103,7 +103,7 @@ class ReplyRecordsTest(BotTestCase):
 
     def send_chunk(self, report, thread=None):
         self.client.auth_test.return_value = {"bot_id": "B1"}
-        return slack_delivery.send_chunk(self.client, "C1", thread, report, self.bot.post_reply,
+        return slack_delivery.send_chunk(self.client, "C1", thread, report,
                                          lambda: self.saved.append(json.dumps(report)))
 
     def test_split_channel_post_resumes_only_in_its_first_thread(self):
@@ -148,6 +148,6 @@ class ReplyRecordsTest(BotTestCase):
 
     def test_storage_failure_does_not_repeat_a_delivered_reply(self):
         self.db.mkdir()
-        ts = self.bot.post_reply(self.client, "C1", "100.1", "結果", reply_id="example")
+        ts = slack_delivery.post_reply(self.client, "C1", "100.1", "結果", reply_id="example")
         self.assertEqual(ts, "200.1")
         self.client.chat_postMessage.assert_called_once()

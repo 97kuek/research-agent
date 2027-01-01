@@ -44,7 +44,7 @@ def remember(key, ts, reply):
         research_review.track(channel, owner, reply["target"], thread, request_ts=latest)
 
 
-def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry=False):
+def deliver(client, key, ts, reply, allowed, *, retry=False):
     """呼び出し元がスレッドをロックする。実行やカードの作成は再試行しない。"""
     channel, thread = key.split(":", 1)
     owner, target = reply["owner"], reply["target"]
@@ -70,7 +70,7 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
                 raise PermissionError("返信先の利用条件が変わりました。")
             if reply.get("body_sent"):
                 break
-            if slack_delivery.send_chunk(client, channel, thread, reply, post_reply, save):
+            if slack_delivery.send_chunk(client, channel, thread, reply, save):
                 reply["body_sent"] = True
                 save()
                 break
@@ -104,5 +104,5 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
     if status != "sent" or reply["error"]:
         workspace.hold(outbox)
         return status == "sent"
-    upload_outbox(client, channel, thread, outbox, can_share=can_share)
+    slack_delivery.upload_outbox(client, channel, thread, outbox, can_share=can_share)
     return True

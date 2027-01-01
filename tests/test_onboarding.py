@@ -30,6 +30,8 @@ class OnboardingTest(unittest.TestCase):
         ))
         self.enterContext(patch.object(threadstate, "THREADS_FILE", config.THREADS_FILE))
         self.enterContext(patch.multiple(profiles, CHANNELS_FILE=config.CHANNELS_FILE, WORK_DIR=config.WORK_DIR))
+        self.enterContext(patch.object(onboarding.isolated, "run_once", side_effect=lambda prompt, *_:
+                                     (f'ここが{json.loads(prompt)["用途"]}チャンネルです。', None, False)))
         self.channels = {
             "C1": self.info("C1", "lab-management"),
             "C2": self.info("C2", "paper-comparison"),
@@ -244,13 +246,15 @@ class InvitationTest(BotTestCase):
         self.opening = "この研究はもう進めていますか？"
         self.generation = self.enterContext(patch.object(self.bot, "run_codex", return_value=(self.opening, None, False)))
         self.claude = self.enterContext(patch.object(self.bot, "run_claude", return_value=(self.opening, None, False)))
+        self.enterContext(patch.object(onboarding.isolated.codex, "run_codex", self.generation))
+        self.enterContext(patch.object(onboarding.isolated.claude, "run_claude", self.claude))
 
     def invite(self):
         self.bot.on_join({"channel": "C1", "user": "UBOT", "inviter": "U1"}, self.client, self.context)
 
     def reply(self, suffix, text):
         event = {"channel": "C1", "thread_ts": "100.1", "ts": f"100.{suffix}", "user": "U1", "text": text}
-        with patch.object(self.bot, "post_reply", return_value=f"200.{suffix}"):
+        with patch.object(self.bot.slack_delivery, "post_reply", return_value=f"200.{suffix}"):
             self.bot.on_thread_message(event, self.client, self.context)
 
     def test_bolt_passes_own_joins_but_filters_own_replies(self):
@@ -312,7 +316,7 @@ class InvitationTest(BotTestCase):
         self.client.chat_postMessage.assert_not_called()
         self.client.chat_postEphemeral.assert_not_called()
         self.generation.assert_not_called()
-        with patch.object(self.bot, "post_reply", return_value="110.3") as reply:
+        with patch.object(self.bot.slack_delivery, "post_reply", return_value="110.3") as reply:
             self.bot.on_mention({"channel": "C1", "ts": "110.2", "user": "U1", "text": "<@UBOT> 何ができる？"},
                                 self.client, self.context)
         self.assertIn("何ができる？", self.generation.call_args.args[0])
@@ -380,8 +384,7 @@ class InvitationTest(BotTestCase):
                                            ("長" * 241, False, "応答がありました")]:
                 with self.subTest(failed=failed, expected=expected):
                     self.claude.return_value = (text, None, failed)
-                    message, usage = onboarding._opening(self.client, info, self.KEY, False, self.bot.run_turn,
-                                                         profiles.from_info(info), False)
+                    message, usage = onboarding._opening(info, self.KEY, False, profiles.from_info(info), False)
                     self.assertIn(expected, message)
                     self.assertNotIn(text, message)
                     self.assertIsNone(usage)

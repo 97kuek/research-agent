@@ -41,11 +41,12 @@ class RestartTestCase(BotTestCase):
         self.profile = profiles.Profile("default", "指示", "{}", self.folder / "work")
         self.during_claude = init
         self.enterContext(mock.patch.object(self.bot.config, "ALLOWED_USER_IDS", {"U1"}))
-        self.mocks = {name: mock.Mock() for name in ("stop_leftovers", "socket")}
+        self.mocks = {"stop_leftovers": mock.Mock()}
         self.enterContext(mock.patch.object(profiles, "for_channel", lambda client, channel: self.profile))
         self.enterContext(mock.patch.multiple(
             self.bot, WORK_DIR=self.profile.work_dir,
-            run_claude=self.fake_claude, post_reply=self.fake_post, stop_leftovers=self.mocks["stop_leftovers"]))
+            run_claude=self.fake_claude, stop_leftovers=self.mocks["stop_leftovers"]))
+        self.enterContext(mock.patch.object(self.bot.slack_delivery, "post_reply", self.fake_post))
         self.enterContext(mock.patch.object(self.bot.memory, "start"))
         self.enterContext(mock.patch.object(self.bot.scheduler, "start"))
         self.enterContext(mock.patch.object(self.bot.app, "client", self.client))
@@ -79,12 +80,17 @@ class RestartTestCase(BotTestCase):
         self.bot.handle_request(self.client, event, prompt, model, **kwargs)
 
     def start_bot(self):
-        """bot を起動して、続きのターンが終わるのを待つ。"""
-        with mock.patch.object(self.bot, "_serve_slack", self.mocks["socket"]):
+        """本番と同様に、再開処理が終わるまで Bot の DB 接続を維持する。"""
+        previous = set(threading.enumerate())
+
+        def wait_for_resume():
+            for thread in threading.enumerate():
+                if thread not in previous and thread.name.startswith("resume-"):
+                    thread.join(30)
+                    self.assertFalse(thread.is_alive(), f"再開処理が完了しませんでした。{thread.name}")
+
+        with mock.patch.object(self.bot, "_serve_slack", wait_for_resume):
             self.bot.main()
-        for thread in threading.enumerate():
-            if thread.name.startswith("resume-"):
-                thread.join(30)
 
     def in_bot_process(self, work):
         """work を別のプロセスで動かして、終わるのを待つ。プロセスの終わり方（waitpid の status）を返す。"""

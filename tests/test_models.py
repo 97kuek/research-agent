@@ -21,7 +21,7 @@ class ModelSelectionTest(BotTestCase):
         self.profile = profiles.load("default", {"work_dir": str(self.folder), "model": "Opus"})
         self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {"U1"}))
         self.enterContext(mock.patch.object(self.bot.feedback, "pending", return_value=None))
-        self.enterContext(mock.patch.object(self.bot, "post_reply", return_value="300.1"))
+        self.enterContext(mock.patch.object(self.bot.slack_delivery, "post_reply", return_value="300.1"))
         self.lookup = self.enterContext(mock.patch.object(profiles, "for_channel", return_value=self.profile))
         self.claude = self.enterContext(mock.patch.object(self.bot, "run_claude", return_value=("答え", "C", False)))
         self.codex = self.enterContext(mock.patch.object(self.bot, "run_codex", return_value=("答え", "X", False)))
@@ -50,14 +50,14 @@ class ModelSelectionTest(BotTestCase):
         self.assertTrue(threadstate.get(self.KEY)["mentions_only"])
         self.assertEqual(sessions.get(self.KEY)["codex"]["id"], "session")
         self.client.reset_mock()
-        self.bot.post_reply.reset_mock()
+        self.bot.slack_delivery.post_reply.reset_mock()
         with mock.patch.object(self.bot.attachments, "download") as download:
             self.reply("100.3", "続き")
             self.bot.on_thread_message({"channel": "C1", "ts": "100.4", "user": "U1", "thread_ts": "100.1",
                                         "subtype": "file_share", "files": [{"id": "F1"}]}, self.client, self.context)
             download.assert_not_called()
         self.client.assistant_threads_setStatus.assert_not_called()
-        self.bot.post_reply.assert_not_called()
+        self.bot.slack_delivery.post_reply.assert_not_called()
         self.assertEqual(self.codex.call_count, 2)
         with mock.patch.object(self.bot.attachments, "earlier") as earlier:
             self.mention("100.5", "opus これだけ教えて")
@@ -96,7 +96,7 @@ class ModelSelectionTest(BotTestCase):
             self.assertFalse(worker.is_alive())
         self.assertEqual(threadstate.get(self.KEY)["turns"], {})
         self.claude.assert_not_called()
-        self.bot.post_reply.assert_not_called()
+        self.bot.slack_delivery.post_reply.assert_not_called()
         self.assertNotIn(self.KEY, self.bot._thread_locks)
 
     def test_duplicate_delivery_across_workers_and_cache_eviction(self):
@@ -149,7 +149,7 @@ class ModelSelectionTest(BotTestCase):
                     return "古い回答", "session", False
                 return "改訂版", "session", False
             runner.side_effect = run
-            self.bot.post_reply.reset_mock()
+            self.bot.slack_delivery.post_reply.reset_mock()
             with self.subTest(model=model), ThreadPoolExecutor(3) as workers:
                 first = workers.submit(self.mention, thread, model + " 報告の骨子を考えて", None)
                 self.assertTrue(start.wait(5))
@@ -172,8 +172,8 @@ class ModelSelectionTest(BotTestCase):
                 self.assertIn(report, profile.attachments)
                 self.assertLess(prompt.index(report.name), prompt.index("間違えたこれだ"))
                 self.assertTrue((out / "held" / "初稿.md").is_file())
-                self.bot.post_reply.assert_called_once()
-                self.assertEqual(self.bot.post_reply.call_args.args[3], "改訂版")
+                self.bot.slack_delivery.post_reply.assert_called_once()
+                self.assertEqual(self.bot.slack_delivery.post_reply.call_args.args[3], "改訂版")
                 state = threadstate.get(key)
                 self.assertFalse(state["turns"])
                 self.assertIn([str(report), "U1"], state["context"]["files"])
@@ -342,7 +342,7 @@ class ModelSelectionTest(BotTestCase):
         self.assertEqual(prompt.splitlines()[0], "そうして")
         self.assertIn(question, prompt)
         self.claude.return_value = ("回答", "C", False)
-        with mock.patch.object(self.bot, "post_reply", side_effect=TimeoutError()):
+        with mock.patch.object(self.bot.slack_delivery, "post_reply", side_effect=TimeoutError()):
             self.reply("101.45", "もう一度")
         self.assertIn(question, self.claude.call_args.args[0])
         self.reply("101.5", "じゃあ7件なら？")
@@ -626,9 +626,9 @@ class ModelSelectionTest(BotTestCase):
 
         self.claude.side_effect = ask
         self.client.chat_postMessage.return_value = {"ts": "200.1"}
-        self.bot.post_reply.side_effect = TimeoutError()
+        self.bot.slack_delivery.post_reply.side_effect = TimeoutError()
         self.mention("100.1", "opus 送って", thread=None)
-        self.bot.post_reply.assert_called_once()
+        self.bot.slack_delivery.post_reply.assert_called_once()
         self.client.chat_postMessage.assert_called_once()
         item, = threadstate.get(self.KEY)["approval_messages"]
         self.assertEqual(item["ids"], [approvals.pending(self.KEY)[0]["id"]])
@@ -646,9 +646,9 @@ class ModelSelectionTest(BotTestCase):
         for n, cli_failed in enumerate((True, False)):
             with self.subTest(cli_failed=cli_failed):
                 ts = f"100.{n}"
-                self.bot.post_reply.side_effect = None if cli_failed else TimeoutError()
+                self.bot.slack_delivery.post_reply.side_effect = None if cli_failed else TimeoutError()
                 self.mention(ts, "opus 集計して", thread=None)
-                self.bot.post_reply.side_effect = None
+                self.bot.slack_delivery.post_reply.side_effect = None
                 self.mention(f"200.{n}", "astra 別の質問", thread=ts, user="U2")
                 self.client.files_upload_v2.assert_not_called()
                 outbox = self.claude.call_args.args[3].edit_dir
@@ -664,9 +664,9 @@ class ModelSelectionTest(BotTestCase):
             return "内部の回答", "C", False
 
         self.claude.side_effect = share
-        with mock.patch.object(self.bot, "upload_outbox") as upload:
+        with mock.patch.object(self.bot.slack_delivery, "upload_outbox") as upload:
             self.mention("100.1", "opus 資料をまとめて", thread=None)
-            self.bot.post_reply.assert_not_called()
+            self.bot.slack_delivery.post_reply.assert_not_called()
             upload.assert_not_called()
             self.assertTrue((self.claude.call_args.args[3].edit_dir / "held/private.csv").exists())
         self.claude.side_effect = None
@@ -698,7 +698,7 @@ class ModelSelectionTest(BotTestCase):
                 self.bot.finish_approval(self.client, event, None, None, True, [rid], "200.1")
                 self.claude.assert_not_called()
                 self.codex.assert_not_called()
-                self.assertIn("再開しませんでした", self.bot.post_reply.call_args.args[3])
+                self.assertIn("再開しませんでした", self.bot.slack_delivery.post_reply.call_args.args[3])
                 with mock.patch.dict(os.environ, env):
                     self.assertFalse(approvals.consume(key, "git push"))
 
@@ -717,12 +717,12 @@ class ModelSelectionTest(BotTestCase):
         self.codex.side_effect = codex
         for ts, selection in [("100.1", "sonnet"), ("100.2", "astra")]:
             self.mention(ts, selection + " high 調査")
-            self.assertEqual(self.bot.post_reply.call_args.args[3], "回答")
-            footer = self.bot.post_reply.call_args.kwargs["footer"]
+            self.assertEqual(self.bot.slack_delivery.post_reply.call_args.args[3], "回答")
+            footer = self.bot.slack_delivery.post_reply.call_args.kwargs["footer"]
             self.assertIn(selection.title(), footer)
             self.assertTrue(footer.endswith("(high) / 57 tokens"))
             record = json.loads((self.folder / "usage.jsonl").read_text().splitlines()[-1])
             self.assertEqual((record["effort"], record["total_tokens"]), ("high", 57))
         ids = [json.loads(line)["reply_id"] for line in (self.folder / "usage.jsonl").read_text().splitlines()]
         self.assertEqual(len(set(ids)), 2)
-        self.assertEqual(ids, [call.kwargs["reply_id"] for call in self.bot.post_reply.call_args_list])
+        self.assertEqual(ids, [call.kwargs["reply_id"] for call in self.bot.slack_delivery.post_reply.call_args_list])

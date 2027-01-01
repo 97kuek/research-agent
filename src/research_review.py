@@ -228,7 +228,7 @@ def _review_input(materials, profile, channel, evidence, facts):
     return inputs, read
 
 
-def _analyze(client, run, run_turn, channel, profile, materials, active, evidence, facts):
+def _analyze(client, run, channel, profile, materials, active, evidence, facts):
     ids = {f"G{i}": key for i, key in enumerate(active, 1)}
     materials["管理者の指示"] = {label: active[key] for label, key in ids.items()}
     # 管理者向けの改善を含む棚卸しは管理先のモデルで行う。資料と結果は研究ごとに分ける。
@@ -245,7 +245,7 @@ def _analyze(client, run, run_turn, channel, profile, materials, active, evidenc
     inputs, read = _review_input(materials, profile, channel, evidence, facts)
     payload = json.dumps(inputs, ensure_ascii=False, separators=(",", ":"))
     usage = Usage(key, model, effort, task="review")
-    return isolated.run(client, run_turn, channel, model, usage, prompt, payload,
+    return isolated.run(model, usage, prompt, payload,
                         lambda text: _parse(text, materials, ids), read_metrics=read)
 
 
@@ -254,7 +254,7 @@ def _current(store, run):
             and run["channel"] == config.ADMIN_CHANNEL_ID)
 
 
-def _channel(client, store, run, run_turn, channel, state):
+def _channel(client, store, run, channel, state):
     if not _current(store, run):
         return "access_changed"
     key = "_research_review:" + channel
@@ -305,7 +305,7 @@ def _channel(client, store, run, run_turn, channel, state):
         if can_share and (pending := manager.pending_for(channel, client=client)):
             materials["管理者の確認待ち"] = pending
         selected, result, admin = _analyze(
-            client, run, run_turn, channel, profile, materials, active, evidence, facts)
+            client, run, channel, profile, materials, active, evidence, facts)
 
         def check_access(source=None):
             if (not _current(store, run) or owner not in config.ALLOWED_USER_IDS
@@ -356,14 +356,14 @@ def _channel(client, store, run, run_turn, channel, state):
     return status
 
 
-def execute(client, store, run, run_turn):
+def execute(client, store, run):
     targets = threadstate.review_targets(include_experiments_for=config.ALLOWED_USER_IDS)
     results = set()
     for channel, state in targets.items():
         try:
-            results.add(_channel(client, store, run, run_turn, channel, state))
+            results.add(_channel(client, store, run, channel, state))
         except Exception as exc:
             log.warning("nightly review failed (%s)", type(exc).__name__)
             results.add("failed")
-    results.update(memory_review.execute(client, run, run_turn, lambda: _current(store, run)))
+    results.update(memory_review.execute(client, run, lambda: _current(store, run)))
     return next((s for s in ("unconfirmed", "failed", "access_changed", "sent", "reviewed") if s in results), "skipped")

@@ -145,7 +145,7 @@ class TurnTest(RestartTestCase):
         self.request()
         replies = self.client.conversations_replies
         replies.return_value = [{"messages": [message("201.1", files=["retry.md"])]}]
-        with mock.patch.object(self.bot, "post_reply", side_effect=TimeoutError):
+        with mock.patch.object(self.bot.slack_delivery, "post_reply", side_effect=TimeoutError):
             self.request(ts="202.1")
         self.request(ts="203.1")
         self.assertEqual(replies.call_args.kwargs["oldest"], "200.1")

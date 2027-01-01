@@ -880,7 +880,7 @@ class ControlsTest(BotTestCase):
                     dict(name="propose_improvement", arguments={})]
         with (mock.patch.object(request_tools, "read_requests", return_value=requests),
               mock.patch.object(controls, "submit_admin", return_value="提案を送りました。"),
-              mock.patch.object(self.bot, "post_reply", side_effect=TimeoutError())):
+              mock.patch.object(self.bot.slack_delivery, "post_reply", side_effect=TimeoutError())):
             self.request(None, {}, ts="100.2")
         self.assertIsNone(controls.matching_card(self.KEY, self.owner, "experiment", old["ts"], old["token"]))
 
@@ -917,17 +917,31 @@ class ControlsTest(BotTestCase):
         self.assertNotIn("private", notice["text"])
         self.assertNotIn("experiment_cards", threadstate.get(self.KEY))
 
+        # 先に出す本文の受領が不明な場合も、後続の予定で同じ本文を繰り返さない。
+        proposals = [dict(name="propose_experiment", arguments={**args, "include_answer": True}),
+                     dict(name="schedule_task", arguments={**self.schedule, "timezone": "Asia/Tokyo",
+                                                          "include_answer": True})]
+        posted = self.client.chat_postMessage
+        posted.reset_mock()
+        posted.side_effect = [TimeoutError(), {"ts": "201.2"}, {"ts": "201.3"}]
+        with mock.patch.object(request_tools, "read_requests", return_value=proposals):
+            self.request(None, {}, "100.2")
+        texts = [c.kwargs["text"] for c in posted.call_args_list]
+        self.assertEqual(texts.count("応答"), 1)
+        self.assertIn("登録", texts[-1])
+
     def test_admin_can_request_a_known_model_without_enabling_research_tools(self):
         updates = controls.model_updates
         with (mock.patch.multiple(config, ADMIN_CHANNEL_ID="C1", ADMIN_MODEL="astra"),
               mock.patch.dict(config.MODELS),
               mock.patch.object(profiles, "current", return_value=self.profile),
+              mock.patch.object(profiles, "from_info", return_value=self.profile),
               mock.patch.object(updates.model_catalog, "discover", return_value={}),
               mock.patch.object(updates, "_available", return_value=True) as check):
             self.request("propose_default_model", {"model": "Sol", "pending_message": "確認待ちです。",
                                                    "approved_message": "承認されました。ここでも次の依頼から使えます。"})
-            _, profile, context = self.runs[-1]
-            self.assertIn("propose_default_model", profile.prompt)
+            _, _, context = self.runs[-1]
+            self.assertIn("propose_default_model", {t["name"] for t in request_tools._tools(context)})
             self.assertFalse(context["experiments"])
             check.assert_called_once_with(config.MODELS["sol"], "medium")
             self.client.chat_postMessage.assert_called_once()
@@ -998,8 +1012,9 @@ class ControlsTest(BotTestCase):
                 prompt, profile, context = self.runs[-1]
                 self.assertTrue(context["paper"])
                 self.assertFalse(context["experiments"])
-                self.assertNotIn("propose_experiment", profile.prompt)
-                self.assertIn("prepare_paper_figure", profile.prompt)
+                tools = {t["name"] for t in request_tools._tools(context)}
+                self.assertNotIn("propose_experiment", tools)
+                self.assertIn("prepare_paper_figure", tools)
                 self.assertIn("100 mm", prompt)
                 publish.assert_called_with(self.client, self.KEY, self.owner, target, paper)
             self.assertEqual(publish.call_count, 2)
@@ -1007,4 +1022,4 @@ class ControlsTest(BotTestCase):
             self.owner = "U2"
             self.request(None, {}, "100.3")
             self.assertFalse(self.runs[-1][2]["paper"])
-            self.assertNotIn("prepare_paper_figure", self.runs[-1][1].prompt)
+            self.assertNotIn("prepare_paper_figure", {t["name"] for t in request_tools._tools(self.runs[-1][2])})

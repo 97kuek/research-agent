@@ -30,7 +30,7 @@ class MemoryTurnsTest(BotTestCase):
 
     def ask(self, user, ts, text, run, model="opus"):
         event = {"channel": "C1", "thread_ts": "100.1", "ts": ts, "user": user}
-        with patch.object(self.bot, "run_turn", side_effect=run):
+        with patch.multiple(self.bot, run_claude=run, run_codex=run):
             self.bot.handle_request(self.client, event, text, model)
 
     def tools(self, profile, env):
@@ -53,7 +53,7 @@ class MemoryTurnsTest(BotTestCase):
         self.store.save("T1", "U2", "personal", "個別の好み")
         seen = []
 
-        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
+        def run(prompt, resume, model, profile, on_event, env):
             items = self.tools(profile, env)("read_memory")["items"]
             seen.append([item["text"] for item in items])
             return (seen[-1][0] if items else "共有中のメモリーはありません。"), "session", False
@@ -86,7 +86,7 @@ class MemoryTurnsTest(BotTestCase):
         seen = {}
         answer = "ユウさんとお呼びします。比較は表でまとめます。ゼミは金曜日です。"
 
-        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
+        def run(prompt, resume, model, profile, on_event, env):
             call = self.tools(profile, env)
             for scope in ("shared", "personal"):
                 seen[scope] = call("read_memory", scope=scope)["items"]
@@ -120,7 +120,7 @@ class MemoryTurnsTest(BotTestCase):
         text = "表で比較する。\n結論は先に。"
         self.store.save("T1", "U1", "personal", text)
 
-        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
+        def run(prompt, resume, model, profile, on_event, env):
             call = self.tools(profile, env)
             call("read_memory", scope="personal")
             call("manage_memory", kind="personal", action="forget", basis="stated", previous=text)
@@ -134,7 +134,7 @@ class MemoryTurnsTest(BotTestCase):
 
     def test_name_and_style_are_saved_in_one_turn_and_can_be_confirmed_after_switching_models(self):
         results = []
-        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
+        def run(prompt, resume, model, profile, on_event, env):
             call = self.tools(profile, env)
             if not results:
                 results.append(call("manage_memory", kind="personal", text="ユウさん", use="style", section="呼び名", basis="stated"))
@@ -168,7 +168,7 @@ class MemoryTurnsTest(BotTestCase):
         self.store.save("T1", "U1", "personal", "ユウさん", section="呼び名", use="style", targets={"C1": self.target})
         seen = []
 
-        def run(client, channel, thread, prompt, resume, model, profile, *args, **options):
+        def run(prompt, resume, model, profile, on_event, env):
             seen.append((resume, profile.turn_input(prompt)))
             return "回答", "session", False
 
@@ -225,13 +225,13 @@ class MemoryTurnsTest(BotTestCase):
         item = self.share("予約は佐藤さん")
         read = []
 
-        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
+        def run(prompt, resume, model, profile, on_event, env):
             read.append(self.tools(profile, env)("read_memory"))
             self.store.delete("T1", "U1", item["id"], item["version"], shared=True)
             return "佐藤さん", "old", False
 
         self.ask("U2", "101.1", "別の質問", lambda *a, **kw: ("回答", "original", False))
-        def ordinary(client, channel, thread, prompt, resume, *a, **kw):
+        def ordinary(prompt, resume, *a):
             self.assertEqual(resume, "original")
             return "回答", "original", False
         self.ask("U2", "102.1", "その続き", ordinary)
@@ -247,7 +247,7 @@ class MemoryTurnsTest(BotTestCase):
     def test_revoked_shared_text_never_becomes_a_personal_draft(self):
         item = self.share("機器の予約は佐藤さん")
 
-        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
+        def run(prompt, resume, model, profile, on_event, env):
             call = self.tools(profile, env)
             call("read_memory")
             call("manage_memory", kind="personal", basis="stated", text=item["text"], denied=True)
@@ -263,7 +263,7 @@ class MemoryTurnsTest(BotTestCase):
     def test_model_can_identify_the_shared_item_to_revise_but_cannot_publish_it(self):
         self.share("機器の予約は佐藤さん")
 
-        def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
+        def run(prompt, resume, model, profile, on_event, env):
             call = self.tools(profile, env)
             previous = call("read_memory")["items"][0]["text"]
             call("manage_memory", kind="share", previous=previous, text="機器の予約は田中さん")

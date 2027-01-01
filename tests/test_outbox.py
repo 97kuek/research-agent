@@ -31,7 +31,7 @@ class DeliveryTest(BotTestCase):
             ("添付上限", 12, [TimeoutError(), *[{"ok": True}] * 9], range(1, 10)),
         )
         for limit, count, responses, confirmed in cases:
-            with self.subTest(limit=limit), mock.patch.object(self.bot, "MAX_ATTACHMENT_BYTES", 1):
+            with self.subTest(limit=limit), mock.patch.object(self.bot.config, "MAX_ATTACHMENT_BYTES", 1):
                 outbox = workspace.outbox_dir(self.folder, limit)
                 outbox.mkdir(parents=True)
                 names = [f"{i:02}.csv" for i in range(count)]
@@ -45,8 +45,8 @@ class DeliveryTest(BotTestCase):
                 else:
                     client.chat_postMessage.side_effect = TimeoutError()
 
-                self.bot.upload_outbox(client, "C1", "100.1", outbox)
-                self.bot.upload_outbox(client, "C1", "100.1", outbox)
+                self.bot.slack_delivery.upload_outbox(client, "C1", "100.1", outbox)
+                self.bot.slack_delivery.upload_outbox(client, "C1", "100.1", outbox)
                 attempted = [call.kwargs["filename"] for call in client.files_upload_v2.call_args_list]
                 self.assertEqual(attempted, names[:len(responses)])
                 sent = [names[i] for i in confirmed]
@@ -70,8 +70,8 @@ class DeliveryTest(BotTestCase):
             (outbox / name).write_text("result")
         client = mock.Mock()
         client.files_upload_v2.return_value = {"ok": False}
-        with mock.patch.object(self.bot, "post_reply") as post:
-            self.bot.upload_outbox(client, "C1", "100.1", outbox, can_share=mock.Mock(side_effect=[True, False]))
+        with mock.patch.object(self.bot.slack_delivery, "post_reply") as post:
+            self.bot.slack_delivery.upload_outbox(client, "C1", "100.1", outbox, can_share=mock.Mock(side_effect=[True, False]))
         client.files_upload_v2.assert_called_once()
         post.assert_not_called()
         self.assertEqual(workspace.unsent(outbox), [])

@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import config, controls, experiment_records, experiment_run, figure_candidates, figures
-from . import memory, request_tools, research_memory, skill_execution, skill_settings, skills, slack_reader
+from . import isolated, memory, request_tools, research_memory, skill_execution, skill_settings, skills, slack_reader
 from .prompts import experiment_result, render
 from .usage import Usage
 
@@ -78,7 +78,7 @@ def _candidates(run):
     return {}
 
 
-def prepare(client, key, run, profile, tail, points, run_turn):
+def prepare(client, key, run, profile, tail, points):
     """本文・図・次の実験案を一緒に保存できる形で返す。送信の再試行時は呼ばない。"""
     code = run["code"]
     parts = []
@@ -91,7 +91,7 @@ def prepare(client, key, run, profile, tail, points, run_turn):
         try:
             groups = figures.series(points)
             points.clear()  # 時間のかかる分析中は、集計前の行を保持しない。
-            result, usage, proposals = _analyze(client, key, run, profile, tail, run_turn, groups)
+            result, usage, proposals = _analyze(client, key, run, profile, tail, groups)
             parts.append(result or _ANALYSIS_FAILED)
         except Exception:
             log.exception("experiment analysis failed")
@@ -117,7 +117,7 @@ def _report_profile(profile, root, effort):
                    effort=effort, request_dir=root, transient=True)
 
 
-def _analyze(client, key, run, profile, tail, run_turn, groups):
+def _analyze(client, key, run, profile, tail, groups):
     """終了時のモデルで記録を分析し、本文、利用量、次の提案や確認済みの図を返す。"""
     channel, thread = key.split(":", 1)
     choice = run.get("report_settings", run)
@@ -189,7 +189,7 @@ def _analyze(client, key, run, profile, tail, run_turn, groups):
                                        authorized=lambda: experiment_run.current_profile(client, run)):
                 # 呼び名・口調やメモリーの参照方法は、返信を作るモデルだけに渡す。
                 main = memories.profile(replace(review, prompt=review.prompt + skills.instructions(ctx)))
-                result, _, failed = run_turn(client, channel, thread, prompt, None, choice["model"], main, usage, env, 0)
+                result, _, failed = isolated.run_once(prompt, choice["model"], main, usage, env)
         except Exception as exc:
             usage.failed(exc)
             log.error("experiment analysis failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)

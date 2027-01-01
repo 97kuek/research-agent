@@ -20,7 +20,7 @@ KEY = "C1:100.1"
 
 class ResumeTest(RestartTestCase):
     def defer_reply(self):
-        with mock.patch.object(self.bot, "post_reply", side_effect=ConnectionRefusedError()):
+        with mock.patch.object(self.bot.slack_delivery, "post_reply", side_effect=ConnectionRefusedError()):
             self.request()
         return threadstate.get(KEY)["replies"]["200.1"]
 
@@ -60,7 +60,7 @@ class ResumeTest(RestartTestCase):
             die()
 
         def request():
-            with (mock.patch.object(self.bot, "post_reply", accepted),
+            with (mock.patch.object(self.bot.slack_delivery, "post_reply", accepted),
                   mock.patch("src.config.SLACK_CHUNK", 1)):
                 self.request()
 
@@ -222,7 +222,7 @@ class NotResumedTest(RestartTestCase):
 
     def test_killed_after_the_reply_was_posted(self):
         # 返信後に添付を送るところで止まっても、届けた回答は生成し直さない。
-        with mock.patch.object(self.bot, "upload_outbox", side_effect=lambda *args, **kwargs: die()):
+        with mock.patch.object(self.bot.slack_delivery, "upload_outbox", side_effect=lambda *args, **kwargs: die()):
             self.killed_in(self.request)
         self.assertEqual(self.posts()[0], REPLY)
         self.assert_nothing_resumed()

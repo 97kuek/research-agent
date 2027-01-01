@@ -67,14 +67,11 @@ def _welcome(text):
     return text
 
 
-def _opening(client, info, key, admin, run_turn, profile, configured):
+def _opening(info, key, admin, profile, configured):
     """初回は接続先や研究資料を開かず、チャンネルの情報だけで声をかける。"""
-    channel, ts = key.split(":", 1)
     model = usage = None
     try:
-        if not profile or not run_turn:
-            return _connection_help(admin), None
-        model, effort = model_updates.defaults_for(channel, profile, register=True)
+        model, effort = model_updates.defaults_for(info["id"], profile, register=True)
         details = {"用途": "管理" if admin else "研究", "チャンネル名": info["name"]}
         if not admin:
             details["既存の研究フォルダを指定済み"] = configured
@@ -84,7 +81,7 @@ def _opening(client, info, key, admin, run_turn, profile, configured):
         prompt = render("welcome")
         payload = json.dumps(details, ensure_ascii=False)
         usage = Usage(key, model, effort, task="onboarding")
-        text = isolated.run(client, run_turn, channel, model, usage, prompt, payload, _welcome, thread=ts)
+        text = isolated.run(model, usage, prompt, payload, _welcome)
         if text is None:
             question = "ここが管理チャンネルです。何を試しますか？" if admin else "この研究で何を確かめたいですか？"
             return f"{config.MODELS[model]['label']} から応答がありました。\n{question}", None
@@ -94,10 +91,10 @@ def _opening(client, info, key, admin, run_turn, profile, configured):
         return _connection_help(admin, model, usage.failure if usage else None), None
 
 
-def _greet(client, info, ts, inviter, admin, run_turn, profile, configured):
+def _greet(client, info, ts, inviter, admin, profile, configured):
     channel = info["id"]
     key = sessions.thread_key(channel, ts)
-    message, usage = _opening(client, info, key, admin, run_turn, profile, configured)
+    message, usage = _opening(info, key, admin, profile, configured)
     latest = slack_reader.internal_channel(client, channel)
     if (not latest or inviter not in config.ALLOWED_USER_IDS
             or admin != (channel == config.ADMIN_CHANNEL_ID) or profiles.from_info(latest) != profile):
@@ -133,11 +130,11 @@ def intro(state, channel, profile):
     return text
 
 
-def joined(client, event, bot_user_id, *, run_turn=None):
+def joined(client, event, bot_user_id):
     channel, inviter = event.get("channel"), event.get("inviter")
     if not channel or not bot_user_id or event.get("user") != bot_user_id or inviter not in config.ALLOWED_USER_IDS:
         return
-    _start(client, channel, inviter, run_turn=run_turn)
+    _start(client, channel, inviter)
 
 
 def _notice(admin):
@@ -153,7 +150,7 @@ def _notice(admin):
     return "\n".join(lines)
 
 
-def _start(client, channel, inviter, *, expected=None, run_turn=None):
+def _start(client, channel, inviter, *, expected=None):
     # 同じ招待の参加イベントと参加メッセージが別々のスレッドで届くことがある。
     with _lock:
         state = threadstate.get(_KEY)
@@ -222,7 +219,7 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
             sessions.register(key)
     # モデルや Slack を待っている間に、別のチャンネルの招待も受け付ける。
     try:
-        _greet(client, info, ts, inviter, admin, run_turn, profile, configured)
+        _greet(client, info, ts, inviter, admin, profile, configured)
     except Exception as exc:
         log.warning("welcome reply unconfirmed for %s (%s)", channel, type(exc).__name__)
 
@@ -249,11 +246,10 @@ def offer_setup(client, channel, owner):
     client.chat_postEphemeral(user=owner, channel=channel, text=text, blocks=blocks)
 
 
-def respond(client, body, *, run_turn=None):
+def respond(client, body):
     channel, owner = body["channel"]["id"], body["user"]["id"]
     action = body["actions"][0]
     if owner not in config.ALLOWED_USER_IDS or action.get("value") != channel:
         return
     if action["action_id"] in ("setup_research", "setup_admin"):
-        return _start(client, channel, owner, expected=action["action_id"].removeprefix("setup_"),
-                      run_turn=run_turn)
+        return _start(client, channel, owner, expected=action["action_id"].removeprefix("setup_"))

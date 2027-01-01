@@ -22,7 +22,7 @@ from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
 from . import memory, memory_ui, notion, onboarding, profiles, reply_records, request_tools, review_card
-from . import replies, scheduler, sessions, slack_reader, threadstate, workspace
+from . import replies, scheduler, sessions, slack_delivery, slack_reader, threadstate, workspace
 from .approval_cards import (
     clear_approval_messages,
     finish_feedback,
@@ -39,8 +39,6 @@ from .config import (
     EFFORT_PATTERN,
     EFFORTS,
     LISTENER_WORKERS,
-    MAX_ATTACHMENT_BYTES,
-    MAX_UPLOADS,
     MODELS,
     REJECT_ACTION,
     RESTART_GIVE_UP,
@@ -56,7 +54,7 @@ from .config import (
     WORK_DIR,
 )
 from .prompts import render
-from .slack_delivery import post_reply, slack_configuration_error
+from .slack_delivery import slack_configuration_error
 from .status import StatusReporter
 from .turn import Turn, thread_settings
 from .usage import Usage
@@ -185,11 +183,11 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
                 show_saved_feedback(client, key, draft)
             elif draft.get("commit"):
                 hint = "操作ボタンが見当たらない場合は「差分を再表示」と返信してください。" if draft["remote"] else ""
-                post_reply(client, channel, thread_ts, "保存済みです。" + hint)
+                slack_delivery.post_reply(client, channel, thread_ts, "保存済みです。" + hint)
             elif answer == "差分を再表示":
                 post_proposal(client, channel, thread_ts, False, refresh=True)
             elif answer == "承認":
-                post_reply(client, channel, thread_ts, "差分を確認し、ボタンで承認してください。見当たらない場合は「差分を再表示」と返信してください。")
+                slack_delivery.post_reply(client, channel, thread_ts, "差分を確認し、ボタンで承認してください。見当たらない場合は「差分を再表示」と返信してください。")
             else:
                 handle_request(client, event, prompt, model, effort, feedback_mode=True)
             return
@@ -203,7 +201,7 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
                     return
             if not question or question["scope"] != controls.scope(profile):
                 if _posted_approvals(state, event):
-                    post_reply(client, channel, thread_ts, "コマンドを確認し、承認ボタンを押してください。")
+                    slack_delivery.post_reply(client, channel, thread_ts, "コマンドを確認し、承認ボタンを押してください。")
                 else:
                     client.chat_postEphemeral(channel=channel, thread_ts=thread_ts, user=event["user"],
                                               text="この投稿より前に、あなたが回答できる承認依頼はありません。")
@@ -287,59 +285,6 @@ def finish_approval(client, event, model, effort, approve, ids, message_ts):
             approvals.revoke_unused(key, items)
 
 
-def upload_outbox(client, channel, thread_ts, outbox, *, can_share=None):
-    """対話も定期実行も、送信を確認できない資料は保留し、次の返信に混ぜない。"""
-    def allowed():
-        try:
-            return can_share is None or can_share()
-        except Exception as exc:
-            log.warning("attachment destination unconfirmed (%s)", type(exc).__name__)
-            return False
-
-    try:
-        files = workspace.unsent(outbox)
-    except (OSError, ValueError):
-        log.exception("failed to list attachments")
-        workspace.hold(outbox)
-        return
-    notices = []
-    blocked = False
-    for index, path in enumerate(files):
-        sent = False
-        try:
-            if blocked or index >= MAX_UPLOADS:
-                continue
-            if path.stat().st_size > MAX_ATTACHMENT_BYTES:
-                notices.append(f"{path.name} は容量の上限を超えたため添付しませんでした。")
-            elif not allowed():
-                blocked = True
-            else:
-                response = client.files_upload_v2(channel=channel, thread_ts=thread_ts, file=str(path),
-                                                  filename=path.name, title=path.name)
-                sent = response.get("ok") is True
-                if not sent:
-                    notices.append(f"{path.name} の添付を確認できませんでした。")
-        except Exception:
-            log.exception("failed to upload %s", path)
-            notices.append(f"{path.name} の添付を確認できませんでした。")
-        finally:
-            try:
-                workspace.archive(path, sent=sent)
-            except (OSError, ValueError):
-                log.exception("failed to archive %s", path)
-                notices.append(f"{path.name} の送信状態を記録できませんでした。")
-    if extra := files[MAX_UPLOADS:]:
-        names = "、".join(path.name for path in extra[:3])
-        rest = f" ほか{len(extra) - 3}件" if len(extra) > 3 else ""
-        notices.append(f"添付上限（{MAX_UPLOADS}件）を超えたため保留しました。{names}{rest}")
-    if notices and not blocked and allowed():
-        # 補足通知の通信エラーで、配信済みの本文を「送信結果不明」に戻さない。
-        try:
-            post_reply(client, channel, thread_ts, "\n".join(notices))
-        except Exception:
-            log.exception("failed to post attachment notice")
-
-
 def thread_brief(client, key, state, target, *, parent=None, prompt=""):
     """実験名は実験ノートと同じ権限で、通常の題は親投稿の投稿者を照合して渡す。"""
     channel, thread_ts = key.split(":", 1)
@@ -386,25 +331,25 @@ def thread_brief(client, key, state, target, *, parent=None, prompt=""):
     return describe(title, brief["url"])
 
 
-def run_turn(client, channel, thread_ts, prompt, resume, model, profile, usage, env, continues, *, on_session=None):
-    """選択した CLI を動かす。時間切れになったら、同じセッションで continues 回まで続きをさせる。"""
-    spec = MODELS[model]
-    runner = run_codex if spec["provider"] == "codex" else run_claude
-    session = resume
+def run_turn(turn, usage, session):
+    """時間切れの場合は、会話を引き継げるときだけ同じセッションで続きを試す。"""
+    prompt, profile = turn.inputs(session)
+    continues = 0 if turn.feedback or profile.transient else TIMEOUT_CONTINUES
+    runner = run_codex if turn.provider == "codex" else run_claude
 
     def track(event):
         nonlocal session
         usage.on_event(event)
         if (new := event.get("session_id")) and new != session:
             session = new
-            if on_session:
-                on_session(new)
+            if not turn.feedback:
+                turn.save_session(new)
 
     minutes = TIMEOUT_SEC // 60
     for attempt in range(continues + 1):
         usage.start_attempt()
         try:
-            return runner(prompt, session, spec["id"], profile, track, env)
+            return runner(prompt, session, MODELS[turn.model]["id"], profile, track, turn.env)
         except subprocess.TimeoutExpired as exc:
             usage.failed(exc)
             log.warning("CLI timeout reply_id=%s attempt=%d", usage.reply_id, attempt + 1)
@@ -412,7 +357,7 @@ def run_turn(client, channel, thread_ts, prompt, resume, model, profile, usage, 
             if usage.delegated:
                 break
             if attempt < continues:
-                post_reply(client, channel, thread_ts, TIMEOUT_NOTICE.format(minutes=minutes))
+                slack_delivery.post_reply(turn.client, turn.channel, turn.thread, TIMEOUT_NOTICE.format(minutes=minutes))
                 prompt = render("timeout", minutes=minutes)
     return TIMEOUT_GIVE_UP.format(minutes=minutes, times=attempt + 1), session, True
 
@@ -422,7 +367,7 @@ def _request_profile(client, channel, thread_ts, *, approving=False):
     if profile is None:
         message = ("実行先を確認できず、操作はまだ始まっていません。少し待って同じ承認ボタンを押してください。"
                    if approving else "チャンネルと作業場を確認できません。時間をおいてもう一度お試しください。")
-        post_reply(client, channel, thread_ts, message)
+        slack_delivery.post_reply(client, channel, thread_ts, message)
     return profile
 
 
@@ -430,7 +375,7 @@ def _cancel_approval(turn, reason):
     if turn.approval_ids:
         approvals.withdraw(turn.key, turn.approval_ids, owner=turn.owner)
         clear_approval_messages(turn.client, turn.channel, turn.key, turn.approval_ids)
-    post_reply(turn.client, turn.channel, turn.thread, reason)
+    slack_delivery.post_reply(turn.client, turn.channel, turn.thread, reason)
 
 
 def _ready_to_run(turn, current, *, automatic, waited):
@@ -485,7 +430,7 @@ def handle_request(client, event, prompt, model, effort=None, *, feedback_mode=F
     turn = Turn(client, event, config.ALLOWED_USER_IDS, profile, selected, model, effort,
                 feedback_mode=feedback_mode, approval=approval, saved=saved)
     if saved is not None and (turn.scope != saved.get("scope") or turn.target != saved.get("target")):
-        post_reply(client, channel, thread, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
+        slack_delivery.post_reply(client, channel, thread, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
     if not feedback_mode and ("model" not in selected or "effort" not in selected):
         threadstate.update(key, model=turn.model, effort=turn.profile.effort)
@@ -520,18 +465,12 @@ class _Outcome:
 
 def _run_conversation(turn, usage):
     """再開できない会話を補い、実行中の追記は送信前に同じセッションへ渡す。"""
-    def execute(session):
-        prompt, inputs = turn.inputs(session)
-        return run_turn(turn.client, turn.channel, turn.thread, prompt, session, turn.model, inputs, usage, turn.env,
-                        0 if turn.feedback or inputs.transient else TIMEOUT_CONTINUES,
-                        on_session=None if turn.feedback else turn.save_session)
-
-    result, session, error = execute(turn.resume)
+    result, session, error = run_turn(turn, usage, turn.resume)
     if turn.provider == "claude" and error and turn.resume and "No conversation found" in result:
         log.warning("session unavailable, starting a new one reply_id=%s", usage.reply_id)
-        result, session, error = execute(None)
+        result, session, error = run_turn(turn, usage, None)
     while session and not error and turn.take_followups(usage.reply_id, _has_followups):
-        result, session, error = execute(session)
+        result, session, error = run_turn(turn, usage, session)
     return result, session, error
 
 
@@ -620,14 +559,14 @@ def _deliver_turn(turn, outcome, usage, status):
     try:
         if turn.feedback:
             try:
-                post_reply(client, channel, thread, outcome.text, **usage.reply_fields())
+                slack_delivery.post_reply(client, channel, thread, outcome.text, **usage.reply_fields())
             finally:
                 post_proposal(client, channel, thread, outcome.error)
         elif outcome.requests:
             _deliver_actions(turn, outcome, usage, status)
         else:
             reply = turn.reply(outcome.text, usage, outcome.error)
-            if not replies.deliver(client, key, ts, reply, config.ALLOWED_USER_IDS, post_reply, upload_outbox):
+            if not replies.deliver(client, key, ts, reply, config.ALLOWED_USER_IDS):
                 status.clear()
     except Exception:
         log.exception("failed to post reply")
@@ -651,12 +590,12 @@ def _deliver_actions(turn, outcome, usage, status):
     )
     if owner in config.ALLOWED_USER_IDS and not turn.memories.restricted:
         replies.remember(key, turn.ts, turn.reply(result, usage, outcome.error))
-    upload_outbox(client, turn.channel, turn.thread, turn.outbox, can_share=turn.can_share)
+    slack_delivery.upload_outbox(client, turn.channel, turn.thread, turn.outbox, can_share=turn.can_share)
     if figure is not None and owner in config.ALLOWED_USER_IDS:
         try:
             experiments.publish_figure(client, key, owner, turn.target, figure)
         except ValueError as exc:
-            post_reply(client, turn.channel, turn.thread, str(exc))
+            slack_delivery.post_reply(client, turn.channel, turn.thread, str(exc))
 
 
 def retry_replies(client):
@@ -668,7 +607,7 @@ def retry_replies(client):
         try:
             reply = threadstate.get(key).get("replies", {}).get(ts)
             if reply and reply.get("retry_at", 0) <= time.time():
-                replies.deliver(client, key, ts, reply, config.ALLOWED_USER_IDS, post_reply, upload_outbox, retry=True)
+                replies.deliver(client, key, ts, reply, config.ALLOWED_USER_IDS, retry=True)
         except Exception:
             log.exception("could not resume reply delivery")
         finally:
@@ -683,10 +622,12 @@ def _deliver_answer(client, key, answer, requests, usage, status, *, owner, mode
     recorded = False
 
     def send_answer():
-        nonlocal recorded
-        post_reply(client, channel, thread, answer, **usage.reply_fields())
+        nonlocal answer, recorded
+        # 受領が不明な本文を次のカードでもう一度送らない。
+        text, answer = answer, None
+        slack_delivery.post_reply(client, channel, thread, text, **usage.reply_fields())
         recorded = True
-        shown.append(answer)
+        shown.append(text)
 
     cards, admin = [], []
     figure = None
@@ -718,7 +659,7 @@ def _deliver_answer(client, key, answer, requests, usage, status, *, owner, mode
         receipt, notice = controls.offer_card(client, key, owner, *choice, target, item, rows, before_card=before)
         log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id, "not_confirmed" if notice else "sent")
         if notice:
-            post_reply(client, channel, thread, notice)
+            slack_delivery.post_reply(client, channel, thread, notice)
             shown.append(notice)
             continue
         shown.append(receipt.text)
@@ -754,7 +695,7 @@ def resume_thread(key, turns):
     if fresh:
         lines.append(RESTART_NOTICE)
     try:
-        post_reply(client, channel, thread_ts, "\n".join(lines))
+        slack_delivery.post_reply(client, channel, thread_ts, "\n".join(lines))
     except Exception:
         log.exception("failed to post the restart notice to %s", key)
     for ts, turn in fresh.items():
@@ -856,13 +797,13 @@ def on_research_review(ack, body, client, respond):
 
 @app.event("member_joined_channel")
 def on_join(event, client, context):
-    onboarding.joined(client, event, context.bot_user_id, run_turn=run_turn)
+    onboarding.joined(client, event, context.bot_user_id)
 
 
 @app.action(re.compile(r"^setup_(admin|research)$"))
 def on_setup(ack, body, client):
     ack()
-    onboarding.respond(client, body, run_turn=run_turn)
+    onboarding.respond(client, body)
 
 
 def _show_memory(client, event, memories, **options):
@@ -872,13 +813,13 @@ def _show_memory(client, event, memories, **options):
         if memory.enabled():
             memory.exclude(channel, ts, *memories.followups)
         if not options:
-            post_reply(client, channel, thread, "共有申請を確認できませんでした。共有したい内容をもう一度教えてください。")
+            slack_delivery.post_reply(client, channel, thread, "共有申請を確認できませんでした。共有したい内容をもう一度教えてください。")
             return
         memory_ui.show(client, owner, channel, thread=thread, ts=ts,
                        target=memories.target, refs=memories.refs, **options)
     except Exception as exc:
         log.warning("memory operation unconfirmed (%s)", type(exc).__name__)
-        post_reply(client, channel, thread, "共有申請の結果を確認できませんでした。最新の申請状況を確認してください。")
+        slack_delivery.post_reply(client, channel, thread, "共有申請の結果を確認できませんでした。最新の申請状況を確認してください。")
 
 
 @app.event("app_mention")
@@ -912,7 +853,7 @@ def on_mention(event, client, context=None):
                 or (effort and effort != current_effort)
             )
             if changing or (feedback.pending() or {}).get("thread") == key:
-                post_reply(client, channel, thread_ts, "先にこのスレッドの承認待ちか修正案に回答してください。")
+                slack_delivery.post_reply(client, channel, thread_ts, "先にこのスレッドの承認待ちか修正案に回答してください。")
                 return
             with threadstate.edit(key) as thread:
                 experiments.capture_report_settings(thread)
@@ -1013,7 +954,7 @@ def _start():
         notion.account()  # 削除・変更された鍵に紐づく連携を無効にする。
     model_updates.restore()
     unfinished = threadstate.take_unfinished_turns()
-    scheduler.start(app.client, run_turn, post_reply, upload_outbox, retry_replies)
+    scheduler.start(app.client, retry_replies)
     for key, turns in unfinished.items():
         threading.Thread(target=resume_thread, args=(key, turns), daemon=True, name=f"resume-{key}").start()
     _serve_slack()

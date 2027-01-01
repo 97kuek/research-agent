@@ -29,12 +29,10 @@ class ResearchReviewTest(unittest.TestCase):
         self.client.conversations_info.return_value = dict(channel=self.info)
         self.store = controls.store()
         self.store.sync_review(owner="U1", channel="C9", timezone="Asia/Tokyo", now=MIDNIGHT - 1)
-        self.turn = Mock(return_value=(json.dumps(dict(evidence=["m1"], open="別の標本でも再現するか。",
-                                                      question="この問いをここで区切りますか？",
-                                                      proposal=dict(kind="lesson", action="add",
-                                                                    instruction="評価時に標本数を示す。",
-                                                                    reason="差の解釈に必要。"))),
-                                       None, False))
+        self.turn = self.enterContext(patch("src.isolated.run_once", autospec=True))
+        proposal = dict(kind="lesson", action="add", instruction="評価時に標本数を示す。", reason="差の解釈に必要。")
+        result = dict(evidence=["m1"], open="別の標本でも再現するか。", question="この問いをここで区切りますか？", proposal=proposal)
+        self.turn.return_value = (json.dumps(result), None, False)
 
     def evidence(self, day=0, metrics=None):
         key, rid = f"C1:9.{day}", f"run{day}"
@@ -66,7 +64,7 @@ class ResearchReviewTest(unittest.TestCase):
         self.assertNotIn("TOP5ACCURACY", str(materials))
         self.assertNotIn("statistic", facts["m77"][1])
 
-        def review(client, channel, thread, prompt, session, model, profile, usage, env, continues):
+        def review(prompt, model, profile, usage, env):
             self.assertIn("read_metrics", prompt)
             context = json.loads((profile.request_dir / "context.json").read_text())
             self.assertEqual([t["name"] for t in request_tools._tools(context)], ["read_metrics"])
@@ -91,14 +89,14 @@ class ResearchReviewTest(unittest.TestCase):
         with patch.object(research_review, "INLINE_METRICS_BYTES", 1):
             self.night()
         self.assertIn("variant　87 %（実験ノート C1:9.0、ログ 78 行目）", self.agents.read_text())
-        self.assertFalse(self.turn.call_args.args[6].request_dir.exists())
+        self.assertFalse(self.turn.call_args.args[2].request_dir.exists())
 
     def test_night_can_cite_an_intermediate_value_without_expanding_the_initial_summary(self):
         require_local_socket(self.work)
         self.evidence(metrics=[("score", n) for n in range(10, 140, 10)])
         observed = []
 
-        def review(client, channel, thread, prompt, session, model, profile, usage, env, continues):
+        def review(prompt, model, profile, usage, env):
             initial = json.loads(prompt)["実験"][0]["測定"]
             self.assertEqual([p["value"] for p in initial.values()], [10, 130])
             context = json.loads((profile.request_dir / "context.json").read_text())
@@ -128,7 +126,7 @@ class ResearchReviewTest(unittest.TestCase):
 
     def night(self, day=0):
         run = self.store.claim(MIDNIGHT + 86400 * day)
-        scheduler.execute(self.client, self.store, run, self.turn)
+        scheduler.execute(self.client, self.store, run)
         self.assertFalse(self.store.current(run["run_id"]))
         self.client.chat_postMessage.assert_not_called()
         self.client.chat_postEphemeral.assert_not_called()
@@ -147,7 +145,7 @@ class ResearchReviewTest(unittest.TestCase):
         with patch.object(config, "ALLOWED_USER_IDS", {"U1"}):
             state = self.night(1)
         self.assertEqual(state["pending"]["owner"], "U1")
-        self.assertNotIn("非公開の本文", self.turn.call_args.args[3])
+        self.assertNotIn("非公開の本文", self.turn.call_args.args[0])
         self.assertEqual(self.agents.stat().st_mode & 0o777, 0o640)
         text = self.agents.read_text()
         self.assertTrue(text.startswith(goal))
@@ -175,11 +173,10 @@ class ResearchReviewTest(unittest.TestCase):
         self.evidence()
         original = self.agents.read_text()
         bad = {"proposal": dict(kind="lesson", action="add", instruction=None, reason="確認用")}
-        with patch.object(self, "turn", side_effect=[('{"evidence":["invented"]}', None, False),
-                                                     (json.dumps(bad), None, False)]):
-            with self.assertLogs(research_review.log, "WARNING"):
-                self.night()
-                self.assertNotIn("pending", self.night(1))
+        failures = [('{"evidence":["invented"]}', None, False), (json.dumps(bad), None, False)]
+        with patch("src.isolated.run_once", side_effect=failures), self.assertLogs(research_review.log, "WARNING"):
+            self.night()
+            self.assertNotIn("pending", self.night(1))
         self.assertEqual(self.agents.read_text(), original)
         self.night(2)
         self.assertEqual(self.agents.read_text().count("## 夜間の棚卸し"), 1)
@@ -211,7 +208,7 @@ class ResearchReviewTest(unittest.TestCase):
         self.night(2)
         self.night(3)
         self.turn.assert_called_once()
-        self.assertIn("基準は90%以上。", self.turn.call_args.args[3])
+        self.assertIn("基準は90%以上。", self.turn.call_args.args[0])
 
     def test_recovered_review_respects_each_pause_but_keeps_mentions_and_experiment_results(self):
         self.evidence()
@@ -238,7 +235,7 @@ class ResearchReviewTest(unittest.TestCase):
         self.night(1)
         self.night(2)
         self.turn.assert_called_once()
-        data = json.loads(self.turn.call_args.args[3])
+        data = json.loads(self.turn.call_args.args[0])
         self.assertEqual(data["実験"][0]["測定"]["m1"]["value"], 91)
         self.assertNotIn("相談", str(data["会話"]))
         posts = [p["本文"] for p in data["会話"][0]["会話"]]
@@ -284,7 +281,7 @@ class ResearchReviewTest(unittest.TestCase):
             self.assertEqual(self.night()["pending"]["owner"], "U1")
         self.assertEqual(self.night(1)["pending"]["owner"], "U2")
         self.night(2)
-        self.assertEqual([[p["本文"] for p in json.loads(call.args[3])["会話"][0]["会話"]]
+        self.assertEqual([[p["本文"] for p in json.loads(call.args[0])["会話"][0]["会話"]]
                           for call in self.turn.call_args_list], [["依頼A", "回答A"], ["依頼B", "回答B"]])
 
     def test_delayed_reply_includes_just_the_missing_request_from_before_midnight(self):
@@ -303,15 +300,17 @@ class ResearchReviewTest(unittest.TestCase):
                      linked=None, text="分かりました", error=False, reply_id="r1", provider="claude",
                      research=True, request="次から秒も付けて", summary="分かりました", files=[], review=None,
                      through=request)
-        with patch.object(research_review.time, "time", return_value=float(answer)):
-            replies.deliver(self.client, "C1:3.1", request, reply, allowed, Mock(return_value=answer), Mock())
+        with (patch.object(research_review.time, "time", return_value=float(answer)),
+              patch("src.slack_delivery.post_reply", return_value=answer),
+              patch("src.slack_delivery.upload_outbox")):
+            replies.deliver(self.client, "C1:3.1", request, reply, allowed)
         # 同じスレッドに次の依頼があっても、前夜をまたいだ依頼が消えない。
         research_review.track("C1", "U1", self.scope, "3.1", MIDNIGHT + 120, request_ts=f"{MIDNIGHT + 60}.1")
         self.turn.return_value = ("{}", None, False)
         self.night(1)
         self.night(2)
         self.turn.assert_called_once()
-        posts = json.loads(self.turn.call_args.args[3])["会話"][0]["会話"]
+        posts = json.loads(self.turn.call_args.args[0])["会話"][0]["会話"]
         self.assertEqual([p["本文"] for p in posts], ["次から秒も付けて", "分かりました"])
         calls = self.client.conversations_replies.call_args_list
         self.assertEqual([(c.kwargs["oldest"], c.kwargs["latest"]) for c in calls],
@@ -343,7 +342,7 @@ class ResearchReviewTest(unittest.TestCase):
             kind="lesson", action="edit", target="L1", subject="評価の対象", reason="試作を早めるため。",
             instruction="本比較のみ全例の Hit@1 と Recall@5 を示す。"))), None, False)
         item = self.night()["pending"]
-        data = json.loads(self.turn.call_args.args[3])
+        data = json.loads(self.turn.call_args.args[0])
         self.assertIn("risk-based", data["研究の資料"]["AGENTS.md"])
         self.assertIn("Recall@5", item["lesson"])
         self.assertIn("Hit@1", self.agents.read_text())

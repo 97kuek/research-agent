@@ -40,7 +40,8 @@ class NightlyImprovementsTest(unittest.TestCase):
             folder.mkdir()
             entries.append((channel, dict(profile="research", model=model, work_dir=folder)))
         self.enterContext(patch.object(profiles, "entries", return_value=entries))
-        self.turn = Mock(return_value=(json.dumps({"proposal": IDEA}), "unused", False))
+        self.turn = self.enterContext(patch("src.isolated.run_once", autospec=True))
+        self.turn.return_value = (json.dumps({"proposal": IDEA}), "unused", False)
 
     def track(self, channel="C1"):
         profile = profiles.from_info(self.info[channel])
@@ -57,7 +58,7 @@ class NightlyImprovementsTest(unittest.TestCase):
 
     def night(self, day=0):
         run = self.store.claim(self.due + day * 86400)
-        scheduler.execute(self.client, self.store, run, self.turn)
+        scheduler.execute(self.client, self.store, run)
         self.assertIsNone(self.store.take_ready(self.due + day * 86400))
         with closing(sqlite3.connect(self.store.path)) as db:
             status, result = db.execute("SELECT status,result FROM runs WHERE run_id=?", (run["run_id"],)).fetchone()
@@ -69,8 +70,10 @@ class NightlyImprovementsTest(unittest.TestCase):
         self.assertEqual(self.night(), "sent")
         self.assertEqual(self.night(1), "skipped")
         self.turn.assert_called_once()
-        _, channel, _, body, resume, model, profile, _, _, continues = self.turn.call_args.args
-        self.assertEqual((channel, resume, model, profile.name, continues), ("C1", None, "opus", "nightly-review", 0))
+        body, model, profile, usage, env = self.turn.call_args.args
+        self.assertEqual((model, profile.name), ("opus", "nightly-review"))
+        self.assertTrue(profile.transient)
+        self.assertEqual(env["AGENT_THREAD"], usage.key)
         self.assertFalse(profile.work_dir.exists())
         self.assertIsNone(profile.request_dir)
         self.assertIn("架空の結果", body)
@@ -127,9 +130,9 @@ class NightlyImprovementsTest(unittest.TestCase):
                                  (json.dumps({"proposal": IDEA | dict(kind="code", basis="inferred")}), None, False)]
         self.assertEqual(self.night(), "sent")
         first, second = self.turn.call_args_list
-        self.assertEqual((first.args[5], second.args[5]), ("opus", "opus"))
-        self.assertNotIn("非公開の回答C9", first.args[3])
-        self.assertNotIn("非公開の回答C1", second.args[3])
+        self.assertEqual((first.args[1], second.args[1]), ("opus", "opus"))
+        self.assertNotIn("非公開の回答C9", first.args[0])
+        self.assertNotIn("非公開の回答C1", second.args[0])
         self.client.chat_postMessage.assert_called_once()
         card = self.client.chat_postMessage.call_args.kwargs
         self.assertIn("AIの推測", str(card))
@@ -154,7 +157,7 @@ class NightlyImprovementsTest(unittest.TestCase):
         self.turn.return_value = (json.dumps({"proposal": IDEA | {
             "instruction": rule + "換算した場合は元の単位も併記する。"}}), None, False)
         self.assertEqual(self.night(), "sent")
-        payload = json.loads(self.turn.call_args.args[3])
+        payload = json.loads(self.turn.call_args.args[0])
         pending = payload["管理者の確認待ち"]
         self.assertEqual([p["内容"] for p in pending], ["図を保存できるようにする。", rule])
         self.assertNotIn("U2", str(pending))
@@ -169,9 +172,9 @@ class NightlyImprovementsTest(unittest.TestCase):
         self.info["C1"]["is_private"] = True
         self.track()
         self.assertEqual(self.night(), "reviewed")
-        self.assertEqual(self.turn.call_args.args[5], "astra")
-        self.assertFalse(json.loads(self.turn.call_args.args[3])["管理者に提案可能"])
-        self.assertNotIn("共有済みの提案", self.turn.call_args.args[3])
+        self.assertEqual(self.turn.call_args.args[1], "astra")
+        self.assertFalse(json.loads(self.turn.call_args.args[0])["管理者に提案可能"])
+        self.assertNotIn("共有済みの提案", self.turn.call_args.args[0])
         self.client.chat_postMessage.assert_not_called()
 
     def test_access_checked_before_analysis_and_again_before_posting(self):
@@ -251,7 +254,7 @@ class NightlyImprovementsTest(unittest.TestCase):
     def test_both_clis_run_without_research_tools_or_session_persistence(self):
         self.track()
         self.night()
-        profile = self.turn.call_args.args[6]
+        profile = self.turn.call_args.args[2]
         with patch.object(codex, "CODEX_BIN", "/bin/true"):
             cmd = codex.command("test", profile, None)
         for flag in ("--ephemeral", "shell_tool", "unified_exec", 'web_search="disabled"'):

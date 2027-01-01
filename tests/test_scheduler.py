@@ -34,8 +34,10 @@ class SchedulerCase(unittest.TestCase):
         self.client.conversations_replies.return_value = {"messages": []}
         self.info = {"id": "C1", "is_member": True, "is_archived": False, "is_ext_shared": False}
         self.client.conversations_info.return_value = {"channel": self.info}
-        self.turn = mock.Mock(return_value=("集計結果", "job-session", False))
-        self.post, self.upload = mock.Mock(return_value="200.1"), mock.Mock()
+        self.turn = self.enterContext(mock.patch("src.isolated.run_once", autospec=True,
+                                                 return_value=("集計結果", "job-session", False)))
+        self.post = self.enterContext(mock.patch("src.slack_delivery.post_reply", return_value="200.1"))
+        self.upload = self.enterContext(mock.patch("src.slack_delivery.upload_outbox"))
         self.store = controls.store()
         self.params = dict(
             owner="U1", channel="C1", thread="100.1", task="昨日の売上を商品別に集計して",
@@ -50,11 +52,11 @@ class SchedulerCase(unittest.TestCase):
         run = self.store.claim(self.start + offset)
         with mock.patch.object(scheduler, "time") as clock:
             clock.time.return_value = self.start + offset + 5
-            scheduler.execute(self.client, self.store, run, self.turn)
+            scheduler.execute(self.client, self.store, run)
         return run
 
     def deliver(self, ready):
-        scheduler.deliver(self.client, self.store, ready, self.post, self.upload)
+        scheduler.deliver(self.client, self.store, ready)
 
     def prepare_delivery(self):
         self.prepare()
@@ -82,7 +84,7 @@ class SchedulerTest(SchedulerCase):
             run = self.store.claim(due)
             with (mock.patch.object(scheduler, "Usage") as usage,
                   mock.patch.object(scheduler.memory, "prepare") as memories):
-                scheduler.execute(self.client, self.store, run, self.turn)
+                scheduler.execute(self.client, self.store, run)
             usage.assert_not_called()
             memories.assert_not_called()
             self.turn.assert_not_called()
@@ -105,7 +107,7 @@ class SchedulerTest(SchedulerCase):
         event.update(channel="C1", timestamp=datetime.fromtimestamp(next_due - 10).astimezone().isoformat())
         path.write_text(json.dumps(event) + "\n")
         with mock.patch.object(weekly_report.time, "time", return_value=next_due):
-            scheduler.execute(self.client, self.store, self.store.claim(next_due), self.turn)
+            scheduler.execute(self.client, self.store, self.store.claim(next_due))
         self.turn.assert_called_once()
         # 一時的なロックが解けたらスレッドの登録だけをやり直す。
         with mock.patch.object(sessions, "register", wraps=sessions.register,
@@ -157,9 +159,9 @@ class SchedulerTest(SchedulerCase):
             self.assertNotIn("weekly_report", controls.prepare(self.root, "U2", "C1", "100.3", scope, research=True)[0])
             self.assertNotIn("weekly_report", controls.prepare(self.root, "U1", "C1", "100.3", scope,
                                                                external=True, research=True)[0])
-            scheduler.execute(self.client, self.store, self.store.claim(due), self.turn)
-        prompt = self.turn.call_args.args[3]
-        self.assertEqual((self.turn.call_args.args[5], self.turn.call_args.args[6].effort), ("astra", "high"))
+            scheduler.execute(self.client, self.store, self.store.claim(due))
+        prompt = self.turn.call_args.args[0]
+        self.assertEqual((self.turn.call_args.args[1], self.turn.call_args.args[2].effort), ("astra", "high"))
         reply = manual["content"][0]["text"]
         self.assertNotIn("Tips", job["task"])
         self.assertIn(render("weekly_format").strip(), reply)
@@ -175,7 +177,7 @@ class SchedulerTest(SchedulerCase):
             {"モデル": "Opus 5.5", "回数": 1}, {"モデル": "Luna 6", "回数": 1},
         ])
         self.assertNotIn("削減時間", prompt)
-        self.assertIsNone(self.turn.call_args.args[6].request_dir)
+        self.assertIsNone(self.turn.call_args.args[2].request_dir)
         self.deliver(self.store.take_ready(due))
         self.assertIsNone(self.post.call_args.args[2])
         self.assertTrue(sessions.is_registered("C1:200.1"))
@@ -187,8 +189,7 @@ class SchedulerTest(SchedulerCase):
         sessions.save(key, "manual-session", "codex")
         threadstate.update(key, model="astra", effort="medium", brief="対話の内容")
         run = self.prepare()
-        _, _, _, prompt, resume, _, profile, _, _, _ = self.turn.call_args.args
-        self.assertIsNone(resume)
+        prompt, _, profile, _, _ = self.turn.call_args.args
         self.assertTrue(profile.transient)
         self.assertNotIn("対話の内容", prompt + profile.prompt)
         self.assertNotIn("read_research_guide", prompt)
@@ -214,7 +215,7 @@ class SchedulerTest(SchedulerCase):
         self.upload.assert_called_once_with(self.client, "C1", "100.1", outbox, can_share=mock.ANY)
         self.assertEqual(sessions.get(key)["codex"]["id"], "manual-session")
         self.prepare(offset=86400)
-        self.assertNotEqual(self.turn.call_args.args[6].edit_dir, outbox)
+        self.assertNotEqual(self.turn.call_args.args[2].edit_dir, outbox)
 
     def test_scheduled_paper_history_defaults_to_delivery_thread_and_rechecks_channel_access(self):
         run = self.store.claim(self.start)
@@ -249,7 +250,7 @@ class SchedulerTest(SchedulerCase):
 
     def test_failed_turn_holds_partial_attachment(self):
         def fail(*args):
-            outbox = args[6].edit_dir
+            outbox = args[2].edit_dir
             outbox.mkdir(parents=True)
             (outbox / "draft.txt").write_text("作成中")
             return "処理に失敗しました。", None, True
@@ -258,7 +259,7 @@ class SchedulerTest(SchedulerCase):
         self.deliver(self.prepare_delivery())
         self.upload.assert_not_called()
         self.assertEqual(self.saved(), ("failed", None))
-        outbox = self.turn.call_args.args[6].edit_dir
+        outbox = self.turn.call_args.args[2].edit_dir
         self.assertEqual((outbox / "held" / "draft.txt").read_text(), "作成中")
 
     def test_revoked_owner_cannot_start(self):
@@ -386,7 +387,7 @@ class SchedulerTest(SchedulerCase):
             clock.monotonic.return_value = 100
             clock.sleep.side_effect = StopIteration
             retry = mock.Mock()
-            scheduler.start(self.client, self.turn, self.post, self.upload, retry)
+            scheduler.start(self.client, retry)
             worker = next(c.kwargs for c in workers.call_args_list if c.kwargs["name"] == "reply-retry")
             with self.assertRaises(StopIteration):
                 worker["target"]()
@@ -453,7 +454,7 @@ class ScheduledNotionTest(SchedulerCase):
         failures = []
 
         def run(*args):
-            profile, env = args[6], args[8]
+            profile, env = args[2], args[4]
             try:
                 directory = profile.request_dir
                 self.assertIsNotNone(directory)
@@ -480,7 +481,7 @@ class ScheduledNotionTest(SchedulerCase):
         self.turn.assert_called_once()
         if failures:
             raise failures[0]
-        self.assertFalse(self.turn.call_args.args[6].request_dir.exists())
+        self.assertFalse(self.turn.call_args.args[2].request_dir.exists())
 
     def test_read_only_schedule_cannot_write_even_with_writable_binding(self):
         notes = discover_notion(notion.account(), "議事録")
@@ -495,7 +496,7 @@ class ScheduledNotionTest(SchedulerCase):
                 call("search_notion", database=notes.key, query="別の資料")
 
         self.exercise(check)
-        self.assertNotIn("add_notion_page", self.turn.call_args.args[6].prompt)
+        self.assertNotIn("add_notion_page", self.turn.call_args.args[2].prompt)
         self.api.search.assert_called_once_with(self.papers.source_id, query="比較")
         self.api.create.assert_not_called()
 
@@ -546,7 +547,7 @@ class ScheduledNotionTest(SchedulerCase):
         _, resume, model, worker, *_ = child.call_args.args
         self.assertEqual((resume, model, worker.effort), (None, "opus", "medium"))
         self.assertEqual(child_tools, {"read_research_guide", "read_paper_history"})
-        parent = self.turn.call_args.args[6]
+        parent = self.turn.call_args.args[2]
         self.assertIn("個人の返信設定", parent.turn_hint)
         self.assertNotIn("個人の返信設定", worker.turn_hint)
         self.assertEqual(worker.edit_dir, parent.edit_dir)

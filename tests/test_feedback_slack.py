@@ -59,7 +59,8 @@ class FeedbackSlackTest(BotTestCase):
         threadstate.update(self.KEY, model="haiku", effort="low")
         with (mock.patch.object(config, "ADMIN_MODEL", "astra"),
               mock.patch.object(profiles, "for_channel", return_value=profile),
-              mock.patch.multiple(self.bot, post_proposal=mock.Mock(), post_reply=mock.Mock(),
+              mock.patch.object(self.bot.slack_delivery, "post_reply"),
+              mock.patch.multiple(self.bot, post_proposal=mock.Mock(),
                                   StatusReporter=mock.Mock(), run_claude=mock.Mock(side_effect=AssertionError)),
               mock.patch.object(self.bot, "run_codex", return_value=("差分", "session-1", False)) as run):
             self.handle_request(self.client, event, "修正して", None, feedback_mode=True)

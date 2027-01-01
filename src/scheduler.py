@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, controls, experiments, jobs, memory, model_updates, notion, profiles
+from . import config, controls, experiments, isolated, jobs, memory, model_updates, notion, profiles
 from . import request_tools, research_review, sessions, skills, slack_delivery, slack_reader, weekly_report, workspace
 from . import skill_execution, skill_settings
 from .prompts import render
@@ -89,9 +89,9 @@ def _outbox(profile, run):
     return workspace.outbox_dir(profile.work_dir, f"job-{run['run_id']}")
 
 
-def execute(client, store, run, run_turn):
+def execute(client, store, run):
     if run["id"] == jobs.REVIEW_JOB:
-        store.finish(run["run_id"], research_review.execute(client, store, run, run_turn))
+        store.finish(run["run_id"], research_review.execute(client, store, run))
         return
     rid = run["run_id"]
     # モデルの呼び出しや Notion の書き込みに進む前だけ、同じ回の確認をやり直せる。
@@ -136,8 +136,7 @@ def execute(client, store, run, run_turn):
         # 個人の返信設定は回答をまとめる側だけに渡す。委任先とは今回の出力先を共有する。
         with _scheduled_tools(client, store, run, profile, env, memories,
                               model=model, usage=usage) as prepared:
-            result, _, error = run_turn(client, run["channel"], run["thread"], prompt, None, model,
-                                        memories.profile(prepared), usage, env, 0)
+            result, _, error = isolated.run_once(prompt, model, memories.profile(prepared), usage, env)
     except Exception as exc:
         usage.failed(exc)
         log.error("scheduled CLI failed reply_id=%s (%s)", usage.reply_id, type(exc).__name__)
@@ -156,7 +155,7 @@ def execute(client, store, run, run_turn):
     store.complete(rid, json.dumps(payload, ensure_ascii=False), time.time())
 
 
-def deliver(client, store, run, post_reply, upload_outbox):
+def deliver(client, store, run):
     """本文の配信だけを再開する。モデルを再実行せず、送信済みの部分を繰り返さない。"""
     rid = run["run_id"]
     payload = json.loads(run["result"])
@@ -183,7 +182,7 @@ def deliver(client, store, run, post_reply, upload_outbox):
             if profile is None:
                 store.finish(rid, "access_changed")
                 return
-            if slack_delivery.send_chunk(client, run["channel"], run["thread"] or None, payload, post_reply, save):
+            if slack_delivery.send_chunk(client, run["channel"], run["thread"] or None, payload, save):
                 break
     except Exception as exc:
         if not slack_delivery.temporary(exc):
@@ -198,8 +197,8 @@ def deliver(client, store, run, post_reply, upload_outbox):
         sessions.register_posted(sessions.thread_key(run["channel"], thread))
     # 本文を確定してから添付する。添付中の中断で本文やファイルを二重に送らない。
     if not payload["error"] and store.save_delivery(rid, None):
-        upload_outbox(client, run["channel"], thread, _outbox(profile, run),
-                      can_share=lambda: destination() is not None)
+        slack_delivery.upload_outbox(client, run["channel"], thread, _outbox(profile, run),
+                                     can_share=lambda: destination() is not None)
     store.finish(rid, "failed" if payload["error"] else "sent")
 
 
@@ -208,7 +207,7 @@ def sync_review(store):
                       timezone=config.SCHEDULE_TIMEZONE, now=time.time())
 
 
-def start(client, run_turn, post_reply, upload_outbox, retry_replies):
+def start(client, retry_replies):
     """起動時に一度だけ復旧する。CLI の完了を待つ間も準備済みの結果は配信できる。"""
     store = controls.store()
     store.recover()
@@ -224,7 +223,7 @@ def start(client, run_turn, post_reply, upload_outbox, retry_replies):
                 log.exception("reply retry failed")
             time.sleep(5)
 
-    def loop(claim, process, *callbacks):
+    def loop(claim, process):
         recover = True
         next_check = 0
         while True:
@@ -232,7 +231,7 @@ def start(client, run_turn, post_reply, upload_outbox, retry_replies):
             try:
                 if process is deliver:
                     try:
-                        experiments.poll(client, run_turn, post_reply, reports.submit, recover=recover)
+                        experiments.poll(client, reports.submit, recover=recover)
                         recover = False
                     except Exception:
                         log.exception("experiment polling failed")
@@ -243,7 +242,7 @@ def start(client, run_turn, post_reply, upload_outbox, retry_replies):
                             reports.submit(model_updates.scan, client)
                 run = claim(time.time())
                 if run:
-                    process(client, store, run, *callbacks)
+                    process(client, store, run)
                     continue
             except Exception:
                 log.exception("scheduled %s failed", process.__name__)
@@ -256,7 +255,7 @@ def start(client, run_turn, post_reply, upload_outbox, retry_replies):
 
     threading.Thread(target=retry, daemon=True, name="reply-retry").start()
     for index in range(2):
-        threading.Thread(target=loop, args=(store.claim, execute, run_turn),
+        threading.Thread(target=loop, args=(store.claim, execute),
                          daemon=True, name=f"schedule-{index}").start()
-    threading.Thread(target=loop, args=(store.take_ready, deliver, post_reply, upload_outbox),
+    threading.Thread(target=loop, args=(store.take_ready, deliver),
                      daemon=True, name="schedule-delivery").start()

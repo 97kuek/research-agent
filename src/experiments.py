@@ -331,7 +331,7 @@ def _update_card(client, key, run, *, just_started=False):
             current.pop(field, None)
 
 
-def _deliver(client, key, run, post_reply):
+def _deliver(client, key, run):
     """保存した報告だけを配信する。結果が不明な投稿は Slack で受領を確認する。"""
     channel, thread = key.split(":", 1)
     report = run["report"]
@@ -360,7 +360,7 @@ def _deliver(client, key, run, post_reply):
         while True:
             _profile(client, run)
             check_memory()
-            if slack_delivery.send_chunk(client, channel, thread, report, post_reply, save):
+            if slack_delivery.send_chunk(client, channel, thread, report, save):
                 break
     except Exception as exc:
         if isinstance(exc, experiment_records.NotebookBusy) or slack_delivery.temporary(exc):
@@ -378,10 +378,10 @@ def _deliver(client, key, run, post_reply):
         if report.get("memory"):
             run["followup_memory"] = report["memory"]
     threadstate.update(key, experiment=run)
-    _after_report(client, key, run, post_reply)
+    _after_report(client, key, run)
 
 
-def _after_report(client, key, run, post_reply):
+def _after_report(client, key, run):
     if "result_card" in run and "retry_at" not in run["result_card"]:
         _update_card(client, key, run)
     if followup := run.pop("followup", None):
@@ -408,10 +408,10 @@ def _after_report(client, key, run, post_reply):
             except Exception as exc:
                 log.warning("experiment followup unavailable (%s)", type(exc).__name__)
                 return
-            post_reply(client, channel, thread, notice)
+            slack_delivery.post_reply(client, channel, thread, notice)
 
 
-def _finish(client, key, run, run_turn, post_reply):
+def _finish(client, key, run):
     """記録、分析、配信の区切りごとに進捗を保存し、再起動後も完了した作業を繰り返さない。"""
     try:
         try:
@@ -424,7 +424,7 @@ def _finish(client, key, run, run_turn, post_reply):
         tail, points = experiment_run.record_result(key, run, profile)
         run["phase"] = "reporting"
         threadstate.update(key, experiment=run)
-        report = experiment_report.prepare(client, key, run, profile, tail, points, run_turn)
+        report = experiment_report.prepare(client, key, run, profile, tail, points)
         run.update(phase="sending", report=report)
         threadstate.update(key, experiment=run)
     except experiment_records.NotebookBusy:
@@ -434,7 +434,7 @@ def _finish(client, key, run, run_turn, post_reply):
         log.exception("experiment report unconfirmed")
         threadstate.update(key, experiment={**run, "phase": "unconfirmed"})
         return
-    _deliver(client, key, run, post_reply)
+    _deliver(client, key, run)
 
 
 def _retry_started_card(client, key, run_id):
@@ -452,7 +452,7 @@ def _retry_due(pending, recover):
     return recover if due is None else time.time() >= due
 
 
-def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
+def _poll_one(client, key, run, submit, recover):
     if run["phase"] == "not_started" and "cancel_pending" in run:
         pending = run["cancel_pending"]
         if _retry_due(pending, recover):
@@ -468,13 +468,13 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
                 threadstate.update(key, experiment=run)
         elif not (recover and run.get("followup")):
             return
-        submit(_after_report, slack_delivery.without_retries(client), key, run, post_reply)
+        submit(_after_report, slack_delivery.without_retries(client), key, run)
         return
     retry = run["phase"] == "retry" and time.time() >= run["retry_at"]
     if run.get("report") and (retry or (recover and run["phase"] == "sending")):
         run["phase"] = "sending"
         threadstate.update(key, experiment=run)
-        submit(_deliver, client, key, run, post_reply)
+        submit(_deliver, client, key, run)
         return
     if recover and run["phase"] in ("recording", "reporting", "sending"):
         # 添付を含む送信開始後は再送しない。送信前の分析に限り1回だけ再開する。
@@ -485,7 +485,7 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
     if (recover and run["phase"] in ("recording", "reporting")) or retry:
         run["phase"] = "recording"
         threadstate.update(key, experiment=run)
-        submit(_finish, client, key, run, run_turn, post_reply)
+        submit(_finish, client, key, run)
         return
     if run["phase"] not in ("starting", "running"):
         return
@@ -506,7 +506,7 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
             run = thread["experiment"]
             run.pop("start_card", None)
             run.update(phase="recording", code=code, ended=ended)
-        submit(_finish, client, key, run, run_turn, post_reply)
+        submit(_finish, client, key, run)
 
 
 def _expire_card(client, run, ts):
@@ -514,7 +514,7 @@ def _expire_card(client, run, ts):
     _close_message(client, run["channel"], ts, f"{run['title']}\n期限切れ")
 
 
-def poll(client, run_turn, post_reply, submit, *, recover=False):
+def poll(client, submit, *, recover=False):
     """監視中のモデル呼び出しはゼロ。再起動時は実行記録を確認し、成否不明な配信を繰り返さない。"""
     if not _lock.acquire(blocking=recover):
         return
@@ -523,7 +523,7 @@ def poll(client, run_turn, post_reply, submit, *, recover=False):
         for key, state in threadstate.experiment_threads().items():
             try:
                 if run := state.get("experiment"):
-                    _poll_one(client, key, run, run_turn, post_reply, submit, recover)
+                    _poll_one(client, key, run, submit, recover)
                 for owner, card in state.get("experiment_cards", {}).items():
                     pending = card["values"]
                     if (now - pending["at"] > controls.CARD_TTL

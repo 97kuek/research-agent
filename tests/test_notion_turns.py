@@ -22,7 +22,7 @@ class NotionTurnsTest(BotTestCase):
                                          ALLOWED_USER_IDS=allowed, ADMIN_USER_IDS=set(), ADMIN_CHANNEL_ID=""))
         self.enterContext(patch.object(self.bot, "StatusReporter"))
         self.enterContext(patch.object(self.bot, "thread_brief", return_value="架空の実験"))
-        self.post = self.enterContext(patch.object(self.bot, "post_reply", return_value="300.1"))
+        self.post = self.enterContext(patch.object(self.bot.slack_delivery, "post_reply", return_value="300.1"))
         profile = profiles.load("research", {"work_dir": str(self.folder)})
         self.enterContext(patch.object(profiles, "from_info", return_value=profile))
         self.client = MagicMock()

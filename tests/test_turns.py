@@ -15,7 +15,7 @@ class TurnsInAThreadTest(BotTestCase):
         profile = profiles.load(profiles.DEFAULT_PROFILE, {"work_dir": str(self.folder)})
         with (mock.patch.object(self.bot.config, "ALLOWED_USER_IDS", {"test"}),
               mock.patch.object(self.bot, "run_claude", side_effect=runner),
-              mock.patch.object(self.bot, "post_reply", return_value="300.1") as post,
+              mock.patch.object(self.bot.slack_delivery, "post_reply", return_value="300.1") as post,
               mock.patch.object(profiles, "for_channel", return_value=profile)):
             self.bot.handle_request(mock.MagicMock(), {"channel": "C1", "ts": "100.1", "user": "test"}, "調査", "sonnet")
         return post.call_args.args[3], json.loads((self.folder / "usage.jsonl").read_text())
@@ -52,7 +52,7 @@ class ApprovalMessagesTest(BotTestCase):
         self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": f"{200 + self.client.chat_postMessage.call_count}.1"}
         profile = profiles.load("default", {"work_dir": str(self.folder)})
         self.lookup = self.enterContext(mock.patch.object(profiles, "for_channel", return_value=profile))
-        self.enterContext(mock.patch.object(self.bot, "post_reply", return_value="200.1"))
+        self.enterContext(mock.patch.object(self.bot.slack_delivery, "post_reply", return_value="200.1"))
         self.runner = self.enterContext(mock.patch.object(self.bot, "run_claude", return_value=("回答", "C", False)))
         # ボタンを押す前の依頼と同じ作業場・権限で、ガードから承認を求める。
         self.bot.handle_request(self.client, {"channel": "C1", "ts": "100.1", "user": "test"}, "送信", "sonnet")
@@ -219,7 +219,7 @@ class ApprovalMessagesTest(BotTestCase):
             with mock.patch.object(self.bot.attachments, "prepare", return_value=("承認", [self.folder / "a"], True)):
                 self.press(self.bot.APPROVE_ACTION, "201.1")
             self.runner.assert_not_called()
-            self.assertIn("同じ承認ボタン", self.bot.post_reply.call_args.args[3])
+            self.assertIn("同じ承認ボタン", self.bot.slack_delivery.post_reply.call_args.args[3])
             self.client.chat_delete.assert_not_called()
             self.assertEqual(approvals.pending(self.KEY), before)
             self.assertFalse(approvals.consume(self.KEY, command))

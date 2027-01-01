@@ -18,7 +18,9 @@ class MemoryReviewTest(BotTestCase):
                                          ADMIN_CHANNEL_ID="C9"))
         admin = profiles.load("default", {"work_dir": str(self.folder), "model": "Opus"})
         self.enterContext(patch.object(profiles, "current", return_value=admin))
-        self.client, self.turn = Mock(), Mock(return_value=("[]", None, False))
+        self.client = Mock()
+        self.turn = self.enterContext(patch("src.isolated.run_once", autospec=True))
+        self.turn.return_value = ("[]", None, False)
         self.jobs = controls.store()
         self.jobs.sync_review(owner="U2", channel="C9", timezone="Asia/Tokyo", now=time.time())
 
@@ -26,7 +28,7 @@ class MemoryReviewTest(BotTestCase):
         due = self.jobs.list("U2", "C9", "rating-review")[0]["next_at"]
         run = self.jobs.claim(due)
         with patch.object(self.jobs, "finish", wraps=self.jobs.finish) as finish:
-            scheduler.execute(self.client, self.jobs, run, self.turn)
+            scheduler.execute(self.client, self.jobs, run)
             return finish.call_args.args[1]
 
     def pair(self, user, note, team="T1", **options):
@@ -48,8 +50,9 @@ class MemoryReviewTest(BotTestCase):
         self.assertEqual(self.notes.get("T1", "U1", keep["id"]), keep)
         self.assertEqual(len(self.notes.personal("T1", "U2")), 1)
         for call in self.turn.call_args_list:
-            _, _, _, payload, resume, model, isolated, _, _, retries = call.args
-            self.assertEqual((resume, model, isolated.name, retries), (None, "opus", "nightly-review", 0))
+            payload, model, isolated, usage, env = call.args
+            self.assertEqual((model, isolated.name), ("opus", "nightly-review"))
+            self.assertEqual(env["AGENT_THREAD"], usage.key)
             self.assertIsNone(isolated.request_dir)
             self.assertTrue(isolated.transient)
             self.assertFalse(isolated.work_dir.exists())

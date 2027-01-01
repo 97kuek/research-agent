@@ -63,8 +63,8 @@ class ExperimentTest(unittest.TestCase):
         # モデルが実際に資料や図を取得するときだけローカルソケットを開く。
         self.serve_reader = request_tools.serve_reader
         self.reader = self.enterContext(mock.patch.object(request_tools, "serve_reader", return_value=nullcontext()))
-        self.turn = mock.Mock(return_value=("分析結果", "report-session", False))
-        self.post = mock.Mock(return_value="300.1")
+        self.turn = self.enterContext(mock.patch("src.isolated.run_once", return_value=("分析結果", "report-session", False)))
+        self.post = self.enterContext(mock.patch("src.slack_delivery.post_reply", return_value="300.1"))
 
     def preview(self, index=-1, *, key=None, owner="U1", title="合計を確認", **extra):
         args = {"title": title, "command": "python sum.py 5", "gpu_index": index, **extra}
@@ -147,7 +147,11 @@ class ExperimentTest(unittest.TestCase):
             self.wait_for_exit(code=code)
 
     def poll(self, *, recover=False):
-        experiments.poll(self.client, self.turn, self.post, lambda fn, *args: fn(*args), recover=recover)
+        experiments.poll(self.client, lambda fn, *args: fn(*args), recover=recover)
+
+    def assert_report_model(self, model, effort):
+        _, actual_model, profile, *_ = self.turn.call_args.args
+        self.assertEqual((actual_model, profile.effort), (model, effort))
 
     def propose_next(self):
         proposal = {"title": "再測定", "command": "python sum.py 6", "gpu_index": -1}
@@ -223,7 +227,7 @@ class ExperimentTest(unittest.TestCase):
             self.assertEqual(list(threadstate.experiments()), [self.run_key])
         self.poll()
         self.post.assert_called_once()
-        self.assertNotIn("propose_experiment", self.turn.call_args.args[3])
+        self.assertNotIn("propose_experiment", self.turn.call_args.args[0])
 
     def test_start_card_timeout_retries_only_the_display_while_running(self):
         update = self.client.chat_update
@@ -291,7 +295,7 @@ class ExperimentTest(unittest.TestCase):
         with self.running_experiment():
             due = self.current_run()["start_card"]["retry_at"]
             with mock.patch.object(experiments.time, "time", return_value=due + 1):
-                experiments.poll(self.client, self.turn, self.post, queued)
+                experiments.poll(self.client, queued)
             queued.assert_called_once()
         self.poll()
         fn, *args = queued.call_args.args
@@ -345,7 +349,7 @@ class ExperimentTest(unittest.TestCase):
         with closing(sqlite3.connect(self.notebook)) as db:
             saved, = db.execute("SELECT command FROM experiments").fetchone()
         self.assertEqual(shlex.split(saved), expected)
-        self.assertIn(saved, self.turn.call_args.args[3])
+        self.assertIn(saved, self.turn.call_args.args[0])
 
     def finish_with_plot(self, *, revise=False, revoke=False):
         self.require_reader()
@@ -368,7 +372,7 @@ class ExperimentTest(unittest.TestCase):
             self.drawn.append(png)
             return png, digest
 
-        def analyze(client, channel, thread, prompt, resume, model, profile, usage, env, continues):
+        def analyze(prompt, model, profile, usage, env):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
 
@@ -428,7 +432,7 @@ class ExperimentTest(unittest.TestCase):
         ]}
         responses = {}
 
-        def analyze(client, channel, thread, prompt, resume, model, profile, usage, env, continues):
+        def analyze(prompt, model, profile, usage, env):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
             token = env[request_tools.READER_KEY]
@@ -474,7 +478,7 @@ class ExperimentTest(unittest.TestCase):
                          for n in (90, 91, 98, 92, 92)) + "x" * 13000
         pages = []
 
-        def analyze(client, channel, thread, prompt, resume, model, profile, on_event, env, continues):
+        def analyze(prompt, model, profile, usage, env):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
             for _ in range(2):
@@ -489,7 +493,7 @@ class ExperimentTest(unittest.TestCase):
         shared = memory.Context("C1", "U1", self.scope, shared=True)
         with mock.patch.object(memory, "prepare", return_value=shared):
             self.poll()
-        prompt = self.turn.call_args.args[3]
+        prompt = self.turn.call_args.args[0]
         self.assertNotIn("METRIC ", prompt)
         self.assertIn('"first_max_line": 6', prompt)
         first, second = pages
@@ -560,7 +564,7 @@ class ExperimentTest(unittest.TestCase):
             "Path(os.environ['RESEARCH_FIGURE_DIR']) / (name+'.png'))\n"
         )
 
-        def select(client, channel, thread, prompt, resume, model, profile, usage, env, continues):
+        def select(prompt, model, profile, usage, env):
             folder = profile.request_dir
             ctx = json.loads((folder / "context.json").read_text())
             token = env[request_tools.READER_KEY]
@@ -602,7 +606,7 @@ class ExperimentTest(unittest.TestCase):
             request_tools._call(root, ctx, "attach_figure", {"id": selected}, token)
             return "図を確認しました。", None, False
 
-        def analyze(client, channel, thread, prompt, resume, model, profile, usage, env, continues):
+        def analyze(prompt, model, profile, usage, env):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
             result = request_tools._call(root, ctx, "run_skill", {"skill": "scientific-figures", "task": "図を選んで"},
@@ -619,7 +623,7 @@ class ExperimentTest(unittest.TestCase):
         _, resume, model, worker, *_ = child.call_args.args
         self.assertEqual((resume, model, worker.effort, worker.name),
                          (None, config.MODELS["astra"]["id"], "medium", "experiment-report"))
-        main = self.turn.call_args.args[6]
+        main = self.turn.call_args.args[2]
         self.assertIn("架空の呼び名", main.turn_hint)
         self.assertIn("read_memory", main.turn_hint)
         self.assertTrue(worker.transient)
@@ -983,7 +987,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn("## 判定基準", context)
         self.assertIn("元ファイル", context)
 
-        def analyze(client, channel, thread, prompt, session, model, profile, usage, env, continues):
+        def analyze(prompt, model, profile, usage, env):
             directory = profile.request_dir
             ctx = json.loads((directory / "context.json").read_text())
             self.assertEqual(ctx["research_notes"], ["AGENTS.md"])
@@ -1011,7 +1015,7 @@ class ExperimentTest(unittest.TestCase):
         question = "合計が12を超える最小の範囲を確かめる"
         unknown = "この範囲では初めて測るので、報告時刻はまだ分からないよ。"
 
-        def analyze(client, channel, thread, prompt, resume, model, profile, on_event, env, continues):
+        def analyze(prompt, model, profile, usage, env):
             directory = profile.request_dir
             context = json.loads((directory / "context.json").read_text())
             proposal = {"title": "範囲を変更", "command": "python sum.py 6", "gpu_index": -1, "question": question,
@@ -1037,7 +1041,7 @@ class ExperimentTest(unittest.TestCase):
         self.poll()
         self.turn.assert_called_once()
         # 開始後の変更を、長いファイルの先頭の問いと末尾の現在地から確認できる。
-        docs = json.loads(self.turn.call_args.args[3].rsplit("\n", 1)[1])["研究全体の資料"]
+        docs = json.loads(self.turn.call_args.args[0].rsplit("\n", 1)[1])["研究全体の資料"]
         self.assertNotIn("RESEARCH.md", docs)
         material = docs["AGENTS.md"]
         self.assertIn("合計の下限を決める", material)
@@ -1045,7 +1049,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertLess(len(material), len(research.read_text()))
         self.assertIn("結果を見る", self.updated_card()["text"])
         self.assertNotIn("見込み", self.updated_card()["text"])
-        profile = self.turn.call_args.args[6]
+        profile = self.turn.call_args.args[2]
         self.assertTrue(profile.transient)
         self.assertTrue({"Bash", "Edit", "Write"}.issubset(json.loads(profile.settings)["permissions"]["deny"]))
         self.assertEqual(sessions.get(self.key)["claude"]["id"], "manual-session")
@@ -1061,7 +1065,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertNotEqual(folder, self.wait_for_exit(new_key))
         self.assertEqual(self.assert_started(5, "▶︎範囲を変更"), unknown)
         self.poll()
-        self.assertEqual(json.loads(self.turn.call_args.args[3].rsplit("\n", 1)[1])["確かめたいこと"], question)
+        self.assertEqual(json.loads(self.turn.call_args.args[0].rsplit("\n", 1)[1])["確かめたいこと"], question)
         self.assertEqual(self.post.call_args.args[1:3], ("C1", "200.5"))
         self.assertEqual((self.work / "started.txt").read_text(), "5\n6\n")
         self.assertEqual(self.current_run()["id"], folder.name)
@@ -1109,7 +1113,7 @@ class ExperimentTest(unittest.TestCase):
         self.write_exit(launch.call_args.args[0], "sum = 10\n")
         approve("opus", "low")
         self.poll()
-        self.assertEqual((self.turn.call_args.args[5], self.turn.call_args.args[6].effort), ("astra", "high"))
+        self.assert_report_model("astra", "high")
         self.assertEqual(threadstate.get(self.run_key)["model"], "opus")
         launch.assert_called_once()
 
@@ -1130,15 +1134,15 @@ class ExperimentTest(unittest.TestCase):
         with mock.patch.object(memory, "prepare", return_value=style) as prepare:
             self.poll()
         prepare.assert_called_once_with(self.client, "U1", "C1", self.scope, include_style=True)
-        self.assertIn("気軽に話して", self.turn.call_args.args[6].turn_input(""))
-        prompt = self.turn.call_args.args[3]
+        self.assertIn("気軽に話して", self.turn.call_args.args[2].turn_input(""))
+        prompt = self.turn.call_args.args[0]
         self.assertNotIn("他の研究の記録", prompt)
         record = json.loads(prompt.rsplit("\n", 1)[1])
         self.assertEqual(set(record["起動時に設定した出力先の環境変数"]), {"AGENT_EXPERIMENT_DIR", "RESEARCH_FIGURE_DIR"})
         self.assertEqual(self.post.call_args.args[3], "測定前に止まったよ。")
         with closing(sqlite3.connect(self.notebook)) as db:
             self.assertEqual(db.execute("SELECT exit_code FROM experiments").fetchone(), (7,))
-        self.assertEqual((self.turn.call_args.args[5], self.turn.call_args.args[6].effort), ("astra", "medium"))
+        self.assert_report_model("astra", "medium")
 
     def test_lost_exit_record_is_reported_without_rerunning(self):
         folder = self.simulate_exit()
@@ -1157,8 +1161,8 @@ class ExperimentTest(unittest.TestCase):
             threadstate.update(key, experiment=run)
         submit = mock.Mock()
         with self.assertLogs(experiments.log, level="ERROR"):
-            experiments.poll(self.client, self.turn, self.post, submit, recover=True)
-            experiments.poll(self.client, self.turn, self.post, submit)
+            experiments.poll(self.client, submit, recover=True)
+            experiments.poll(self.client, submit)
         self.assertEqual([call.args[2] for call in submit.call_args_list], ["C1:1.1", "C1:3.3"])
 
     def test_retry_before_recording_rechecks_the_exit_status(self):
@@ -1310,8 +1314,8 @@ class ExperimentTest(unittest.TestCase):
         self.poll(recover=True)
         self.poll(recover=True)
         self.turn.assert_called_once()
-        prompt = self.turn.call_args.args[3]
-        self.assertEqual((self.turn.call_args.args[5], self.turn.call_args.args[6].effort), ("opus", "high"))
+        prompt = self.turn.call_args.args[0]
+        self.assert_report_model("opus", "high")
         self.assertIn("sum = 10", prompt)
         self.assertIn('"first_max_line": 2', prompt)
         self.assertEqual(before, ledger.read_bytes())

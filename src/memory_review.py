@@ -40,7 +40,7 @@ def _drops(text, rows):
     return remove
 
 
-def _analyze(client, run, run_turn, rows):
+def _analyze(client, run, rows):
     channel = run["channel"]
     admin = profiles.current(client, channel)
     if not admin or admin.external:
@@ -55,10 +55,10 @@ def _analyze(client, run, run_turn, rows):
     key = f"memory-review:{run['run_id']}"
     prompt = render("memory_review")
     usage = Usage(key, model, effort, task="review")
-    return isolated.run(client, run_turn, channel, model, usage, prompt, payload, lambda text: _drops(text, rows))
+    return isolated.run(model, usage, prompt, payload, lambda text: _drops(text, rows))
 
 
-def _review(client, run, run_turn, current, owner):
+def _review(client, run, current, owner):
     store, team = memory._store, memory._team
     groups = {}
     expected = {}
@@ -82,7 +82,7 @@ def _review(client, run, run_turn, current, owner):
             continue
         if not allowed(scope):
             return "access_changed"
-        changes.update(_analyze(client, run, run_turn, rows))
+        changes.update(_analyze(client, run, rows))
         reviewed[key] = (scope, versions)
     if not reviewed:
         return "skipped"
@@ -94,11 +94,11 @@ def _review(client, run, run_turn, current, owner):
     return "reviewed"
 
 
-def execute(client, run, run_turn, current):
+def execute(client, run, current):
     if memory.enabled():
         for owner in sorted(config.ALLOWED_USER_IDS):
             try:
-                yield _review(client, run, run_turn, current, owner)
+                yield _review(client, run, current, owner)
             except Exception as exc:
                 log.warning("personal memory review failed (%s)", type(exc).__name__)
                 yield "failed"
