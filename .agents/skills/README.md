@@ -6,6 +6,23 @@
 
 [GitHub の prompt-optimizer](https://github.com/github/awesome-copilot/tree/72b50b3a8e3730d0d4f715cb8202740894414f74/skills/prompt-optimizer) をクローンし、目的と読み手の確認、役割の使い分け、具体的な行動の書き方を日本語で再構成した。[MIT ライセンス](prompt-engineering/LICENSE)を同梱している。再利用する指示では実行時に渡す変数を保つ。例の比較は [OpenAI の指針](https://help.openai.com/en/articles/6654000-best-practices-for-prompt-engineering-with-the-openai-api)、例と資料の区切り方は [Anthropic の指針](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices)も参照した。
 
+## 研究の評価と実験設計
+
+[research-evaluation](research-evaluation/SKILL.md) は、研究の相談と実験の終了報告で、今ある結果からどこまで言えるか、もう一つ実験が必要かを考える。過去の比較や本人の決定が結論を左右するときは、同じ研究の実験ノートと Slack の議論をたどる。
+
+| 研究者の相談 | 必要になったときに読む資料 |
+| --- | --- |
+| 「比較を増やそうか」 | [実験の組み立て方](research-evaluation/references/design.md)で、別の説明を見分けられる比較と、結果によって変わる判断を整理する。 |
+| 「この結果で発表できそう？」 | [根拠の確かめ方](research-evaluation/references/evidence.md)で、前回の条件、測った範囲、差のばらつきと合意した基準を照合する。 |
+
+以下の3件をクローンし、研究相談に必要な判断を日本語にまとめた。[各原典の MIT ライセンス](research-evaluation/LICENSE)を同梱している。
+
+- [Linlin Jia の research-critic](https://github.com/jajupmochi/agent-harness/tree/d9d2e0e1f2a3271f7eed65df5922b3a56924afd2/skills/general/research-critic) から、主張を数値と比較条件に戻って確かめる手順と、記録が見つからない場合や食い違う場合の調べ方を取り入れた。
+- [jurgendn の research-experimentation](https://github.com/jurgendn/agent-skills/tree/b0cc3a613ad38368f6979b6cf3c5609d3882a5fd/skills/research-experimentation) から、目的に合う比較相手の選び方、個々の工夫の効果を切り分ける対照、実験前に判断基準を決める手順を取り入れた。
+- [K-Dense の scientific-critical-thinking](https://github.com/K-Dense-AI/scientific-agent-skills/tree/cf1d86a151032053f89089b79f24642240b754cb/skills/scientific-critical-thinking) から、割り付けや反復の単位、欠測と偏り、結論ごとに根拠の確かさを見直す観点を取り入れた。
+
+査読の観点は、[TMLR](https://www.jmlr.org/tmlr/acceptance-criteria.html) の主張と証拠の対応、[ACL ARR](https://aclrollingreview.org/reviewerguidelines) の比較・評価、[SIGIR](https://www.sigir.org/sigir2022/checklist-to-strengthen-an-ir-paper/) の検索実験の検証を参照した。品質の低下をどこまで許せるかは、[非劣性の検証に関する論文](https://doi.org/10.1145/3726302.3730345)を参考にした。
+
 ## 実験の準備
 
 [experiment-setup](experiment-setup/SKILL.md) に、Bot で実験を実行するための測定値の書式、ファイルの保存先、起動条件をまとめた。実験を開始できる研究で、コードの準備や次の実験の提案に使う。
