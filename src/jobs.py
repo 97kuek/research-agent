@@ -165,9 +165,10 @@ class Store:
             # 削除者の記録がない旧版も、初回登録済みのチャンネルには週報を復活させない。
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "weekly_defaults" in tables:
+                db.create_function("weekly_id", 1, weekly_id)
                 db.execute("""INSERT INTO weekly(channel, owner, scope, registered)
                               SELECT w.channel, j.owner, j.scope, 1 FROM weekly_defaults w
-                              LEFT JOIN jobs j ON j.channel=w.channel AND j.thread=''""")
+                              LEFT JOIN jobs j ON j.id=weekly_id(w.channel) AND j.channel=w.channel AND j.thread=''""")
                 db.execute("DROP TABLE weekly_defaults")
             if "deleted_weekly" in tables:
                 db.execute("""INSERT OR REPLACE INTO weekly
@@ -342,8 +343,8 @@ class Store:
             if action == "delete":
                 db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
                 if job_id == weekly_id(channel):
-                    db.execute("""UPDATE weekly SET deleted_revision=:revision, owner=:owner, scope=:scope
-                                  WHERE channel=:channel""", job)
+                    db.execute("""INSERT OR REPLACE INTO weekly(channel, owner, scope, registered, deleted_revision)
+                                  VALUES (:channel, :owner, :scope, 1, :revision)""", job)
             else:
                 if action == "resume":
                     job["next_at"] = next_time(job["cron"], job["timezone"], job["lead_minutes"], now)

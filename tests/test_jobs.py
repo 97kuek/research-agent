@@ -30,13 +30,19 @@ class ScheduleTest(unittest.TestCase):
                 next_at REAL)""")
             db.execute("""INSERT INTO jobs VALUES('old',1,1,'U1','C1','100.1','集計','0 8 * * *','UTC',
                                                    0,'opus','high','study',123)""")
+            # 同じチャンネルへの別の投稿と週報は別の登録者。
+            db.executemany("""INSERT INTO jobs VALUES(?,1,1,?,'C3','','集計','0 8 * * *','UTC',
+                                                   0,NULL,NULL,'study',123)""",
+                           [(weekly_id("C3"), "U1"), ("other", "U2")])
             db.execute("CREATE TABLE weekly_defaults (channel TEXT PRIMARY KEY)")
-            db.execute("INSERT INTO weekly_defaults VALUES ('C1'), ('C2')")
+            db.execute("INSERT INTO weekly_defaults VALUES ('C1'), ('C2'), ('C3')")
             db.execute("CREATE TABLE deleted_weekly (channel TEXT PRIMARY KEY, owner TEXT, scope TEXT, revision INTEGER)")
             db.execute("INSERT INTO deleted_weekly VALUES ('C1', 'U1', 'study', 4)")
         store = Store(path)
         row, = store.list("U1", "C1", "100.1")
         self.assertEqual((row["task"], row["next_at"], row["notion"]), ("集計", 123, ""))
+        with store._db() as db:
+            self.assertEqual(db.execute("SELECT owner FROM weekly WHERE channel='C3'").fetchone()[0], "U1")
         self.assertEqual(store.deleted_weekly("U1", "C1", "study"), 4)
         self.assertIsNone(store.deleted_weekly("U2", "C1", "study"))
         self.assertIsNone(store.deleted_weekly("U1", "C2", "study"))
@@ -101,7 +107,10 @@ class ScheduleTest(unittest.TestCase):
         self.assertFalse(store.ensure_weekly(**params))
         row, = store.list("U1", "C1", "10.3")
         self.assertEqual((row["task"], row["cron"], row["active"]), ("今週の成果", "0 18 * * 5", 0))
+        with store._db(write=True) as db:
+            db.execute("DELETE FROM weekly WHERE channel='C1'")
         store.change(job_id, 3, "U1", "C1", "10.4", "delete", friday)
+        self.assertEqual(store.deleted_weekly("U1", "C1", "study"), 4)
         store = Store(path)
         self.assertFalse(store.ensure_weekly(**params))
         self.assertEqual(store.list("U1", "C1", "10.5"), [])
