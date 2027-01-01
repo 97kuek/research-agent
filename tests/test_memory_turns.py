@@ -4,7 +4,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 from bot_case import BotTestCase, config
-from src import controls, memory, memory_ui, profiles, request_tools, sessions, threadstate
+from src import controls, memory, memory_store, memory_ui, profiles, request_tools, sessions, threadstate
 from src.memory_store import Store
 
 
@@ -98,11 +98,13 @@ class MemoryTurnsTest(BotTestCase):
         for text in ("C2", "承認待ち", "他の人の設定", "他の研究の設定", "button"):
             self.assertNotIn(text, str((card, seen)))
         self.assertNotIn(answer, str(threadstate.get(self.KEY)))
-        self.assertNotIn("session", str(sessions.load().get(self.KEY, {})))
+        self.assertNotIn("session", str(sessions.get(self.KEY)))
         scheduled = memory.prepare(self.client, "U1", "C1", self.target)
         with self.assertRaises(ValueError):
             scheduled.read(self.client, scope="personal")
-        ctx = memory.prepare(self.client, "U1", "C1", self.target, interactive=True)
+        with patch.object(memory_store, "open_memory", wraps=memory_store.open_memory) as opened:
+            ctx = memory.prepare(self.client, "U1", "C1", self.target, interactive=True)
+            self.assertEqual(opened.call_count, 1)
         ctx.read(self.client, scope="personal")
         nickname = next(i for i in self.store.own("T1", "U1") if i["section"] == "呼び名")
         self.store.delete("T1", "U1", nickname["id"], nickname["version"])
@@ -154,7 +156,7 @@ class MemoryTurnsTest(BotTestCase):
         self.assertEqual(str(posted["blocks"]).count("ユウさん"), 1)
         self.assertTrue(memory.excluded("C1", "100.1"))
         self.assertNotIn("ユウ", str(threadstate.get(self.KEY)))
-        self.assertNotIn("first", str(sessions.load()))
+        self.assertNotIn("first", str(sessions.get(self.KEY)))
         self.ask("U1", "101.1", "メモリー更新された？", run, model="astra")
         self.assertEqual({i["text"] for i in results[2]}, {"ユウさん", "親しげに話す"})
         self.assertTrue(results[3]["personal_available"])
@@ -186,7 +188,7 @@ class MemoryTurnsTest(BotTestCase):
         self.assertIn("表で比較する", seen[0][1])
         self.assertIn("箇条書きで比較する", seen[2][1])
         self.assertNotIn("箇条書きで比較する", seen[3][1])
-        self.assertNotIn("表で比較する", str(sessions.load()))
+        self.assertNotIn("表で比較する", str(sessions.get(self.KEY)))
         self.assertNotIn("ユウさん", str(self.client.chat_postMessage.call_args))
         self.assertNotIn("ユウさん", str(threadstate.get(self.KEY)))
 
@@ -241,7 +243,7 @@ class MemoryTurnsTest(BotTestCase):
         self.ask("U2", "102.1", "その続き", ordinary)
         self.client.chat_postMessage.reset_mock()
         self.ask("U2", "103.1", "予約は誰に頼めばいい？", run)
-        self.assertNotIn("claude", sessions.load()[self.KEY])
+        self.assertNotIn("claude", sessions.get(self.KEY))
         self.assertIn("予約は佐藤さん", str(read))
         self.assertNotIn("U1", str(read))
         self.client.chat_postMessage.assert_not_called()

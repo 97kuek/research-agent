@@ -54,11 +54,20 @@ class Store:
             _, shared = self._items(buckets, team)
             return list(personal.values()) + [v for v in shared.values() if v["owner"] == owner]
 
-    def shared(self, team, channel, scope):
+    def visible(self, team, channel, scope, owner=None):
+        """この研究で有効な本人の設定と共有事項を同じ版から読む。"""
         _check(scope)
-        with open_memory(self._directory, team=team) as (buckets, _):
-            _, items = self._items(buckets, team)
-            return [v for v in items.values() if v["status"] == "active" and v["targets"].get(channel) == scope]
+        with open_memory(self._directory, team=team, owner=owner) as (buckets, _):
+            personal = self._items(buckets, team, _check(owner))[1] if owner else {}
+            _, shared = self._items(buckets, team)
+            return (
+                [v for v in personal.values() if v["kind"] == "personal" and v["status"] == "active"
+                 and (not v["targets"] or v["targets"] == {channel: scope})],
+                [v for v in shared.values() if v["status"] == "active" and v["targets"].get(channel) == scope],
+            )
+
+    def shared(self, team, channel, scope):
+        return self.visible(team, channel, scope)[1]
 
     def pending(self, team):
         with open_memory(self._directory, team=team) as (buckets, _):

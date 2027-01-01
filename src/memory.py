@@ -111,9 +111,7 @@ def _ref(item):
 
 
 def settings(store, team, owner, channel, target):
-    return [item for item in store.own(team, owner)
-            if item["status"] == "active" and item["kind"] == "personal"
-            and (not item["targets"] or item["targets"] == {channel: target})]
+    return store.visible(team, channel, target, owner)[0]
 
 
 def consulted(refs):
@@ -228,13 +226,12 @@ def prepare(client, owner, channel, target, *, interactive=False, include_style=
         return context
     try:
         # 利用可能な設定が無い間は、通常の会話に Slack API の呼び出しを増やさない。
-        shared = bool(_store.shared(_team, channel, target))
-        entries = settings(_store, _team, owner, channel, target) if interactive or include_style else []
+        entries, shared = _store.visible(_team, channel, target, owner if interactive or include_style else None)
         if not interactive:
             entries = [row for row in entries if row["use"] == "style"]
         if entries and access(client, owner, channel)[2] != target:
             return context
-        context.shared = shared
+        context.shared = bool(shared)
         for row in entries:
             context.refs["team"] = _team
             if row["use"] == "style":
@@ -257,14 +254,14 @@ def check(client, owner, channel, target, refs):
     store, team, current = access(client, owner, channel)
     if team != refs["team"] or current != target:
         raise PermissionError("メモリーの参照先が変わりました。")
-    if refs.get("shared"):
-        available = [_ref(x) for x in store.shared(team, channel, target)]
-        if any(ref not in available for ref in refs["shared"]):
+    used = refs.get("personal", []) + refs.get("settings", [])
+    if refs.get("nickname"):
+        used.append(refs["nickname"])
+    if used or refs.get("shared"):
+        personal, shared = store.visible(team, channel, target, owner if used else None)
+        available = [_ref(x) for x in shared]
+        if any(ref not in available for ref in refs.get("shared", [])):
             raise PermissionError("共有内容が変わりました。")
-    if refs.get("personal") or refs.get("nickname") or refs.get("settings"):
-        active = {item["id"]: item for item in settings(store, team, owner, channel, target)}
-        used = refs.get("personal", []) + refs.get("settings", [])
-        if refs.get("nickname"):
-            used.append(refs["nickname"])
-        if any(active.get(key, {}).get("version") != version for key, version in used):
+        active = {item["id"]: item["version"] for item in personal}
+        if any(active.get(key) != version for key, version in used):
             raise PermissionError("本人の設定が変わりました。")
