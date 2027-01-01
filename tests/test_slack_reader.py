@@ -111,6 +111,18 @@ class SlackReaderTest(unittest.TestCase):
         for thread in result:
             self.assertEqual([item["本文"] for item in thread["会話"]], [str(i) * 400 + "…" for i in range(3, 9)])
 
+        threads = threads[:1]
+        page = {"messages": [message(f"{i}.1", str(i), thread_ts="1.1") for i in range(2, 10)],
+                "response_metadata": {"next_cursor": "next"}}
+        replies.side_effect = [page, {"messages": [message("10.1", "訂正", thread_ts="1.1")]}]
+        self.assertEqual([row["本文"] for row in sample()[0]["会話"]], ["5", "6", "7", "8", "9", "訂正"])
+        self.assertEqual(replies.call_args.kwargs["cursor"], "next")
+        replies.side_effect = [page, page]
+        with self.assertRaises(ValueError):
+            sample()
+        replies.side_effect = [page, SlackApiError("deleted", {"error": "thread_not_found"})]
+        self.assertEqual(sample(), [])
+
     def test_night_skips_private_edits_and_earlier_requests_after_resuming(self):
         self.client.conversations_info.return_value["channel"]["is_ext_shared"] = False
         key = "C1:1.1"

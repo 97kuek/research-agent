@@ -9,6 +9,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from slack_sdk.errors import SlackApiError
 
+EXCLUDED_EVENT = "research_agent_excluded"
+
 
 def _timestamp(value):
     if not re.fullmatch(r"[0-9]{1,16}\.[0-9]{1,6}", value):
@@ -97,6 +99,9 @@ def _post(channel, message, allowed, bot, *, pauses=()):
         None, "file_share", "bot_message", "thread_broadcast", "me_message"
     ):
         return None
+    # タイムアウトなどで、送信した投稿 ID をまだ記録できていない間も除外する。
+    if (message.get("metadata") or {}).get("event_type") == EXCLUDED_EVENT:
+        return None
     if message.get("channel", channel) != channel or memory.excluded(channel, message["ts"]):
         return None
     user = message.get("user")
@@ -128,16 +133,32 @@ def _more(page):
     return page.get("has_more") or page.get("response_metadata", {}).get("next_cursor")
 
 
+def _pages(listing, **options):
+    """最後まで読めなければ、受領確認や棚卸しを確定させない。"""
+    cursors = set()
+    while True:
+        page = listing(limit=100, **options)
+        if page.get("ok", True) is not True:
+            raise ValueError("Slack の履歴を確認できません。")
+        yield page["messages"]
+        if not _more(page):
+            return
+        cursor = page.get("response_metadata", {}).get("next_cursor")
+        if not cursor or cursor in cursors:
+            raise ValueError("Slack の履歴の続きを確認できません。")
+        cursors.add(cursor)
+        options["cursor"] = cursor
+
+
 def report_message(client, channel, thread, metadata):
     """送信結果が不明なときだけ、指定先で Bot 自身が送った親投稿または返信を探す。"""
     bot_id = client.auth_test().get("bot_id")
     if not isinstance(bot_id, str) or not bot_id:
         raise ValueError("Bot を確認できません。")
     listing = client.conversations_history if thread is None else client.conversations_replies
-    cursors, options = set(), {} if thread is None else {"ts": thread}
-    while True:
-        page = listing(channel=channel, limit=100, include_all_metadata=True, **options)
-        for message in page["messages"]:
+    options = {} if thread is None else {"ts": thread}
+    for messages in _pages(listing, channel=channel, include_all_metadata=True, **options):
+        for message in messages:
             if (message.get("bot_id") != bot_id or message.get("channel", channel) != channel
                     or message.get("hidden") or message.get("metadata") != metadata):
                 continue
@@ -150,13 +171,6 @@ def report_message(client, channel, thread, metadata):
                 continue
             _timestamp(ts)
             return message
-        if not _more(page):
-            return None
-        cursor = page.get("response_metadata", {}).get("next_cursor")
-        if not cursor or cursor in cursors:
-            raise ValueError("報告の投稿を確認できません。")
-        cursors.add(cursor)
-        options["cursor"] = cursor
 
 
 _CREDENTIAL = re.compile(
@@ -188,35 +202,18 @@ def _excerpt(text, limit):
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def _context_page(client, channel, thread, **options):
-    try:
-        return client.conversations_replies(channel=channel, ts=thread, limit=100, **options)
-    except SlackApiError as exc:
-        if exc.response.get("error") == "thread_not_found":
-            return None
-        raise
-
-
-def nightly_conversations(client, channel, allowed, threads, *, after, until, earlier=None, reviewed=None):
-    """新しい順に指定された最大6スレッドで、対象期間の本人と当 Bot の発言だけを抜粋する。"""
-    targets = [(ts, owner) for ts, owner in threads[:6] if owner in allowed]
-    if not targets or until <= after or not internal_channel(client, channel):
-        return []
-    bot = client.auth_test()
-    samples = []
-    for thread, owner in targets:
-        posts = deque(maxlen=6)
-        # 前日分は期間を広げず、返信が翌日になった依頼の投稿 ID だけを指定する。
-        for request in [None, *reversed((earlier or {}).get(thread, []))]:
-            if len(posts) == posts.maxlen:
-                break
-            page = _context_page(client, channel, _timestamp(thread), oldest=request or f"{after:.6f}",
-                                 latest=request or f"{until:.6f}", inclusive=True)
-            if page is None:
-                break
+def _context_posts(client, channel, thread, owner, bot, after, until, earlier):
+    posts = deque(maxlen=6)
+    # 前日分は期間を広げず、返信が翌日になった依頼の投稿 ID だけを指定する。
+    for request in [None, *reversed(earlier)]:
+        if len(posts) == posts.maxlen:
+            break
+        pages = _pages(client.conversations_replies, channel=channel, ts=thread, oldest=request or f"{after:.6f}",
+                       latest=request or f"{until:.6f}", inclusive=True)
+        for messages in pages:
             # Slack の応答を待つ間に返信設定が変わった場合も反映する。
             pauses = _pauses(channel, thread)
-            for message in page["messages"]:
+            for message in messages:
                 ts = message["ts"]
                 if (message.get("channel", channel) != channel or (message.get("thread_ts") or ts) != thread
                         or float((message.get("edited") or {}).get("ts", ts)) > until):
@@ -234,6 +231,24 @@ def nightly_conversations(client, channel, allowed, threads, *, after, until, ea
                 elif post["user"] == owner:
                     posts.appendleft(post)
                     break
+    return posts
+
+
+def nightly_conversations(client, channel, allowed, threads, *, after, until, earlier=None, reviewed=None):
+    """新しい順に指定された最大6スレッドで、対象期間の本人と当 Bot の発言だけを抜粋する。"""
+    targets = [(ts, owner) for ts, owner in threads[:6] if owner in allowed]
+    if not targets or until <= after or not internal_channel(client, channel):
+        return []
+    bot = client.auth_test()
+    samples = []
+    for thread, owner in targets:
+        try:
+            posts = _context_posts(client, channel, _timestamp(thread), owner, bot, after, until,
+                                   (earlier or {}).get(thread, []))
+        except SlackApiError as exc:
+            if exc.response.get("error") == "thread_not_found":
+                continue
+            raise
         if posts:
             chat = []
             for post in posts:

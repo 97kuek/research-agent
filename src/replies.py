@@ -66,14 +66,19 @@ def deliver(client, key, ts, reply, allowed, *, retry=False):
         save()
     try:
         while True:
-            if not can_share():
+            # 送信済みの個人設定は、設定の削除後も投稿 ID を照合して棚卸しから除く。
+            # 受領待ちの間は履歴を読むだけ。次の本文や添付の送信前には再び権限を確認する。
+            confirming = (reply.get("receipt") and not reply.get("body_sent") and memory.personal_request(refs)
+                          and memory.enabled() and refs.get("team") == memory.workspace_id())
+            if not confirming and not can_share():
                 raise PermissionError("返信先の利用条件が変わりました。")
             if reply.get("body_sent"):
                 break
             if slack_delivery.send_chunk(client, channel, thread, reply, save):
                 reply["body_sent"] = True
                 save()
-                break
+                if not confirming:
+                    break
     except Exception as exc:
         if slack_delivery.temporary(exc):
             slack_delivery.defer(reply, exc)

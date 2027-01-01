@@ -190,7 +190,8 @@ def _destinations(client, view, item, channels):
     return targets
 
 
-def _match(view, store, kind, previous, *, forget, audience="", remove=None, pending=False, shared=None):
+def _match(view, store, kind, previous, *, forget, audience="", use=None, section=None, remove=None,
+           pending=False, shared=None):
     """モデルが指定した文と範囲を、本人が操作できる最新の項目と照合する。"""
     previous = previous.strip()
     if not previous:
@@ -206,11 +207,15 @@ def _match(view, store, kind, previous, *, forget, audience="", remove=None, pen
         matches = [i for i in matches if [i["id"], i["version"]] in shared]
     if audience and (forget or len(matches) > 1):
         matches = [i for i in matches if bool(i["targets"]) == (audience == "here")]
+    if kind == "personal" and forget:
+        matches = [i for i in matches if (not use or i["use"] == use) and (not section or i["section"] == section)]
     if remove:
         matches = [i for i in matches if remove <= i["targets"].keys()]
     if len(matches) > 1:
         if kind == "shared":
             raise memory.RequestError("同じ文が複数あります。承認待ちの案と共有中の文のどちらですか？")
+        if forget:
+            raise memory.RequestError("同じ文が複数あります。read_memory で範囲（audience）・用途（use）・見出し（section）を確認して削除対象を指定してください。")
         raise memory.RequestError("同じ文が複数あります。どの範囲の設定を変えますか？")
     if not matches and (previous or forget):
         raise memory.RequestError("対象を特定できませんでした。今の文をそのまま教えてください。")
@@ -258,7 +263,7 @@ def personal(client, owner, channel, *, kind, target, refs, text="", previous=""
         raise memory.RequestError("共有事項を読んだ後は、その文だけを変更できます。")
 
     forget = action == "forget"
-    item = _match(view, store, kind, previous, forget=forget, audience=audience)
+    item = _match(view, store, kind, previous, forget=forget, audience=audience, use=use, section=section)
     old = [item["id"], item["version"]] if item else None
     if old and old not in refs.get("personal", []) + refs.get("settings", []):
         raise memory.RequestError("本人の記録が変わりました。read_memory で現在の文を確認してください。")

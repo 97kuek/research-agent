@@ -75,6 +75,9 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=No
     destination = {"channel": channel, "thread_ts": thread_ts}
     if metadata:
         destination["metadata"] = metadata
+    elif personal:
+        destination["metadata"] = {"event_type": slack_reader.EXCLUDED_EVENT,
+                                   "event_payload": {"receipt": secrets.token_hex(16)}}
     while True:
         size = slack_reader.chunk_size(text, SLACK_CHUNK)
         chunk, text = text[:size], text[size:]
@@ -187,9 +190,13 @@ def send_chunk(client, channel, thread, report, save):
     chunk, rest = report["text"][:size], report["text"][size:]
     if not check:
         report["receipt"] = secrets.token_hex(16)
+        # 旧版の送信済み投稿は当時の種別で照合する。
+        if memory.personal_request(report.get("memory")):
+            report["receipt_type"] = slack_reader.EXCLUDED_EVENT
         report["chunk_size"] = len(chunk)
         save()
-    metadata = {"event_type": "research_agent_report", "event_payload": {"receipt": report["receipt"]}}
+    metadata = {"event_type": report.get("receipt_type", "research_agent_report"),
+                "event_payload": {"receipt": report["receipt"]}}
     ts = None
     if not check:
         final = {} if rest else {k: report[k] for k in ("reply_id", "footer") if k in report}

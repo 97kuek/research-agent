@@ -150,6 +150,28 @@ class MemoryTurnsTest(BotTestCase):
         self.assertEqual(reviewed, {"100.1", "105.1"})
         self.assertEqual([m["本文"] for m in samples[0]["会話"]], ["研究の問い", "実験の結果"])
 
+    def test_personal_reply_stays_excluded_when_setting_is_deleted_before_confirmation(self):
+        item = self.store.save("T1", "U2", "personal", "3年生")
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        self.client.chat_postMessage.side_effect = TimeoutError
+
+        def run(prompt, resume, model, profile, on_event, env):
+            self.tools(profile, env)("read_memory", scope="personal")
+            return "3年生です", "session", False
+
+        with patch.object(config, "SLACK_CHUNK", 3):
+            self.ask("U2", "101.1", "僕の学年は？", run)
+        reply = threadstate.get(self.KEY)["replies"]["101.1"]
+        post = dict(self.client.chat_postMessage.call_args.kwargs, ts="102.1", bot_id="B1")
+        self.client.conversations_replies.return_value = {"messages": [post]}
+        self.assertFalse(memory.excluded("C1", "102.1"))
+        self.assertEqual(slack_reader.nightly_conversations(
+            self.client, "C1", {"U1", "U2"}, [("100.1", "U1")], after=100, until=106), [])
+        self.store.delete("T1", "U2", item["id"], item["version"])
+        self.assertFalse(replies.deliver(self.client, self.KEY, "101.1", reply, config.ALLOWED_USER_IDS, retry=True))
+        self.assertTrue(memory.excluded("C1", "102.1"))
+        self.client.chat_postMessage.assert_called_once()
+
     def test_unreadable_shared_record_does_not_block_personal_update_reply(self):
         self.share("共有事項")
         self.store.save("T1", "U1", "personal", "表を使う", use="style")

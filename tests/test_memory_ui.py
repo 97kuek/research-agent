@@ -91,6 +91,14 @@ class MemoryUITest(unittest.TestCase):
             self.personal("personal", previous="表で比較", action="forget", audience="here", basis="stated")
         remaining, = self.store.personal("T1", "U1")
         self.assertEqual(remaining["targets"], {})
+        self.personal("personal", text="表で比較", section="返信", use="style", basis="stated")
+        forget = dict(previous="表で比較", action="forget", audience="all", basis="stated")
+        with self.assertRaises(ValueError):
+            self.personal("personal", **forget)
+        self.personal("personal", **forget, use="style")
+        with self.assertRaises(ValueError):
+            self.personal("personal", **forget, use="style")
+        self.assertEqual(self.store.personal("T1", "U1"), [remaining])
 
     def test_stated_correction_wins_over_inference_and_stale_updates(self):
         self.personal("personal", text="比較は表を好む", section="説明の好み", use="style", basis="inferred")
