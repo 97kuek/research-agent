@@ -68,6 +68,8 @@ def display_time(timestamp, timezone):
 def listing(row, channel, thread, defaults):
     """一覧を依頼されたときだけ表示用の時刻・配信先・現在のモデルを補う。"""
     job = dict(row)
+    if not job.get("notion"):
+        job.pop("notion", None)
     target = job.pop("thread")
     if not target:
         job["destination"] = "このチャンネルの新しい親投稿"
@@ -183,30 +185,35 @@ class Store:
                     status TEXT NOT NULL, result TEXT, UNIQUE(job_id, revision, due_at)
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_run ON runs(job_id) WHERE {_PENDING};
-                DROP INDEX IF EXISTS one_active_run;
             """)
-            if not db.execute("SELECT 1 FROM pragma_table_info('jobs') WHERE name='notion'").fetchone():
-                db.execute("ALTER TABLE jobs ADD COLUMN notion TEXT NOT NULL DEFAULT ''")
-            # 削除者の記録がない旧版も、初回登録済みのチャンネルには週報を復活させない。
-            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if "weekly_defaults" in tables:
-                db.create_function("weekly_id", 1, weekly_id)
-                db.execute("""INSERT INTO weekly(channel, owner, scope, registered)
-                              SELECT w.channel, j.owner, j.scope, 1 FROM weekly_defaults w
-                              LEFT JOIN jobs j ON j.id=weekly_id(w.channel) AND j.channel=w.channel AND j.thread=''""")
-                db.execute("DROP TABLE weekly_defaults")
-            if "deleted_weekly" in tables:
-                db.execute("""INSERT OR REPLACE INTO weekly
-                              SELECT channel, owner, scope, 1, revision FROM deleted_weekly""")
-                db.execute("DROP TABLE deleted_weekly")
-            # 起動時に残っていた旧版の初期登録だけを対象にする。
-            legacy = db.execute("""SELECT channel, id FROM jobs JOIN weekly USING(channel)
-                                WHERE thread='' AND revision=1 AND (model IS NOT NULL OR effort IS NOT NULL)""")
-            self._legacy_weeklies = {r["id"] for r in legacy if r["id"] == weekly_id(r["channel"])}
-            self._reset_weekly_models(db)
+            self._upgrade(db)
 
+    def _upgrade(self, db):
+        """起動時だけ旧テーブルと初期設定を引き継ぐ。配信中の週報は完了を待つ。"""
+        db.execute("DROP INDEX IF EXISTS one_active_run")
+        if not db.execute("SELECT 1 FROM pragma_table_info('jobs') WHERE name='notion'").fetchone():
+            db.execute("ALTER TABLE jobs ADD COLUMN notion TEXT NOT NULL DEFAULT ''")
+        # 削除者の記録がない旧版も、初回登録済みのチャンネルには週報を復活させない。
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "weekly_defaults" in tables:
+            db.create_function("weekly_id", 1, weekly_id)
+            db.execute("""INSERT INTO weekly(channel, owner, scope, registered)
+                          SELECT w.channel, j.owner, j.scope, 1 FROM weekly_defaults w
+                          LEFT JOIN jobs j ON j.id=weekly_id(w.channel) AND j.channel=w.channel AND j.thread=''""")
+            db.execute("DROP TABLE weekly_defaults")
+        if "deleted_weekly" in tables:
+            db.execute("""INSERT OR REPLACE INTO weekly
+                          SELECT channel, owner, scope, 1, revision FROM deleted_weekly""")
+            db.execute("DROP TABLE deleted_weekly")
+        # 起動時に残っていた旧版の初期登録だけを対象にする。
+        legacy = db.execute("""SELECT channel, id FROM jobs JOIN weekly USING(channel)
+                            WHERE thread='' AND revision=1 AND (model IS NOT NULL OR effort IS NOT NULL)""")
+        self._legacy_weeklies = {r["id"] for r in legacy if r["id"] == weekly_id(r["channel"])}
+        self._reset_weekly_models(db)
     def _reset_weekly_models(self, db):
         """配信中の週報は終了後にチャンネルの既定へ移し、旧カードは版で失効させる。"""
+        if not self._legacy_weeklies:
+            return
         for job_id in self._legacy_weeklies.copy():
             if db.execute(f"SELECT 1 FROM runs WHERE job_id=? AND {_PENDING}", (job_id,)).fetchone():
                 continue
@@ -392,6 +399,8 @@ class Store:
                            ("running" if retry else "skipped", waiting["run_id"]))
                 if retry:
                     return _job(waiting)
+                # 期限を過ぎた待機分は finish を通らず、ここで終了する。
+                self._reset_weekly_models(db)
             row = db.execute(f"""
                 SELECT * FROM jobs WHERE active=1 AND next_at - lead_minutes*60 <= ?
                 AND NOT EXISTS (SELECT 1 FROM runs WHERE job_id=jobs.id AND {_PENDING})

@@ -85,6 +85,17 @@ class ScheduleTest(unittest.TestCase):
         store.finish(ready["run_id"], "sent")
         self.assertIsNone(store.list("U1", "C3", "")[0]["model"])
 
+        # 旧週報を待機中に再起動し、次週まで停止した場合も、次の回はチャンネルの既定に従う。
+        path = path.with_name("waiting.db")
+        store = Store(path)
+        store.ensure_weekly(channel="C1", **params)
+        with store._db(write=True) as db:
+            db.execute("UPDATE jobs SET model='sonnet', effort='medium'")
+        run = store.claim(weekly["next_at"])
+        store.complete(run["run_id"], '{"retry_at": 1}', run["due_at"], retry_start=True)
+        following = Store(path).claim(run["next_at"])
+        self.assertEqual((following["model"], following["effort"], following["revision"]), (None, None, 2))
+
     def test_weekly_is_seeded_once_and_keeps_edits_pause_and_deletion_across_restarts(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
         store = Store(path)
