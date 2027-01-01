@@ -1,6 +1,8 @@
 # Research Agent
 
-> 研究に特化した常駐型エージェント
+Slack で研究の相談から実験、結果の共有まで。Claude Code と Codex を切り替えても、同じスレッドで続けられます。
+
+[導入する](docs/setup.md) · [使い方](docs/features.md) · [運用とトラブル対応](docs/operations.md)
 
 ## デモ
 
@@ -18,7 +20,7 @@
 
 ## 呼び出し方
 
-研究チャンネルで `Research Agent` をメンションすることで話しかけることができます
+研究チャンネルで `@Research Agent` に続けて依頼を書きます。
 
 | やりたいこと | Slack での頼み方 |
 | --- | --- |
@@ -30,14 +32,4 @@
 
 **1チャンネルに1研究、1スレッドに1実験。** 実験案の **開始** を押すと、専用スレッドに分析を含む報告見込みが届きます。
 
-## ドキュメント
-
-1. [導入手順](docs/setup.md)
-2. [使い方](docs/features.md)
-3. [ドキュメント一覧](docs/README.md)
-
-## 開発者用
-
-1. [運用とトラブル対応](docs/operations.md)
-2. [スキルを追加する](.agents/skills/README.md#スキルを追加するとき)
-3. [開発に参加する](CONTRIBUTING.md)
+[ドキュメント一覧](docs/README.md) · [スキルを追加する](.agents/skills/README.md#スキルを追加するとき) · [開発に参加する](CONTRIBUTING.md)

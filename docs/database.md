@@ -40,7 +40,9 @@
 
 ## スレッドと管理設定
 
-[`threads`](../src/thread_store.py) は主キー `key`（文字列）ごとに、`data`（JSON 文字列）と `pending`（監視対象なら1、ほかは0）を保存する。`PRAGMA user_version = 1`。
+[`threads`](../src/thread_store.py) は主キー `key`（文字列）ごとに、`data`（JSON 文字列）と `pending`（監視対象なら1、ほかは0）を保存する。DB の版は `PRAGMA user_version = 2`。
+
+同じ DB の `sessions` もスレッドの `key` が主キー。行があれば自動返信の登録済み。`data` に各 CLI の再開 ID と作業場・権限を保存する。旧版の空の登録はそのまま残し、権限を確認できる履歴だけを再開する。
 
 | `key` | `data` の内容 |
 | --- | --- |
@@ -48,7 +50,7 @@
 | `チャンネルID:setup`、`_onboarding` | 研究フォルダの準備、管理先、初回案内 |
 | `_channel_models` | 既定モデルと変更案。確認中だけ依頼元と通知文も保持 |
 | `_skill_models:ワークスペースID:ユーザーID` | `settings` にスキル名ごとの `model` と `effort` を保存。`SKILL.md` や個人の `MEMORY.md` と分けて管理 |
-| `_weekly_inviters` | 週報の登録者と作業場の照合情報 |
+| `_weekly_inviters` | 予定 DB の障害中に招待者と作業場を退避。復旧時に `weekly` へ移す |
 | `_research_review:チャンネルID` | 棚卸しの対象期間と相談中の内容 |
 | `_memory_review:対象のハッシュ` | 本人・適用範囲ごとに確認した項目 ID と版のハッシュ |
 
@@ -117,8 +119,9 @@ ORDER BY j.next_at, j.id;
 
 ### 週報の登録と削除
 
-- `weekly_defaults` は登録済みの主キー `channel` を削除後も残し、自動再登録を防ぐ。
-- `deleted_weekly` は主キー `channel`、`owner`、`scope`、`revision` を記録する。本人と作業場の一致で手動集計を許し、再登録の承認時に版も照合して行を削除する。旧版で削除した週報には本人の記録がない。
+- `weekly` はチャンネルごとに招待者と作業場（`owner`、`scope`）、初回登録の有無（`registered`）、削除時の版（`deleted_revision`）を保存する。
+- 削除後も登録済みの印を保つ。同じ本人と作業場で手動集計でき、再登録の承認時に版を照合して削除時の版を空に戻す。
+- 旧 `weekly_defaults`、`deleted_weekly` は起動時に統合する。本人の記録がない旧版の週報も自動で復活させない。
 - 標準の `task` には集計範囲を保存し、手動・定期とも [共通書式](../.agents/profiles/turns.toml) を使う。旧標準2版のハッシュと一致する依頼だけを短い標準文として読む。
 - 旧版の未編集の自動週報は、処理中の回がないときに初期化でモデルとエフォートを `NULL` に戻す。編集済みの設定は保つ。
 

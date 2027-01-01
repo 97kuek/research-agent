@@ -1,6 +1,6 @@
 # Slack に導入する
 
-**管理用、研究用の順に Bot を招待します。** [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/) を使うので、サーバーの公開 URL は不要です。
+**サーバーで Bot を起動し、管理用、研究用の順に Slack チャンネルへ招待します。** [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/) を使うので、サーバーの公開 URL は不要です。
 
 [起動する](#4-起動して接続を確認する) · [接続できないとき](#接続できないとき) · [既存の Bot を更新する](operations.md#更新時の注意)
 

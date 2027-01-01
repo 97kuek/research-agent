@@ -61,9 +61,11 @@ Notion は両 CLI が共通の MCP を使う。対話で `notion_search` が有�
 | 2. 作業場 | [onboarding.py](../src/onboarding.py) が招待を受け、[registry.py](../src/registry.py) が研究フォルダを作成・照合。[profiles.py](../src/profiles.py) が参加状況・共有範囲・設定を確認。 |
 | 3. 入力 | [turn.py](../src/turn.py) の `Turn` が設定・合意・[添付](../src/attachments.py)・[指示](../src/prompts.py)・ツールを用意。参照可能な親投稿を題にも使い、本文は一度だけ渡す。 |
 | 4. モデル | `bot.run_turn` が [cli.py](../src/cli.py) 経由で CLI を起動し、[進捗](../src/status.py) と [実行記録](../src/usage.py) を残す。 |
-| 5. 返信 | [replies.py](../src/replies.py) と [controls.py](../src/controls.py) で回答・操作確認・管理者への提案を分ける。[slack_blocks.py](../src/slack_blocks.py) で表示し、[slack_delivery.py](../src/slack_delivery.py) で配信を確認。 |
+| 5. 返信 | [replies.py](../src/replies.py) と [controls.py](../src/controls.py) で回答・操作確認・管理者への提案を分ける。[slack_blocks.py](../src/slack_blocks.py) で本文を組み、[approval_cards.py](../src/approval_cards.py) で差分とコマンドの確認を表示。[slack_delivery.py](../src/slack_delivery.py) で投稿と受領を確認。 |
 
-会話側は、[本人の指定](features.md#スキルごとにモデルを選ぶ)が今回のモデルやエフォートと異なる作業を、根拠の確認まで含めて `run_skill` に任せる。結果を待ち、判断に響く不足や矛盾を確認して返信する。
+- [turn.serve_tools](../src/turn.py) は依頼者、参照先、使える操作を確かめてからツールを実行する。
+- [isolated.py](../src/isolated.py) は初回案内と夜間の棚卸しを、会話の履歴を引き継がず一時フォルダで実行する。
+- 会話側は、[本人の指定](features.md#スキルごとにモデルを選ぶ)が今回のモデルやエフォートと異なる作業を、根拠の確認まで含めて `run_skill` に任せる。結果を待ち、判断に響く不足や矛盾を確認して返信する。
 
 スキルの参考資料は `read_research_guide` の `section` で節を選べる。`references/` の第2見出しが一つに絞れれば、冒頭・節一覧・該当節とその小見出しを渡す。省略時や曖昧な場合は全文を渡す。スキル本体と `assets/` の検査手順は常に全文を渡す。
 
@@ -97,7 +99,7 @@ Notion は両 CLI が共通の MCP を使う。対話で `notion_search` が有�
 ## メモリーの参照と配信
 
 1. **入力**　ワークスペース ID とユーザー ID で本人を識別し、共通・チャンネル限定の `style` を渡す。今回の依頼、チャンネル限定の希望、本人の明言、推測の順に優先する。
-2. **参照**　`read_memory` は承認済みの共有事項を12件ずつ返す。対話の `scope=personal` ではここで使える本人の背景も読める。定期実行と実験報告のツールは共有事項だけ。実験報告の入力には開始者の `style` も含む。
+2. **参照**　`read_memory` は承認済みの共有事項を12件ずつ返す。対話の `scope=personal` ではここで使える本人の背景も読める。定期実行と実験報告のツールは共有事項だけ。実験報告では本人に返信するモデルだけに開始者の `style` を渡す。作図などを別のモデルに任せるときは、個人設定の自動挿入を省く。
 3. **更新**　[保存処理](../src/memory_store.py) は見出し・用途・明言か推測かを記録。元の投稿を添付の再取得、Slack 検索、研究の棚卸しから外す。
 4. **送信**　本人・Bot の参加、ワークスペース、外部共有、作業場・権限、項目 ID・版・期限を照合。共有解除後は古い回答の配信を止める。
 5. **再開**　好みを使った回は本人・ワークスペース・作業場・設定 ID と版の一致が条件。ツールでメモリーを読んだ回は再開 ID と引き継ぎ要約を残さない。設定変更・共有申請時もセッションを切り離す。投稿済みの内容と CLI 側の履歴は残る。
@@ -113,11 +115,13 @@ Codex の MCP サーバー（`research`、`requests`）は専用の親から bub
 | 中断したところ | 復旧時の動き |
 | --- | --- |
 | 実行中 | [未処理の行](database.md#スレッドと管理設定)を確認。通常の会話は1回だけ再開を試み、承認済み操作の途中なら状況を通知する。実験は既存の出力フォルダを照合する。 |
+| 同じイベントの再受信 | 受付中は直近4,096件を保持。再起動後も処理中・配信待ちと、各スレッドの直近20件および1日分の配信を照合。 |
+| 確認カードの送信前 | 操作を再実行しないよう、処理中の記録から配信記録へ移す。 |
 | 回答の作成後 | 通常・実験報告は `threads.sqlite3`、定期配信は [実行履歴](database.md#定期実行と週報) の本文を使う。 |
 | 投稿の結果が不明 | Bot の投稿と照合 ID を確認し、未配信分から続ける。承認カードと送信途中の添付は自動再送の対象外。 |
 | カードの更新失敗 | 定期実行・Notion の結果とモデル変更の選択・管理者を保存。同じボタンの再操作では権限を確認し、表示だけを更新する。 |
 
-実験の開始時は、元カードの更新と報告見込みの返信を別々に確認する。予告の再送は未送信が確実な場合に限る。[ボタンと配信の復旧手順](operations.md#ボタンを押しても反応がないとき)
+通常返信の再送は実験報告の待ち行列から分ける。実験の開始時は、元カードの更新と報告見込みの返信を別々に確認する。予告の再送は未送信が確実な場合に限る。[ボタンと配信の復旧手順](operations.md#ボタンを押しても反応がないとき)
 
 ## モデルの利用量
 
@@ -137,7 +141,6 @@ Codex の MCP サーバー（`research`、`requests`）は専用の親から bub
 | `memory/<team>/workspace/MEMORY.md` | 研究室の共有事項と申請。[索引](database.md#メモリー) で範囲と版を確認 |
 | `research-folders.json` | 自動作成した研究フォルダとチャンネル ID の対応。[手動設定](research-memory.md#既存フォルダを使うときとチャンネル名を変えるとき) |
 | `threads.json.bak` | [SQLite 移行](operations.md#スレッドの移行と復旧) 前の原本 |
-| `sessions.json` | スレッドの登録状態、CLI ごとのセッション ID と再開範囲 |
 | `approvals.json` | [コマンドの保留と一度限りの許可](../src/approvals.py)。許可時に実行先と権限を照合し、再起動で失効 |
 | `attachments/` | 受信資料をチャンネル・投稿別に保存。送信分は作業場の `outbox/` に依頼別に置き、[workspace.py](../src/workspace.py) が配信を確認 |
 | `experiments/<実行ID>/` | `runner.lock`、`output.log`、`returncode`、出力ファイル。[実験ノート](database.md#実験ノート) の `run_id` と照合 |
