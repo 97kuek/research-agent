@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import config, state_file
-from .prompts import AGENTS_DIR
+from . import AGENTS_DIR
 
 TEMPLATES = AGENTS_DIR / "templates" / "research"
 _FILES = ("AGENTS.md", "CLAUDE.md")

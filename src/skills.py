@@ -8,7 +8,7 @@ from functools import lru_cache
 
 import yaml
 
-from .prompts import AGENTS_DIR, PACKAGED
+from . import AGENTS_DIR, PACKAGED
 
 log = logging.getLogger(__name__)
 ROOT = AGENTS_DIR / "skills"

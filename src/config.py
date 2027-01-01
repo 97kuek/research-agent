@@ -10,7 +10,8 @@ from pathlib import Path
 from dotenv import dotenv_values, load_dotenv
 
 from .model_catalog import EFFORTS
-from .prompts import AGENTS_DIR, PROFILES_DIR
+from . import AGENTS_DIR
+from .prompts import PROFILES_DIR
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 CONFIG_DIR = ROOT_DIR / "config"

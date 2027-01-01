@@ -3,13 +3,9 @@
 import json
 import tomllib
 from functools import lru_cache
-from pathlib import Path
 
-# wheel はパッケージの中に、チェックアウトではリポジトリ直下に .agents がある。
-AGENTS_DIR = Path(__file__).resolve().with_name(".agents")
-PACKAGED = AGENTS_DIR.is_dir()
-if not PACKAGED:
-    AGENTS_DIR = AGENTS_DIR.parent.parent / ".agents"
+from . import AGENTS_DIR
+
 PROFILES_DIR = AGENTS_DIR / "profiles"
 
 

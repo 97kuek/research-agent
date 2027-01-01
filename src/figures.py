@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import figure_candidates
 from .guarded_shell import _result
-from .prompts import AGENTS_DIR
+from . import AGENTS_DIR
 
 SKILL = AGENTS_DIR / "skills" / "scientific-figures"
 
