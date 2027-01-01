@@ -13,7 +13,6 @@
 | 変更したいこと | 担当コード | モデルが使うツール |
 | --- | --- | --- |
 | 手順・参考資料 | [skills.py](../src/skills.py) が最初に名前と概要を伝え、選ばれたスキルの資料だけを読み取り時に照合 | `read_research_guide` |
-| スキルごとのモデル | [skill_settings.py](../src/skill_settings.py) で本人の設定と利用できるスキルを照合し、[skill_execution.py](../src/skill_execution.py) で実行 | `manage_skill_model`、`run_skill` |
 | Slack 履歴・返信の停止 | [slack_reader.py](../src/slack_reader.py) で閲覧範囲を絞り、[threadstate.py](../src/threadstate.py) で停止期間を保存 | `search_slack`、`read_thread`、`set_thread_watch` |
 | 本人の判断待ち | [pending_actions.py](../src/pending_actions.py) で抽出し、`slack_reader.permalink` で投稿先を確認 | `read_pending_actions` |
 | 返信ごとの利用量 | [reply_records.py](../src/reply_records.py) の投稿と実行ログを [usage_report.py](../src/usage_report.py) で集計 | `read_reply_usage` |
@@ -64,8 +63,8 @@ Notion は両 CLI が共通の MCP を使う。対話で `notion_search` が有�
 | 5. 返信 | [replies.py](../src/replies.py) と [controls.py](../src/controls.py) で回答・操作確認・管理者への提案を分ける。[slack_blocks.py](../src/slack_blocks.py) で本文を組み、[approval_cards.py](../src/approval_cards.py) で差分とコマンドの確認を表示。[slack_delivery.py](../src/slack_delivery.py) で投稿と受領を確認。 |
 
 - [turn.serve_tools](../src/turn.py) は依頼者、参照先、使える操作を確かめてからツールを実行する。
-- [isolated.run_once](../src/isolated.py) は初回案内、夜間の棚卸し、定期実行、実験報告、別モデルへの依頼を新しい会話で1回実行する。案内と棚卸しでは一時フォルダを使う。
-- 会話側は、[本人の指定](features.md#スキルごとにモデルを選ぶ)が今回のモデルやエフォートと異なる作業を、根拠の確認まで含めて `run_skill` に任せる。結果を待ち、判断に響く不足や矛盾を確認して返信する。
+- [isolated.run_once](../src/isolated.py) は初回案内、夜間の棚卸し、定期実行、実験報告を新しい会話で1回実行する。案内と棚卸しでは一時フォルダを使う。
+- [メンションで選んだモデル](features.md#会話とモデル)が必要なスキルを読む。定期実行では予定の設定、実験報告では報告時のスレッド設定を使う。
 
 スキルの参考資料は `read_research_guide` の `section` で節を選べる。`references/` の第2見出しが一つに絞れれば、冒頭・節一覧・該当節とその小見出しを渡す。省略時や曖昧な場合は全文を渡す。スキル本体と `assets/` の検査手順は常に全文を渡す。
 
@@ -99,12 +98,12 @@ Notion は両 CLI が共通の MCP を使う。対話で `notion_search` が有�
 ## メモリーの参照と配信
 
 1. **入力**　ワークスペース ID とユーザー ID で本人を識別し、共通・チャンネル限定の `style` を渡す。今回の依頼、チャンネル限定の希望、本人の明言、推測の順に優先する。
-2. **参照**　`read_memory` は承認済みの共有事項を12件ずつ返す。対話の `scope=personal` ではここで使える本人の背景も読める。定期実行と実験報告のツールは共有事項だけ。実験報告では本人に返信するモデルだけに開始者の `style` を渡す。作図などを別のモデルに任せるときは、個人設定の自動挿入を省く。
-3. **更新**　[保存処理](../src/memory_store.py) は見出し・用途・明言か推測かを記録。元の投稿を添付の再取得、Slack 検索、研究の棚卸しから外す。
-4. **送信**　本人・Bot の参加、ワークスペース、外部共有、作業場・権限、項目 ID・版・期限を照合。共有解除後は古い回答の配信を止める。
+2. **参照**　`read_memory` は承認済みの共有事項を12件ずつ返す。対話の `scope=personal` ではここで使える本人の背景も読める。定期実行と実験報告のツールは共有事項だけ。実験報告には開始者の `style` を渡す。
+3. **更新**　[保存処理](../src/memory_store.py) は見出し・用途・明言か推測かを記録。個人設定の照会や変更は元の投稿と Bot の返答を研究の棚卸しから外す。
+4. **送信**　本人・Bot の参加、ワークスペース、外部共有、作業場・権限、項目 ID・版・期限を照合。中断から復旧した添付や実験の図も送信直前に確かめる。
 5. **再開**　好みを使った回は本人・ワークスペース・作業場・設定 ID と版の一致が条件。ツールでメモリーを読んだ回は再開 ID と引き継ぎ要約を残さない。設定変更・共有申請時もセッションを切り離す。投稿済みの内容と CLI 側の履歴は残る。
 
-[夜間の整理](../src/memory_review.py) は本人・適用範囲ごとに研究の棚卸しと別のセッションで行う。モデルが更新のあった範囲から残す項目と外す項目を番号で返し、コードが出典・用途・期限・権限・版を照合する。
+[夜間の整理](../src/memory_review.py) は本人・適用範囲ごとに研究の棚卸しと別のセッションで行う。参照権が失効した研究を除き、モデルが更新のあった範囲から残す項目と外す項目を番号で返し、コードが出典・用途・期限・権限・版を照合する。
 
 [memory_protection.py](../src/memory_protection.py) が起動時に bubblewrap を検査。Claude Code、Codex の研究用ツール、実験、添付の PDF 変換から保存先と旧版の鍵を隠す。Codex 本体にはファイルのアクセス制限を使う。研究フォルダとネットワークは使える。[起動条件](memory-design.md#起動時の確認) · [移行](database.md#メモリー)
 
@@ -129,7 +128,7 @@ Codex の MCP サーバー（`research`、`requests`）は専用の親から bub
 
 - Claude Code は最終イベントの [`usage`](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#tracking-cache-performance) を使い、キャッシュ作成分を入力、読み取り分をキャッシュに数える。
 - Codex は [`turn.completed`](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L116-L126) の累積値から前回値を引く。入力からキャッシュ読み取り分を除き、推論分を出力に含める。再開時の基準値や内訳に欠落があれば合計は未取得とする。
-- スキルを別のモデルに任せた場合、返信には両方のモデルと合計トークン数を表示する。週報では同じ回答に使った各モデルを1回ずつ数える。
+- 返信末尾に担当モデル、エフォート、所要時間、合計トークン数を表示する。旧版の利用明細と週報では、同じ回答に使った各モデルを引き続き集計する。
 
 ## SQLite 以外の保存先
 

@@ -1,1 +1,1 @@
-この Codex セッション内のコマンドは research の run_command で実行する。別の担当には目的と条件を伝え、環境に合うツールを選んでもらう。
+コマンドの実行には research の run_command を使う。

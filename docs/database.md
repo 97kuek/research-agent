@@ -48,8 +48,7 @@
 | --- | --- |
 | `チャンネルID:親投稿のts` | 会話、回答待ちの研究方針の相談、返信設定、承認カード、未完了の依頼、配信待ち、実験の進捗 |
 | `チャンネルID:setup`、`_onboarding` | 研究フォルダの準備、管理先、初回案内 |
-| `_channel_models` | 既定モデルと変更案。確認中だけ依頼元と通知文も保持 |
-| `_skill_models:ワークスペースID:ユーザーID` | `settings` にスキル名ごとの `model` と `effort` を保存。`SKILL.md` や個人の `MEMORY.md` と分けて管理 |
+| `_channel_models` | 既定モデルと変更案。承認時に変更前のモデル ID まで照合。確認中だけ依頼元と通知文も保持 |
 | `_weekly_inviters` | 予定 DB の障害中に招待者と作業場を退避。復旧時に `weekly` へ移す |
 | `_research_review:チャンネルID` | 棚卸しの対象期間と相談中の内容 |
 | `_memory_review:対象のハッシュ` | 本人・適用範囲ごとに確認した項目 ID と版のハッシュ |
@@ -98,7 +97,7 @@ ORDER BY j.next_at, j.id;
 | 配信先・内容 | `channel`、`thread`（空文字なら週報の親投稿）、`task`、`notion` |
 | 時刻 | `cron`、`timezone`、`next_at`（次回配信）、`lead_minutes`（何分前に準備するか） |
 | モデル | `model`?、`effort`?。空欄なら実行時のチャンネルの既定。棚卸しは固定 ID `rating-review` で分析時に選ぶ |
-| `runs` の識別 | 主キー `run_id`。`job_id`、`revision`、`due_at`（配信予定）の組も一意 |
+| `runs` の識別 | 主キー `run_id`。`job_id`、`revision`、`due_at`（配信予定）の組も一意。索引 `latest_run(job_id, started_at)` で直近の実行を取得 |
 | 実行・配信 | `started_at`、`ready_at`?、`status`、`result`?（本文や再試行時刻の JSON） |
 
 ### 実行状態
@@ -119,7 +118,7 @@ ORDER BY j.next_at, j.id;
 
 ### 週報の登録と削除
 
-- `weekly` はチャンネルごとに招待者と作業場（`owner`、`scope`）、初回登録の有無（`registered`）、削除時の版（`deleted_revision`）を保存する。
+- `weekly` はチャンネルごとに招待者と作業場（`owner`、`scope`）、初回登録の有無（`registered`）、登録時の時間帯（`initial_timezone`）、削除時の版（`deleted_revision`）を保存する。
 - 削除後も登録済みの印を保つ。同じ本人と作業場で手動集計でき、再登録の承認時に版を照合して削除時の版を空に戻す。
 - 旧 `weekly_defaults`、`deleted_weekly` は起動時に統合する。本人の記録がない旧版の週報も自動で復活させない。
 - 標準の `task` には集計範囲を保存し、手動・定期とも [共通書式](../.agents/profiles/turns.toml) を使う。旧標準2版のハッシュと一致する依頼だけを短い標準文として読む。
