@@ -31,18 +31,18 @@ Claus O. Wilke 著 [Fundamentals of Data Visualization](https://clauswilke.com/d
 
 | 著者公開版 | 状態 | 判断例・扱い | スキル内の参照先 |
 | --- | --- | --- | --- |
-| [2　記号からたどる測定値](https://clauswilke.com/dataviz/aesthetic-mapping.html) | 反映 | 図中の点を一つ選び、位置や形、色が元データのどの列のどの値を表すか確かめる。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
-| [2.1　数値と識別子の区別](https://clauswilke.com/dataviz/aesthetic-mapping.html#aesthetics-and-types-of-data) | 反映 | 数字で記録した試行IDは区分として扱い、経過時間のような連続量は位置などで表す。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
+| [2　記号からたどる測定値](https://clauswilke.com/dataviz/aesthetic-mapping.html) | 反映 | 図中の点を一つ選び、位置や形、色が元データのどの列のどの値を表すか確かめる。 | [作図・尺度を決める](scientific-figures/assets/DESIGN.md#尺度を決める) |
+| [2.1　数値と識別子の区別](https://clauswilke.com/dataviz/aesthetic-mapping.html#aesthetics-and-types-of-data) | 反映 | 数字で記録した試行IDは区分として扱い、経過時間のような連続量は位置などで表す。 | [作図・尺度を決める](scientific-figures/assets/DESIGN.md#尺度を決める) |
 | [2.2　凡例と系列の対応](https://clauswilke.com/dataviz/aesthetic-mapping.html#scales-map-data-values-onto-aesthetics) | 既存 | 一つの系列を凡例から図の中まで追い、同じ条件を複数の図で見失わないか確かめる。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
-| [3　軸の範囲と表示漏れ](https://clauswilke.com/dataviz/coordinate-systems-axes.html) | 反映 | 表示範囲を絞ったら、実測点や区間の端が枠外に消えていないか元データの範囲と照合する。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
+| [3　軸の範囲と表示漏れ](https://clauswilke.com/dataviz/coordinate-systems-axes.html) | 反映 | 表示範囲を絞ったら、実測点や区間の端が枠外に消えていないか元データの範囲と照合する。 | [作図・尺度を決める](scientific-figures/assets/DESIGN.md#尺度を決める) |
 | [3.1　二軸の縮尺](https://clauswilke.com/dataviz/coordinate-systems-axes.html#cartesian-coordinates) | 反映 | 同じ量の変更前後を比べるときは、両軸で同じ差が図でも同じ長さになるようにする。 | [関係・同じ対象を二度測ったとき](scientific-figures/references/relationships.md#同じ対象を二度測ったとき) |
-| [3.2　基準の両側にある倍率](https://clauswilke.com/dataviz/coordinate-systems-axes.html#nonlinear-axes) | 反映 | 正の倍率を比べるなら、半分と倍が基準の1から等距離に並ぶ対数軸に元の倍率を記す。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
+| [3.2　基準の両側にある倍率](https://clauswilke.com/dataviz/coordinate-systems-axes.html#nonlinear-axes) | 反映 | 正の倍率を比べるなら、半分と倍が基準の1から等距離に並ぶ対数軸に元の倍率を記す。 | [作図・尺度を決める](scientific-figures/assets/DESIGN.md#尺度を決める) |
 | [3.3　周期のつなぎ目](https://clauswilke.com/dataviz/coordinate-systems-axes.html#coordinate-systems-with-curved-axes) | 反映 | 時刻を円周に並べる場合は、終端と始端が同じ周期の隣り合う時刻として扱えるか確かめる。 | [関係・時間の順序と傾向](scientific-figures/references/relationships.md#時間の順序と傾向) |
-| [4　色を使う目的](https://clauswilke.com/dataviz/color-basics.html) | 反映 | 色が区分の識別、量の大小、注目箇所の強調のどれを担うか決め、役割が紛らわしければ図を分ける。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
-| [4.1　順位を示さない色](https://clauswilke.com/dataviz/color-basics.html#color-as-a-tool-to-distinguish) | 反映 | 同列の手法を比べるなら、色の濃さが順位を表すように見えないか確かめる。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
-| [4.2　基準を挟む色の強さ](https://clauswilke.com/dataviz/color-basics.html#color-to-represent-data-values) | 反映 | 基準との差を色分けするなら、同じ大きさの不足と超過が同程度に目立つようにする。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
-| [4.3　注目する条件の強調](https://clauswilke.com/dataviz/color-basics.html#color-as-a-tool-to-highlight) | 反映 | 採用候補にだけ強い色を使い、残りの候補も値や条件を読み取れる濃さで残す。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
-| [5　図の選び直し](https://clauswilke.com/dataviz/directory-of-visualizations.html) | 既存 | 判断に必要な情報から、一文、表、出力例、各種の図を選び分ける。 | [入口・何が分かれば判断できるか](scientific-figures/SKILL.md#何が分かれば判断できるか) |
+| [4　色を使う目的](https://clauswilke.com/dataviz/color-basics.html) | 反映 | 色が区分の識別、量の大小、注目箇所の強調のどれを担うか決め、役割が紛らわしければ図を分ける。 | [作図・色で何を伝えるか](scientific-figures/assets/DESIGN.md#色で何を伝えるか) |
+| [4.1　順位を示さない色](https://clauswilke.com/dataviz/color-basics.html#color-as-a-tool-to-distinguish) | 反映 | 同列の手法を比べるなら、色の濃さが順位を表すように見えないか確かめる。 | [作図・色で何を伝えるか](scientific-figures/assets/DESIGN.md#色で何を伝えるか) |
+| [4.2　基準を挟む色の強さ](https://clauswilke.com/dataviz/color-basics.html#color-to-represent-data-values) | 反映 | 基準との差を色分けするなら、同じ大きさの不足と超過が同程度に目立つようにする。 | [作図・色で何を伝えるか](scientific-figures/assets/DESIGN.md#色で何を伝えるか) |
+| [4.3　注目する条件の強調](https://clauswilke.com/dataviz/color-basics.html#color-as-a-tool-to-highlight) | 反映 | 採用候補にだけ強い色を使い、残りの候補も値や条件を読み取れる濃さで残す。 | [作図・色で何を伝えるか](scientific-figures/assets/DESIGN.md#色で何を伝えるか) |
+| [5　図の選び直し](https://clauswilke.com/dataviz/directory-of-visualizations.html) | 既存 | 判断に必要な情報から、一文、表、出力例、各種の図を選び分ける。 | [作図・文と表と図の使い分け](scientific-figures/SKILL.md#論文の図を作る) |
 | [5.1　総量と僅差](https://clauswilke.com/dataviz/directory-of-visualizations.html#amounts) | 既存 | ゼロからの量を比べるなら棒を使い、近い値の差が埋もれる場合は目盛りを明示した点図にする。 | [比較・棒グラフ](scientific-figures/references/comparisons.md#棒グラフ) |
 | [5.2　分布のどこを見るか](https://clauswilke.com/dataviz/directory-of-visualizations.html#distributions) | 既存 | 分布の山を探すならヒストグラム、群ごとの中央値と中央半分の幅を比べるなら箱ひげ図を選ぶ。 | [分布・箱ひげ図](scientific-figures/references/distributions.md#箱ひげ図) |
 | [5.3　複数集団の内訳](https://clauswilke.com/dataviz/directory-of-visualizations.html#proportions) | 既存 | 複数の評価集合で内訳を比べるなら、同じ区分が同じ順に並ぶ百分率の積み上げ棒に総数を添える。 | [比較・棒グラフ](scientific-figures/references/comparisons.md#棒グラフ) |
@@ -111,9 +111,9 @@ Claus O. Wilke 著 [Fundamentals of Data Visualization](https://clauswilke.com/d
 | [16.2　推定区間の意味](https://clauswilke.com/dataviz/visualizing-uncertainty.html#visualizing-the-uncertainty-of-point-estimates) | 既存 | 点推定に区間を添えるときは、推定対象、水準、算出法と反復の単位を一緒に示す。 | [分布・誤差棒付きの点図](scientific-figures/references/distributions.md#誤差棒付きの点図) |
 | [16.3　回帰曲線の帯](https://clauswilke.com/dataviz/visualizing-uncertainty.html#uncertainty-curve-fits) | 反映 | 回帰線の帯が平均応答の信頼区間か新しい観測の予測区間かを明記し、各点の区間と曲線全体の同時区間を区別する。 | [分布・何の幅を見せるか](scientific-figures/references/distributions.md#何の幅を見せるか) |
 | [16.4　予測例の偏り](https://clauswilke.com/dataviz/visualizing-uncertainty.html#hypothetical-outcome-plots) | 反映 | 予測例を切り替えるときは軸を固定し、目立つ例ばかりになっていないか元の分布で確認する。 | [分布・何の幅を見せるか](scientific-figures/references/distributions.md#何の幅を見せるか) |
-| [17　記号の大きさ](https://clauswilke.com/dataviz/proportional-ink.html) | 反映 | 件数を円の大きさで示すなら半径を件数の平方根に比例させ、件数が２倍の円は面積も２倍か確かめる。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
-| [17.1　塗りの起点](https://clauswilke.com/dataviz/proportional-ink.html#visualizations-along-linear-axes) | 反映 | 折れ線の下を塗って量を示すときはゼロから塗り、縦軸を拡大して小さな変化を見るときは塗りを外す。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
-| [17.2　倍率の対数軸](https://clauswilke.com/dataviz/proportional-ink.html#visualizations-along-logarithmic-axes) | 反映 | 桁の違う正の量は対数軸上の点で比べ、基準に対する倍率なら１倍から半分と２倍が等距離か確かめる。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
+| [17　記号の大きさ](https://clauswilke.com/dataviz/proportional-ink.html) | 反映 | 件数を円の大きさで示すなら半径を件数の平方根に比例させ、件数が２倍の円は面積も２倍か確かめる。 | [作図・尺度を決める](scientific-figures/assets/DESIGN.md#尺度を決める) |
+| [17.1　塗りの起点](https://clauswilke.com/dataviz/proportional-ink.html#visualizations-along-linear-axes) | 反映 | 折れ線の下を塗って量を示すときはゼロから塗り、縦軸を拡大して小さな変化を見るときは塗りを外す。 | [作図・尺度を決める](scientific-figures/assets/DESIGN.md#尺度を決める) |
+| [17.2　倍率の対数軸](https://clauswilke.com/dataviz/proportional-ink.html#visualizations-along-logarithmic-axes) | 反映 | 桁の違う正の量は対数軸上の点で比べ、基準に対する倍率なら１倍から半分と２倍が等距離か確かめる。 | [作図・尺度を決める](scientific-figures/assets/DESIGN.md#尺度を決める) |
 | [17.3　面積で読めない差](https://clauswilke.com/dataviz/proportional-ink.html#direct-area-visualizations) | 既存 | 面積の近い区分の順位が判断を左右するなら、同じ起点から長さを比べられる棒に切り替える。 | [比較・円グラフ・ドーナツグラフ](scientific-figures/references/comparisons.md) |
 
 ## 第18〜21章　点・色・小図
@@ -125,8 +125,8 @@ Claus O. Wilke 著 [Fundamentals of Data Visualization](https://clauswilke.com/d
 | [18.2　平面上の件数の集計](https://clauswilke.com/dataviz/overlapping-points.html#d-histograms) | 反映 | 密集部が塗りつぶされるなら平面を等面積の区画に分け、区画ごとの件数を濃淡で示して総数を照合する。 | [関係・点の重なりと多くの指標](scientific-figures/references/relationships.md#点の重なりと多くの指標) |
 | [18.3　群別の密度の比較](https://clauswilke.com/dataviz/overlapping-points.html#contour-lines) | 反映 | 異なる群の密度を比べるときは、等高線の水準と軸をそろえて分けて描く。 | [関係・点の重なりと多くの指標](scientific-figures/references/relationships.md#点の重なりと多くの指標) |
 | [19　色の役割](https://clauswilke.com/dataviz/color-pitfalls.html) | 既存 | 色を一つ外すと何が読みにくくなるかを考え、判断に関係しない色は省く。 | [論文・誰が、どこで、何を読み取るか](scientific-figures/references/communication.md) |
-| [19.1　多数の候補の識別](https://clauswilke.com/dataviz/color-pitfalls.html#encoding-too-much-or-irrelevant-information) | 反映 | 色が多すぎる場合、注目する系列に絞って強調し、残りも読み取れるようにする。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
-| [19.2　値の順序と明るさ](https://clauswilke.com/dataviz/color-pitfalls.html#using-non-monotonic-color-scales-to-encode-data-values) | 反映 | 量が増える順に色を並べ、明暗の順序が逆転していないかを見る。 | [作図・尺度と配色を決める](scientific-figures/assets/DESIGN.md#尺度と配色を決める) |
+| [19.1　多数の候補の識別](https://clauswilke.com/dataviz/color-pitfalls.html#encoding-too-much-or-irrelevant-information) | 反映 | 色が多すぎる場合、注目する系列に絞って強調し、残りも読み取れるようにする。 | [作図・色で何を伝えるか](scientific-figures/assets/DESIGN.md#色で何を伝えるか) |
+| [19.2　値の順序と明るさ](https://clauswilke.com/dataviz/color-pitfalls.html#using-non-monotonic-color-scales-to-encode-data-values) | 反映 | 量が増える順に色を並べ、明暗の順序が逆転していないかを見る。 | [作図・色で何を伝えるか](scientific-figures/assets/DESIGN.md#色で何を伝えるか) |
 | [19.3　色覚の違いと記号の大きさ](https://clauswilke.com/dataviz/color-pitfalls.html#not-designing-for-color-vision-deficiency) | 反映 | 手元で色覚の違いを模擬できる場合は系列の識別も試す。白黒表示とは別に確認する。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
 | [20　色に頼らない識別](https://clauswilke.com/dataviz/redundant-coding.html) | 既存 | 色を消しても判断に使う系列をたどれるよう、点の形や線種、系列名の位置でも区別する。 | [作図・実寸と配置](scientific-figures/assets/DESIGN.md#実寸と配置) |
 | [20.1　曲線と凡例の対応](https://clauswilke.com/dataviz/redundant-coding.html#designing-legends-with-redundant-coding) | 反映 | 終点の上下関係がはっきりした折れ線図では、凡例を終点の上から順に並べて系列を照合する。 | [関係・時間の順序と傾向](scientific-figures/references/relationships.md#時間の順序と傾向) |
@@ -165,7 +165,7 @@ Claus O. Wilke 著 [Fundamentals of Data Visualization](https://clauswilke.com/d
 | [27.3　実効解像度](https://clauswilke.com/dataviz/image-file-formats.html#converting-between-image-formats) | 反映 | 入れ物を変えても画素数は増えない。掲載幅と必要な画素密度から元の解像度を確かめる。 | [作図・同梱の描画ライブラリを使う](scientific-figures/assets/DESIGN.md#同梱の描画ライブラリを使う) |
 | [28　道具を選ぶ基準](https://clauswilke.com/dataviz/choosing-visualization-software.html) | 参照 | 特定のソフトを追加する規則は設けず、既存の作図環境を使えるようにする。 | — |
 | [28.1　再集計と再描画](https://clauswilke.com/dataviz/choosing-visualization-software.html#reproducibility-and-repeatability) | 反映 | 同じ値を再現するための集計条件と、点のずれまで再現するための乱数設定を分けて残す。 | [作図・元データから再現できる形にする](scientific-figures/assets/DESIGN.md#元データから再現できる形にする) |
-| [28.2　探索と報告](https://clauswilke.com/dataviz/choosing-visualization-software.html#data-exploration-versus-data-presentation) | 反映 | 探索時には切り口を変え、目的が定まったら報告に必要な比較を残す。 | [入口・必要なときに読む資料](scientific-figures/SKILL.md#必要なときに読む資料) |
+| [28.2　探索と報告](https://clauswilke.com/dataviz/choosing-visualization-software.html#data-exploration-versus-data-presentation) | 反映 | 探索時には切り口を変え、目的が定まったら報告に必要な比較を残す。 | [入口・最初に何を見せるか](scientific-figures/SKILL.md#最初に何を見せるか) |
 | [28.3　数値と見た目](https://clauswilke.com/dataviz/choosing-visualization-software.html#separation-of-content-and-design) | 反映 | 図の寸法や配色だけを変えたとき、比較対象や軸の変換まで変わっていないかを見る。 | [作図・元データから再現できる形にする](scientific-figures/assets/DESIGN.md#元データから再現できる形にする) |
 
 ## 第29章　説明の組み立て

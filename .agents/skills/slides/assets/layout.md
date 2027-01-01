@@ -4,7 +4,7 @@
 
 ## ページの組み立て
 
-[components.html](components.html) の「部品:」で必要な例を探し、該当する `section` の構造を使う。例の数値や出典は見本。見出しは `.ttl`、要点は `.lead` に2行まで、根拠は `.body`、出典は `.cite` に置く。空の `.foot` にページ番号が付く。
+[components.html](components.html) の「部品:」で必要な例を探し、該当する `section` の構造を使う。見本の数値・出典・強調は今回の根拠に合わせて書き直す。`.ttl` に短い見出し、`.lead` に要点を2行まで、根拠は `.body`、出典は `.cite` に置く。空の `.foot` にページ番号が付く。
 
 | 用途 | 部品と目安 |
 | --- | --- |
@@ -28,7 +28,7 @@ python3 "$assets/../scripts/embed_font.py" draft.html slides.html
 
 ## 点検して渡す
 
-ブラウザ幅を 1440px にして、画像とフォントの読み込み後に [check.js](check.js) をページ上で評価する。例えば Python の Playwright が使える場合は次の形で全ページを画像にする。検査用のコードは配布する HTML から分ける。
+`lab-seminar` ではブラウザ幅を 1440px にして、画像とフォントの読み込み後に [check.js](check.js) をページ上で評価する。例えば Python の Playwright が使える場合は次の形で全ページを画像にする。検査用のコードは配布する HTML から分ける。
 
 ```python
 # page は完成版を開いたページ。expected は骨子の枚数。assets と preview は Path。
