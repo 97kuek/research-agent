@@ -80,7 +80,11 @@ class SchedulerTest(SchedulerCase):
         path.write_text(json.dumps(event) + "\n")
         with mock.patch.object(weekly_report.time, "time", return_value=due):
             run = self.store.claim(due)
-            scheduler.execute(self.client, self.store, run, self.turn)
+            with (mock.patch.object(scheduler, "Usage") as usage,
+                  mock.patch.object(scheduler.memory, "prepare") as memories):
+                scheduler.execute(self.client, self.store, run, self.turn)
+            usage.assert_not_called()
+            memories.assert_not_called()
             self.turn.assert_not_called()
             self.assertIsNone(self.store.take_ready(due))
             self.assertIn("利用レポート", weekly_report.on_demand(self.store, "U1", "C1", job["scope"]))

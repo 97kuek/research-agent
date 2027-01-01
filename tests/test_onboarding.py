@@ -175,7 +175,7 @@ class OnboardingTest(unittest.TestCase):
         with patch.object(controls, "scope", return_value="other"):
             onboarding.research_review.track("C2", "U2", "other", "100.1")
             onboarding.weekly_report.sync(self.client, store)
-        self.assertFalse(store.weekly_defaults())
+        self.assertEqual(store.weekly_targets({}), {"C2": {"owner": "U1", "scope": scope}})
         onboarding.research_review.track("C2", "U2", scope, "100.2")
         onboarding.weekly_report.sync(self.client, store)
         weekly, = store.list("U1", "C2", "any")
@@ -380,7 +380,8 @@ class InvitationTest(BotTestCase):
                                            ("長" * 241, False, "応答がありました")]:
                 with self.subTest(failed=failed, expected=expected):
                     self.claude.return_value = (text, None, failed)
-                    message, usage = onboarding._opening(self.client, info, self.KEY, False, self.bot.run_turn)
+                    message, usage = onboarding._opening(self.client, info, self.KEY, False, self.bot.run_turn,
+                                                         profiles.from_info(info), False)
                     self.assertIn(expected, message)
                     self.assertNotIn(text, message)
                     self.assertIsNone(usage)
@@ -394,6 +395,25 @@ class InvitationTest(BotTestCase):
             return "案内", None, False
         self.generation.side_effect = share
         self.invite()
+        self.client.chat_postMessage.assert_called_once()
+        self.assertNotIn("opening", threadstate.get(self.KEY))
+
+    def test_welcome_keeps_the_workspace_selected_before_generation(self):
+        def configure(folder):
+            profiles.CHANNELS_FILE.write_text(
+                f'[paper-review]\nprofile = "research"\nwork_dir = "{folder}"\n'
+            )
+
+        def move(*args):
+            self.assertTrue(json.loads(args[0])["既存の研究フォルダを指定済み"])
+            configure(self.folder / "other")
+            return self.opening, None, False
+
+        configure(self.folder)
+        (self.folder / "other").mkdir()
+        self.generation.side_effect = move
+        self.invite()
+        self.generation.assert_called_once()
         self.client.chat_postMessage.assert_called_once()
         self.assertNotIn("opening", threadstate.get(self.KEY))
 

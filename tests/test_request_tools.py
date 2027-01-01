@@ -119,7 +119,7 @@ class RequestToolsTest(unittest.TestCase):
                 request_tools._call(self.root, context, "read_research_guide", {"topic": "seminar"})
         schemas = request_tools._schemas(request_tools._tools(CONTEXT))
         with patch.object(skills, "guides", wraps=skills.guides) as lookup:
-            request_tools._call(self.root, CONTEXT, "list_tasks", {}, schemas=schemas)
+            request_tools._call(self.root, {**CONTEXT, "jobs": []}, "list_tasks", {}, schemas=schemas)
             lookup.assert_not_called()
             request_tools._call(self.root, CONTEXT, "read_research_guide", {"topic": "seminar"}, schemas=schemas)
             lookup.assert_called_once()

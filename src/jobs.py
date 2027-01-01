@@ -61,6 +61,31 @@ def _job(row):
     return job
 
 
+def display_time(timestamp, timezone):
+    return datetime.fromtimestamp(timestamp, ZoneInfo(timezone)).strftime("%Y/%m/%d %H:%M")
+
+
+def listing(row, channel, thread, defaults):
+    """一覧を依頼されたときだけ表示用の時刻・配信先・現在のモデルを補う。"""
+    job = dict(row)
+    target = job.pop("thread")
+    if not target:
+        job["destination"] = "このチャンネルの新しい親投稿"
+    elif target != thread:
+        job.update(destination="別のスレッド", thread_key=f"{channel}:{target}")
+    else:
+        job["destination"] = "このスレッド"
+    due = job.pop("next_at")
+    if job["active"]:
+        job["next_due_at"] = display_time(due, job["timezone"])
+    if "last_due_at" in job:
+        job["last_due_at"] = display_time(job["last_due_at"], job["timezone"])
+    if inherited := [k for k in ("model", "effort") if job[k] is None]:
+        job["channel_defaults"] = inherited
+        job["model"], job["effort"] = selection(row, defaults)
+    return job
+
+
 def selection(job, defaults):
     """NULL の項目だけ、表示時・実行時のチャンネル設定に従う。"""
     model, effort = defaults
@@ -221,13 +246,16 @@ class Store:
             return bool(db.execute("INSERT INTO weekly(channel,owner,scope) VALUES (?,?,?) ON CONFLICT DO NOTHING",
                                    (channel, owner, scope)).rowcount)
 
-    def weekly_inviters(self):
+    def weekly_targets(self, previous):
+        """登録済みの研究を除き、初回の招待者が不明な研究だけ旧記録で補う。"""
+        targets = dict(previous)
         with self._db() as db:
-            return {row["channel"]: dict(row) for row in db.execute("SELECT * FROM weekly WHERE registered=0")}
-
-    def weekly_defaults(self):
-        with self._db() as db:
-            return {row["channel"] for row in db.execute("SELECT channel FROM weekly WHERE registered=1")}
+            for row in db.execute("SELECT channel, owner, scope, registered FROM weekly"):
+                if row["registered"]:
+                    targets.pop(row["channel"], None)
+                else:
+                    targets[row["channel"]] = dict(owner=row["owner"], scope=row["scope"])
+        return targets
 
     def ensure_weekly(self, *, owner, channel, scope, timezone, now):
         """チャンネルに週報を一度だけ登録する。以降の変更・停止・削除は本人の設定を保つ。"""

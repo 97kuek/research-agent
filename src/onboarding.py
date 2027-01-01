@@ -25,19 +25,19 @@ def restore():
 
 
 def _research(info):
+    """明示した作業場か、自動作成した研究かを案内と週報で共用する。"""
     channel = info["id"]
-    entry = profiles.configured(info)
-    folder = registry.lookup(channel)
-    if folder is None and entry:
-        if entry["profile"] != "research":
-            return None
-        folder = profiles.load("research", entry).work_dir
-        if not folder.is_dir():
-            raise ValueError("既存の作業場を確認できません。")
-    if folder is None:
+    if registry.lookup(channel) is None:
+        if entry := profiles.configured(info):
+            if entry["profile"] != "research":
+                return None, False
+            profile = profiles.load("research", entry)
+            if not profile.work_dir.is_dir():
+                raise ValueError("既存の作業場を確認できません。")
+            return profile, True
         reserved = [config.WORK_DIR, *(entry["work_dir"] for _, entry in profiles.entries() if "work_dir" in entry)]
-        folder = registry.create(channel, info["name"], reserved=reserved)
-    return folder
+        registry.create(channel, info["name"], reserved=reserved)
+    return profiles.from_info(info), False
 
 
 def _connection_help(admin, model=None, failure=None):
@@ -67,18 +67,17 @@ def _welcome(text):
     return text
 
 
-def _opening(client, info, key, admin, run_turn):
+def _opening(client, info, key, admin, run_turn, profile, configured):
     """初回は接続先や研究資料を開かず、チャンネルの情報だけで声をかける。"""
     channel, ts = key.split(":", 1)
     model = usage = None
     try:
-        profile = profiles.from_info(info)
         if not profile or not run_turn:
             return _connection_help(admin), None
-        model, effort = model_updates.defaults_for(channel, profile)
+        model, effort = model_updates.defaults_for(channel, profile, register=True)
         details = {"用途": "管理" if admin else "研究", "チャンネル名": info["name"]}
         if not admin:
-            details["既存の研究フォルダを指定済み"] = bool(profiles.configured(info))
+            details["既存の研究フォルダを指定済み"] = configured
         purpose = info.get("purpose") or {}
         if purpose.get("creator") in config.ALLOWED_USER_IDS and not slack_reader.contains_private_text(purpose.get("value", "")):
             details["チャンネルの目的"] = purpose.get("value", "")[:240]
@@ -95,13 +94,13 @@ def _opening(client, info, key, admin, run_turn):
         return _connection_help(admin, model, usage.failure if usage else None), None
 
 
-def _greet(client, info, ts, inviter, admin, run_turn):
+def _greet(client, info, ts, inviter, admin, run_turn, profile, configured):
     channel = info["id"]
     key = sessions.thread_key(channel, ts)
-    message, usage = _opening(client, info, key, admin, run_turn)
+    message, usage = _opening(client, info, key, admin, run_turn, profile, configured)
     latest = slack_reader.internal_channel(client, channel)
     if (not latest or inviter not in config.ALLOWED_USER_IDS
-            or admin != (channel == config.ADMIN_CHANNEL_ID) or profiles.from_info(latest) != profiles.from_info(info)):
+            or admin != (channel == config.ADMIN_CHANNEL_ID) or profiles.from_info(latest) != profile):
         return
     state = threadstate.get(key)
     if state.get("turns") or state.get("context") or state.get("mentions_only"):
@@ -182,7 +181,8 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
             config.ADMIN_CHANNEL_ID = channel
             scheduler.sync_review(controls.store())
         try:
-            if not admin and _research(info) is None:
+            profile, configured = (profiles.from_info(info), False) if admin else _research(info)
+            if not profile:
                 return
         except (OSError, ValueError) as exc:
             log.warning("workspace unavailable for %s (%s)", channel, type(exc).__name__)
@@ -192,7 +192,7 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
                 "接続先を設定してください。設定後に Research Agent をメンションしてください。"))
             return
         # 招待者が週報の登録者。案内の送信結果には依存しない。
-        if not admin and (profile := profiles.from_info(info)) and profile.research:
+        if not admin and profile.research:
             scope = controls.scope(profile)
             if weekly_report.remember_inviter(channel, inviter, scope):
                 research_review.track(channel, inviter, scope)
@@ -222,7 +222,7 @@ def _start(client, channel, inviter, *, expected=None, run_turn=None):
             sessions.register(key)
     # モデルや Slack を待っている間に、別のチャンネルの招待も受け付ける。
     try:
-        _greet(client, info, ts, inviter, admin, run_turn)
+        _greet(client, info, ts, inviter, admin, run_turn, profile, configured)
     except Exception as exc:
         log.warning("welcome reply unconfirmed for %s (%s)", channel, type(exc).__name__)
 

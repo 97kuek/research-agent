@@ -110,6 +110,16 @@ def execute(client, store, run, run_turn):
         store.finish(rid, "access_changed")
         return
     weekly = jobs.is_weekly(run)
+    if weekly:
+        try:
+            summary = weekly_report.materials(run, scheduled=True)
+        except Exception as exc:
+            log.warning("weekly aggregation failed run_id=%s (%s)", rid, type(exc).__name__)
+            store.complete(rid, json.dumps({"error": True, "text": "今週の利用記録を集計できませんでした。"}), time.time())
+            return
+        if summary is None:
+            store.finish(rid, "skipped")
+            return
     model, effort = jobs.selection(run, model_updates.defaults_for(run["channel"], profile))
     profile = controls.improved(profile, run["channel"])
     outbox = _outbox(profile, run)
@@ -121,10 +131,6 @@ def execute(client, store, run, run_turn):
     memories = memory.prepare(client, run["owner"], run["channel"], run["scope"])
     try:
         if weekly:
-            summary = weekly_report.materials(run, scheduled=True)
-            if summary is None:
-                store.finish(rid, "skipped")
-                return
             prompt += "\n\n" + summary
         env = {"AGENT_THREAD": key, "AGENT_SCOPE": run["scope"]}
         # 個人の返信設定は回答をまとめる側だけに渡す。委任先とは今回の出力先を共有する。

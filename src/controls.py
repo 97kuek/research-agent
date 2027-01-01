@@ -6,10 +6,8 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from . import config, jobs, model_catalog, model_updates, notion, profiles, request_tools
 from . import skill_settings, slack_delivery, slack_reader, threadstate
@@ -75,6 +73,7 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
     rows = [row for row in schedules.list(owner, channel) if row["scope"] == target]
     by_id = {row["id"]: row for row in rows}
     fields = request_tools.SCHEDULE_FIELDS
+    listing = ("id", "active", *fields, "thread", "next_at", "notion", "last_due_at", "last_status")
     research = research and not external
     context = {
         "mentions_only": mentions_only,
@@ -84,9 +83,11 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
         "admin": not external and channel == config.ADMIN_CHANNEL_ID and owner in config.ADMIN_USER_IDS,
         "experiments": research and experiments,
         "paper": paper,
-        "jobs": [{k: row[k] for k in ("id", "active", *fields)} for row in rows],
+        "jobs": [{k: row[k] for k in listing if k in row} for row in rows],
         "timezone": config.SCHEDULE_TIMEZONE,
     }
+    if rows:
+        context["schedule_view"] = [channel, thread, defaults or ("channel", "channel")]
     if not external:
         context["activity"] = thread
         if selection and (research or context["admin"]):
@@ -105,23 +106,6 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
             context["weekly_report"] = True
         if deleted:
             context["restore_weekly"] = True
-    for job, row in zip(context["jobs"], rows):
-        inherited = [key for key in ("model", "effort") if row[key] is None]
-        if inherited:
-            job["channel_defaults"] = inherited
-            job["model"], job["effort"] = jobs.selection(row, defaults or ("channel", "channel"))
-        if not row["thread"]:
-            job["destination"] = "このチャンネルの新しい親投稿"
-        elif row["thread"] != thread:
-            job.update(destination="別のスレッド", thread_key=f"{channel}:{row['thread']}")
-        else:
-            job["destination"] = "このスレッド"
-        if row["active"]:
-            job["next_due_at"] = _when(row["next_at"], row["timezone"])
-        if row.get("notion"):
-            job["notion"] = row["notion"]
-        if "last_status" in row:
-            job.update(last_status=row["last_status"], last_due_at=_when(row["last_due_at"], row["timezone"]))
     card = _cards(f"{channel}:{thread}", "schedule").get(owner, {})
     values = card.get("values", {})
     if (card.get("action") in ("save", "update") and all(k in values for k in fields)
@@ -142,10 +126,6 @@ def readable_experiment(run, channel, allowed, target):
     """会話の引き継ぎと Slack 検索で実験記録の参照範囲をそろえる。"""
     return bool(run and run.get("channel") == channel and run.get("owner") in allowed
                 and run.get("scope") == target)
-
-
-def _when(timestamp, timezone):
-    return datetime.fromtimestamp(timestamp, ZoneInfo(timezone)).strftime("%Y/%m/%d %H:%M")
 
 
 def _zone(timezone):
@@ -327,7 +307,7 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
         due = jobs.next_time(values["cron"], values["timezone"], values["lead_minutes"], time.time())
         text = _description(values, defaults, previous)
         paused = previous and not previous["active"]
-        text += "\n\n" + ("一時停止中" if paused else labeled("次回予定", _when(due, values["timezone"])))
+        text += "\n\n" + ("一時停止中" if paused else labeled("次回予定", jobs.display_time(due, values["timezone"])))
     else:
         text = _description(previous, defaults)
     label = _ACTIONS[action]
@@ -343,7 +323,7 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
     status = previous and previous.get("last_status")
     if status in ("waiting", "running", "ready"):
         values["cancel_due_at"] = previous["last_due_at"]
-        when = _when(previous["last_due_at"], previous["timezone"])
+        when = jobs.display_time(previous["last_due_at"], previous["timezone"])
         progress = {"waiting": "の実行前に接続の回復を待っています。", "running": "の結果を準備中です。",
                     "ready": "の結果が配信待ちです。"}[status]
         title += f"\n\n{when}（{_zone(previous['timezone'])}）{progress}\n今{label}すると、この結果は届きません。"
@@ -398,7 +378,7 @@ def respond_schedule(client, key, owner, message_ts, action):
                 defaults = model_updates.defaults_for(channel, profile)
                 text = f"定期実行を{_ACTIONS[operation]}しました。\n\n{_description(row, defaults)}"
                 if row["active"]:
-                    text += "\n\n" + labeled("次回予定", _when(row["next_at"], row["timezone"]))
+                    text += "\n\n" + labeled("次回予定", jobs.display_time(row["next_at"], row["timezone"]))
                 elif operation != "delete":
                     text += "\n\n一時停止中"
         except jobs.PendingDelivery:

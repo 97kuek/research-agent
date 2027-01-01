@@ -419,10 +419,10 @@ def _schedule_args(args, context):
         if "job_id" in args:
             raise ValueError("週報の再登録は、登録済みの予定と分けて依頼してください。")
         defaults.update(weekly_settings(context["timezone"]))
-    # 一覧に表示した現在値と、チャンネルに追従する設定を区別する。
+    # 表示用のモデル名に置き換える前の設定を引き継ぐ。
     for key in SCHEDULE_FIELDS:
         if key in previous:
-            defaults[key] = "channel" if key in previous.get("channel_defaults", ()) else previous[key]
+            defaults[key] = "channel" if previous[key] is None else previous[key]
     if previous.get("notion"):
         defaults["notion"] = previous["notion"]
     values = {**defaults, **args}
@@ -698,7 +698,8 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
     if name == "list_tasks":
         if context is None:
             return _result("定期実行の設定を確認できませんでした。", True)
-        tasks = list(context["jobs"])
+        from .jobs import listing
+        tasks = [listing(row, *context["schedule_view"]) for row in context["jobs"]]
         if pending := context.get("pending_schedule"):
             tasks.append({"pending": True, **pending})
         return _result(json.dumps(tasks, ensure_ascii=False))

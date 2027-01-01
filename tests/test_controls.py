@@ -62,6 +62,10 @@ class ControlsTest(BotTestCase):
         self.bot.on_thread_card(ack, body, self.client)
         ack.assert_called_once()
 
+    def listed_tasks(self):
+        result = request_tools._call(self.folder, self.runs[-1][2], "list_tasks", {})
+        return json.loads(result["content"][0]["text"])
+
     def tasks(self):
         return controls.store().list("U1", "C1", "100.1")
 
@@ -448,7 +452,7 @@ class ControlsTest(BotTestCase):
         self.request("schedule_task", {"job_id": job["id"], "model": "channel"}, "100.6")
         self.press()
         self.request("list_tasks", {}, "100.7")
-        listed = {row["task"]: row for row in self.runs[-1][2]["jobs"]}
+        listed = {row["task"]: row for row in self.listed_tasks()}
         for task, effort in [("集計 1", "high"), ("集計 5", "low")]:
             row = listed[task]
             self.assertEqual((row["model"], row["effort"]), ("astra", effort))
@@ -490,7 +494,8 @@ class ControlsTest(BotTestCase):
         self.client.chat_getPermalink.return_value = {"channel": "C1", "permalink": origin}
         self.request("schedule_task", {"job_id": job, "cron": "0 10 * * 1"}, "101.2", "opus", thread="101.1")
         self.assertNotEqual(self.posted_card()["ts"], original["ts"])
-        listing, = self.runs[-1][2]["jobs"]
+        self.assertNotIn("next_due_at", self.runs[-1][2]["jobs"][0])
+        listing, = self.listed_tasks()
         self.assertIn("next_due_at", listing)
         self.assertEqual(listing["thread_key"], self.KEY)
         self.assertEqual(self.posted_card()["thread_ts"], "101.1")
@@ -524,7 +529,7 @@ class ControlsTest(BotTestCase):
             self.request("manage_task", {"job_id": job, "action": action}, f"101.{i}", thread="101.1")
             self.assertEqual(self.client.chat_postMessage.call_count, i)
             self.assertIn("リンクを取得できません" if action == "delete" else origin, str(self.posted_card()["blocks"]))
-            self.assertEqual("next_due_at" in self.runs[-1][2]["jobs"][0], action != "resume")
+            self.assertEqual("next_due_at" in self.listed_tasks()[0], action != "resume")
             body = self.posted_card()["blocks"][0]["text"]["text"]
             self.assertEqual("この結果は届きません" in body, action != "resume")
             self.press(thread="101.1")

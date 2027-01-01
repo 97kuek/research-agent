@@ -41,12 +41,8 @@ def sync(client, store):
             for channel, state in inviters.items():
                 store.remember_inviter(channel, state["owner"], state["scope"])
             inviters.clear()
-    # 招待者の記録がない旧版の研究だけ、従来の棚卸し対象から週報を作る。
-    targets = threadstate.review_targets()
-    targets.update(store.weekly_inviters())
-    for channel in targets.keys() - store.weekly_defaults():
+    for channel, state in store.weekly_targets(threadstate.review_targets()).items():
         try:
-            state = targets[channel]
             profile = profiles.current(client, channel)
             if profile and controls.scope(profile) == state["scope"]:
                 register(store, channel, state["owner"], profile)
