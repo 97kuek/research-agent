@@ -17,7 +17,6 @@ class MemoryTurnsTest(BotTestCase):
         allowed = {"U1", "U2"}
         self.enterContext(patch.multiple(config, ALLOWED_USER_IDS=allowed, ADMIN_CHANNEL_ID="C1",
                                          ADMIN_USER_IDS={"U2"}))
-        self.enterContext(patch.multiple(self.bot, ALLOWED_USER_IDS=allowed))
         self.client = MagicMock()
         self.info = dict(id="C1", name="aoba", is_member=True, is_ext_shared=False, context_team_id="T1")
         self.client.conversations_info.return_value = {"channel": self.info}

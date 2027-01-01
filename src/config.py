@@ -94,7 +94,7 @@ GITHUB_REPO = os.environ.get("GITHUB_REPO", "")  # owner/name
 FEEDBACK_DIR = RUNTIME_DIR / "feedback"
 GIT_AUTHOR = ("research-agent", "research-agent@localhost")
 DIFF_MAX_LEN = 3000
-# 承認の依頼に付けるボタン（bot.approval_buttons）
+# 承認の依頼に付けるボタン（approval_cards.approval_buttons）
 APPROVE_ACTION = "approval_approve"
 REJECT_ACTION = "approval_reject"
 # Bolt がリスナーを動かすスレッドの数。既定の 5 本では、メンションの処理がターンのあいだ 1 本ずつ使うので、

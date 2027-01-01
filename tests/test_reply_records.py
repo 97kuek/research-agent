@@ -26,7 +26,7 @@ class ReplyRecordsTest(BotTestCase):
         self.bot.post_reply(self.client, "C1", "100.1", "通知")
         self.assertFalse(self.db.exists())
         footer = "2m 21s / Sol 6.2 (medium) / 1.47M tokens"
-        ts = self.bot.post_reply(self.client, "C1", "100.1", "x" * (self.bot.SLACK_CHUNK + 1),
+        ts = self.bot.post_reply(self.client, "C1", "100.1", "x" * (self.bot.config.SLACK_CHUNK + 1),
                                  reply_id="example", footer=footer)
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
         for call in self.client.chat_postMessage.call_args_list[:-1]:
@@ -109,7 +109,7 @@ class ReplyRecordsTest(BotTestCase):
     def test_split_channel_post_resumes_only_in_its_first_thread(self):
         self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, TimeoutError()]
         self.client.conversations_replies.return_value = {"messages": []}
-        report = dict(text="x" * self.bot.SLACK_CHUNK + "続き", reply_id="weekly")
+        report = dict(text="x" * self.bot.config.SLACK_CHUNK + "続き", reply_id="weekly")
         self.assertFalse(self.send_chunk(report))
         report = json.loads(self.saved[-1])
         with self.assertRaises(slack_delivery.ReceiptPending):
@@ -127,7 +127,7 @@ class ReplyRecordsTest(BotTestCase):
         self.assertEqual(self.rows("SELECT thread_ts,message_ts,reply_id FROM replies"), [("200.1", "201.1", "weekly")])
 
     def test_report_recovery_consumes_the_confirmed_length_across_splitter_changes(self):
-        prefix = "文" * (self.bot.SLACK_CHUNK - len(" 10.1234/abc")) + " "
+        prefix = "文" * (self.bot.config.SLACK_CHUNK - len(" 10.1234/abc")) + " "
         text = prefix + "10.1234/abc.test-123"
         report = dict(text=text)
         self.client.chat_postMessage.side_effect = KeyboardInterrupt()
@@ -135,7 +135,7 @@ class ReplyRecordsTest(BotTestCase):
             self.send_chunk(report, "100.1")
         first = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(first["text"], prefix)
-        for sent in (prefix, text[:self.bot.SLACK_CHUNK]):
+        for sent in (prefix, text[:self.bot.config.SLACK_CHUNK]):
             report = json.loads(self.saved[0])
             if sent != prefix:
                 # 旧版は文献 ID の途中まで送信済み。保存済みの文字数を優先する。

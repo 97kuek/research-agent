@@ -24,7 +24,7 @@ class ControlsTest(BotTestCase):
         self.client.chat_update.side_effect = lambda channel, ts, **kwargs: {"ok": True, "channel": channel, "ts": ts}
         self.profile = profiles.load("default", {"work_dir": str(self.folder)})
         self.owner = "U1"
-        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {self.owner, "U2"}))
+        self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {self.owner, "U2"}))
         self.enterContext(mock.patch.object(config, "ADMIN_CHANNEL_ID", "C9"))
         self.enterContext(mock.patch.object(config, "ADMIN_USER_IDS", {"U9"}))
         self.enterContext(mock.patch.object(config, "SCHEDULE_TIMEZONE", "Asia/Tokyo"))
@@ -343,7 +343,7 @@ class ControlsTest(BotTestCase):
         self.assertNotIn("propose_experiment", tools)
         self.assertNotIn("read_experiment_timings", tools)
         env = {}
-        with controls.reader(self.client, "C1", self.owner, self.bot.ALLOWED_USER_IDS, scope, self.folder, context, env):
+        with controls.reader(self.client, "C1", self.owner, config.ALLOWED_USER_IDS, scope, self.folder, context, env):
             if not (self.folder / "reader.sock").is_socket():
                 self.skipTest("ローカルソケットを作成できない環境")
             self.client.conversations_info.assert_not_called()
@@ -396,7 +396,7 @@ class ControlsTest(BotTestCase):
         context["experiments"] = True
         directory = self.folder / "timings"
         directory.mkdir()
-        with (controls.reader(self.client, "C1", self.owner, self.bot.ALLOWED_USER_IDS, scope, directory, context, env),
+        with (controls.reader(self.client, "C1", self.owner, config.ALLOWED_USER_IDS, scope, directory, context, env),
               mock.patch.object(profiles, "current", return_value=research) as current):
             key = env[request_tools.READER_KEY]
             timing = request_tools._call(directory, context, "read_experiment_timings", {}, key)

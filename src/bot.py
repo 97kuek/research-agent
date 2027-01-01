@@ -1,22 +1,13 @@
-"""Slack の入口。メンションとスレッド内の返信を受け、選択した CLI の結果を同じスレッドに返す。
-
-改善要望の扱いは会話中のモデルが選ぶ。管理者が修正案の作成を選ぶと feedback.py で編集を始める。
-ガードが止めた操作は、依頼のメッセージのボタンで実行させる（approvals.py）。答えが出たら、依頼のメッセージは消す。
-エージェントがその操作をせずに済ませて取り下げた依頼は、スレッドに出さない（出していたら消す）。
-スレッドの前の投稿で CLI に届いていないもの（bot を呼ぶ前に書いた文や、まだ渡していない添付）も、依頼に添えて渡す（attachments.py）。
-エージェントが作業場の outbox に置いたファイルは、返信のあとにスレッドへ添付する（workspace.py）。
-bot の再起動で止まったターンは、次の起動でスレッドに知らせて、同じセッションで 1 回だけ続けさせる（resume_thread）。
-"""
+"""Slack のイベント受付、会話の実行、回答と操作の引き渡し。"""
 
 import logging
 import re
-import secrets
 import subprocess
 import tempfile
 import threading
 import time
 import unicodedata
-from collections import OrderedDict, defaultdict, deque
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -32,13 +23,19 @@ from slack_sdk.errors import SlackApiError, SlackClientError
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
 from . import memory, memory_ui, notion, onboarding, profiles, reply_records, request_tools, review_card
 from . import replies, scheduler, sessions, slack_reader, threadstate, workspace
+from .approval_cards import (
+    clear_approval_messages,
+    finish_feedback,
+    post_approval_requests,
+    post_proposal,
+    show_feedback_result,
+    show_saved_feedback,
+)
 from .claude import run_claude
 from .cli import stop_leftovers
 from .codex import run_codex
 from .config import (
-    ALLOWED_USER_IDS,
     APPROVE_ACTION,
-    DIFF_MAX_LEN,
     EFFORT_PATTERN,
     EFFORTS,
     LISTENER_WORKERS,
@@ -51,7 +48,6 @@ from .config import (
     RUNTIME_DIR,
     SLACK_APP_TOKEN,
     SLACK_BOT_TOKEN,
-    SLACK_CHUNK,
     THREAD_MESSAGE_SUBTYPES,
     TIMEOUT_CONTINUES,
     TIMEOUT_GIVE_UP,
@@ -60,7 +56,7 @@ from .config import (
     WORK_DIR,
 )
 from .prompts import render
-from .slack_blocks import actions, labeled, plain, posted_ts, publish_card, context_line
+from .slack_delivery import post_reply
 from .status import StatusReporter
 from .startup import slack_configuration_error
 from .turn import Turn, thread_settings
@@ -140,65 +136,17 @@ def pick_effort(prompt, *, after_model=False):
     return None, prompt
 
 
-def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=None, footer=None):
-    """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
-
-    last_blocks は最後のメッセージに足すブロック（ボタンなど）。
-    """
-    posted = []
-    if metadata and len(text) > SLACK_CHUNK:
-        raise ValueError("送信を照合する投稿は1件ずつ渡してください。")
-    destination = {"channel": channel, "thread_ts": thread_ts}
-    if metadata:
-        destination["metadata"] = metadata
-    while True:
-        size = slack_reader.chunk_size(text, SLACK_CHUNK)
-        chunk, text = text[:size], text[size:]
-        blocks = [{"type": "markdown", "text": chunk}]
-        last = not text
-        if last:
-            blocks.extend(last_blocks)
-            if footer:
-                blocks.append(context_line(footer))
-        try:
-            res = client.chat_postMessage(**destination, text=chunk, blocks=blocks)
-        except SlackApiError as exc:
-            # Slack がブロックを拒否したときだけ本文を再送する。承認ボタンは別の投稿に残す。
-            if exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
-                raise
-            fallback = f"{chunk}\n\n{footer}" if last and footer else chunk
-            res = client.chat_postMessage(**destination, text=fallback)
-            if last_blocks and last:
-                posted.append(posted_ts(res, channel))
-                res = client.chat_postMessage(channel=channel, thread_ts=thread_ts,
-                                               text="直前のコマンドを確認してください。", blocks=list(last_blocks))
-        posted.append(posted_ts(res, channel))
-        if last:
-            return posted
-
-
-def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None, footer=None):
-    """最後の投稿と実行記録を結び付ける。通知には reply_id を渡さない。"""
-    try:
-        ts = post_chunks(client, channel, thread_ts, text, metadata=metadata, footer=footer)[-1]
-    except Exception:
-        if reply_id:
-            log.warning("reply unconfirmed reply_id=%s", reply_id)
-        raise
-    if reply_id:
-        recorded = reply_records.register(channel, thread_ts, ts, reply_id)
-        log.info("reply sent reply_id=%s recorded=%s", reply_id, recorded)
-    return ts
-
-
 def accept(event):
     """二重に届いたイベントと、許可していないユーザーのメッセージを除外する。"""
-    # 再接続時などに同じイベントが二重に届くことがある
-    if event.get("user") not in ALLOWED_USER_IDS:
+    if event.get("user") not in config.ALLOWED_USER_IDS:
         log.info("ignored message from %s", event.get("user"))
         return False
     channel, ts = event["channel"], event["ts"]
     key = sessions.thread_key(channel, event.get("thread_ts") or ts)
+    # DB を読めなかった投稿は、再配信で受け取れるようにする。
+    state = threadstate.get(key)
+    if any(ts in state.get(field, {}) for field in ("turns", "replies", "deliveries")):
+        return False
     event_key = channel, ts
     with _events_lock:
         if event_key in _seen_events:
@@ -206,8 +154,7 @@ def accept(event):
         _seen_events[event_key] = None
         if len(_seen_events) > RECENT_EVENT_LIMIT:
             _seen_events.popitem(last=False)
-    state = threadstate.get(key)
-    return all(ts not in state.get(field, {}) for field in ("turns", "replies", "deliveries"))
+    return True
 
 
 def optional_permalink(client, channel, ts):
@@ -224,7 +171,7 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
     thread_ts = event.get("thread_ts") or event["ts"]
     key = sessions.thread_key(channel, thread_ts)
     admin = (channel == config.ADMIN_CHANNEL_ID and event.get("user") in config.ADMIN_USER_IDS
-             and event.get("user") in ALLOWED_USER_IDS)
+             and event.get("user") in config.ALLOWED_USER_IDS)
     pending = approvals.pending(key)
     # 承認待ちのときは、添付の取得中も古いボタンを処理しない。
     editing = admin and (feedback.pending() or {}).get("thread") == key
@@ -272,140 +219,11 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
             _ready(key, event["ts"])
 
 
-def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
-    """差分と操作を同じ投稿に置く。管理者が確認できた版だけを保存できるようにする。"""
-    key = sessions.thread_key(channel, thread_ts)
-    pending = feedback.pending()
-    if not pending or pending["thread"] != key or pending.get("commit"):
-        return
-    if channel != config.ADMIN_CHANNEL_ID or not slack_reader.internal_channel(client, channel):
-        return
-    card = threadstate.get(key).get("feedback_card") or {}
-    if card.get("branch") != pending["branch"]:
-        card = {}
-
-    interrupted = card.pop("editing", False)
-    if refresh:
-        is_error = interrupted or card.get("incomplete", False)
-
-    def publish(text, *, diff="", review=None, retry=False):
-        token = secrets.token_hex(16)
-        choices = []
-        if review:
-            choices.append(("approve", "PR を作成" if pending["remote"] else "ブランチに保存"))
-        elif retry:
-            choices.append(("retry", "差分を再表示"))
-        choices.append(("reject", "修正案を破棄"))
-        blocks = [plain(diff)] if diff and len(diff) <= DIFF_MAX_LEN else []
-        blocks.extend([plain(text), actions("feedback", token, choices)])
-        ts = publish_card(client, channel, thread_ts, card.get("ts"), text=text, blocks=blocks)
-        if review:
-            feedback.mark_shown(diff)
-        threadstate.update(key, feedback_card=dict(ts=ts, token=token, branch=pending["branch"],
-                                                   digest=review["digest"] if review else None,
-                                                   incomplete=is_error, retry=retry))
-
-    # Slack の応答が途切れても、以前の投稿から変更後の案を破棄・保存させない。
-    if card.get("token") or is_error or interrupted:
-        threadstate.update(key, feedback_card=dict(ts=card.get("ts"), branch=pending["branch"], incomplete=is_error))
-    try:
-        diff, broken = feedback.proposal()
-        if is_error or broken or not diff:
-            problem = "編集が途中で止まりました。" if is_error else "保存する変更はありません。"
-            if broken:
-                problem = labeled("構文エラー", "、".join(broken)[:1000])
-            publish(problem + "\n\n修正する内容をこのスレッドに返信できます。", diff=diff)
-            return
-        review = feedback.pending()["review"]
-        if not refresh and review["shown"] and card.get("digest") == review["digest"]:
-            threadstate.update(key, feedback_card=card)
-            return
-        destination = pending["destination"] if pending["remote"] else "ローカルの修正用リポジトリ"
-        lines = [labeled("保存先", destination), labeled("ブランチ", pending["branch"])]
-        if len(diff) > DIFF_MAX_LEN:
-            filename = f"changes-{review['digest'][:8]}.patch"
-            uploaded = client.files_upload_v2(channel=channel, thread_ts=thread_ts, content=diff,
-                                               filename=filename, title=filename)
-            if not uploaded.get("ok") or not uploaded.get("files"):
-                raise RuntimeError("差分を添付できませんでした。")
-            lines.insert(0, labeled("差分の全文", filename))
-        publish("\n\n".join(lines), diff=diff, review=review)
-    except Exception as exc:
-        unsupported = isinstance(exc, feedback.UnsupportedChange)
-        if not unsupported:
-            log.exception("failed to post proposal")
-        try:
-            problem = str(exc) if unsupported else "差分の検査か表示に失敗しました。"
-            publish(problem + "\n\n修正する内容をこのスレッドに返信できます。", retry=not (is_error or unsupported))
-        except Exception:
-            log.exception("failed to post recovery controls")
-            post_reply(client, channel, thread_ts, "修正案を表示できませんでした。「差分を再表示」と返信してください。")
-
-
-def show_saved_feedback(client, key, pending):
-    """提出済みの可能性があるため、再試行と受付の終了を明示的に選んでもらう。"""
-    channel, thread_ts = key.split(":", 1)
-    previous = threadstate.get(key).get("feedback_card") or {}
-    token = secrets.token_hex(16)
-    text = (f"PR の作成を確認できません。\n\n保存済みのブランチ\n{pending['branch']}\n\n"
-            "承認した管理者が次の操作を選べます。依頼を閉じてもブランチと作成済みの PR は残ります。")
-    choices = (("approve", "PR 作成を再試行"), ("close", "ブランチを残して依頼を閉じる"))
-    try:
-        ts = publish_card(client, channel, thread_ts, previous.get("ts"), text=text,
-                          blocks=[plain(text), actions("feedback", token, choices)])
-    except Exception:
-        post_reply(client, channel, thread_ts, "保存済みの依頼を表示できません。「差分を再表示」と返信してください。")
-        return
-    threadstate.update(key, feedback_card=dict(ts=ts, token=token, branch=pending["branch"],
-                                               digest=pending["review"]["digest"], commit=pending["commit"]))
-
-
-def show_feedback_result(client, key, card):
-    channel, thread_ts = key.split(":", 1)
-    try:
-        publish_card(client, channel, thread_ts, card["ts"], **card["result"])
-    except Exception:
-        client.chat_postEphemeral(channel=channel, thread_ts=thread_ts, user=card["owner"],
-                                  text="処理は完了しました。同じボタンを押すと結果の表示だけを再試行します。")
-    else:
-        threadstate.update(key, feedback_card=None)
-
-
-def finish_feedback(client, key, card, action, user):
-    channel, thread_ts = key.split(":", 1)
-    blocks = []
-    try:
-        if action == "feedback_approve":
-            saved = feedback.approve(owner=user)
-            if saved.get("url"):
-                text = f"<{saved['url']}|PR #{saved['number']}> 作成済み\n反映は管理者が行います。"
-            else:
-                text = labeled("ローカルに保存済み", f"`{saved['branch']}`")
-            if (diff := saved.get("diff")) and len(diff) <= DIFF_MAX_LEN:
-                blocks = [plain(diff), {"type": "section", "text": {"type": "mrkdwn", "text": text}}]
-        elif action == "feedback_close":
-            feedback.close_saved(card["commit"], user)
-            text = f"依頼を閉じました。保存済みのブランチと作成済みの PR は残ります。\n\nブランチ\n{card['branch']}"
-        else:
-            feedback.discard(reviewed=bool(card["digest"]))
-            text = "修正案を破棄しました。"
-    except Exception:
-        log.exception("failed to finish feedback")
-        pending = feedback.pending() or {}
-        if pending.get("branch") == card["branch"] and pending.get("commit") and pending["remote"]:
-            return show_saved_feedback(client, key, pending)
-        post_reply(client, channel, thread_ts, "処理の完了を確認できません。保存先を確認し、変更があれば「差分を再表示」と返信してください。")
-        return
-    card.update(owner=user, result=dict(text=text, blocks=blocks))
-    threadstate.update(key, feedback_card=card)
-    show_feedback_result(client, key, card)
-
-
 @app.action(re.compile(r"^feedback_(approve|reject|retry|close)$"))
 def on_feedback(ack, body, client):
     ack()
     user, channel = body["user"]["id"], body["channel"]["id"]
-    if user not in ALLOWED_USER_IDS or user not in config.ADMIN_USER_IDS or channel != config.ADMIN_CHANNEL_ID:
+    if user not in config.ALLOWED_USER_IDS or user not in config.ADMIN_USER_IDS or channel != config.ADMIN_CHANNEL_ID:
         return
     message, action = body["message"], body["actions"][0]
     key = sessions.thread_key(channel, message.get("thread_ts", ""))
@@ -445,7 +263,7 @@ def finish_approval(client, event, model, effort, approve, ids, message_ts):
     もう答えが出ていたら、何もしない（ボタンの 2 度押しなど）。
     """
     owner = event.get("user")
-    if owner not in ALLOWED_USER_IDS or not ids or not message_ts:
+    if owner not in config.ALLOWED_USER_IDS or not ids or not message_ts:
         return
     key = sessions.thread_key(event["channel"], event.get("thread_ts") or event["ts"])
     with thread_lock(key):
@@ -468,79 +286,6 @@ def finish_approval(client, event, model, effort, approve, ids, message_ts):
             handle_request(client, event, prompt, model, effort, approval=items)
         finally:
             approvals.revoke_unused(key, items)
-
-
-def approval_buttons(ids):
-    """承認の依頼に付けるボタン。押したメッセージの分だけに答えられるよう、value に承認 ID を入れる。
-
-    スマホで触っただけでコマンドが走らないよう、承認には確認を挟む。却下は何も実行しないので挟まない。
-    """
-    value = ",".join(ids)
-    target = f"全{len(ids)}件" if len(ids) > 1 else "この操作"
-    confirm = {
-        "title": {"type": "plain_text", "text": "実行の確認"},
-        "text": {"type": "plain_text", "text": f"{target}を実行しますか？"},
-        "confirm": {"type": "plain_text", "text": "実行する"},
-        "deny": {"type": "plain_text", "text": "戻る"},
-    }
-    return [{
-        "type": "actions",
-        "elements": [
-            {"type": "button", "action_id": APPROVE_ACTION, "text": {"type": "plain_text", "text": target + "を承認"},
-             "style": "primary", "value": value, "confirm": confirm},
-            {"type": "button", "action_id": REJECT_ACTION, "text": {"type": "plain_text", "text": target + "を却下"},
-             "value": value},
-        ],
-    }]
-
-
-def post_approval_requests(client, channel, thread_ts, key, *, can_share=None):
-    """ガードが承認待ちに積んだ操作を、ボタンを付けてスレッドに出す。ターンの終わりに呼ぶ。
-
-    エージェントが取り下げた操作（agent-approval）は出さない。前に出した依頼を取り下げていたら、そのメッセージを消し、
-    同じメッセージで待っていた残りは、新しいものと一緒に出し直す。
-    理由はエージェント向けの説明が続くので、1 文目からカッコ書きを除いて見せる。コマンドは、承認すると走るものなので削らない。
-    """
-    # Slack への投稿が全部成功したときだけ、メッセージとその承認 ID を一緒に記録する。
-    pending = {item["id"]: item for item in approvals.pending(key)}
-    requests = threadstate.get(key).get("approval_messages", [])
-    withdrawn = {i for request in requests for i in request["ids"] if i not in pending}
-    shown = {i for request in requests if not withdrawn.intersection(request["ids"]) for i in request["ids"]}
-    if withdrawn:
-        clear_approval_messages(client, channel, key, withdrawn)
-    # 送信を再試行するときも、別の人の操作を同じボタンにまとめない。
-    groups = defaultdict(list)
-    for i, item in pending.items():
-        if i not in shown and item["owner"] in ALLOWED_USER_IDS:
-            groups[item["owner"]].append(item)
-    if groups and can_share is not None and not can_share():
-        return
-    for owner, items in groups.items():
-        lines = [
-            f"🔐 承認待ち\n{re.sub(r'（[^）]*）', '', item['reason'].split('。')[0])}\n```\n{item['command']}\n```"
-            for item in items
-        ]
-        ids = [item["id"] for item in items]
-        posted = post_chunks(client, channel, thread_ts, "\n".join(lines), approval_buttons(ids))
-        card = {"ts": posted, "ids": ids, "owner": owner}
-        threadstate.update(key, approval_messages=threadstate.get(key).get("approval_messages", []) + [card])
-
-
-def clear_approval_messages(client, channel, key, ids):
-    """回答済みか、取り下げた承認 ID を含むメッセージだけを消す。
-
-    CLI はこのメッセージを読んでいない（コマンドはガードの返事と【承認】の依頼で受け取る）ので、消しても文脈は変わらない。
-    何を承認したかは guard.log に残る。
-    """
-    requests = threadstate.get(key).get("approval_messages", [])
-    answered = [request for request in requests if set(request["ids"]).intersection(ids)]
-    for request in answered:
-        for ts in request["ts"]:
-            try:
-                client.chat_delete(channel=channel, ts=ts)
-            except Exception as e:
-                log.warning("could not delete the approval request %s: %s", ts, e)
-    threadstate.update(key, approval_messages=[request for request in requests if request not in answered])
 
 
 def upload_outbox(client, channel, thread_ts, outbox, *, can_share=None):
@@ -608,13 +353,13 @@ def thread_brief(client, key, state, target, *, parent=None, prompt=""):
     cached = state.get("brief", {})
     brief = cached.copy()
     if run := state.get("experiment"):
-        if not controls.readable_experiment(run, channel, ALLOWED_USER_IDS, target):
+        if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, target):
             return describe()
         if url := run.get("permalink"):
             return describe(run["title"], url)
     elif brief.get("scope", target) != target:
         return describe()
-    elif "user" in brief and brief["user"] not in ALLOWED_USER_IDS:
+    elif "user" in brief and brief["user"] not in config.ALLOWED_USER_IDS:
         # 権限がなくなったら題を消す。許可されるまでは親投稿を読み直さない。
         brief.pop("title", None)
     elif parent or not brief.get("title") or "user" not in brief:
@@ -629,7 +374,7 @@ def thread_brief(client, key, state, target, *, parent=None, prompt=""):
                 or root.get("hidden") or root.get("bot_id")):
             return describe(url=brief.get("url"))
         brief = {"user": root.get("user"), "url": cached.get("url"), "scope": target}
-        if brief["user"] in ALLOWED_USER_IDS:
+        if brief["user"] in config.ALLOWED_USER_IDS:
             _, text = pick_effort(re.sub(r"<@[A-Z0-9]+>", "", root.get("text", "")).strip())
             brief["title"] = (text.splitlines() or ["分からない"])[0][:100]
     if not brief.get("url"):
@@ -737,7 +482,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     if profile is None or (feedback_mode and profile.external):
         return
 
-    turn = Turn(client, event, ALLOWED_USER_IDS, profile, selected, model, effort,
+    turn = Turn(client, event, config.ALLOWED_USER_IDS, profile, selected, model, effort,
                 feedback_mode=feedback_mode, approval=approval, resumed=resumed, schedule_selection=schedule_selection)
     if saved_scope is not None and turn.scope != saved_scope:
         post_reply(client, channel, thread, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
@@ -825,7 +570,7 @@ def _execute_turn(turn, usage, status):
             turn.save_session(turn.resume)
         with turn.reader(usage):
             result, session, error = _run_conversation(turn, usage)
-        if not error and turn.tools and turn.owner in ALLOWED_USER_IDS:
+        if not error and turn.tools and turn.owner in config.ALLOWED_USER_IDS:
             result, requests = _prepare_actions(turn, result)
     except Exception as exc:
         usage.failed(exc)
@@ -883,7 +628,7 @@ def _deliver_turn(turn, outcome, usage, status):
             _deliver_actions(turn, outcome, usage, status)
         else:
             reply = turn.reply(outcome.text, usage, outcome.error)
-            if not replies.deliver(client, key, ts, reply, ALLOWED_USER_IDS, post_reply, upload_outbox):
+            if not replies.deliver(client, key, ts, reply, config.ALLOWED_USER_IDS, post_reply, upload_outbox):
                 status.clear()
     except Exception:
         log.exception("failed to post reply")
@@ -905,10 +650,10 @@ def _deliver_actions(turn, outcome, usage, status):
         client, key, outcome.text, outcome.requests, usage, status,
         owner=owner, model=turn.model, schedule_selection=turn.schedule_selection, target=turn.target, rows=turn.rows,
     )
-    if owner in ALLOWED_USER_IDS and not turn.memories.restricted:
+    if owner in config.ALLOWED_USER_IDS and not turn.memories.restricted:
         replies.remember(key, turn.ts, turn.reply(result, usage, outcome.error))
     upload_outbox(client, turn.channel, turn.thread, turn.outbox, can_share=turn.can_share)
-    if figure is not None and owner in ALLOWED_USER_IDS:
+    if figure is not None and owner in config.ALLOWED_USER_IDS:
         try:
             experiments.publish_figure(client, key, owner, turn.target, figure)
         except ValueError as exc:
@@ -924,7 +669,7 @@ def retry_replies(client):
         try:
             reply = threadstate.get(key).get("replies", {}).get(ts)
             if reply and reply.get("retry_at", 0) <= time.time():
-                replies.deliver(client, key, ts, reply, ALLOWED_USER_IDS, post_reply, upload_outbox, retry=True)
+                replies.deliver(client, key, ts, reply, config.ALLOWED_USER_IDS, post_reply, upload_outbox, retry=True)
         except Exception:
             log.exception("could not resume reply delivery")
         finally:
@@ -996,7 +741,7 @@ def resume_thread(key, turns):
     channel, thread_ts = key.split(":", 1)
     client = app.client
     state = threadstate.get(key)
-    turns = {ts: turn for ts, turn in turns.items() if turn.get("user") in ALLOWED_USER_IDS
+    turns = {ts: turn for ts, turn in turns.items() if turn.get("user") in config.ALLOWED_USER_IDS
              and not turn.get("rejected") and (not turn.get("automatic") or threadstate.accepts_reply(state, ts))}
     if not turns:
         return
@@ -1032,7 +777,7 @@ def on_approval(ack, body, client):
     """コマンドの承認・却下。CLI の実行中も Slack に応答できるようにする。"""
     ack()
     user = body["user"]["id"]
-    if user not in ALLOWED_USER_IDS:
+    if user not in config.ALLOWED_USER_IDS:
         return
     action, message = body["actions"][0], body["message"]
     event = {
@@ -1062,13 +807,19 @@ def on_default_model(ack, body, client):
 def on_improvement(ack, body, client):
     ack()
     user, channel, ts = body["user"]["id"], body["channel"]["id"], body["message"]["ts"]
-    if body["actions"][0]["action_id"] == "improvement_code" and user not in ALLOWED_USER_IDS:
+    if body["actions"][0]["action_id"] == "improvement_code" and user not in config.ALLOWED_USER_IDS:
         return
     key = sessions.thread_key(channel, ts)
 
     def prepare_code():
         try:
             busy = feedback.start(key, optional_permalink(client, channel, ts))
+            if not busy:
+                try:
+                    sessions.register(key)
+                except Exception:
+                    feedback.discard()
+                    raise
         except Exception:
             log.exception("failed to start feedback")
             return "修正用の作業場を準備できませんでした。もう一度「修正案を作る」を押してください。"
@@ -1080,7 +831,6 @@ def on_improvement(ack, body, client):
     with thread_lock(key):
         if request := controls.improvements().respond(client, body, prepare_code=prepare_code):
             event = {"channel": channel, "thread_ts": ts, "ts": ts, "user": user}
-            sessions.register(key)
             handle_request(client, event, f"【Bot の修正依頼】{request}", None, feedback_mode=True)
 
 
@@ -1089,7 +839,7 @@ def on_thread_card(ack, body, client):
     """実行の承認は同じスレッドの変更が確定してから照合する。"""
     ack()
     owner, message, action = body["user"]["id"], body["message"], body["actions"][0]
-    if owner not in ALLOWED_USER_IDS or not message.get("thread_ts"):
+    if owner not in config.ALLOWED_USER_IDS or not message.get("thread_ts"):
         return
     key = sessions.thread_key(body["channel"]["id"], message["thread_ts"])
     kind, operation = action["action_id"].split("_", 1)

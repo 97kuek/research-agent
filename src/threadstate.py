@@ -6,7 +6,7 @@
 - mentions_only, watch_since, watch_pauses: 現在の返信設定、最後の指定時刻、自動返信を止めた期間
 - turns: 受けたのに、まだ終わっていない依頼（順番待ちも含む）。bot が途中で止まるとここに残り、次の起動で続きをさせる（bot.resume_thread）
 - replies: モデルの処理が終わり、Slack の受領を待っている通常の返信。再起動後も配信だけを続ける。
-- approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、エージェントが取り下げたときに消す（bot.clear_approval_messages）
+- approval_messages: 答えを待っている承認の依頼のメッセージ（{"ts": メッセージ, "ids": 承認 ID}）。答えが出たときと、エージェントが取り下げたときに消す（approval_cards.clear_approval_messages）
 """
 
 import json

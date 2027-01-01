@@ -167,7 +167,7 @@ class TurnTest(RestartTestCase):
         replies = self.client.conversations_replies
         self.request(ts="199.1")
         self.assertNotIn("oldest", replies.call_args.kwargs)
-        self.bot.ALLOWED_USER_IDS.add("U2")
+        config.ALLOWED_USER_IDS.add("U2")
         self.request(ts="201.1")
         self.assertNotIn("oldest", replies.call_args.kwargs)
         replies.return_value = [{"messages": [message("202.1", files=["missing.md"])]}]

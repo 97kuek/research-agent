@@ -20,7 +20,6 @@ class NotionTurnsTest(BotTestCase):
         allowed = {"U1", "U2"}
         self.enterContext(patch.multiple(config, RUNTIME_DIR=self.folder, NOTION_TOKENS={"U1": TOKEN},
                                          ALLOWED_USER_IDS=allowed, ADMIN_USER_IDS=set(), ADMIN_CHANNEL_ID=""))
-        self.enterContext(patch.object(self.bot, "ALLOWED_USER_IDS", allowed))
         self.enterContext(patch.object(self.bot, "StatusReporter"))
         self.enterContext(patch.object(self.bot, "thread_brief", return_value="架空の実験"))
         self.post = self.enterContext(patch.object(self.bot, "post_reply", return_value="300.1"))

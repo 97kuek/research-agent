@@ -233,7 +233,7 @@ class InvitationTest(BotTestCase):
         self.enterContext(patch.multiple(config, RUNTIME_DIR=runtime, RESEARCH_ROOT=self.folder / "research",
                                          DEFAULT_MODEL="sol", ADMIN_MODEL="astra",
                                          ADMIN_CHANNEL_ID="C9", ALLOWED_USER_IDS={"U1"}, ADMIN_USER_IDS={"U1"}))
-        self.enterContext(patch.multiple(self.bot, ALLOWED_USER_IDS={"U1"}, StatusReporter=MagicMock()))
+        self.enterContext(patch.multiple(self.bot, StatusReporter=MagicMock()))
         self.enterContext(patch.object(profiles, "CHANNELS_FILE", self.folder / "channels.toml"))
         self.client = MagicMock()
         info = dict(id="C1", name="paper-review", is_member=True, is_ext_shared=False)

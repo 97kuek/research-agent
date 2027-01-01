@@ -40,10 +40,11 @@ class RestartTestCase(BotTestCase):
         self.client.chat_postMessage.return_value = {"ts": "300.1"}
         self.profile = profiles.Profile("default", "指示", "{}", self.folder / "work")
         self.during_claude = init
+        self.enterContext(mock.patch.object(self.bot.config, "ALLOWED_USER_IDS", {"U1"}))
         self.mocks = {name: mock.Mock() for name in ("stop_leftovers", "socket")}
         self.enterContext(mock.patch.object(profiles, "for_channel", lambda client, channel: self.profile))
         self.enterContext(mock.patch.multiple(
-            self.bot, ALLOWED_USER_IDS={"U1"}, WORK_DIR=self.profile.work_dir,
+            self.bot, WORK_DIR=self.profile.work_dir,
             run_claude=self.fake_claude, post_reply=self.fake_post, stop_leftovers=self.mocks["stop_leftovers"]))
         self.enterContext(mock.patch.object(self.bot.memory, "start"))
         self.enterContext(mock.patch.object(self.bot.scheduler, "start"))

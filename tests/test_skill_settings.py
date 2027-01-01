@@ -94,7 +94,7 @@ class SkillConversationTest(BotTestCase):
         self.enterContext(mock.patch.object(profiles, "current", return_value=profile))
         self.enterContext(mock.patch.object(memory, "workspace_id", return_value="T1"))
         self.enterContext(mock.patch.multiple(config, ADMIN_CHANNEL_ID="C9", ADMIN_USER_IDS={"U2"}))
-        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"U1", "U2"}))
+        self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {"U1", "U2"}))
         self.enterContext(mock.patch.object(self.bot, "thread_brief", return_value=""))
         self.enterContext(mock.patch.object(self.bot, "StatusReporter"))
 

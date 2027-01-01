@@ -9,7 +9,8 @@ from copy import copy
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
-from . import slack_reader
+from . import reply_records, slack_reader
+from .slack_blocks import context_line, posted_ts
 
 log = logging.getLogger(__name__)
 
@@ -56,10 +57,63 @@ def temporary(exc):
     )
 
 
+def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=None, footer=None):
+    """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
+
+    last_blocks は最後のメッセージに足すブロック（ボタンなど）。
+    """
+    from .config import SLACK_CHUNK
+
+    posted = []
+    if metadata and len(text) > SLACK_CHUNK:
+        raise ValueError("送信を照合する投稿は1件ずつ渡してください。")
+    destination = {"channel": channel, "thread_ts": thread_ts}
+    if metadata:
+        destination["metadata"] = metadata
+    while True:
+        size = slack_reader.chunk_size(text, SLACK_CHUNK)
+        chunk, text = text[:size], text[size:]
+        blocks = [{"type": "markdown", "text": chunk}]
+        last = not text
+        if last:
+            blocks.extend(last_blocks)
+            if footer:
+                blocks.append(context_line(footer))
+        try:
+            res = client.chat_postMessage(**destination, text=chunk, blocks=blocks)
+        except SlackApiError as exc:
+            # Slack がブロックを拒否したときだけ本文を再送する。承認ボタンは別の投稿に残す。
+            if exc.response.get("error") not in {"invalid_blocks", "invalid_blocks_format"}:
+                raise
+            fallback = f"{chunk}\n\n{footer}" if last and footer else chunk
+            res = client.chat_postMessage(**destination, text=fallback)
+            if last_blocks and last:
+                posted.append(posted_ts(res, channel))
+                res = client.chat_postMessage(channel=channel, thread_ts=thread_ts,
+                                               text="直前のコマンドを確認してください。", blocks=list(last_blocks))
+        posted.append(posted_ts(res, channel))
+        if last:
+            return posted
+
+
+def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None, footer=None):
+    """最後の投稿と実行記録を結び付ける。通知には reply_id を渡さない。"""
+    try:
+        ts = post_chunks(client, channel, thread_ts, text, metadata=metadata, footer=footer)[-1]
+    except Exception:
+        if reply_id:
+            log.warning("reply unconfirmed reply_id=%s", reply_id)
+        raise
+    if reply_id:
+        recorded = reply_records.register(channel, thread_ts, ts, reply_id)
+        log.info("reply sent reply_id=%s recorded=%s", reply_id, recorded)
+    return ts
+
+
 def send_chunk(client, channel, thread, report, post_reply, save):
     """1件確認ごとに残りの本文を保存する。最後まで届いたら True を返す。"""
     # モデル用ツールも送信失敗の判定を使う。Bot の設定は実際の配信時だけ読み込む。
-    from . import config, reply_records
+    from . import config
 
     # 新しい親投稿から始めた報告は、再開時もその投稿に続きをつなげる。
     if thread is None:

@@ -13,7 +13,7 @@ from src import approvals, profiles, threadstate
 class TurnsInAThreadTest(BotTestCase):
     def request(self, runner):
         profile = profiles.load(profiles.DEFAULT_PROFILE, {"work_dir": str(self.folder)})
-        with (mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"test"}),
+        with (mock.patch.object(self.bot.config, "ALLOWED_USER_IDS", {"test"}),
               mock.patch.object(self.bot, "run_claude", side_effect=runner),
               mock.patch.object(self.bot, "post_reply", return_value="300.1") as post,
               mock.patch.object(profiles, "for_channel", return_value=profile)):
@@ -47,7 +47,7 @@ class ApprovalMessagesTest(BotTestCase):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"test", "peer"}))
+        self.enterContext(mock.patch.object(self.bot.config, "ALLOWED_USER_IDS", {"test", "peer"}))
         self.client = mock.MagicMock()
         self.client.chat_postMessage.side_effect = lambda **kwargs: {"ts": f"{200 + self.client.chat_postMessage.call_count}.1"}
         profile = profiles.load("default", {"work_dir": str(self.folder)})
@@ -130,7 +130,7 @@ class ApprovalMessagesTest(BotTestCase):
         self.assertNotIn("bash a.sh", prompt)
 
     def test_one_long_command_is_shown_in_full_before_approval(self):
-        command = "bash train.sh " + "x" * (2 * self.bot.SLACK_CHUNK) + " --last-argument"
+        command = "bash train.sh " + "x" * (2 * self.bot.config.SLACK_CHUNK) + " --last-argument"
         self.ask(command)
         calls = self.client.chat_postMessage.call_args_list
         self.assertGreater(len(calls), 2)
@@ -142,7 +142,7 @@ class ApprovalMessagesTest(BotTestCase):
         self.approve_and_run(last_ts, command)
 
     def test_a_failed_post_can_be_retried_but_not_approved(self):
-        command = "bash train.sh " + "x" * self.bot.SLACK_CHUNK
+        command = "bash train.sh " + "x" * self.bot.config.SLACK_CHUNK
         self.client.chat_postMessage.side_effect = [{"ts": "201.1"}, RuntimeError("Slack"), RuntimeError("Slack")]
         with self.assertRaises(RuntimeError):
             self.ask(command)

@@ -12,7 +12,7 @@ class FeedbackSlackTest(BotTestCase):
     def setUp(self):
         super().setUp()
         self.enterContext(mock.patch.multiple(config, ADMIN_CHANNEL_ID="C9", ADMIN_USER_IDS={"U9", "U8"}))
-        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"U1", "U9"}))
+        self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {"U1", "U9"}))
         self.enterContext(mock.patch.multiple(
             feedback, STATE_FILE=self.folder / "pending.json", WORKTREE=self.folder / "worktree",
             REPOSITORY=self.folder / "local.git", ROOT_DIR=self.folder,
@@ -81,6 +81,10 @@ class FeedbackSlackTest(BotTestCase):
             self.click(action, **fake)
         self.click({**action, "value": "forged"})
         self.start.assert_not_called()
+        with mock.patch.object(sessions, "register", side_effect=OSError):
+            self.click(action)
+        self.assertFalse(feedback.pending())
+        self.handle.assert_not_called()
         # 準備前に失敗したときだけ同じカードから再試行できる。
         self.start.side_effect = [{"thread": "C9:1.2", "permalink": "https://example.org/other"}, RuntimeError("private")]
         for busy in (True, False):
@@ -192,7 +196,7 @@ class FeedbackSlackTest(BotTestCase):
             feedback._save({"pending": {**feedback.pending(), "commit": "abc", "approved_by": owner}})
             raise TimeoutError()
 
-        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"U8", "U9"}))
+        self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {"U8", "U9"}))
         feedback._git.side_effect = ["abc"]
         self.save.side_effect = interrupted
         self.begin(remote=True)
@@ -317,7 +321,7 @@ class FeedbackSlackTest(BotTestCase):
 
     def test_long_diff_is_uploaded_in_full_before_offering_a_pr(self):
         self.begin(remote=True)
-        diff = self.diff + "行\n" * self.bot.DIFF_MAX_LEN
+        diff = self.diff + "行\n" * config.DIFF_MAX_LEN
         self.snapshot.return_value = ("tree", diff, [])
         self.client.files_upload_v2.return_value = {"ok": True, "files": [{"id": "F1"}]}
         self.show()
@@ -342,7 +346,7 @@ class FeedbackSlackTest(BotTestCase):
         self.assertIn("https://example.org/pr/7", updated["text"])
 
     def test_missing_or_failed_upload_never_enables_approval(self):
-        self.snapshot.return_value = ("tree", "x" * (self.bot.DIFF_MAX_LEN + 1), [])
+        self.snapshot.return_value = ("tree", "x" * (config.DIFF_MAX_LEN + 1), [])
         for failure in (TimeoutError(), {"ok": True, "files": []}):
             with self.subTest(response=failure):
                 self.begin()

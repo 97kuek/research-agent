@@ -19,7 +19,7 @@ class ModelSelectionTest(BotTestCase):
         self.client = mock.MagicMock()
         self.context = SimpleNamespace(bot_user_id="B1")
         self.profile = profiles.load("default", {"work_dir": str(self.folder), "model": "Opus"})
-        self.enterContext(mock.patch.object(self.bot, "ALLOWED_USER_IDS", {"U1"}))
+        self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {"U1"}))
         self.enterContext(mock.patch.object(self.bot.feedback, "pending", return_value=None))
         self.enterContext(mock.patch.object(self.bot, "post_reply", return_value="300.1"))
         self.lookup = self.enterContext(mock.patch.object(profiles, "for_channel", return_value=self.profile))
@@ -101,6 +101,8 @@ class ModelSelectionTest(BotTestCase):
 
     def test_duplicate_delivery_across_workers_and_cache_eviction(self):
         event = dict(channel="C1", user="U1", ts="101.1", thread_ts="100.1")
+        with mock.patch.object(threadstate, "get", side_effect=OSError), self.assertRaises(OSError):
+            self.bot.accept(event)
         with mock.patch.object(self.bot, "RECENT_EVENT_LIMIT", 2), ThreadPoolExecutor(4) as workers:
             self.assertEqual(sum(workers.map(self.bot.accept, [event] * 4)), 1)
             with threadstate.turn(self.KEY, event["ts"]):
@@ -292,8 +294,7 @@ class ModelSelectionTest(BotTestCase):
         self.assertEqual(sessions.get(self.KEY)["claude"]["id"], "E")
 
     def show_review(self, question, *, legacy=False):
-        self.bot.ALLOWED_USER_IDS.add("U2")
-        self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", self.bot.ALLOWED_USER_IDS))
+        config.ALLOWED_USER_IDS.add("U2")
         self.profile = profiles.load("research", {"work_dir": str(self.folder)})
         self.lookup.return_value = self.profile
         self.enterContext(mock.patch.object(profiles, "current", return_value=self.profile))
@@ -470,7 +471,7 @@ class ModelSelectionTest(BotTestCase):
                     self.assertNotIn("git push origin topic", runner.call_args.args[0])
 
     def test_both_engines_allow_peers_to_chat_without_handling_others_pending_operations(self):
-        self.bot.ALLOWED_USER_IDS.add("U2")
+        config.ALLOWED_USER_IDS.add("U2")
         self.client.chat_postMessage.return_value = {"ts": "200.1"}
         for i, (name, runner) in enumerate([("opus", self.claude), ("astra", self.codex)], start=1):
             with self.subTest(name=name):
@@ -490,7 +491,7 @@ class ModelSelectionTest(BotTestCase):
         profile = profiles.load("research", {"work_dir": str(self.folder)})
         self.lookup.return_value = profile
         self.enterContext(mock.patch.object(self.bot.attachments, "earlier", return_value=[]))
-        self.bot.ALLOWED_USER_IDS.add("U2")
+        config.ALLOWED_USER_IDS.add("U2")
         run = dict(channel="C1", owner="U2", scope=controls.scope(profile), phase="sent", title="実験用の題",
                    command="python compare.py", permalink="https://example.org/parent")
         threadstate.update(self.KEY, experiment=run)
@@ -499,7 +500,7 @@ class ModelSelectionTest(BotTestCase):
         self.assertIn(run["title"], prompt)
         self.assertIn(run["permalink"], prompt)
         self.assertIn(run["command"], prompt)
-        self.bot.ALLOWED_USER_IDS.remove("U2")
+        config.ALLOWED_USER_IDS.remove("U2")
         self.reply("100.3", "続き")
         prompt, session = self.claude.call_args.args[:2]
         self.assertIsNone(session)
@@ -571,12 +572,12 @@ class ModelSelectionTest(BotTestCase):
             self.assertNotIn("親投稿の題", call.args[0])
             self.assertIn("https://example.org/parent", call.args[0])
         self.client.conversations_replies.assert_called_once_with(channel="C1", ts="100.1", limit=1)
-        self.bot.ALLOWED_USER_IDS.add("U2")
+        config.ALLOWED_USER_IDS.add("U2")
         self.reply("100.4", "続き")
         self.reply("100.5", "補足")
         self.assertIn("親投稿の題", self.claude.call_args.args[0])
         self.assertNotIn("本文", self.claude.call_args.args[0])
-        self.bot.ALLOWED_USER_IDS.remove("U2")
+        config.ALLOWED_USER_IDS.remove("U2")
         self.reply("100.6", "続き")
         self.assertNotIn("親投稿の題", self.claude.call_args.args[0])
         self.assertNotIn("親投稿の題", str(threadstate.get(self.KEY)["brief"]))
@@ -585,11 +586,11 @@ class ModelSelectionTest(BotTestCase):
 
     def test_revocation_starts_new_sessions_and_does_not_grant_old_files(self):
         path = self.folder / "prior.txt"
-        self.bot.ALLOWED_USER_IDS.add("U2")
+        config.ALLOWED_USER_IDS.add("U2")
         with mock.patch.object(self.bot.attachments, "earlier", return_value=[("旧投稿", [(path, "text/plain")])]):
             self.mention("100.2", "opus 調べて")
         self.assertIn(path, self.claude.call_args.args[3].attachments)
-        self.bot.ALLOWED_USER_IDS.remove("U2")
+        config.ALLOWED_USER_IDS.remove("U2")
         self.mention("100.3", "astra 続き")
         self.assertEqual(self.codex.call_args.args[0], "続き")
         self.assertEqual(self.codex.call_args.args[3].attachments, ())
@@ -625,7 +626,7 @@ class ModelSelectionTest(BotTestCase):
         self.assertEqual(item["ids"], [approvals.pending(self.KEY)[0]["id"]])
 
     def test_unfinished_files_cannot_follow_a_later_reply(self):
-        self.bot.ALLOWED_USER_IDS.add("U2")
+        config.ALLOWED_USER_IDS.add("U2")
 
         def write(*args):
             outbox = args[3].edit_dir

@@ -159,7 +159,7 @@ class ResumeTest(RestartTestCase):
 
     def test_revoked_user_is_not_resumed_or_notified(self):
         self.interrupt_turn()
-        with mock.patch.object(self.bot, "ALLOWED_USER_IDS", set()):
+        with mock.patch.object(self.bot.config, "ALLOWED_USER_IDS", set()):
             self.start_bot()
         self.assertEqual(len(self.runs()), 1)
         self.assertFalse(self.posts())
