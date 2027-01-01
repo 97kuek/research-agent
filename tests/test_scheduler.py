@@ -259,6 +259,8 @@ class SchedulerTest(SchedulerCase):
             context = json.loads((root / "context.json").read_text())
             self.assertEqual({t["name"] for t in request_tools._tools(context)},
                              {"read_research_guide", "read_paper_history"})
+            self.assertIn("literature-review", profile.prompt)
+            self.assertNotIn("research-evaluation", profile.prompt)
             if not (root / "reader.sock").is_socket():
                 self.skipTest("ローカルソケットを作成できない環境")
 
