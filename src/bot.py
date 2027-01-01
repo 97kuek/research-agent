@@ -16,12 +16,13 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
@@ -29,7 +30,7 @@ from slack_bolt.middleware.ignoring_self_events import IgnoringSelfEvents
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, experiments, feedback, model_updates
-from . import memory, memory_ui, notion, onboarding, profiles, reply_records, request_tools, research_review, review_card
+from . import memory, memory_ui, notion, onboarding, profiles, reply_records, request_tools, review_card
 from . import replies, scheduler, sessions, slack_reader, threadstate, workspace
 from .claude import run_claude
 from .cli import stop_leftovers
@@ -84,10 +85,17 @@ app = App(token=SLACK_BOT_TOKEN, listener_executor=ThreadPoolExecutor(max_worker
           ignoring_self_events_enabled=False)
 app.use(IgnoreSelfExceptJoin())
 memory_ui.register(app)
-thread_locks = defaultdict(threading.RLock)
-seen_events = set()
+_thread_locks = WeakValueDictionary()
+_seen_events = OrderedDict()
+RECENT_EVENT_LIMIT = 4096
 _events_lock = threading.Lock()
 _uploads = {}
+
+
+def thread_lock(key):
+    """実行中や順番待ちの処理がある間だけ、同じロックを共有する。"""
+    with _events_lock:
+        return _thread_locks.setdefault(key, threading.RLock())
 
 
 def _ready(key, ts):
@@ -189,15 +197,17 @@ def accept(event):
     if event.get("user") not in ALLOWED_USER_IDS:
         log.info("ignored message from %s", event.get("user"))
         return False
-    event_key = f"{event['channel']}:{event['ts']}"
+    channel, ts = event["channel"], event["ts"]
+    key = sessions.thread_key(channel, event.get("thread_ts") or ts)
+    event_key = channel, ts
     with _events_lock:
-        if event_key in seen_events:
+        if event_key in _seen_events:
             return False
-        state = threadstate.get(sessions.thread_key(event["channel"], event.get("thread_ts") or event["ts"]))
-        if event["ts"] in state.get("replies", {}) or event["ts"] in state.get("deliveries", {}):
-            return False
-        seen_events.add(event_key)
-    return True
+        _seen_events[event_key] = None
+        if len(_seen_events) > RECENT_EVENT_LIMIT:
+            _seen_events.popitem(last=False)
+    state = threadstate.get(key)
+    return all(ts not in state.get(field, {}) for field in ("turns", "replies", "deliveries"))
 
 
 def optional_permalink(client, channel, ts):
@@ -218,7 +228,7 @@ def route(client, event, prompt, model, effort=None, *, automatic=False, profile
     pending = approvals.pending(key)
     # 承認待ちのときは、添付の取得中も古いボタンを処理しない。
     editing = admin and (feedback.pending() or {}).get("thread") == key
-    with thread_locks[key] if pending or editing else nullcontext():
+    with thread_lock(key) if pending or editing else nullcontext():
         if automatic and (pending or editing) and not threadstate.accepts_reply(threadstate.get(key), event["ts"]):
             return
         answer = unicodedata.normalize("NFKC", prompt).strip()
@@ -399,7 +409,7 @@ def on_feedback(ack, body, client):
         return
     message, action = body["message"], body["actions"][0]
     key = sessions.thread_key(channel, message.get("thread_ts", ""))
-    with thread_locks[key]:
+    with thread_lock(key):
         card = threadstate.get(key).get("feedback_card")
         if (not card or not card.get("token") or card.get("editing") or card["ts"] != message.get("ts")
                 or card["token"] != action.get("value") or not slack_reader.internal_channel(client, channel)):
@@ -438,7 +448,7 @@ def finish_approval(client, event, model, effort, approve, ids, message_ts):
     if owner not in ALLOWED_USER_IDS or not ids or not message_ts:
         return
     key = sessions.thread_key(event["channel"], event.get("thread_ts") or event["ts"])
-    with thread_locks[key]:
+    with thread_lock(key):
         cards = _posted_approvals(threadstate.get(key), event)
         if not any(card["ts"][-1] == message_ts and card["ids"] == ids for card in cards):
             return
@@ -743,7 +753,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
     registration = nullcontext()
     if not feedback_mode:
         registration = _registered_turn(key, ts, **turn.record(automatic))
-    with registration, thread_locks[key], tempfile.TemporaryDirectory() as directory:
+    with registration, thread_lock(key), tempfile.TemporaryDirectory() as directory:
         current = threadstate.get(key)
         if not _ready_to_run(turn, current, automatic=automatic, waited=bool(selected.get("turns"))):
             return
@@ -751,7 +761,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         if not _begin_operation(turn, current):
             return
         status = StatusReporter(client, channel, thread)
-        usage = Usage(key, turn.model, turn.profile.effort, turn.resume, feedback_mode)
+        usage = Usage(key, turn.model, turn.profile.effort, turn.resume, task="feedback" if feedback_mode else "normal")
         outcome = _execute_turn(turn, usage, status)
         _deliver_turn(turn, outcome, usage, status)
 
@@ -826,7 +836,7 @@ def _execute_turn(turn, usage, status):
     if error:
         result = _failure_message(turn.approval_ids, usage.failure)
     if turn.tools.get("weekly_read"):
-        usage.weekly = True
+        usage.task = "weekly"
     usage.finish(error)
     return _Outcome(result, session, error, requests)
 
@@ -836,6 +846,9 @@ def _deliver_turn(turn, outcome, usage, status):
     client, key, ts = turn.client, turn.key, turn.ts
     channel, thread = turn.channel, turn.thread
     share_request = turn.memories.interactive and (turn.directory / "memory.json").exists()
+    if share_request or outcome.requests or turn.feedback:
+        # 操作や提案は送信中に止まっても自動で再実行しない。通常の返信は replies.deliver が引き取る。
+        threadstate.end_turn(key, ts, reply_id=usage.reply_id)
     if ts == thread and (share_request or turn.memories.refs.get("modified")):
         with threadstate.edit(key) as state:
             state.pop("brief", None)
@@ -889,16 +902,11 @@ def _deliver_turn(turn, outcome, usage, status):
 def _deliver_actions(turn, outcome, usage, status):
     client, key, owner = turn.client, turn.key, turn.owner
     result, figure = _deliver_answer(
-        client, key, turn.ts, outcome.text, outcome.requests, usage, status,
+        client, key, outcome.text, outcome.requests, usage, status,
         owner=owner, model=turn.model, schedule_selection=turn.schedule_selection, target=turn.target, rows=turn.rows,
     )
-    # 配信後に記録や添付が失敗しても、完了済みの CLI を再実行しない。
-    threadstate.end_turn(key, turn.ts)
     if owner in ALLOWED_USER_IDS and not turn.memories.restricted:
-        current = threadstate.remember(key, turn.scope, turn.provider, owner, turn.request, result, turn.files,
-                                       review=turn.review, attachments_through=turn.through, ts=turn.latest, after=turn.after)
-        if current and turn.tools.get("research"):
-            research_review.track(turn.channel, owner, turn.target, turn.thread, request_ts=turn.latest)
+        replies.remember(key, turn.ts, turn.reply(result, usage, outcome.error))
     upload_outbox(client, turn.channel, turn.thread, turn.outbox, can_share=turn.can_share)
     if figure is not None and owner in ALLOWED_USER_IDS:
         try:
@@ -910,7 +918,7 @@ def _deliver_actions(turn, outcome, usage, status):
 def retry_replies(client):
     """通常の依頼と同じロックを使い、応答を生成中のスレッドは次に回す。"""
     for key, ts in threadstate.due_replies(time.time()):
-        lock = thread_locks[key]
+        lock = thread_lock(key)
         if not lock.acquire(blocking=False):
             continue
         try:
@@ -923,7 +931,7 @@ def retry_replies(client):
             lock.release()
 
 
-def _deliver_answer(client, key, ts, answer, requests, usage, status, *, owner, model, schedule_selection,
+def _deliver_answer(client, key, answer, requests, usage, status, *, owner, model, schedule_selection,
                     target, rows):
     """実際に表示した回答と、回答後に送る論文用の図の指定を返す。"""
     channel, thread = key.split(":", 1)
@@ -943,9 +951,6 @@ def _deliver_answer(client, key, ts, answer, requests, usage, status, *, owner, 
         elif item["name"] == "prepare_paper_figure":
             figure = item["arguments"]
 
-    # 送信し始めた提案を、再起動時にもう一度作らない。
-    if admin or cards:
-        threadstate.end_turn(key, ts)
     if admin:
         receipts = [controls.submit_admin(client, key, owner, item) for item in admin]
         answer = "\n\n".join(part for part in [*receipts, answer] if part) or None
@@ -1072,7 +1077,7 @@ def on_improvement(ack, body, client):
             link = f"<{url}|確認待ちの修正案>" if url else "確認待ちの修正案"
             return f"{link}を閉じてから、もう一度「修正案を作る」を押してください。"
 
-    with thread_locks[key]:
+    with thread_lock(key):
         if request := controls.improvements().respond(client, body, prepare_code=prepare_code):
             event = {"channel": channel, "thread_ts": ts, "ts": ts, "user": user}
             sessions.register(key)
@@ -1093,7 +1098,7 @@ def on_thread_card(ack, body, client):
         if operation == "dismiss":
             # モデルが条件を検討中でも、表示中の案は取り消せる。カードの更新とは experiments のロックで直列化。
             return experiments.respond(client, key, owner, message["ts"], action)
-    with thread_locks[key]:
+    with thread_lock(key):
         respond = {"experiment": experiments.respond, "schedule": controls.respond_schedule,
                    "notion": controls.respond_notion}[kind]
         respond(client, key, owner, message["ts"], action)
@@ -1152,7 +1157,7 @@ def on_mention(event, client, context=None):
     defaults = None
     if model or effort:
         # 承認待ちの間に別の CLI へ切り替えて、同じ承認を使わせない。
-        with thread_locks[key]:
+        with thread_lock(key):
             defaults = _request_profile(client, channel, thread_ts)
             if defaults is None:
                 return

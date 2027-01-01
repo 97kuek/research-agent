@@ -28,6 +28,17 @@ def destination(client, channel, owner, linked, target, *, retry=False):
     return profile is not None and controls.scope(profile) == target
 
 
+def remember(key, ts, reply):
+    """通常の返信と操作の提案で、会話の引き継ぎと棚卸しの対象をそろえる。"""
+    owner, latest = reply["owner"], reply.get("latest", ts)
+    current = threadstate.remember(key, reply["scope"], reply["provider"], owner, reply["request"], reply["summary"],
+                                   reply["files"], review=reply["review"], attachments_through=reply["through"],
+                                   ts=latest, after=reply.get("after"))
+    if current and reply["research"]:
+        channel, thread = key.split(":", 1)
+        research_review.track(channel, owner, reply["target"], thread, request_ts=latest)
+
+
 def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry=False):
     """呼び出し元がスレッドをロックする。実行やカードの作成は再試行しない。"""
     channel, thread = key.split(":", 1)
@@ -79,12 +90,7 @@ def deliver(client, key, ts, reply, allowed, post_reply, upload_outbox, *, retry
         status = "sent"
 
     if status == "sent" and not reply["error"] and not memory.consulted(refs):
-        latest = reply.get("latest", ts)
-        current = threadstate.remember(key, reply["scope"], reply["provider"], owner, reply["request"], reply["summary"],
-                                       reply["files"], review=reply["review"], attachments_through=reply["through"],
-                                       ts=latest, after=reply.get("after"))
-        if current and reply["research"]:
-            research_review.track(channel, owner, target, thread, request_ts=latest)
+        remember(key, ts, reply)
 
     # 添付を始める前に配信待ちを閉じる。送信途中で止まったファイルは自動で再送しない。
     with threadstate.edit(key) as state:

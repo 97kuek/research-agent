@@ -42,6 +42,7 @@ class StateTests(unittest.TestCase):
             resumed = [pool.submit(threadstate.take_unfinished_turns) for _ in range(2)]
             self.assertCountEqual([f.result() for f in resumed], [{self.key: turn}, {}])
         del state[self.key]["turns"]
+        state[self.key]["deliveries"] = {"100.2": {"status": "interrupted", "reply_id": None}}
         self.assertEqual({k: threadstate.get(k) for k in state}, state)
         self.assertEqual(threadstate.channel_threads("C1"), {self.key: state[self.key]})
         self.assertEqual(threadstate.review_targets(), {"C1": state["_research_review:C1"]})

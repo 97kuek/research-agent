@@ -46,7 +46,8 @@ class BotTestCase(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.addCleanup(logging.disable, logging.root.manager.disable)
         logging.disable(logging.CRITICAL)
-        self.enterContext(mock.patch.multiple(self.bot, RUNTIME_DIR=self.folder, seen_events=set()))
+        self.enterContext(mock.patch.object(self.bot, "RUNTIME_DIR", self.folder))
+        self.bot._seen_events.clear()
         self.enterContext(mock.patch.multiple(config, RUNTIME_DIR=self.folder, ENV_FILE=self.folder / ".env",
                                               NOTION_TOKENS={}))
         self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.folder / "threads.sqlite3"))

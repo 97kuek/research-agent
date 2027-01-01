@@ -90,6 +90,27 @@ class ResumeTest(RestartTestCase):
         self.client.files_upload_v2.assert_called_once()
         self.assertEqual(len(self.runs()), 1)
 
+    def test_card_admin_and_memory_proposals_do_not_restart_while_sending(self):
+        def prepare(turn, result):
+            if name == "manage_memory":
+                turn.memories.interactive = True
+                (turn.directory / "memory.json").write_text("{}")
+            return None, [dict(name=name, arguments={})]
+
+        for i, (name, target, method) in enumerate([
+            ("schedule_task", self.bot.controls, "offer_card"),
+            ("propose_improvement", self.bot.controls, "submit_admin"),
+            ("manage_memory", self.bot, "_show_memory"),
+        ], 1):
+            ts = f"200.{i}"
+            with (self.subTest(name=name), mock.patch.object(self.bot, "_prepare_actions", prepare),
+                  mock.patch.object(target, method, side_effect=lambda *args, **kwargs: die())):
+                self.killed_in(lambda: self.request(ts=ts))
+                self.start_bot()
+                self.assertEqual(len(self.runs()), i)
+                self.assertFalse(self.bot.accept(dict(channel="C1", thread_ts="100.1", ts=ts, user="U1")))
+                self.assertEqual(threadstate.get(KEY)["deliveries"][ts]["status"], "no_retry")
+
     def test_a_deferred_reply_never_follows_a_changed_workspace(self):
         pending = self.defer_reply()
         with (mock.patch.object(profiles, "current", return_value=replace(self.profile, work_dir=self.folder)),
@@ -190,6 +211,7 @@ class NotResumedTest(RestartTestCase):
             self.assertEqual([r["id"] for r in approvals.pending(KEY)], [pending])
             self.assertEqual(self.runs(), [])
             self.assertIn("承認", self.posts()[0])
+            self.assertFalse(self.bot.accept(dict(channel="C1", thread_ts="100.1", ts="200.1", user="U1")))
 
     def test_killed_after_the_reply_was_posted(self):
         # 返信後に添付を送るところで止まっても、届けた回答は生成し直さない。

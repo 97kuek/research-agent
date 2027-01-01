@@ -87,7 +87,7 @@ class ModelSelectionTest(BotTestCase):
             return original(*args, **kwargs)
 
         with mock.patch.object(threadstate, "turn", enqueue):
-            with self.bot.thread_locks[self.KEY]:
+            with self.bot.thread_lock(self.KEY):
                 worker = threading.Thread(target=self.reply, args=("101.1", "続き"))
                 worker.start()
                 self.assertTrue(queued.wait(3))
@@ -97,6 +97,18 @@ class ModelSelectionTest(BotTestCase):
         self.assertEqual(threadstate.get(self.KEY)["turns"], {})
         self.claude.assert_not_called()
         self.bot.post_reply.assert_not_called()
+        self.assertNotIn(self.KEY, self.bot._thread_locks)
+
+    def test_duplicate_delivery_across_workers_and_cache_eviction(self):
+        event = dict(channel="C1", user="U1", ts="101.1", thread_ts="100.1")
+        with mock.patch.object(self.bot, "RECENT_EVENT_LIMIT", 2), ThreadPoolExecutor(4) as workers:
+            self.assertEqual(sum(workers.map(self.bot.accept, [event] * 4)), 1)
+            with threadstate.turn(self.KEY, event["ts"]):
+                for ts in ("102.1", "103.1"):
+                    self.assertTrue(self.bot.accept(dict(event, ts=ts)))
+                self.assertEqual(len(self.bot._seen_events), 2)
+                self.assertFalse(self.bot.accept(event))
+            self.assertTrue(self.bot.accept(dict(event, channel="C2")))
 
     def test_replacement_file_and_correction_arrive_before_answer(self):
         report = self.folder / "正しい資料.pptx"
@@ -156,7 +168,7 @@ class ModelSelectionTest(BotTestCase):
                 self.assertFalse(state["turns"])
                 self.assertIn([str(report), "U1"], state["context"]["files"])
                 self.assertEqual(state["context"]["last_ts"], thread+"2")
-                self.bot.seen_events.clear()
+                self.bot._seen_events.clear()
                 self.assertFalse(self.bot.accept(event))
 
     def test_seven_models_and_effort(self):

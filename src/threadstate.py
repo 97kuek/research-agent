@@ -120,19 +120,22 @@ def turn(key, ts, **record):
         end_turn(key, ts)
 
 
-def end_turn(key, ts):
-    """依頼の記録を消す（もう消えていれば何もしない）。"""
+def end_turn(key, ts, *, reply_id=None):
+    """再開対象から外し、送信に移る提案は同じ書き込みで再実行も止める。"""
     with thread_store.connect(THREADS_FILE, write=True) as db:
         state = thread_store.read(db, key)
         turns = state.get("turns", {})
-        if ts in turns:
-            del turns[ts]
+        if reply_id or ts in turns:
+            turns.pop(ts, None)
+            if reply_id:
+                record_delivery(state, ts, reply_id, "no_retry")
             thread_store.put(db, key, state)
 
 
 def record_delivery(state, ts, reply_id, status):
     """再接続時に、回答済みの投稿と取り込み済みの追記を二重に扱わない。"""
     deliveries = state.setdefault("deliveries", {})
+    deliveries.pop(ts, None)
     deliveries[ts] = {"reply_id": reply_id, "status": status}
     while len(deliveries) > 20:
         del deliveries[next(iter(deliveries))]
@@ -190,6 +193,9 @@ def take_unfinished_turns():
         for key, state in thread_store.pending(db).items():
             if state.get("turns"):
                 unfinished[key] = state.pop("turns")
+                # 復旧中の再配信や、再開を見送った承認済みの依頼も新規扱いしない。
+                for ts in unfinished[key]:
+                    record_delivery(state, ts, None, "interrupted")
                 thread_store.put(db, key, state)
     return unfinished
 
