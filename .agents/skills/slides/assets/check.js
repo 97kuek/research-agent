@@ -90,12 +90,9 @@
       if (svg && !['svg', 'g'].includes(el.localName)) props.push(cs.fill, cs.stroke);
       for (const c of props) if (odd(c) && !odds.has(c)) odds.set(c, name(el));
     });
-    // 斜めの矢印（矢印は水平か垂直に引く）
-    const slant = [...s.querySelectorAll('line[marker-end], line[marker-start]')].filter(l => {
-      const v = k => +l.getAttribute(k) || 0;
-      return Math.abs(v('x1') - v('x2')) > 2 && Math.abs(v('y1') - v('y2')) > 2;
-    }).length;
-    if (slant) issues.push(`斜めの矢印が ${slant} 本（水平か垂直に引き、分岐は直角に折る）`);
+    const drawings = s.querySelectorAll('.body svg text, .body canvas, figure.fig svg');
+    if ([...drawings].some(el => !el.closest('.logo, .logos, .icon, math, mjx-container')))
+      issues.push('本文の図は scientific-figures で仕上げた PNG を figure.fig 内の img に埋め込む');
     if (odds.size) issues.push(`3色以外の色：${[...odds].slice(0, 4).map(([c, e]) => `${c}（${e}）`).join('、')}`);
     // 文字サイズの種類（表紙、章扉、フッター、数式の中は数えない）
     if (!s.matches('.cover, .title-slide, .section')) s.querySelectorAll('*').forEach(el => {
@@ -104,7 +101,7 @@
       if (!sizes.has(fs)) sizes.set(fs, `p${i + 1}「${el.textContent.trim().slice(0, 12)}」`);
     });
     // スクリーンショットは1ページ1枚（ロゴやアイコンと、data-shots-ok を付けた工程図の中の画像は数えない）
-    const shots = [...s.querySelectorAll('.body img')].filter(im => !im.closest('[data-shots-ok]') && (im.hasAttribute('data-ph') || !/\/logos?\/|\.svg(\?|$)|^data:image\/svg/.test(im.getAttribute('src') || '')) && im.getBoundingClientRect().width > 160);
+    const shots = [...s.querySelectorAll('.body img')].filter(im => !im.closest('figure.fig, [data-shots-ok]') && (im.hasAttribute('data-ph') || !/\/logos?\/|\.svg(\?|$)|^data:image\/svg/.test(im.getAttribute('src') || '')) && im.getBoundingClientRect().width > 160);
     if (shots.length > 1) issues.push(`画像が ${shots.length} 枚（スクリーンショットは1ページ1枚）`);
     if (small) issues.push(`本文の文字が小さい ${small.fs}px「${small.t}」（本文は16px以上、行数の多い表は15px以上）`);
     out.push({n: i + 1, title, issues});

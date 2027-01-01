@@ -17,14 +17,14 @@
 <ul><li>章番号を付けるときは <b>sec</b> で「1. 章名：」を前に置く</li></ul>
 </div><div class="foot"></div></section>
 
-<!-- 部品:図（figure.fig。図の下に figcaption。画像がまだなら .fig-ph）と段組み（.cols。比率は --cols） -->
+<!-- 部品:図（figure.fig。完成PNGを data URI に変換し、ph:diagram を置換。図の下に figcaption）と段組み（.cols。比率は --cols） -->
 <section class="slide"><div class="ttl"><span class="sec">1. 背景：</span>拡散過程は画像を少しずつノイズに変える</div><div class="lead"></div><div class="body"><div class="cols mid" style="--cols:5fr 4fr">
 <ul>
 <li>入力 <math><msub><mi>x</mi><mn>0</mn></msub></math> を画像とする
 <ul><li>拡散過程は画像からノイズ <math><msub><mi>x</mi><mi>T</mi></msub></math> にする過程</li><li>逆過程はノイズから画像に戻す過程</li></ul></li>
 <li>逆過程を学習すれば、<em>ノイズから画像を生成できる</em></li>
 </ul>
-<figure class="fig"><div class="fig-ph">図：順過程と逆過程の模式図</div><figcaption>拡散過程と逆過程 [1]</figcaption></figure>
+<figure class="fig"><img src="ph:diagram" alt="順過程と逆過程の模式図"><figcaption>拡散過程と逆過程 [1]</figcaption></figure>
 </div></div><div class="cite">出典）Ho et al. (2020) [1]。図は [1] Figure 2 をもとに作成</div><div class="foot"></div></section>
 
 <!-- 部品:数式（.eq。大事な式は .box で囲む） -->
