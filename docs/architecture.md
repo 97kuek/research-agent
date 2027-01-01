@@ -38,7 +38,7 @@
 | 変更したいこと | 担当コード | モデルが使うツール |
 | --- | --- | --- |
 | 予定 | [jobs.py](../src/jobs.py) で登録・履歴を管理。予定一覧の時刻と適用モデルは照会時に計算。[scheduler.py](../src/scheduler.py) で本文・添付の送信ごとに配信先と共有事項の版を照合 | `list_tasks`、`schedule_task`、`manage_task` |
-| 週報 | 初回と再登録は `jobs.weekly_settings(timezone)`、手動と定期の集計は [weekly_report.py](../src/weekly_report.py) を共用 | `read_usage_report` |
+| 週報 | [weekly_report.py](../src/weekly_report.py) で実験・利用回数を集計。自動配信は管理先に合計のみ。手動で頼んだ研究の詳細はその研究内でモデルに渡す | `read_usage_report` |
 | 研究の棚卸し | [research_review.py](../src/research_review.py) で対象を選び、[research_memory.py](../src/research_memory.py) で未評価欄を更新。教訓は [review_card.py](../src/review_card.py) で本人が承認 | 途中の測定値は `read_metrics` |
 | 共通の改善 | [improvements.py](../src/improvements.py) で承認と適用先を管理。[feedback.py](../src/feedback.py) で別の作業コピーと差分を照合 | `propose_improvement` |
 | Notion 接続・検索 | [setup_notion.py](../src/setup_notion.py) で初期設定、[notion_auth.py](../src/notion_auth.py) で接続と権限を確認 | `manage_notion`、`find_notion_targets`、`notion_schema`、`search_notion` |
