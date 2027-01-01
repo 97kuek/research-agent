@@ -48,14 +48,6 @@ def configure(context, owner, model, effort):
         context["local_skills"] = sorted(choices.keys() - routes.keys())
 
 
-def _model(value):
-    name = model_catalog.normalize_name(value)
-    if name in config.MODELS:
-        return name
-    # 呼び名だけが登録されている版も、その完全な ID で指定できる。
-    return next((alias for alias, model in config.MODELS.items() if model["id"] == name), None)
-
-
 def manage(owner, args, context):
     """本人とワークスペースは Bot 側で確定し、設定の変更は1スキルずつ保存する。"""
     key = _key(owner)
@@ -75,7 +67,7 @@ def manage(owner, args, context):
             previous = settings.get(skill, {})
             model = args.get("model", previous.get("model"))
             effort = args.get("effort", previous.get("effort", config.DEFAULT_EFFORT))
-            selected = _model(model) if isinstance(model, str) else None
+            selected = model_catalog.resolve_registered(model, config.MODELS)
             if not selected or not isinstance(effort, str) or effort.lower() not in config.EFFORTS:
                 raise ValueError("登録済みのモデル名とエフォートを確認してください。初回はモデル名が必要です。")
             settings[skill] = {"model": selected, "effort": effort.lower()}

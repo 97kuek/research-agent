@@ -62,7 +62,7 @@ class SkillSettingsTest(BotTestCase):
         outbox.mkdir(parents=True)
         (outbox / "figure.png").write_text("ready")
         base = profiles.Profile("research", "", "{}", work_dir=self.folder, edit_dir=outbox)
-        parent = Usage(self.KEY, "astra", "medium", None, False)
+        parent = Usage(self.KEY, "astra", "medium")
         seen = []
 
         def failed(task, session, model, profile, track, env):

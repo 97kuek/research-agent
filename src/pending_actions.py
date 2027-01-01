@@ -31,14 +31,11 @@ def _cards(states, owner, channel, target, scope_for, experiments_enabled, *, re
                     or values.get("channel", channel) != channel):
                 continue
             if kind == "schedule":
-                if job_id := values.get("job_id"):
-                    if schedules is None:
-                        schedules = {r["id"]: r["revision"] for r in controls.store().list(owner, channel)
-                                     if r["scope"] == target}
-                    if job_id not in schedules or schedules[job_id] != values["revision"]:
-                        continue
-                if "restore_weekly" in values and values["restore_weekly"] != controls.store().deleted_weekly(
-                        owner, channel, target):
+                if schedules is None:
+                    store = controls.store()
+                    schedules = {r["id"]: r for r in store.list(owner, channel) if r["scope"] == target}
+                    deleted = store.deleted_weekly(owner, channel, target)
+                if not controls.current_schedule(card, owner, channel, key.split(":", 1)[1], target, schedules, deleted):
                     continue
                 label = "定期実行の" + controls._ACTIONS[card["action"]]
             else:

@@ -54,6 +54,16 @@ def normalize_name(name: str) -> str:
     return name
 
 
+def resolve_registered(value, models):
+    """登録名を優先し、完全な ID でも同じ実行モデルを選べるようにする。"""
+    if not isinstance(value, str):
+        return None
+    name = normalize_name(value)
+    if name in models:
+        return name
+    return next((alias for alias, model in models.items() if model["id"] == name), None)
+
+
 def is_newer(candidate_id, current_id):
     """同じ系統の更新、または Claude Code の可変エイリアスから固定版への変更か。"""
     candidate = _version(candidate_id)

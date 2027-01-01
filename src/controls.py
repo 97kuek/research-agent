@@ -7,21 +7,23 @@ import secrets
 import time
 from dataclasses import replace
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, jobs, model_updates, notion, profiles, request_tools, slack_delivery, slack_reader, threadstate
-from . import skill_execution, skill_settings
+from . import config, jobs, model_catalog, model_updates, notion, profiles, request_tools
+from . import skill_execution, skill_settings, slack_delivery, slack_reader, threadstate
 from .improvements import Improvements
 from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 
 log = logging.getLogger(__name__)
 _ACTIONS = {"save": "登録", "update": "変更", "pause": "一時停止", "resume": "再開", "delete": "削除"}
 CARD_TTL = 3600  # 実験の開始と Notion の更新を確認できる時間
+_store = lru_cache(maxsize=1)(jobs.Store)
 
 
 def store():
-    return jobs.Store(threadstate.THREADS_FILE.with_name("jobs.sqlite3"))
+    return _store(threadstate.THREADS_FILE.with_name("jobs.sqlite3"))
 
 
 def improvements():
@@ -52,13 +54,27 @@ def scope(profile):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
+def current_schedule(card, owner, channel, thread, target, by_id, deleted):
+    """確認待ちの一覧にも、会話で修正できる案にも、現在の版だけを渡す。"""
+    values = card.get("values", {})
+    if (not card.get("ts") or not card.get("token") or "result" in card
+            or values.get("owner") != owner or values.get("channel") != channel or values.get("scope") != target):
+        return False
+    if card.get("action") == "save":
+        return ("job_id" not in values and values.get("thread") == thread
+                and ("restore_weekly" not in values or deleted is not None and values["restore_weekly"] == deleted))
+    previous = by_id.get(values.get("job_id"))
+    return (card.get("action") in _ACTIONS and "restore_weekly" not in values and previous is not None
+            and values.get("revision") == previous["revision"] and values.get("thread") == (previous["thread"] or thread))
+
+
 def prepare(directory, owner, channel, thread, target, *, research=False, experiments=False, paper=False, mentions_only=False,
             notion_access=None, external=False, memories=None, defaults=None, selection=None):
     """同じチャンネルと作業場で本人が管理する予定を渡す。配信先は Bot 側で照合する。"""
     schedules = store()
     rows = [row for row in schedules.list(owner, channel) if row["scope"] == target]
     by_id = {row["id"]: row for row in rows}
-    fields = ("task", "cron", "timezone", "lead_minutes", "model", "effort")
+    fields = request_tools.SCHEDULE_FIELDS
     research = research and not external
     context = {
         "mentions_only": mentions_only,
@@ -108,24 +124,16 @@ def prepare(directory, owner, channel, thread, target, *, research=False, experi
             job.update(last_status=row["last_status"], last_due_at=_when(row["last_due_at"], row["timezone"]))
     card = _cards(f"{channel}:{thread}", "schedule").get(owner, {})
     values = card.get("values", {})
-    previous = by_id.get(values.get("job_id"))
-    new = card.get("action") == "save" and "job_id" not in values
-    if "restore_weekly" in values:
-        new = new and values["restore_weekly"] == deleted
-    update = (card.get("action") == "update" and previous is not None
-              and values.get("revision") == previous["revision"])
-    destination = (previous and previous["thread"]) or thread
-    if ((new or update) and card.get("ts") and card.get("token") and values.get("owner") == owner
-            and values.get("channel") == channel and values.get("thread") == destination
-            and values.get("scope") == target and all(k in values for k in fields)):
+    if (card.get("action") in ("save", "update") and all(k in values for k in fields)
+            and current_schedule(card, owner, channel, thread, target, by_id, deleted)):
         # 確認待ちのカードで時刻だけを直すときも、既定への追従を固定値に変えない。
         context["pending_schedule"] = {k: values[k] if values[k] is not None else "channel" for k in fields}
         if "restore_weekly" in values:
             context["pending_schedule"]["restore_weekly"] = True
         if "notion" in values:
             context["pending_schedule"]["notion"] = values["notion"] or "none"
-        if previous:
-            context["pending_schedule"]["job_id"] = previous["id"]
+        if "job_id" in values:
+            context["pending_schedule"]["job_id"] = values["job_id"]
     request_tools.write_context(directory, context)
     return context, by_id
 
@@ -333,17 +341,13 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
         # カードは依頼を受けたスレッドに出し、配信先は元の予定から引き継ぐ。
         values.update(job_id=previous["id"], revision=previous["revision"], thread=previous["thread"] or thread)
     if action in ("save", "update"):
-        def selection(key, mentioned, allowed):
-            value = args.get(key, previous[key] if previous else mentioned)
-            if value is None or value.lower() == "channel":
-                return None
-            if value.lower() not in allowed:
-                raise ValueError("モデル名とエフォートを確認してください。")
-            return value.lower()
-
+        model = (args.get("model", model) or "channel").lower()
+        effort = (args.get("effort", effort) or "channel").lower()
+        selected = None if model == "channel" else model_catalog.resolve_registered(model, config.MODELS)
+        if (model != "channel" and not selected) or (effort != "channel" and effort not in config.EFFORTS):
+            raise ValueError("モデル名とエフォートを確認してください。")
         values.update(**{k: args[k] for k in ("cron", "timezone", "lead_minutes", "task")},
-                      model=selection("model", model, config.MODELS),
-                      effort=selection("effort", effort, config.EFFORTS))
+                      model=selected, effort=None if effort == "channel" else effort)
         if args.get("notion", "none") != "none":
             notion.grant(owner, channel, args["notion"])
             values["notion"] = args["notion"]

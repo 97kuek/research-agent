@@ -674,13 +674,13 @@ class ControlsTest(BotTestCase):
         self.assertEqual(job["task"], after)
         self.assertEqual((job["model"], job["effort"], job["timezone"], job["lead_minutes"]),
                          ("astra", "high", "UTC", 10))
-        self.request("schedule_task", {"job_id": job["id"], "model": "Opus", "effort": "medium",
+        self.request("schedule_task", {"job_id": job["id"], "model": "gpt-6.2-sol", "effort": "medium",
                                        "cron": "0 10 * * 1"}, "100.3")
         self.assertEqual(self.tasks()[0]["model"], "astra")
         self.press()
         job, = self.tasks()
         self.assertEqual((job["model"], job["effort"], job["cron"], job["task"]),
-                         ("opus", "medium", "0 10 * * 1", after))
+                         ("sol", "medium", "0 10 * * 1", after))
 
     def test_pending_schedule_task_and_time_change_keeps_settings_until_confirmation(self):
         task = "論文を紹介する（対象は予測。手法は問わない）。出典を確認する。既出は除く。"
@@ -816,7 +816,7 @@ class ControlsTest(BotTestCase):
         args = self.experiment_args()
         self.request("propose_experiment", args)
         old = self.posted_card()
-        with ThreadPoolExecutor(max_workers=1) as workers, self.bot.thread_locks[self.KEY]:
+        with ThreadPoolExecutor(max_workers=1) as workers, self.bot.thread_lock(self.KEY):
             workers.submit(self.press, old, confirm=False).result(timeout=3)
             self.assertIn("取り消しました", self.client.chat_update.call_args.kwargs["text"])
             self.assertFalse(threadstate.get(self.KEY)["experiment_cards"])
@@ -901,6 +901,7 @@ class ControlsTest(BotTestCase):
     def test_admin_can_request_a_known_model_without_enabling_research_tools(self):
         updates = controls.model_updates
         with (mock.patch.multiple(config, ADMIN_CHANNEL_ID="C1", ADMIN_MODEL="astra"),
+              mock.patch.dict(config.MODELS),
               mock.patch.object(profiles, "current", return_value=self.profile),
               mock.patch.object(updates.model_catalog, "discover", return_value={}),
               mock.patch.object(updates, "_available", return_value=True) as check):
