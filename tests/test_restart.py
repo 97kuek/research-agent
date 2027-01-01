@@ -171,6 +171,13 @@ class ResumeTest(RestartTestCase):
         self.assertEqual(len(self.runs()), 1)
         self.assertIn("作業場", self.posts()[-1])
 
+    def test_restart_checks_permission_changes_even_in_the_same_workspace(self):
+        self.interrupt_turn()
+        self.profile = replace(self.profile, settings='{"permissions":{"deny":["Bash"]}}')
+        self.start_bot()
+        self.assertEqual(len(self.runs()), 1)
+        self.assertIn("権限設定", self.posts()[-1])
+
     def test_request_waiting_for_its_turn_is_not_lost(self):
         def work():
             # 動いているターンがスレッドのロックを持っているあいだに、次の依頼が来る

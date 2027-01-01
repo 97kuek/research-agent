@@ -467,14 +467,15 @@ def _begin_operation(turn, current):
     return True
 
 
-def handle_request(client, event, prompt, model, effort=None, feedback_mode=False, resumed=False,
-                   saved_scope=None, saved_files=(), *, approval=(), automatic=False, profile=None,
-                   schedule_selection=None, deferred_history=None, followups=()):
+def handle_request(client, event, prompt, model, effort=None, *, feedback_mode=False,
+                   saved=None, approval=(), automatic=False, profile=None):
     """依頼と添付を先に記録し、同じスレッドの会話を準備・実行・配信の順で処理する。"""
     channel, ts = event["channel"], event["ts"]
     thread = event.get("thread_ts") or ts
     key = sessions.thread_key(channel, thread)
     selected = threadstate.get(key)
+    if saved:
+        automatic = saved.get("automatic", False)
     if automatic and not threadstate.accepts_reply(selected, ts):
         return
     profile = profile or _request_profile(client, channel, thread, approving=bool(approval))
@@ -482,8 +483,8 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         return
 
     turn = Turn(client, event, config.ALLOWED_USER_IDS, profile, selected, model, effort,
-                feedback_mode=feedback_mode, approval=approval, resumed=resumed, schedule_selection=schedule_selection)
-    if saved_scope is not None and turn.scope != saved_scope:
+                feedback_mode=feedback_mode, approval=approval, saved=saved)
+    if saved is not None and (turn.scope != saved.get("scope") or turn.target != saved.get("target")):
         post_reply(client, channel, thread, "作業場または権限設定が変わったため、前の依頼を再開しませんでした。")
         return
     if not feedback_mode and ("model" not in selected or "effort" not in selected):
@@ -492,8 +493,7 @@ def handle_request(client, event, prompt, model, effort=None, feedback_mode=Fals
         _cancel_approval(turn, "実行先、権限、モデルのいずれかが変わったため、承認した操作を再開しませんでした。")
         return
 
-    turn.prepare_message(prompt, selected, automatic=automatic, saved_files=saved_files,
-                         deferred_history=deferred_history, followups=followups)
+    turn.prepare_message(prompt, selected, automatic=automatic, saved=saved or {})
     registration = nullcontext()
     if not feedback_mode:
         registration = _registered_turn(key, ts, **turn.record(automatic))
@@ -761,12 +761,7 @@ def resume_thread(key, turns):
         event = {"channel": channel, "ts": ts, "thread_ts": thread_ts, "user": turn.get("user")}
         prompt = render("restart", now=time.strftime("%m/%d %H:%M"), prompt=turn["prompt"])
         try:
-            handle_request(
-                client, event, prompt, turn["model"], turn.get("effort"), resumed=True,
-                schedule_selection=turn.get("schedule_selection"), deferred_history=turn.get("deferred_history"),
-                followups=turn.get("followups", ()),
-                saved_scope=turn.get("scope"), saved_files=turn.get("files", ()), automatic=turn.get("automatic", False),
-            )
+            handle_request(client, event, prompt, turn["model"], turn.get("effort"), saved=turn)
         except Exception:
             log.exception("failed to resume the turn %s in %s", ts, key)
 

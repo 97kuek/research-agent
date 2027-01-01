@@ -29,7 +29,7 @@ class Turn:
     """受付時に実行範囲を固定し、スレッドの順番が来てから会話とメモリーを取り込む。"""
 
     def __init__(self, client, event, allowed, profile, selected, model, effort, *, feedback_mode,
-                 approval, resumed, schedule_selection):
+                 approval, saved):
         self.client = client
         self.event = event
         self.allowed = allowed
@@ -40,7 +40,7 @@ class Turn:
         self.key = sessions.thread_key(self.channel, self.thread)
         self.feedback = feedback_mode
         self.approval_ids = [item["id"] for item in approval]
-        self.resumed = resumed
+        self.resumed = saved is not None
 
         # 利用者の範囲や本人の Notion 接続が変わったら、以前の CLI の履歴を再開しない。
         self.members = replies.members(allowed)
@@ -53,7 +53,7 @@ class Turn:
                            and (profile.research or self.channel == config.ADMIN_CHANNEL_ID) and self.owner in allowed)
 
         # 予定に引き継ぐのは今回の明示指定だけ。会話の既定値を補う前に残す。
-        self.schedule_selection = schedule_selection or (model, effort)
+        self.schedule_selection = (saved or {}).get("schedule_selection") or (model, effort)
         self.defaults = model_updates.defaults_for(self.channel, profile)
         if feedback_mode:
             # 提案を話し合ったスレッドの一時指定は、管理者が始める修正に持ち込まない。
@@ -91,18 +91,17 @@ class Turn:
             log.warning("reply destination unconfirmed (%s)", type(exc).__name__)
             return False
 
-    def prepare_message(self, prompt, selected, *, automatic, saved_files, deferred_history, followups):
+    def prepare_message(self, prompt, selected, *, automatic, saved):
         """ロックを待つ前に自分の添付を取得する。再開時も履歴を取り込むタイミングを保つ。"""
         self.request = prompt
         self.parent = {}
-        self.followups = list(followups)
+        self.followups = list(saved.get("followups", ()))
         self.latest = self.followups[-1] if self.followups else self.ts
-        if deferred_history is None:
-            deferred_history = self.ts != self.thread and (self.use_memory or bool(automatic and selected.get("turns")))
-        self.deferred_history = deferred_history
+        defer = self.ts != self.thread and (self.use_memory or bool(automatic and selected.get("turns")))
+        self.deferred_history = saved.get("deferred_history", defer)
         self.prompt, self.files, self.complete = attachments.prepare(
-            self.client, self.event, prompt, state=selected, scope=self.scope, saved_files=saved_files,
-            include_history=not (self.feedback or self.resumed or self.use_memory or deferred_history), parent=self.parent,
+            self.client, self.event, prompt, state=selected, scope=self.scope, saved_files=saved.get("files", ()),
+            include_history=not (self.feedback or self.resumed or self.use_memory or self.deferred_history), parent=self.parent,
         )
         if self.feedback:
             profile = feedback.profile(self.profile)
