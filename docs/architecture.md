@@ -13,6 +13,7 @@
 | 変更したいこと | 担当コード | モデルが使うツール |
 | --- | --- | --- |
 | 手順・参考資料 | [skills.py](../src/skills.py) で読める資料を列挙。引数検査と読み取りで共用 | `read_research_guide` |
+| スキルごとのモデル | [skill_settings.py](../src/skill_settings.py) で本人の設定と利用できるスキルを照合し、[skill_execution.py](../src/skill_execution.py) で実行 | `manage_skill_model`、`run_skill` |
 | Slack 履歴・返信の停止 | [slack_reader.py](../src/slack_reader.py) で閲覧範囲を絞り、[threadstate.py](../src/threadstate.py) で停止期間を保存 | `search_slack`、`read_thread`、`set_thread_watch` |
 | 本人の判断待ち | [pending_actions.py](../src/pending_actions.py) で抽出し、`slack_reader.permalink` で投稿先を確認 | `read_pending_actions` |
 | 返信ごとの利用量 | [reply_records.py](../src/reply_records.py) の投稿と実行ログを [usage_report.py](../src/usage_report.py) で集計 | `read_reply_usage` |
@@ -61,6 +62,8 @@ Notion は両 CLI が共通の MCP を使う。対話で `notion_search` が有�
 | 3. 入力 | [turn.py](../src/turn.py) の `Turn` が設定・合意・[添付](../src/attachments.py)・[指示](../src/prompts.py)・ツールを用意。参照可能な親投稿を題にも使い、本文は一度だけ渡す。 |
 | 4. モデル | `bot.run_turn` が [cli.py](../src/cli.py) 経由で CLI を起動し、[進捗](../src/status.py) と [実行記録](../src/usage.py) を残す。 |
 | 5. 返信 | [replies.py](../src/replies.py) と [controls.py](../src/controls.py) で回答・操作確認・管理者への提案を分ける。[slack_blocks.py](../src/slack_blocks.py) で表示し、[slack_delivery.py](../src/slack_delivery.py) で配信を確認。 |
+
+担当モデルは、その依頼で使えるスキルから必要なものを選ぶ。[本人の指定](features.md#スキルごとにモデルを選ぶ)が今回のモデルやエフォートと異なる作業だけを `run_skill` に任せ、結果を受け取って返信する。
 
 ### 二つの CLI の違い
 
@@ -120,6 +123,7 @@ Codex の MCP サーバー（`research`、`requests`）は専用の親から bub
 
 - Claude Code は最終イベントの [`usage`](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#tracking-cache-performance) を使い、キャッシュ作成分を入力、読み取り分をキャッシュに数える。
 - Codex は [`turn.completed`](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L116-L126) の累積値から前回値を引く。入力からキャッシュ読み取り分を除き、推論分を出力に含める。再開時の基準値や内訳に欠落があれば合計は未取得とする。
+- スキルを別のモデルに任せた場合、返信には両方のモデルと合計トークン数を表示する。週報では同じ回答に使った各モデルを1回ずつ数える。
 
 ## SQLite 以外の保存先
 

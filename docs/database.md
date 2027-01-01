@@ -47,6 +47,7 @@
 | `チャンネルID:親投稿のts` | 会話、回答待ちの研究方針の相談、返信設定、承認カード、未完了の依頼、配信待ち、実験の進捗 |
 | `チャンネルID:setup`、`_onboarding` | 研究フォルダの準備、管理先、初回案内 |
 | `_channel_models` | 既定モデルと変更案。確認中だけ依頼元と通知文も保持 |
+| `_skill_models:ワークスペースID:ユーザーID` | `settings` にスキル名ごとの `model` と `effort` を保存。`SKILL.md` や個人の `MEMORY.md` と分けて管理 |
 | `_weekly_inviters` | 週報の登録者と作業場の照合情報 |
 | `_research_review:チャンネルID` | 棚卸しの対象期間と相談中の内容 |
 | `_memory_review:対象のハッシュ` | 本人・適用範囲ごとに確認した項目 ID と版のハッシュ |
