@@ -46,7 +46,9 @@ class StateTests(unittest.TestCase):
         state[self.key]["deliveries"]["100.2"] = {"status": "interrupted", "reply_id": None}
         self.assertEqual({k: threadstate.get(k) for k in state}, state)
         self.assertEqual(threadstate.channel_threads("C1"), {self.key: state[self.key]})
-        self.assertEqual(threadstate.channel_threads("C1", field="setup_cards"), {})
+        self.assertEqual(threadstate.channel_threads("C1", "setup_cards"), {})
+        self.assertEqual(threadstate.channel_threads("C1", "approval_messages", "schedule_cards"),
+                         {self.key: {"approval_messages": state[self.key]["approval_messages"]}})
         self.assertEqual(threadstate.review_targets(), {"C1": state["_research_review:C1"]})
         self.assertEqual(threadstate.experiment_threads()[self.key]["experiment"], run)
         self.assertEqual(threadstate.due_replies(42), [(self.key, "100.3")])

@@ -27,7 +27,7 @@ def _research_material(work_dir, *, notes=None):
             source = "同じ研究フォルダの元ファイル"
         else:
             notes.update({name: text for name, text in documents.items() if material[name] != text})
-            source = "read_research_note（name と offset）"
+            source = "read_research_note（offset で続きの位置を指定）"
         material["省略した箇所の確認先"] = source
     return material
 
@@ -139,7 +139,7 @@ def _analyze(client, key, run, profile, tail, groups):
     notes = {}
     research = None if profile.external else _research_material(profile.work_dir, notes=notes)
     if notes:
-        ctx["research_notes"] = list(notes)
+        ctx["research_notes"] = True
     prompt = experiment_result(run, run["code"], tail, ctx, research=research)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)

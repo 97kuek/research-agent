@@ -153,17 +153,26 @@ def ready_for_request(client, channel, owner, thread):
     """管理先やフォルダの設定待ちだった招待を、最初の依頼を受けた時点で再開する。"""
     if channel == config.ADMIN_CHANNEL_ID or not threadstate.get(channel + ":setup"):
         return True
+    if channel in threadstate.get(_KEY).get("welcome", {}):
+        return True
     if not config.ADMIN_CHANNEL_ID:
         offer_setup(client, channel, owner, thread=thread)
         return False
     return _start(client, channel, owner, request_thread=thread)
 
 
+def _wait_for_admin(client, channel, inviter, thread):
+    """招待通知が届かなかった場合も、最初に相談した人から設定を再開できるようにする。"""
+    with threadstate.edit(channel + ":setup") as setup:
+        setup.setdefault("inviter", setup.get("notified") or inviter)
+    return slack_delivery.post_reply(client, channel, thread, WAIT_FOR_ADMIN)
+
+
 def _finish_setup_cards(client, channel, admin):
     """別スレッドの案内も含め、初期設定が済んだチャンネルのボタンを閉じる。"""
     text = "管理チャンネルに設定しました。" if admin else "このチャンネルで研究を始められます。"
-    for key, cards in threadstate.channel_threads(channel, field="setup_cards").items():
-        for owner, card in cards.items():
+    for key, state in threadstate.channel_threads(channel, "setup_cards").items():
+        for owner, card in state["setup_cards"].items():
             if not card.get("token") or "result" in card:
                 continue
             try:
@@ -210,8 +219,7 @@ def _start(client, channel, inviter, *, proposal=None, request_thread=None):
                 return
             # 管理先が決まる前の招待者を残し、参加イベントが重なっても案内は1回にする。
             if not owner:
-                threadstate.update(channel + ":setup", inviter=inviter)
-                slack_delivery.post_reply(client, channel, thread, WAIT_FOR_ADMIN)
+                _wait_for_admin(client, channel, inviter, thread)
             return
         try:
             profile, configured = (profiles.from_info(info, setup_admin=True), False) if admin else _research(info)
@@ -293,7 +301,7 @@ def offer_setup(client, channel, owner, *, thread):
         text = "最初のチャンネルで、改善案や既定モデルの変更を確認できます。"
         choice = ("admin", "管理チャンネルにする")
     else:
-        return slack_delivery.post_reply(client, channel, thread, WAIT_FOR_ADMIN)
+        return _wait_for_admin(client, channel, owner, thread)
     with _lock:
         if channel not in threadstate.get(_KEY).get("welcome", {}):
             controls.show_card(client, sessions.thread_key(channel, thread), owner, "setup",

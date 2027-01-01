@@ -307,13 +307,17 @@ def serve_tools(client, channel, owner, allowed, target, directory, context, env
         if controls.readable_experiment(run, channel, allowed, target):
             return {field: run[field] for field in ("question", "source_thread") if run.get(field)}
 
+    def current_profile():
+        profile = profiles.current(client, channel)
+        if not profile or profile.external or controls.scope(profile) != target:
+            raise ValueError("このチャンネルの参照範囲を確認できません。")
+        return profile
+
     def read(name, args):
         if owner not in allowed:
             raise ValueError("依頼者の権限を確認できません。")
         if name in ("read_reply_usage", "read_pending_actions"):
-            profile = profiles.current(client, channel)
-            if not profile or profile.external or controls.scope(profile) != target:
-                raise ValueError("このスレッドの参照範囲を確認できません。")
+            profile = current_profile()
             key = f"{channel}:{context['activity']}"
             if name == "read_reply_usage":
                 return thread_usage(key, **args)
@@ -333,9 +337,7 @@ def serve_tools(client, channel, owner, allowed, target, directory, context, env
                 threadstate.remember_memory(sessions.thread_key(channel, context["activity"]), request_ts, memories.refs)
                 return result
         if name in ("read_usage_report", "read_paper_history", "read_experiment_timings"):
-            profile = profiles.current(client, channel)
-            if not profile or profile.external or controls.scope(profile) != target:
-                raise ValueError("この研究の参照範囲を確認できません。")
+            profile = current_profile()
             if name == "read_usage_report":
                 if controls.is_admin(channel, owner):
                     report = weekly_report.totals(client, controls.store(), time.time(), config.SCHEDULE_TIMEZONE)

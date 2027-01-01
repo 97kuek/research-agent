@@ -44,9 +44,9 @@ def get(key):
         return thread_store.read(db, key)
 
 
-def channel_threads(channel, *, field=None):
+def channel_threads(channel, *fields):
     with thread_store.connect(THREADS_FILE) as db:
-        return dict(thread_store.channel_rows(db, channel, field=field))
+        return dict(thread_store.channel_rows(db, channel, fields=fields))
 
 
 def _after_watch_change(state, ts):

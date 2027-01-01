@@ -210,15 +210,18 @@ def read(db, key):
     return json.loads(row[0]) if row else {}
 
 
-def channel_rows(db, group_id, *, field=None):
-    """指定があれば、各スレッドからその項目のオブジェクトだけを取り出す。"""
+def channel_rows(db, group_id, *, fields=()):
+    """カードの一覧では会話本文や添付を展開しない。"""
     # ':' から次の文字 ';' の直前まで。チャンネル ID や '_' を文字通りに比較する。
-    column = "data" if field is None else "json_extract(data, :path)"
-    rows = db.execute(f"SELECT key, {column} FROM threads WHERE key>=:start AND key<:end ORDER BY rowid",
-                      {"start": group_id + ":", "end": group_id + ";", "path": f"$.{field}"})
-    for key, data in rows:
-        if data is not None:
-            yield key, json.loads(data)
+    columns = ", ".join("data -> ?" for _ in fields) or "data"
+    paths = [f"$.{field}" for field in fields]
+    rows = db.execute(f"SELECT key, {columns} FROM threads WHERE key>=? AND key<? ORDER BY rowid",
+                      (*paths, group_id + ":", group_id + ";"))
+    for key, *values in rows:
+        if not fields:
+            yield key, json.loads(values[0])
+        elif any(values):
+            yield key, {k: json.loads(v) for k, v in zip(fields, values) if v is not None}
 
 
 def pending(db):

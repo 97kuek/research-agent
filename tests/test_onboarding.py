@@ -391,7 +391,8 @@ class InvitationTest(BotTestCase):
     def test_delayed_invitation_runs_first_request_once_in_the_new_research_folder(self):
         event = {"channel": "C1", "user": "U1", "text": "<@UBOT> Opus high この研究で何を試せばいい？"}
         with patch.multiple(config, ADMIN_CHANNEL_ID="", ADMIN_USER_IDS={"U9"}):
-            self.invite()
+            # 参加イベントを受け取れず、最初のメンションだけ届いた場合。
+            self.bot.on_mention(dict(event, text="<@UBOT>", ts="110.0"), self.client, self.context)
             self.bot.on_mention(dict(event, ts="110.1"), self.client, self.context)
             self.assertIsNone(profiles.current(self.client, "C1"))
             self.assertIsNone(registry.lookup("C1"))
@@ -408,6 +409,8 @@ class InvitationTest(BotTestCase):
         self.assertEqual((model_id, profile.effort), (config.MODELS["opus"]["id"], "high"))
         self.assertEqual(profile.work_dir, self.folder / "research" / "paper-review")
         self.assertEqual(profile.work_dir, registry.lookup("C1"))
+        with patch.object(onboarding, "_start", side_effect=AssertionError("already configured")):
+            self.assertTrue(onboarding.ready_for_request(self.client, "C1", "U1", "110.2"))
 
     def test_configured_channels_skip_empty_mentions_and_reply_to_questions_normally(self):
         self.invite()

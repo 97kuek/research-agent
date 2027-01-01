@@ -87,7 +87,8 @@ def _link(client, channel, ts):
 
 def read(client, channel, owner, target, profile, *, scope_for, replacing=(), offset=0):
     """閲覧と承認を分け、依頼文や承認用トークンを含めずに現在の状況だけを返す。"""
-    states = threadstate.channel_threads(channel)
+    states = threadstate.channel_threads(channel, "experiment_cards", "notion_cards", "schedule_cards",
+                                         "approval_messages", "model", "feedback_card")
     cards = dict(_cards(states, owner, channel, target, scope_for, profile.research and profile.experiments,
                         replacing=replacing))
     review = threadstate.get("_research_review:" + channel).get("pending") or {}

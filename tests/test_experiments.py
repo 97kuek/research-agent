@@ -975,18 +975,17 @@ class ExperimentTest(unittest.TestCase):
         def analyze(prompt, profile, usage, env):
             directory = profile.request_dir
             ctx = json.loads((directory / "context.json").read_text())
-            self.assertEqual(ctx["research_notes"], ["AGENTS.md"])
+            self.assertTrue(ctx["research_notes"])
             self.assertNotIn(threshold, str(ctx) + prompt)
             token = env[request_tools.READER_KEY]
 
-            def read(offset):
-                args = dict(name="AGENTS.md", offset=offset)
+            def read(**args):
                 reply = request_tools._call(directory, ctx, "read_research_note", args, token)
                 return json.loads(reply["content"][0]["text"])
 
             with self.assertRaises(ValueError):
                 request_tools._call(directory, ctx, "read_research_note", {"name": "RESEARCH.md"}, token)
-            self.assertIn(threshold, read(read(0)["next_offset"])["text"])
+            self.assertIn(threshold, read(offset=read()["next_offset"])["text"])
             return "基準を確認しました。", "session", False
 
         self.turn.side_effect = analyze

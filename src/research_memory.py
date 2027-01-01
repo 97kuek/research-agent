@@ -79,12 +79,12 @@ def excerpt(text):
     return "\n".join([text[:start], marker, *index, text[end:]])
 
 
-def read_note(notes, name, offset=0):
-    """資料として確認済みの本文を返す。モデルの指定をファイルパスに使わない。"""
-    if name != FILE or name not in notes:
+def read_note(notes, offset=0):
+    """実験報告の冒頭で読み取った AGENTS.md の続きを返す。"""
+    if FILE not in notes:
         raise ValueError("今回の研究資料を指定してください。")
-    text = notes[name]
-    page = dict(name=name, offset=offset, text=text[offset:offset + NOTE_PAGE])
+    text = notes[FILE]
+    page = dict(name=FILE, offset=offset, text=text[offset:offset + NOTE_PAGE])
     if offset + NOTE_PAGE < len(text):
         page["next_offset"] = offset + NOTE_PAGE
     return json.dumps(page, ensure_ascii=False)
