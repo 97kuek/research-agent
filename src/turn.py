@@ -54,7 +54,7 @@ class Turn:
 
         # 予定に引き継ぐのは今回の明示指定だけ。会話の既定値を補う前に残す。
         self.schedule_selection = (saved or {}).get("schedule_selection") or (model, effort)
-        self.defaults = model_updates.defaults_for(self.channel, profile)
+        self.defaults = model_updates.defaults_for(self.channel, profile, register=True)
         if feedback_mode:
             # 提案を話し合ったスレッドの一時指定は、管理者が始める修正に持ち込まない。
             model, effort, self.resume = feedback.session(*self.defaults)

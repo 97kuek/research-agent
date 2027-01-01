@@ -11,7 +11,7 @@ from itertools import batched
 
 from slack_sdk.errors import SlackApiError
 
-from . import config, model_catalog, profiles, slack_delivery, slack_reader, thread_store, threadstate
+from . import claude, codex, config, model_catalog, profiles, slack_delivery, slack_reader, thread_store, threadstate
 from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 from .usage import Usage, model_name
 
@@ -23,32 +23,46 @@ DAY = 24 * 3600
 MAX_TARGETS = (50 - 2) * 10
 
 
-def restore():
+def restore(versions=None):
     """登録した完全な ID は、以前のスレッドと予定を再開するためにも残す。"""
-    for model in threadstate.get(KEY).get("versions", []):
+    if versions is None:
+        versions = threadstate.get(KEY).get("versions", [])
+    for model in versions:
         if family := model_catalog.family(model):
             config.MODELS[model] = {"provider": config.MODELS[family]["provider"], "id": model, "label": model}
 
 
-def defaults_for(channel, profile):
-    admin = channel == config.ADMIN_CHANNEL_ID
-    base = profile.model or (config.ADMIN_MODEL if admin else config.DEFAULT_MODEL)
-    if profile.external or not (admin or profile.name == "research"):
-        return base, profile.effort
-    with _lock:
-        data = threadstate.get(KEY)
-        channels = data.get("channels", {})
-        if channel not in channels and config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS:
-            channels[channel] = {}
-            threadstate.update(KEY, channels=channels)
-        choice = channels.get(channel, {})
-        # 旧版は設定ファイルで未指定のときも sonnet を保存していた。
-        # CLI の追加や初期値の変更で、管理者が承認した版を上書きしない。
-        same_base = choice.get("base") == profile.model or (not profile.model and choice.get("base") == "sonnet")
-        if same_base and choice.get("id") in config.MODELS:
-            effort = choice.get("effort") if choice.get("base_effort") == profile.effort else None
-            return choice["id"], effort if effort in config.EFFORTS else profile.effort
-    return base, profile.effort
+def _defaults(channel, profile, choice):
+    # 旧版は設定ファイルで未指定のときも sonnet を保存していた。
+    # CLI の追加や初期値の変更で、管理者が承認した版を上書きしない。
+    same_base = choice.get("base") == profile.model or (not profile.model and choice.get("base") == "sonnet")
+    if same_base and choice.get("id") in config.MODELS:
+        effort = choice.get("effort") if choice.get("base_effort") == profile.effort else None
+        return choice["id"], effort if effort in config.EFFORTS else profile.effort
+    base = config.ADMIN_MODEL if channel == config.ADMIN_CHANNEL_ID else config.DEFAULT_MODEL
+    return profile.model or base, profile.effort
+
+
+def defaults_for(channel, profile, *, register=False):
+    """通常は1件だけを読む。招待・会話・変更依頼で初めて使う研究を定期確認に加える。"""
+    if profile.external or not (channel == config.ADMIN_CHANNEL_ID or profile.name == "research"):
+        return _defaults(channel, profile, {})
+    # 別の研究のカード投稿中も、確定済みの設定は参照できる。
+    with thread_store.connect(threadstate.THREADS_FILE) as db:
+        row = db.execute("SELECT json_extract(data, ?) FROM threads WHERE key=?",
+                         (f'$.channels."{channel}"', KEY)).fetchone()
+    if row and row[0] is not None:
+        choice = json.loads(row[0])
+        if choice.get("id") and choice["id"] not in config.MODELS:
+            # 初めて使う版の承認時は、DB の確定から CLI 名の登録までを待つ。
+            with _lock:
+                return _defaults(channel, profile, choice)
+    elif register and config.ADMIN_CHANNEL_ID and config.ADMIN_USER_IDS:
+        with _lock, threadstate.edit(KEY) as data:
+            choice = data.setdefault("channels", {}).setdefault(channel, {})
+    else:
+        choice = {}
+    return _defaults(channel, profile, choice)
 
 
 def _profile(client, channel):
@@ -61,14 +75,8 @@ def _profile(client, channel):
 def _available(candidate, effort):
     """公開済みの候補だけを空の作業場で一度試す。会話、添付、研究資料は渡さない。"""
     model = candidate["id"]
-    if candidate["provider"] == "codex":
-        cmd = [config.CODEX_BIN, "exec", "--model", model, "--json", "--ignore-user-config", "--ephemeral",
-               "--skip-git-repo-check", "--sandbox", "read-only", "-c", f'model_reasoning_effort="{effort}"',
-               "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "hooks",
-               "--disable", "apps", "--disable", "plugins", "-"]
-    else:
-        cmd = [config.CLAUDE_BIN, "-p", "--model", model, "--effort", effort, "--tools", "",
-               "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json"]
+    engine = codex if candidate["provider"] == "codex" else claude
+    cmd = engine.probe_command(model, effort)
     usage = Usage(None, model, effort, task="probe", probe_provider=candidate["provider"])
     available = False
     try:
@@ -88,9 +96,7 @@ def _available(candidate, effort):
             for event in events:
                 usage.on_event(event)
             available = (not check.returncode and any(e.get("type") == "turn.completed" for e in events)
-                         and any(e.get("type") == "item.completed" and e.get("item", {}).get("type") == "agent_message"
-                                 and e["item"].get("phase") in (None, "final_answer")
-                                 and e["item"].get("text", "").strip() for e in events)
+                         and any((codex.final_text(e) or "").strip() for e in events)
                          and not any(e.get("type") in ("turn.failed", "error") for e in events))
     except (OSError, ValueError, AttributeError, TypeError, subprocess.TimeoutExpired) as exc:
         usage.failed(exc)
@@ -216,12 +222,9 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
     model = candidate["id"]
     prior = threadstate.get(KEY).get(card_key, {})
     verified, additions, existing = {}, {}, {}
-    for channel, profile in targets.items():
-        old, old_effort = defaults_for(channel, profile)
+    for channel, (profile, old, old_effort) in targets.items():
         requested = effort or old_effort
         current = config.MODELS[old]["id"]
-        if effort_only and current != model:
-            return "既定モデルが変わりました。現在の設定を確認して再度依頼してください。"
         if (current == model and requested == old_effort) or (automatic and not model_catalog.is_newer(model, current)):
             if not automatic:
                 return "このチャンネルは指定のモデルとエフォートを使用中です。"
@@ -270,13 +273,27 @@ def _offer(client, targets, candidate, *, automatic, effort=None, effort_only=Fa
                 additions[channel].setdefault("origins", {}).update(origins)
     if not additions:
         return "この環境で指定のモデルとエフォートを確認できませんでした。既定は変えていません。"
-    if not slack_reader.internal_channel(client, admin):
+    # 時間のかかる利用確認の間に、研究の設定や共有範囲が変わっていないか確かめる。
+    latest = {ch: _profile(client, ch) for ch in additions if ch != admin}
+    admin_info = slack_reader.internal_channel(client, admin)
+    if not admin_info:
         return "管理チャンネルの参加状況と共有範囲を確認してください。既定は変えていません。"
+    if admin in additions:
+        latest[admin] = profiles.from_info(admin_info)
 
     with _lock:
-        cards = threadstate.get(KEY).get(card_key, {})
+        data = threadstate.get(KEY)
+        cards = data.get(card_key, {})
+        channels = data.get("channels", {})
         # CLI の確認中に自動通知だけが先着しても、同じ変更元への明示依頼を優先する。
         for ch, card in list(additions.items()):
+            profile, old, old_effort = targets[ch]
+            if (latest[ch] != profile or _defaults(ch, profile, channels.get(ch, {})) != (old, old_effort)
+                    or admin != config.ADMIN_CHANNEL_ID):
+                if not automatic:
+                    return "変更先の設定が変わりました。現在の設定を確認して再度依頼してください。"
+                del additions[ch]
+                continue
             now = cards.get(ch, {})
             if now == prior.get(ch, {}):
                 continue
@@ -331,23 +348,24 @@ def request(client, channel, model=None, effort=None, *, thread=None, owner=None
     if effort is not None and effort not in config.EFFORTS:
         return "エフォートを確認してください。"
     origins = {thread: {"owner": owner, "message": approved_message}} if thread and owner and approved_message else None
+    current, current_effort = defaults_for(channel, profile, register=True)
+    targets = {channel: (profile, current, current_effort)}
     if not model:
         if not effort:
             return "変更するモデルかエフォートを指定してください。"
-        current, _ = defaults_for(channel, profile)
-        return _offer(client, {channel: profile}, config.MODELS[current], automatic=False,
+        return _offer(client, targets, config.MODELS[current], automatic=False,
                       effort=effort, effort_only=True, pending_message=pending_message, origins=origins)
     model = model_catalog.normalize_name(model)
     family = model_catalog.family(model) or model
     if family not in config.MODELS:
         return "モデル名とバージョンを確認してください。"
-    candidate = model_catalog.discover().get(family)
+    candidate = model_catalog.discover(provider=config.MODELS[family]["provider"]).get(family)
     # 一覧の取得に失敗しても、登録済みの呼び名なら通常のメンションと同じ版で応答を確認できる。
     if not candidate and model == family:
         candidate = config.MODELS[family]
     if not candidate or model not in (family, candidate["id"]):
         return "その版を公式情報と CLI で確認できません。既定は変えていません。"
-    return _offer(client, {channel: profile}, candidate, automatic=False, effort=effort,
+    return _offer(client, targets, candidate, automatic=False, effort=effort,
                   pending_message=pending_message, origins=origins)
 
 
@@ -382,7 +400,8 @@ def _validated(client, model, group, selected, effort_only):
             candidate = config.MODELS.get(expired[0]["old"])
         else:
             family = model_catalog.family(model) or model
-            candidate = model_catalog.discover().get(family) or config.MODELS.get(family)
+            known = config.MODELS.get(family)
+            candidate = known and (model_catalog.discover(provider=known["provider"]).get(family) or known)
         efforts = {info["effort"] for info in expired}
         if (not candidate or candidate["id"] != model
                 or not all(_available(candidate, effort) for effort in efforts)):
@@ -531,7 +550,7 @@ def respond(client, body):
         data = threadstate.get(KEY)
         cards = data.get(card_key, {})
         if (any(_approval_fields(cards.get(ch, {})) != _approval_fields(card) for ch, card in group.items())
-                or any(data["channels"].get(ch) != before["channels"].get(ch) for ch in changes)):
+                or any(data.get("channels", {}).get(ch) != before.get("channels", {}).get(ch) for ch in changes)):
             return
         group = {ch: cards[ch] for ch in group}
         # 承認と同時に依頼元を取り出す。表示のやり直しで同じ通知を送らない。
@@ -541,12 +560,12 @@ def respond(client, body):
             card.update(status="applied" if channel in changes else "dismissed",
                         display={"owner": user, "size": len(group)})
         if changes:
-            data["channels"].update(changes)
+            data.setdefault("channels", {}).update(changes)
             if not effort_only:
                 data["versions"] = sorted({model, *data.get("versions", [])})
         _save_decision(data, changes)
         if changes and not effort_only:
-            restore()
+            restore([model])
     try:
         _show_result(client, admin, ts, user, card_key, group)
     finally:
@@ -566,13 +585,14 @@ def scan(client):
     catalog = model_catalog.discover()
     groups = {}
     # 旧版で設定済みの管理先も、最初のメンションを待たずに確認する。
-    for channel in dict.fromkeys([config.ADMIN_CHANNEL_ID, *data.get("channels", {})]):
+    channels = data.get("channels", {})
+    for channel in dict.fromkeys([config.ADMIN_CHANNEL_ID, *channels]):
         try:
             if profile := _profile(client, channel):
-                model, _ = defaults_for(channel, profile)
+                model, effort = _defaults(channel, profile, channels.get(channel, {}))
                 family = model_catalog.family(model) or model
                 if family in catalog:
-                    groups.setdefault(family, {})[channel] = profile
+                    groups.setdefault(family, {})[channel] = profile, model, effort
         except Exception:
             log.exception("model update check failed")
     for family, targets in groups.items():

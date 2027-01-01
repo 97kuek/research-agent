@@ -57,29 +57,44 @@ def _filesystem(binary, profile):
     return "permissions.slack.filesystem={" + ",".join(entries) + "}"
 
 
+def _command(binary, model_id, effort, *, disable_shell):
+    args = [
+        binary, "exec", "--json", "--ignore-user-config", "--skip-git-repo-check", "--model", model_id,
+        "-c", f"model_reasoning_effort={_quote(effort)}",
+        "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "--disable", "computer_use",
+    ]
+    if disable_shell:
+        args += ["--disable", "shell_tool", "--disable", "unified_exec"]
+    return args
+
+
+def probe_command(model_id, effort):
+    return _command(CODEX_BIN, model_id, effort, disable_shell=True) + [
+        "--ephemeral", "--sandbox", "read-only", "-c", 'web_search="disabled"', "-",
+    ]
+
+
 def command(model_id, profile, session_id):
     binary = shutil.which(CODEX_BIN)
     if not binary:
         raise FileNotFoundError("Codex CLI が見つかりません。CODEX_BIN を確認してください。")
     binary = str(Path(binary).resolve())
     filesystem = _filesystem(binary, profile)
-    args = [
-        binary, "exec", "--json", "--ignore-user-config", "--strict-config",
-        "--skip-git-repo-check", "-C", str(profile.work_dir.resolve()), "--model", model_id,
+    isolated = profile.name in ("nightly-review", "onboarding")
+    args = _command(binary, model_id, profile.effort,
+                    disable_shell=profile.guard or isolated or profile.name == "experiment-report")
+    args += [
+        "--strict-config", "-C", str(profile.work_dir.resolve()),
         # runtime/workspace の親にある Bot 開発用の AGENTS.md を取り込まない。
         "-c", "project_root_markers=[]",
         "-c", 'approval_policy="never"', "-c", 'default_permissions="slack"', "-c", filesystem,
         "-c", 'permissions.slack.network.enabled=false', "-c", 'shell_environment_policy.inherit="core"',
         "-c", 'shell_environment_policy.set.CUDA_VISIBLE_DEVICES=""',
-        "-c", f"model_reasoning_effort={_quote(profile.effort)}",
-        "--disable", "apps", "--disable", "plugins", "--disable", "hooks", "--disable", "computer_use",
     ]
-    if profile.name in ("nightly-review", "onboarding"):
+    if isolated:
         args += ["-c", 'web_search="disabled"']
     if profile.transient:
         args.append("--ephemeral")
-    if profile.guard or profile.name in ("experiment-report", "nightly-review", "onboarding"):
-        args += ["--disable", "shell_tool", "--disable", "unified_exec"]
     if profile.research:
         # 研究用コマンドだけ、ガードを通した後で Claude と同じ作業場から実行する。
         # 値を CLI の引数に記録しないよう、引き継ぐ環境変数の名前だけを指定する。
@@ -100,6 +115,14 @@ def command(model_id, profile, session_id):
     return [*args, "-"]
 
 
+def final_text(event):
+    """CLI の利用確認でも、途中経過は最終回答と区別する。"""
+    if event.get("type") == "item.completed":
+        item = event.get("item") or {}
+        if item.get("type") == "agent_message" and item.get("phase") in (None, "final_answer"):
+            return item.get("text", "")
+
+
 def run_codex(prompt, session_id, model, profile, on_event, env=None):
     """同じ Slack スレッドで保存した ID だけを再開する。途中報告やエラーの生データは送らない。"""
     cmd = command(model, profile, session_id)
@@ -116,10 +139,8 @@ def run_codex(prompt, session_id, model, profile, on_event, env=None):
         if kind == "thread.started":
             session_id = str(UUID(event["thread_id"]))
             event["session_id"] = session_id
-        elif kind == "item.completed":
-            item = event.get("item") or {}
-            if item.get("type") == "agent_message" and item.get("phase") in (None, "final_answer"):
-                reply = item.get("text")
+        elif (message := final_text(event)) is not None:
+            reply = message
         elif kind == "turn.completed":
             completed = True
         elif kind == "turn.failed":

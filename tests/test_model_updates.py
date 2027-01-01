@@ -65,7 +65,7 @@ class ModelUpdateTest(unittest.TestCase):
         })
 
     def default(self, channel="C1"):
-        return updates.defaults_for(channel, self.profile)[0]
+        return updates.defaults_for(channel, self.profile, register=True)[0]
 
     def offer_to_both_channels(self):
         self.assertEqual((self.default(), self.default("C2")), ("sol", "sol"))
@@ -85,6 +85,10 @@ class ModelUpdateTest(unittest.TestCase):
                     self.assertEqual(updates.defaults_for("C9", self.admin_profile), (expected[1], "medium"))
                     self.assertEqual(updates.defaults_for("C2", study), ("haiku", "high"))
                     self.assertEqual(updates.defaults_for("C9", self.profile), ("sol", "high"))
+        self.assertEqual(set(threadstate.get(updates.KEY)["channels"]), {"C2"})
+        self.default()
+        with patch.object(updates, "_lock", new=None):
+            self.assertEqual(self.default(), "sol")
 
     def test_admin_default_changes_only_after_confirmation_and_survives_restart(self):
         admin = self.admin_profile
@@ -224,6 +228,7 @@ class ModelUpdateTest(unittest.TestCase):
 
     def test_joint_request_stays_pending_during_scan_and_needs_explicit_approval(self):
         self.assertIn("確認待ち", updates.request(self.client, "C1", "Sol 6.3", "low"))
+        self.discover.assert_called_once_with(provider="codex")
         self.assertIn('model_reasoning_effort="low"', self.run.call_args.args[0])
         card = self.client.chat_postMessage.call_args.kwargs["text"]
         self.assertIn(f"変更前\n{config.MODELS['sol']['id']}（high）\n\n変更後\n{SOL['id']}（low）", card)
@@ -338,6 +343,15 @@ class ModelUpdateTest(unittest.TestCase):
         self.press(select=["C1"])
         self.assertEqual((self.default(), self.default("C2")), (SOL["id"], "sol"))
 
+    def test_workspace_change_during_initial_probe_stops_publication(self):
+        def move_workspace(candidate, effort):
+            self.profile = replace(self.profile, work_dir=self.root / "moved")
+            return True
+
+        with patch.object(updates, "_available", side_effect=move_workspace):
+            self.assertIn("変わりました", updates.request(self.client, "C1", "sol"))
+        self.client.chat_postMessage.assert_not_called()
+
     def test_codex_checks_requested_version_and_rejects_replaced_button(self):
         for model in ("gpt-6.1-sol", "gpt-6.3-sol-preview", "Sol 6.30", "Claude Sol 6.3"):
             with self.subTest(model=model):
@@ -349,6 +363,9 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--model") + 1], SOL["id"])
         self.assertIn("--ephemeral", argv)
         self.assertIn("read-only", argv)
+        self.assertIn('web_search="disabled"', argv)
+        for feature in ("shell_tool", "unified_exec", "computer_use"):
+            self.assertEqual(argv[argv.index(feature) - 1], "--disable")
         self.assertNotIn("private", str(self.run.call_args))
         self.assertEqual(self.default(), "sol")
         self.discover.return_value = {"sol": {**SOL, "id": "gpt-7-sol"}}
@@ -438,6 +455,7 @@ class ModelUpdateTest(unittest.TestCase):
             if actual != OPUS["id"]:
                 self.client.chat_postMessage.assert_not_called()
         argv = self.run.call_args.args[0]
+        self.discover.assert_called_with(provider="claude")
         self.assertEqual(argv[argv.index("--model") + 1], OPUS["id"])
         self.assertEqual(argv[argv.index("--tools") + 1], "")
         self.assertIn("--no-session-persistence", argv)
@@ -451,10 +469,12 @@ class ModelUpdateTest(unittest.TestCase):
         self.press()
         self.run.assert_called_once()
         self.discover.return_value = {"sol": SOL}
-        self.run.return_value = Mock(returncode=1, stdout=CODEX_REPLY)
-        self.press()
-        self.assertEqual(self.default(), "sol")
-        self.client.chat_update.assert_not_called()
+        partial = CODEX_REPLY.replace('"text":', '"phase":"commentary","text":')
+        for code, output in ((1, CODEX_REPLY), (0, partial)):
+            self.run.return_value = Mock(returncode=code, stdout=output)
+            self.press()
+            self.assertEqual(self.default(), "sol")
+            self.client.chat_update.assert_not_called()
         self.run.return_value = Mock(returncode=0, stdout=CODEX_REPLY)
         self.press()
         self.assertEqual(self.default(), SOL["id"])

@@ -61,6 +61,11 @@ class ModelCatalogTest(unittest.TestCase):
             "luna": "gpt-6-luna", "opus": "claude-opus-5-6",
             "haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-6",
         })
+        for provider in ("codex", "claude"):
+            self.http.reset_mock()
+            self.assertEqual(catalog.discover(provider=provider, now=NOW),
+                             {k: v for k, v in latest.items() if v["provider"] == provider})
+            self.http.assert_called_once()
 
     def test_missing_official_sources_do_not_produce_candidates_or_follow_redirects(self):
         self.cache("gpt-6.2-sol")

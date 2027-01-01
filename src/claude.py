@@ -8,24 +8,32 @@ from .cli import request_server, stream
 from .config import CLAUDE_BIN, ROOT_DIR, TIMEOUT_SEC
 
 
+def _command(model, effort, *, isolated):
+    cmd = [CLAUDE_BIN, "-p", "--model", model, "--effort", effort]
+    if isolated:
+        cmd += ["--setting-sources", "", "--strict-mcp-config", "--tools", ""]
+    return cmd
+
+
+def probe_command(model, effort):
+    return _command(model, effort, isolated=True) + ["--no-session-persistence", "--output-format", "json"]
+
+
 def run_claude(prompt, session_id, model, profile, on_event, env=None):
     """claude -p を stream-json で実行し、イベントを on_event に流しながら (返答, セッションID, エラーか) を返す。
 
     profile.work_dir で、profile.effort のエフォートで動かす。env は claude（とそのフック）に足す環境変数。
     """
-    cmd = [
-        CLAUDE_BIN, "-p",
-        "--model", model,
-        "--effort", profile.effort,
+    isolated = profile.name in ("nightly-review", "onboarding")
+    cmd = _command(model, profile.effort, isolated=isolated)
+    cmd += [
         "--output-format", "stream-json", "--verbose",
         "--settings", (json.dumps({**json.loads(profile.settings), "autoMemoryEnabled": False})
                        if profile.transient else profile.settings),
     ]
-    if profile.name in ("nightly-review", "onboarding"):
-        cmd += ["--setting-sources", "", "--strict-mcp-config", "--tools", ""]
-    elif profile.name.endswith("+feedback") or profile.name == "experiment-report":
+    if profile.name.endswith("+feedback") or profile.name == "experiment-report":
         cmd += ["--setting-sources", "user", "--strict-mcp-config"]
-    elif profile.work_dir.resolve().is_relative_to(ROOT_DIR):
+    elif not isolated and profile.work_dir.resolve().is_relative_to(ROOT_DIR):
         # Bot 配下の作業場でも、開発用の .claude/skills を別経路で読み込まない。
         cmd += ["--setting-sources", "user"]
     if profile.transient:
