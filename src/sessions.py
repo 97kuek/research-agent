@@ -1,6 +1,8 @@
 """Slack のスレッドごとに CLI と作業場を照合してセッションを再開する。"""
 
 import json
+import logging
+import sqlite3
 
 from . import thread_store, threadstate
 
@@ -17,6 +19,17 @@ def is_registered(key):
 def register(key):
     with thread_store.connect(threadstate.THREADS_FILE, write=True) as db:
         db.execute("INSERT INTO sessions VALUES (?, '{}') ON CONFLICT(key) DO NOTHING", (key,))
+
+
+def register_posted(key):
+    """実験や週報を止めず、DB が一時的に使えない場合は登録だけを再試行する。"""
+    for attempt in range(2):
+        try:
+            return register(key)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            if attempt or not isinstance(exc, sqlite3.OperationalError):
+                logging.getLogger(__name__).warning("could not register thread %s (%s)", key, type(exc).__name__)
+                return
 
 
 def _providers(db, key):

@@ -1,5 +1,6 @@
 """本人の設定は会話で更新し、共有する文は管理者だけに承認を求める。"""
 
+import json
 import logging
 import re
 import secrets
@@ -233,6 +234,21 @@ def _save(view, store, item, kind, text, targets, expires, **details):
         details["source"] = item.get("source", view.source)
     return store.save(view.team, view.owner, kind, text, targets=targets, expires=expiry,
                       id=item.get("id"), version=item.get("version"), admin=view.admin, **details)
+
+
+def change(context, client, ts, **args):
+    """本人の投稿から得た情報だけを、投稿者と出典を固定して更新する。"""
+    if not context.interactive or not ts:
+        raise ValueError("本人の有効な依頼を確認できません。")
+    if not context.refs.get("modified"):
+        for stamp in (ts, *context.followups):
+            memory.exclude(context.channel, stamp)
+        context.refs.setdefault("team", memory.workspace_id())
+        context.refs["modified"] = True
+    source = f"{context.channel}:{context.followups[-1] if context.followups else ts}"
+    result = personal(client, context.owner, context.channel, target=context.target, refs=context.refs,
+                      source=source, **args)
+    return json.dumps(result, ensure_ascii=False)
 
 
 def personal(client, owner, channel, *, kind, target, refs, text="", previous="", action="save",

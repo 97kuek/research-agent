@@ -33,6 +33,17 @@ class MemoryTurnsTest(BotTestCase):
         with patch.object(self.bot, "run_turn", side_effect=run):
             self.bot.handle_request(self.client, event, text, model)
 
+    def tools(self, profile, env):
+        root = profile.request_dir
+        context = json.loads((root / "context.json").read_text())
+
+        def call(name, *, denied=False, **args):
+            reply = request_tools._call(root, context, name, args, env[request_tools.READER_KEY])
+            self.assertEqual(reply["isError"], denied, reply)
+            if not denied and args.get("kind") != "share":
+                return json.loads(reply["content"][0]["text"])
+        return call
+
     def share(self, text):
         proposal = self.store.save("T1", "U1", "shared", text, targets={"C1": self.target}, source=f"C1:{self.target}")
         return self.store.decide("T1", "U2", proposal["id"], proposal["version"], True)
@@ -43,10 +54,7 @@ class MemoryTurnsTest(BotTestCase):
         seen = []
 
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
-            root = profile.request_dir
-            ctx = json.loads((root / "context.json").read_text())
-            reply = request_tools._call(root, ctx, "read_memory", {}, env[request_tools.READER_KEY])
-            items = json.loads(reply["content"][0]["text"])["items"]
+            items = self.tools(profile, env)("read_memory")["items"]
             seen.append([item["text"] for item in items])
             return (seen[-1][0] if items else "共有中のメモリーはありません。"), "session", False
 
@@ -79,11 +87,9 @@ class MemoryTurnsTest(BotTestCase):
         answer = "ユウさんとお呼びします。比較は表でまとめます。ゼミは金曜日です。"
 
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
-            root = profile.request_dir
-            ctx = json.loads((root / "context.json").read_text())
+            call = self.tools(profile, env)
             for scope in ("shared", "personal"):
-                reply = request_tools._call(root, ctx, "read_memory", {"scope": scope}, env[request_tools.READER_KEY])
-                seen[scope] = json.loads(reply["content"][0]["text"])["items"]
+                seen[scope] = call("read_memory", scope=scope)["items"]
             return answer, "session", False
 
         self.ask("U1", "101.1", "僕の呼び名と返信の好み、ゼミの曜日は？", run, model="astra")
@@ -115,12 +121,9 @@ class MemoryTurnsTest(BotTestCase):
         self.store.save("T1", "U1", "personal", text)
 
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
-            root = profile.request_dir
-            ctx = json.loads((root / "context.json").read_text())
-            request_tools._call(root, ctx, "read_memory", {"scope": "personal"}, env[request_tools.READER_KEY])
-            reply = request_tools._call(root, ctx, "manage_memory", {
-                "kind": "personal", "action": "forget", "basis": "stated", "previous": text}, env[request_tools.READER_KEY])
-            self.assertFalse(reply["isError"])
+            call = self.tools(profile, env)
+            call("read_memory", scope="personal")
+            call("manage_memory", kind="personal", action="forget", basis="stated", previous=text)
             return "以前の好みを削除しました。", "session", False
 
         self.ask("U1", "101.1", "この好みを忘れて", run)
@@ -132,12 +135,7 @@ class MemoryTurnsTest(BotTestCase):
     def test_name_and_style_are_saved_in_one_turn_and_can_be_confirmed_after_switching_models(self):
         results = []
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
-            root = profile.request_dir
-            ctx = json.loads((root / "context.json").read_text())
-            def call(name, **args):
-                reply = request_tools._call(root, ctx, name, args, env[request_tools.READER_KEY])
-                self.assertFalse(reply["isError"], reply)
-                return json.loads(reply["content"][0]["text"])
+            call = self.tools(profile, env)
             if not results:
                 results.append(call("manage_memory", kind="personal", text="ユウさん", use="style", section="呼び名", basis="stated"))
                 results.append(call("manage_memory", kind="personal", text="親しげに話す", use="style", section="話し方", basis="stated"))
@@ -193,9 +191,9 @@ class MemoryTurnsTest(BotTestCase):
 
     def test_cross_channel_style_is_automatic_and_background_requires_personal_read(self):
         original = memory.prepare(self.client, "U1", "C1", self.target, interactive=True)
-        original.change(self.client, "100.2", kind="personal", section="所属", use="context",
+        memory_ui.change(original, self.client, "100.2", kind="personal", section="所属", use="context",
                         text="2026年12月時点で大学3年生", basis="stated")
-        original.change(self.client, "100.3", kind="personal", section="読み方", use="style",
+        memory_ui.change(original, self.client, "100.3", kind="personal", section="読み方", use="style",
                         text="要点が先だと読みやすそう", basis="inferred")
         other = profiles.load("research", {"work_dir": str(self.folder / "lab")})
         target = controls.scope(other)
@@ -228,10 +226,7 @@ class MemoryTurnsTest(BotTestCase):
         read = []
 
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
-            root = profile.request_dir
-            context = json.loads((root / "context.json").read_text())
-            reply = request_tools._call(root, context, "read_memory", {}, env[request_tools.READER_KEY])
-            read.append(reply["content"][0]["text"])
+            read.append(self.tools(profile, env)("read_memory"))
             self.store.delete("T1", "U1", item["id"], item["version"])
             return "佐藤さん", "old", False
 
@@ -253,11 +248,9 @@ class MemoryTurnsTest(BotTestCase):
         item = self.share("機器の予約は佐藤さん")
 
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
-            root = profile.request_dir
-            context = json.loads((root / "context.json").read_text())
-            request_tools._call(root, context, "read_memory", {}, env[request_tools.READER_KEY])
-            request_tools._call(root, context, "manage_memory", {"kind": "personal", "basis": "stated", "text": item["text"]},
-                                env[request_tools.READER_KEY])
+            call = self.tools(profile, env)
+            call("read_memory")
+            call("manage_memory", kind="personal", basis="stated", text=item["text"], denied=True)
             self.store.delete("T1", "U1", item["id"], item["version"])
             return item["text"], "session", False
 
@@ -271,12 +264,9 @@ class MemoryTurnsTest(BotTestCase):
         self.share("機器の予約は佐藤さん")
 
         def run(client, channel, thread, prompt, resume, model, profile, usage, env, *args, **options):
-            root = profile.request_dir
-            ctx = json.loads((root / "context.json").read_text())
-            reply = request_tools._call(root, ctx, "read_memory", {}, env[request_tools.READER_KEY])
-            previous = json.loads(reply["content"][0]["text"])["items"][0]["text"]
-            request_tools._call(root, ctx, "manage_memory", {
-                "kind": "share", "previous": previous, "text": "機器の予約は田中さん"})
+            call = self.tools(profile, env)
+            previous = call("read_memory")["items"][0]["text"]
+            call("manage_memory", kind="share", previous=previous, text="機器の予約は田中さん")
             return "申請します", "session", False
 
         self.ask("U2", "103.1", "機器の担当を田中さんに変更して", run)

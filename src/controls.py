@@ -12,7 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import config, jobs, model_catalog, model_updates, notion, profiles, request_tools
-from . import skill_execution, skill_settings, slack_delivery, slack_reader, threadstate
+from . import skill_settings, slack_delivery, slack_reader, threadstate
 from .improvements import Improvements
 from .slack_blocks import actions, labeled, plain, posted_ts, publish_card
 
@@ -142,88 +142,6 @@ def readable_experiment(run, channel, allowed, target):
     """会話の引き継ぎと Slack 検索で実験記録の参照範囲をそろえる。"""
     return bool(run and run.get("channel") == channel and run.get("owner") in allowed
                 and run.get("scope") == target)
-
-
-def reader(client, channel, owner, allowed, target, directory, context, env, *,
-           connection=None, memories=None, pending_scope=None, request_ts=None, profile=None, usage=None):
-    """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
-    def experiment(key):
-        run = threadstate.get(key).get("experiment")
-        if readable_experiment(run, channel, allowed, target):
-            return {field: run[field] for field in ("question", "source_thread") if run.get(field)}
-
-    def authorized():
-        current = profiles.current(client, channel)
-        return (owner in allowed and current and not current.external and scope(current) == target
-                and (not context.get("admin") or channel == config.ADMIN_CHANNEL_ID and owner in config.ADMIN_USER_IDS))
-
-    def read(name, args):
-        if owner not in allowed:
-            raise ValueError("依頼者の権限を確認できません。")
-        if name == "manage_skill_model":
-            if not authorized():
-                raise ValueError
-            try:
-                settings = skill_settings.manage(owner, args, skill_settings.library(context))
-            except ValueError as exc:
-                raise request_tools.RequestError(str(exc)) from None
-            return json.dumps(settings, ensure_ascii=False)
-        if name in ("read_reply_usage", "read_pending_actions"):
-            profile = profiles.current(client, channel)
-            if not profile or profile.external or scope(profile) != target:
-                raise ValueError("このスレッドの参照範囲を確認できません。")
-            key = f"{channel}:{context['activity']}"
-            if name == "read_reply_usage":
-                from .usage import thread_usage
-
-                return thread_usage(key, **args)
-            from . import pending_actions
-
-            # 同じ依頼で差し替える予定のカードは、古いリンクを案内しない。
-            replacing = {(key, kind) for tool, kind in request_tools.CARD_KINDS.items()
-                         if (directory / request_tools.FILE_BY_TOOL[tool]).is_file()}
-            return pending_actions.read(client, channel, owner, target, profile, scope_for=pending_scope,
-                                        replacing=replacing, **args)
-        if name in ("read_memory", "manage_memory") and memories:
-            with memories.lock:
-                if name == "read_memory":
-                    return memories.read(client, **args)
-                return memories.change(client, request_ts, **args)
-        if name in ("read_usage_report", "read_paper_history", "read_experiment_timings"):
-            profile = profiles.current(client, channel)
-            if not profile or not profile.research or scope(profile) != target:
-                raise ValueError("この研究の参照範囲を確認できません。")
-            if name == "read_paper_history":
-                return slack_reader.paper_history(client, channel, context["paper_thread"], **args)
-            if name == "read_experiment_timings":
-                from . import experiment_run
-
-                if not profile.experiments:
-                    raise ValueError("実験の設定が変わりました。")
-                return experiment_run.recent_timings(channel, owner, target)
-            from . import weekly_report
-
-            report = weekly_report.on_demand(store(), owner, channel, target)
-            context["weekly_read"] = True
-            return report
-        if name in request_tools.NOTION_TOOLS:
-            if name == "add_notion_page" and ((memories and memories.restricted)
-                                              or (directory / "memory.json").exists()):
-                raise ValueError("メモリーの処理と Notion への書き込みを別々に依頼してください。")
-
-            def current(profile):
-                return connection and scope(profile) == target and notion.connection(owner) == connection
-
-            if name == "add_notion_page":
-                context["notion_write"] = True
-            return notion.tool(client, owner, channel, name, args, current=current)
-        if name == "search_slack":
-            return slack_reader.search_slack(client, channel, allowed, **args)
-        if name == "read_thread":
-            return slack_reader.read_thread(client, channel, allowed, experiment=experiment, **args)
-        raise ValueError("研究チャンネルの読み取りツールを指定してください。")
-
-    return skill_execution.serve(directory, context, env, read, profile=profile, usage=usage, authorized=authorized)
 
 
 def _when(timestamp, timezone):

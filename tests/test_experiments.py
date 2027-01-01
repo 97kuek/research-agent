@@ -837,7 +837,7 @@ class ExperimentTest(unittest.TestCase):
 
     def test_failed_thread_registration_keeps_the_estimate_and_report(self):
         with (mock.patch.object(sessions, "register", side_effect=sqlite3.OperationalError("busy")),
-              self.assertLogs(experiments.experiment_run.log, level="WARNING")):
+              self.assertLogs("src.sessions", level="WARNING")):
             self.simulate_exit()
             self.assert_started(2, "▶︎合計を確認")
             self.poll()

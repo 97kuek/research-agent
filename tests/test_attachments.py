@@ -121,7 +121,7 @@ class TurnTest(RestartTestCase):
         self.enterContext(mock.patch.multiple(memory, _store=store, _team="T1"))
         self.addCleanup(memory._hidden.cache_clear)
         self.enterContext(mock.patch.object(config, "ADMIN_CHANNEL_ID", "C1"))
-        self.enterContext(mock.patch.object(self.bot.controls, "reader"))
+        self.enterContext(mock.patch.object(self.bot.Turn, "reader"))
 
     def test_long_thread_reads_only_new_replies_after_success(self):
         self.enable_memory()

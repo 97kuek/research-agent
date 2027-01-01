@@ -11,6 +11,7 @@ from unittest import mock
 
 from bot_case import BotTestCase, discover_notion
 from src import config, controls, feedback, jobs, notion, profiles, request_tools, threadstate, weekly_report
+from src.turn import serve_tools
 from src.prompts import render
 
 
@@ -43,7 +44,7 @@ class ControlsTest(BotTestCase):
             return "応答", None, False
         # 提案はファイルで届く。読み取り用のソケットは実際に資料を取得する試験でだけ開く。
         with (mock.patch.object(self.bot, "run_codex", run), mock.patch.object(self.bot, "run_claude", run),
-              mock.patch.object(controls, "reader", return_value=nullcontext())):
+              mock.patch.object(self.bot.Turn, "reader", return_value=nullcontext())):
             self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts, "thread_ts": thread,
                                  "text": f"<@BOT> {model} いつもの集計、見やすくしてほしい"}, self.client)
         self.assertFalse(self.runs[-1][1].request_dir.exists())
@@ -162,7 +163,7 @@ class ControlsTest(BotTestCase):
         context, _ = controls.prepare(self.folder, self.owner, "C1", "100.1", scope)
         env = {}
         with (mock.patch.object(profiles, "current", return_value=self.profile),
-              controls.reader(self.client, "C1", self.owner, {"U1"}, scope, self.folder, context, env)):
+              serve_tools(self.client, "C1", self.owner, {"U1"}, scope, self.folder, context, env)):
             if not (self.folder / "reader.sock").is_socket():
                 self.skipTest("ローカルソケットが必要です")
             key = env[request_tools.READER_KEY]
@@ -343,7 +344,7 @@ class ControlsTest(BotTestCase):
         self.assertNotIn("propose_experiment", tools)
         self.assertNotIn("read_experiment_timings", tools)
         env = {}
-        with controls.reader(self.client, "C1", self.owner, config.ALLOWED_USER_IDS, scope, self.folder, context, env):
+        with serve_tools(self.client, "C1", self.owner, config.ALLOWED_USER_IDS, scope, self.folder, context, env):
             if not (self.folder / "reader.sock").is_socket():
                 self.skipTest("ローカルソケットを作成できない環境")
             self.client.conversations_info.assert_not_called()
@@ -396,7 +397,7 @@ class ControlsTest(BotTestCase):
         context["experiments"] = True
         directory = self.folder / "timings"
         directory.mkdir()
-        with (controls.reader(self.client, "C1", self.owner, config.ALLOWED_USER_IDS, scope, directory, context, env),
+        with (serve_tools(self.client, "C1", self.owner, config.ALLOWED_USER_IDS, scope, directory, context, env),
               mock.patch.object(profiles, "current", return_value=research) as current):
             key = env[request_tools.READER_KEY]
             timing = request_tools._call(directory, context, "read_experiment_timings", {}, key)

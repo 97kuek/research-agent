@@ -2,7 +2,6 @@
 
 import json
 import logging
-import sqlite3
 import tempfile
 import threading
 import time
@@ -190,10 +189,7 @@ def deliver(client, store, run, post_reply, upload_outbox):
 
     thread = run["thread"] or payload["first_ts"]
     if not run["thread"]:
-        try:
-            sessions.register(sessions.thread_key(run["channel"], thread))
-        except (OSError, ValueError, sqlite3.Error):
-            log.warning("could not register weekly report thread run_id=%s", rid)
+        sessions.register_posted(sessions.thread_key(run["channel"], thread))
     # 本文を確定してから添付する。添付中の中断で本文やファイルを二重に送らない。
     if not payload["error"] and store.save_delivery(rid, None):
         upload_outbox(client, run["channel"], thread, _outbox(profile, run),

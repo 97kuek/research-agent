@@ -489,7 +489,7 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
     if (recover and state == "running" and key.split(":", 1)[0] == run["channel"]
             and not sessions.is_registered(key)):
         _profile(client, run)
-        experiment_run.register_started(key)
+        sessions.register_posted(key)
     if state == "running":
         if "start_card" in run:
             due = run["start_card"].get("retry_at")

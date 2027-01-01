@@ -16,6 +16,7 @@ from slack_sdk.errors import SlackApiError
 from bot_case import config, discover_notion
 from src import controls, notion, profiles, request_tools, scheduler, sessions, skill_settings
 from src import threadstate, weekly_report, workspace
+from src.turn import serve_tools
 from src.prompts import render
 
 
@@ -102,10 +103,11 @@ class SchedulerTest(SchedulerCase):
         with mock.patch.object(weekly_report.time, "time", return_value=next_due):
             scheduler.execute(self.client, self.store, self.store.claim(next_due), self.turn)
         self.turn.assert_called_once()
-        # 配信済みの週報は、自動返信の登録だけが失敗しても添付まで届ける。
-        with (mock.patch.object(sessions, "register", side_effect=sqlite3.OperationalError("busy")),
-              self.assertLogs(scheduler.log, level="WARNING")):
+        # 一時的なロックが解けたらスレッドの登録だけをやり直す。
+        with mock.patch.object(sessions, "register", wraps=sessions.register,
+                               side_effect=[sqlite3.OperationalError("busy"), mock.DEFAULT]):
             self.deliver(self.store.take_ready(next_due))
+        self.assertTrue(sessions.is_registered("C1:200.1"))
         self.post.assert_called_once()
         self.upload.assert_called_once()
         self.assertEqual(self.store.list("U1", "C1", "")[0]["last_status"], "sent")
@@ -138,7 +140,7 @@ class SchedulerTest(SchedulerCase):
         with mock.patch.object(weekly_report.time, "time", return_value=due):
             context, _ = controls.prepare(self.root, "U1", "C1", "100.3", scope, research=True)
             env = {}
-            with controls.reader(self.client, "C1", "U1", {"U1"}, scope, self.root, context, env):
+            with serve_tools(self.client, "C1", "U1", {"U1"}, scope, self.root, context, env):
                 def read():
                     return request_tools._call(self.root, context, "read_usage_report", {}, env[request_tools.READER_KEY])
                 manual = read()

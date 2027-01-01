@@ -172,22 +172,6 @@ class Context:
         return [*scope, {"owner": self.owner, "team": self.refs["team"], "target": self.target,
                          "style": self.refs.get("personal", [])}]
 
-    def change(self, client, ts, **args):
-        """本人の投稿から得た情報だけを、投稿者と出典を固定して更新する。"""
-        from . import memory_ui
-
-        if not self.interactive or not ts:
-            raise ValueError("本人の有効な依頼を確認できません。")
-        if not self.refs.get("modified"):
-            for stamp in (ts, *self.followups):
-                exclude(self.channel, stamp)
-            self.refs.setdefault("team", _team)
-            self.refs["modified"] = True
-        source = f"{self.channel}:{self.followups[-1] if self.followups else ts}"
-        result = memory_ui.personal(client, self.owner, self.channel, target=self.target, refs=self.refs,
-                                    source=source, **args)
-        return json.dumps(result, ensure_ascii=False)
-
     def read(self, client, *, scope="shared", offset=0):
         if not (self.interactive or self.shared):
             raise ValueError("この依頼で参照できる共有事項はありません。")

@@ -3,7 +3,6 @@
 import json
 import logging
 import shlex
-import sqlite3
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -185,7 +184,7 @@ def start(client, card):
     with threadstate.edit(key) as thread:
         run = thread["experiment"]
         run["phase"] = "running"
-    register_started(key)
+    sessions.register_posted(key)
     return key, run
 
 
@@ -236,14 +235,6 @@ def report_estimate(run):
     return message.replace("{eta}", finish.strftime("%H:%Mごろ" if same_day else "%m/%d %H:%Mごろ"))
 
 
-def register_started(key):
-    """返信設定の保存に失敗しても、起動した実験の記録と報告を続ける。"""
-    try:
-        sessions.register(key)
-    except (OSError, ValueError, sqlite3.Error):
-        log.warning("could not register experiment thread %s", key)
-
-
 def cancel_start(client, key, run, *, profile=None, retry=False):
     """未起動の仮記録だけを閉じる。復旧時にはカードも開始権も復元しない。"""
     try:
@@ -277,7 +268,7 @@ def record_result(key, run, profile):
         raise ValueError("実験の終了記録を照合できません。")
     if code is not None:
         # 起動からスレッド登録までの間に停止した実験も、終了報告への返信を受け取る。
-        register_started(key)
+        sessions.register_posted(key)
     resumed = run.get("resumed_from")
     points, tail = [], None
     if resumed != "reporting":
