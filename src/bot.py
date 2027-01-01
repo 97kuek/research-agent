@@ -680,9 +680,12 @@ def _deliver_answer(client, key, answer, requests, usage, status, *, owner, mode
     """実際に表示した回答と、回答後に送る論文用の図の指定を返す。"""
     channel, thread = key.split(":", 1)
     shown = []
+    recorded = False
 
     def send_answer():
+        nonlocal recorded
         post_reply(client, channel, thread, answer, **usage.reply_fields())
+        recorded = True
         shown.append(answer)
 
     cards, admin = [], []
@@ -707,28 +710,25 @@ def _deliver_answer(client, key, answer, requests, usage, status, *, owner, mode
     if not cards:
         return "\n".join(shown), figure
 
-    current = threadstate.get(key)
     for item in cards:
         # 検査前に「開始できます」などと伝えない。検査で止まったらその理由だけを表示する。
-        before = send_answer if not shown and answer is not None else None
+        before = send_answer if not recorded and answer is not None else None
         kind = request_tools.CARD_KINDS[item["name"]]
         choice = schedule_selection if kind == "schedule" else (model, usage.effort)
-        text, notice = controls.offer_card(client, key, owner, *choice, target, item, rows, before_card=before)
+        receipt, notice = controls.offer_card(client, key, owner, *choice, target, item, rows, before_card=before)
         log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id, "not_confirmed" if notice else "sent")
         if notice:
             post_reply(client, channel, thread, notice)
-        else:
-            previous = current.get(f"{kind}_cards", {}).get(owner, {})
-            if previous and answer is None:
-                status.clear()
-            card = threadstate.get(key).get(f"{kind}_cards", {}).get(owner, {})
-            if card.get("token") and card.get("ts") and card["token"] != previous.get("token"):
-                # 本文も届いた回は本文だけを参照し、更新したカードの旧記録を明細から外す。
-                updated = previous.get("ts") == card["ts"]
-                if not shown or updated:
-                    reply_records.register(channel, thread, card["ts"], None if shown else usage.reply_id,
-                                           updated_card=updated)
-        shown.append(notice or text)
+            shown.append(notice)
+            continue
+        shown.append(receipt.text)
+        if not recorded and (receipt.updated or not receipt.ts):
+            status.clear()
+        if receipt.ts and (not recorded or receipt.updated):
+            # 利用量は本文か最初のカードに一度だけ紐付け、更新前の記録を外す。
+            reply_records.register(channel, thread, receipt.ts, None if recorded else usage.reply_id,
+                                   updated_card=receipt.updated)
+            recorded = True
     return "\n".join(shown), figure
 
 

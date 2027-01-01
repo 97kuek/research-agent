@@ -889,6 +889,19 @@ class ControlsTest(BotTestCase):
         self.assertNotIn("応答", threadstate.get(self.KEY)["context"]["exchanges"][-1]["text"])
         self.assertNotIn("experiment_cards", threadstate.get(self.KEY))
 
+    def test_invalid_experiment_does_not_hide_answer_before_valid_schedule(self):
+        experiment = {**self.experiment_args(), "command": "python -c pass"}
+        proposals = [dict(name="propose_experiment", arguments=experiment),
+                     dict(name="schedule_task", arguments={**self.schedule, "timezone": "Asia/Tokyo",
+                                                          "include_answer": True})]
+        with mock.patch.object(request_tools, "read_requests", return_value=proposals):
+            self.request(None, {})
+        error, reply, card = [c.kwargs for c in self.client.chat_postMessage.call_args_list]
+        self.assertIn("開始カードを作れませんでした", error["text"])
+        self.assertEqual(reply["text"], "応答")
+        self.assertIn("登録", card["text"])
+        self.assertEqual(threadstate.get(self.KEY)["context"]["exchanges"][-1]["text"].count("応答"), 1)
+
     def test_card_delivery_timeout_does_not_retry_or_report_success(self):
         args = self.experiment_args()
         self.client.chat_postMessage.side_effect = [TimeoutError("private"), {"ts": "200.2"}]

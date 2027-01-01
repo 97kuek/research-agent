@@ -94,16 +94,16 @@ def preview(client, key, owner, model, effort, target, args, *, before_card=None
             run["at"] = time.time()
             action = "followup" if previous else "start"
             text, blocks = _preview(run, action, notice)
-            controls.show_card(slack_delivery.without_retries(client), key, owner, "experiment",
-                               title=text, body=text, choices=_CHOICES, values=run, action=action,
-                               before_card=before_card, body_blocks=blocks)
+            receipt = controls.show_card(slack_delivery.without_retries(client), key, owner, "experiment",
+                                         title=text, body=text, choices=_CHOICES, values=run, action=action,
+                                         before_card=before_card, body_blocks=blocks)
         except Exception:
             if previous_ts:
                 _close_message(client, channel, previous_ts, "前の実験案を取り下げました。")
             raise
         if previous_ts:
             _close_message(client, channel, previous_ts, "差し替え済み\n最新の実験案はスレッドの末尾にあります。")
-        return text
+        return receipt
 
 
 def _announce_estimate(client, key, run):

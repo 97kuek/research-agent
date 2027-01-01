@@ -5,7 +5,7 @@ import json
 import logging
 import secrets
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -198,6 +198,13 @@ def _description(values, defaults, previous=None):
     return "\n\n".join(lines)
 
 
+@dataclass(frozen=True)
+class CardReceipt:
+    text: str
+    ts: str | None = None
+    updated: bool = False
+
+
 class CardDeliveryError(ValueError):
     """Slack で提案の表示を確認できなかった。"""
 
@@ -224,13 +231,13 @@ def show_card(client, key, owner, kind, *, title, body, choices, values, action=
         cards[owner] = {"ts": ts}
         threadstate.update(key, **{f"{kind}_cards": cards})
     try:
-        ts = publish_card(client, channel, thread, ts, text=title, blocks=blocks)
+        posted = publish_card(client, channel, thread, ts, text=title, blocks=blocks)
     except Exception as exc:
         log.warning("%s card unconfirmed (%s)", kind, type(exc).__name__)
         raise CardDeliveryError("カードの表示を確認できませんでした。このスレッドで、もう一度提案を依頼してください。") from None
-    cards[owner] = dict(token=token, ts=ts, values=values, action=action)
+    cards[owner] = dict(token=token, ts=posted, values=values, action=action)
     threadstate.update(key, **{f"{kind}_cards": cards})
-    return body
+    return CardReceipt(body, posted, posted == ts)
 
 
 def matching_card(key, owner, kind, ts, token, *, consume=True):
@@ -310,7 +317,7 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
             if (revise_pending and pending.get("action") == "update"
                     and all(pending["values"].get(k) == values[k] for k in ("job_id", "revision", "scope"))):
                 finish_card(client, key, owner, "schedule", pending, note)
-                return note
+                return CardReceipt(note)
             raise ValueError(note)
     profile = profiles.for_channel(client, values["channel"])
     if not profile or scope(profile) != values["scope"]:
@@ -533,18 +540,19 @@ def offer_card(client, key, owner, model, effort, target, item, rows, *, before_
     kind = request_tools.CARD_KINDS[item["name"]]
     try:
         if kind == "experiment":
-            text = experiments.preview(client, key, owner, model, effort, target, args, before_card=before_card)
+            receipt = experiments.preview(client, key, owner, model, effort, target, args, before_card=before_card)
         elif kind == "schedule":
-            text = preview(client, key, owner, model, effort, target, args, rows, before_card=before_card)
+            receipt = preview(client, key, owner, model, effort, target, args, rows, before_card=before_card)
         else:
             body = notion.write_preview(owner, key.split(":", 1)[0], args)
-            show_card(client, key, owner, kind, title="Notion の変更を確認してください", body=body,
-                      choices=(("confirm", "ページを更新"), ("dismiss", "この案を見送る")),
-                      values={"scope": target, "args": args, "at": time.time()}, before_card=before_card)
-            text = body.splitlines()[0] + "（確認待ち）"
-        return text, ""
+            receipt = show_card(
+                client, key, owner, kind, title="Notion の変更を確認してください", body=body,
+                choices=(("confirm", "ページを更新"), ("dismiss", "この案を見送る")),
+                values={"scope": target, "args": args, "at": time.time()}, before_card=before_card)
+            receipt = replace(receipt, text=body.splitlines()[0] + "（確認待ち）")
+        return receipt, ""
     except ValueError as exc:
-        return "", str(exc)
+        return None, str(exc)
     except Exception as exc:
         log.warning("%s card unconfirmed (%s)", kind, type(exc).__name__)
-        return "", "確認カードの送信を確認できませんでした。"
+        return None, "確認カードの送信を確認できませんでした。"
