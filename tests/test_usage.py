@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bot_case import threadstate
-from src import reply_records
+from src import reply_records, usage_report
 from src.usage import Usage, summary, thread_usage
 
 
@@ -63,6 +63,58 @@ class UsageTest(unittest.TestCase):
         self.assertEqual([r["total_tokens"] for r in records], [10_300, 921, 5_100, 110])
         self.assertEqual([(r["input_tokens"], r["output_tokens"], r["cache_tokens"]) for r in records[-2:]],
                          [(2_000, 100, 3_000), (50, 10, 50)])
+
+    def test_skill_runs_share_one_reply_and_leave_codex_session_totals_alone(self):
+        key = "C1:100.1"
+        threadstate.update(key, codex_usage=dict(session="previous", input_tokens=50, output_tokens=2, cache_tokens=50))
+        usage = Usage(key, "sol", "medium", "previous", False)
+        usage.start_attempt()
+        child = usage.for_skill("scientific-figures", "opus", "high")
+        child.start_attempt()
+        child.on_event({"type": "system", "subtype": "init", "model": "claude-opus-4-8"})
+        child.on_event({"type": "result", "usage": {"input_tokens": 4, "output_tokens": 2,
+                        "cache_read_input_tokens": 3, "cache_creation_input_tokens": 1}})
+        child.finish(False)
+        child = usage.for_skill("slides", "sol", "high")
+        child.on_event({"type": "thread.started", "session_id": "temporary"})
+        child.on_event({"type": "turn.completed", "usage": {
+            "input_tokens": 18, "cached_input_tokens": 5, "output_tokens": 3}})
+        child.finish(False)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(threadstate.get(key)["codex_usage"]["session"], "previous")
+        usage.on_event({"type": "turn.completed", "usage": {
+            "input_tokens": 120, "cached_input_tokens": 60, "output_tokens": 5}})
+        usage.finish(False)
+        record, = self.records()
+        self.assertEqual(record["main_tokens"]["total_tokens"], 23)
+        self.assertEqual(record["total_tokens"], 54)
+        self.assertIn("Sol 6.2 (medium) + Opus 4.8 (high) + Sol 6.2 (high) / 54 tokens", usage.footer)
+        self.assertEqual(threadstate.get(key)["codex_usage"]["input_tokens"], 60)
+        reply_records.register("C1", "100.1", "102.2", usage.reply_id)
+        answer, = json.loads(thread_usage(key))["replies"]
+        self.assertEqual([(s["skill"], s["total_tokens"]) for s in answer["skills"]],
+                         [("scientific-figures", 10), ("slides", 21)])
+        self.assertEqual(usage_report.weekly_models(self.path.parent, "C1", 0, float("inf")),
+                         [("claude-opus-4-8", 1), ("gpt-6.2-sol", 1)])
+        report = usage_report.report(self.path.parent)
+        self.assertEqual(report.count("Slack 本文の投稿確認"), 1)
+        for total in (10, 21, 23):
+            self.assertIn(f"トークン {total}（", report)
+
+    def test_unknown_skill_usage_preserves_measured_main_tokens_only_in_breakdown(self):
+        usage = Usage("thread", "opus", "medium", None, False)
+        child = usage.for_skill("literature-review", "sol", "high")
+        child.failed(TimeoutError("private"))
+        child.finish(True)
+        usage.on_event({"type": "result", "usage": {"input_tokens": 4, "output_tokens": 2,
+                        "cache_read_input_tokens": 3, "cache_creation_input_tokens": 1}})
+        usage.finish(False)
+        record, = self.records()
+        self.assertEqual((record["total_tokens"], record["tokens_missing"]), (None, "partial_skill"))
+        self.assertEqual(record["main_tokens"]["total_tokens"], 10)
+        self.assertEqual(record["skills"][0]["failure"], "timeout")
+        self.assertTrue(usage.footer.endswith("トークン数未取得"))
+        self.assertNotIn("private", str(record))
 
     def test_retries_accumulate_measured_claude_calls_but_never_estimate_missing_usage(self):
         event = {"type": "result", "usage": {"input_tokens": 4, "output_tokens": 2,

@@ -12,7 +12,7 @@ from pathlib import Path
 from . import reply_records
 
 TASKS = {"probe": "モデル確認", "review": "夜間の棚卸し", "feedback": "改善", "weekly": "週報", "scheduled": "定期実行",
-         "experiment": "実験分析", "onboarding": "初回案内"}
+         "experiment": "実験分析", "onboarding": "初回案内", "skill": "スキル"}
 FAILURES = {"timeout": "時間切れ", "unavailable": "CLI なし", "execution": "実行例外", "cli": "CLI エラー"}
 TOKENS = ("input_tokens", "output_tokens", "cache_tokens", "total_tokens")
 _MODEL_ID = re.compile(r"[a-z0-9._+\[\]:-]{1,100}")
@@ -54,8 +54,11 @@ def weekly_models(runtime, channel, start, end):
                     raise ValueError
                 if not start <= when.timestamp() < end:
                     continue
-                rid, model = row["reply_id"], row["model"]
-                if not isinstance(rid, str) or not rid.strip() or not _MODEL_ID.fullmatch(model):
+                # 同じモデルで複数のスキルを実行しても、週報では回答ごとに1回。
+                rid = row["reply_id"]
+                models = {row["model"]}
+                models.update(item["model"] for item in row.get("skills", ()) if item["success"] is True)
+                if not isinstance(rid, str) or not rid.strip() or not all(map(_MODEL_ID.fullmatch, models)):
                     raise ValueError
             except (KeyError, TypeError, ValueError, OverflowError):
                 incomplete = True
@@ -67,19 +70,28 @@ def weekly_models(runtime, channel, start, end):
             if not isinstance(row["channel"], str) or not row["channel"]:
                 incomplete = True
             # 再記録は1件。投稿先やモデルが食い違う回答はどちらにも入れない。
-            item = (row["channel"], model)
+            item = (row["channel"], models)
             if replies.setdefault(rid, item) != item:
                 replies[rid] = None
                 incomplete = True
     except OSError:
         return None
-    counts = Counter(item[1] for item in replies.values() if item and item[0] == channel)
+    counts = Counter(model for item in replies.values() if item and item[0] == channel for model in item[1])
     if not counts and incomplete:
         return None
     return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
 
 
-def _metrics(record):
+def _tokens(record):
+    if not isinstance(record, dict):
+        raise ValueError
+    counts = [record.get(key) for key in TOKENS]
+    if any(n is not None for n in counts) and (not all(map(_number, counts)) or sum(counts[:3]) != counts[3]):
+        raise ValueError
+    return dict(zip(TOKENS, counts))
+
+
+def _metrics(record, *, skill=False):
     """表示できる項目だけに絞る。本文、エラーの詳細、照合用 ID は含めない。"""
     provider, model, effort = (record[key] for key in ("provider", "model", "effort"))
     duration, success = record["duration_seconds"], record["success"]
@@ -88,13 +100,17 @@ def _metrics(record):
             or effort not in ("low", "medium", "high", "xhigh", "max") or type(success) is not bool
             or type(duration) not in (float, int) or not math.isfinite(duration) or duration < 0):
         raise ValueError
-    counts = [record.get(key) for key in TOKENS]
-    if any(n is not None for n in counts) and (not all(map(_number, counts)) or sum(counts[:3]) != counts[3]):
-        raise ValueError
     metrics = dict(task=task, provider=provider, model=model, effort=effort, duration_seconds=duration,
-                   success=success, **dict(zip(TOKENS, counts)))
+                   success=success, **_tokens(record))
     if _number(record.get("attempts")) and _number(record.get("timeouts")):
         metrics.update(attempts=record["attempts"], timeouts=record["timeouts"])
+    if skill:
+        if not re.fullmatch(r"[a-z0-9-]{1,64}", record["skill"]):
+            raise ValueError
+        metrics.update(task="skill", skill=record["skill"])
+    elif record.get("skills"):
+        metrics["main_tokens"] = _tokens(record["main_tokens"])
+        metrics["skills"] = [_metrics(item, skill=True) for item in record["skills"]]
     return metrics
 
 
@@ -162,15 +178,11 @@ def thread_records(runtime, channel, thread, before=None):
     return result
 
 
-def _add(groups, record, posted):
-    metrics = _metrics(record)
-    reply_id = record.get("reply_id")
-    matched = reply_id in posted
+def _add_run(groups, metrics, failure):
     stats = groups[metrics["task"], metrics["provider"], metrics["model"], metrics["effort"]]
     stats["runs"] += 1
     stats["seconds"] += metrics["duration_seconds"]
     if not metrics["success"]:
-        failure = record.get("failure")
         stats[failure if failure in tuple(FAILURES) else "unknown"] += 1
     if "attempts" in metrics:
         stats["tracked"] += 1
@@ -179,6 +191,19 @@ def _add(groups, record, posted):
     if metrics["total_tokens"] is not None:
         stats["measured"] += 1
         stats.update({key: metrics[key] for key in TOKENS})
+    return stats
+
+
+def _add(groups, record, posted):
+    metrics = _metrics(record)
+    reply_id = record.get("reply_id")
+    matched = reply_id in posted
+    # 回答の合計から、モデルごとの集計にはそれぞれが使った分だけを計上する。
+    if "skills" in metrics:
+        metrics.update(metrics["main_tokens"])
+        for item, run in zip(metrics["skills"], record["skills"]):
+            _add_run(groups, item, run.get("failure"))
+    stats = _add_run(groups, metrics, record.get("failure"))
     if matched:
         posted.remove(reply_id)
     else:
@@ -201,7 +226,7 @@ def _lines(key, stats):
         incoming, outgoing, cache, total = (stats[k] for k in TOKENS)
         tokens = f"{total:,}（入力 {incoming:,}、出力 {outgoing:,}、キャッシュ {cache:,}）"
     yield f"  トークン {tokens}　計測 {stats['measured']}/{n}件"
-    if task not in ("probe", "review"):
+    if task not in ("probe", "review", "skill"):
         yield f"  Slack 本文の投稿確認 {n - stats['unmatched']}/{n}件　照合なし {stats['unmatched']}件"
 
 

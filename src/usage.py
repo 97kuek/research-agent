@@ -32,11 +32,18 @@ def model_name(model_id):
     return f"{family.title()} {version}"
 
 
-def summary(model, effort, duration_seconds, total_tokens):
+def _model_label(model, effort):
     """CLI から受け取った任意の文字列を Slack に出さず、表示用の値だけに絞る。"""
     name = model_name(model) if model in MODELS or model_catalog.family(model) else "モデル未取得"
     if effort in model_catalog.EFFORTS:
         name += f" ({effort})"
+    return name
+
+
+def summary(model, effort, duration_seconds, total_tokens, *, skills=()):
+    labels = [_model_label(model, effort)]
+    labels.extend(_model_label(item["model"], item["effort"]) for item in skills)
+    name = " + ".join(dict.fromkeys(labels))
     minutes, seconds = divmod(int(duration_seconds), 60)
     duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
     if total_tokens is None:
@@ -71,7 +78,8 @@ class Usage:
     """1件の回答に使った CLI の全試行を計測する。生のイベントや例外文は保存しない。"""
 
     def __init__(self, key, model, effort, resume, feedback_mode, *, scheduled=False, experiment=False,
-                 probe_provider=None, review=False, onboarding=False, channel=None, weekly=False):
+                 probe_provider=None, review=False, onboarding=False, channel=None, weekly=False,
+                 parent=None, skill=None):
         self.started = time.monotonic()
         self.reply_id = secrets.token_hex(16)
         self.key = key
@@ -96,7 +104,16 @@ class Usage:
         self.failure = None
         self._incomplete = False
         self._previous = {}
+        self._parent = parent
+        self._skill = skill
+        self._skills = []
+        self.delegated = False
         log.info("usage start reply_id=%s provider=%s", self.reply_id, self.provider)
+
+    def for_skill(self, skill, model, effort):
+        """別のセッションで扱うスキルの利用量も、依頼元の回答にまとめる。"""
+        self.delegated = True
+        return Usage(self.key, model, effort, None, False, parent=self, skill=skill)
 
     def start_attempt(self):
         if self.attempts:
@@ -151,7 +168,8 @@ class Usage:
     def finish(self, is_error):
         elapsed = time.monotonic() - self.started
         counts = self.counts
-        if self.provider == "codex" and not (self.scheduled or self.experiment or self.probe or self.review or self.onboarding):
+        if self.provider == "codex" and not (self._parent or self.scheduled or self.experiment or self.probe
+                                              or self.review or self.onboarding):
             try:
                 counts = self._codex_delta()
             except (OSError, ValueError, KeyError, AttributeError, TypeError):
@@ -166,18 +184,30 @@ class Usage:
         if counts is None:
             missing = "partial_retry" if self._incomplete else "baseline" if self.counts else "no_usage"
         record = {
-            "reply_id": self.reply_id,
-            "channel": self.channel, "weekly": self.weekly,
-            "timestamp": datetime.now(UTC).isoformat(), "duration_seconds": round(elapsed, 3),
+            "duration_seconds": round(elapsed, 3),
             "provider": self.provider, "model": self.model, "effort": self.effort,
-            "feedback": self.feedback, "scheduled": self.scheduled, "experiment": self.experiment, "onboarding": self.onboarding,
             "resumed": bool(self.resume), "success": not is_error,
-            "probe": self.probe, "review": self.review, "attempts": self.attempts, "timeouts": self.timeouts,
+            "attempts": self.attempts, "timeouts": self.timeouts,
             "failure": (self.failure or "cli") if is_error else None,
             "total_tokens": total, "tokens_missing": missing,
             **(counts or {"input_tokens": None, "output_tokens": None, "cache_tokens": None}),
         }
-        self.footer = summary(self.model, self.effort, record["duration_seconds"], total)
+        if self._parent:
+            self._parent._skills.append({"skill": self._skill, **record})
+            return
+        record.update(reply_id=self.reply_id, channel=self.channel, weekly=self.weekly,
+                      timestamp=datetime.now(UTC).isoformat(), feedback=self.feedback, scheduled=self.scheduled,
+                      experiment=self.experiment, onboarding=self.onboarding, probe=self.probe, review=self.review)
+        if self._skills:
+            # 親の経過時間にはスキルの待ち時間も含まれる。加算するのはトークンだけ。
+            main = {key: record[key] for key in usage_report.TOKENS}
+            record.update(main_tokens=main, skills=self._skills)
+            if any(item["total_tokens"] is None for item in self._skills):
+                missing = record["tokens_missing"] = missing or "partial_skill"
+            for key in usage_report.TOKENS:
+                record[key] = None if missing else main[key] + sum(item[key] for item in self._skills)
+            total = record["total_tokens"]
+        self.footer = summary(self.model, self.effort, record["duration_seconds"], total, skills=self._skills)
         try:
             path = threadstate.THREADS_FILE.with_name("usage.jsonl")
             path.parent.mkdir(parents=True, exist_ok=True)
