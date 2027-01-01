@@ -79,7 +79,8 @@ def materials(run, *, scheduled=False):
     succeeded = sum(item["成功"] for item in experiments.values())
     models = usage_report.weekly_models(threadstate.THREADS_FILE.parent, channel, start, end)
     changes = controls.improvements().applied_since(channel, start, end)
-    defaults = jobs.weekly_settings(config.SCHEDULE_TIMEZONE)
+    # 既存の予定は登録時の標準と比較する。初期値が分からない旧版は従来の判定を保つ。
+    defaults = jobs.weekly_settings(run.get("initial_timezone") or config.SCHEDULE_TIMEZONE)
     if (scheduled and not experiments and models == [] and not changes
             and jobs.same_schedule(run, dict(defaults, model=None, effort=None))):
         return None

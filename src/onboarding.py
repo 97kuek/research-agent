@@ -7,11 +7,11 @@ import threading
 from . import config, controls, isolated, model_updates, profiles, registry, reply_records, scheduler, sessions
 from . import research_review, slack_delivery, slack_reader, threadstate, weekly_report
 from .prompts import render
-from .slack_blocks import actions, plain, posted_ts, context_line
+from .slack_blocks import plain, posted_ts, context_line
 from .usage import Usage
 
 log = logging.getLogger(__name__)
-_lock = threading.Lock()
+_lock = threading.RLock()
 _KEY = "_onboarding"
 JOINS = ("channel_join", "group_join")
 TITLE = "▶︎オンボーディング"
@@ -150,56 +150,83 @@ def _notice(admin):
     return "\n".join(lines)
 
 
-def _start(client, channel, inviter, *, expected=None):
+def _start(client, channel, inviter, *, proposal=None):
     # 同じ招待の参加イベントと参加メッセージが別々のスレッドで届くことがある。
     with _lock:
         state = threadstate.get(_KEY)
         sent = state.get("welcome", {})
-        if channel in sent:
+        thread = None
+        if proposal:
+            thread, ts, action = proposal
+            key = sessions.thread_key(channel, thread)
+            card = controls.matching_card(key, inviter, "setup", ts, action.get("value"), consume=False)
+            if not card or ("result" not in card and action["action_id"] != "setup_" + card["action"]):
+                return
+        if channel in sent and not (proposal and "result" in card):
             return
-        if expected and expected != ("research" if config.ADMIN_CHANNEL_ID else "admin"):
-            # 表示後に管理先が変わった。古いボタンでは進めず、現在の選択肢を出し直す。
-            return offer_setup(client, channel, inviter)
-        info = slack_reader.internal_channel(client, channel)
+        try:
+            info = slack_reader.internal_channel(client, channel)
+        except Exception as exc:
+            log.warning("setup channel unavailable for %s (%s)", channel, type(exc).__name__)
+            return
         if not info or not info.get("name"):
             return
         admin = not config.ADMIN_CHANNEL_ID or channel == config.ADMIN_CHANNEL_ID
+        if proposal:
+            if "result" in card:
+                return controls.finish_card(client, key, inviter, "setup", card, card["result"])
+            if card["action"] != ("admin" if admin else "research"):
+                # 表示後に管理先が変わった。古いボタンでは進めず、現在の選択肢を出し直す。
+                return offer_setup(client, channel, inviter, thread=thread)
         if admin and config.ADMIN_USER_IDS and inviter not in config.ADMIN_USER_IDS:
-            if config.ADMIN_CHANNEL_ID:
+            if config.ADMIN_CHANNEL_ID or proposal:
                 return
-            # 招待イベントが二重に届く場合も、案内は本人に一度だけ。
+            # 管理先が決まる前の招待者を残し、参加イベントが重なっても案内は1回にする。
             key = channel + ":setup"
-            if threadstate.get(key).get("notified") != inviter:
-                client.chat_postEphemeral(user=inviter, channel=channel, text=WAIT_FOR_ADMIN)
-                threadstate.update(key, notified=inviter)
+            setup = threadstate.get(key)
+            if not (setup.get("inviter") or setup.get("notified")):
+                threadstate.update(key, inviter=inviter)
+                slack_delivery.post_reply(client, channel, thread, WAIT_FOR_ADMIN)
             return
-        if not config.ADMIN_CHANNEL_ID:
-            threadstate.update(_KEY, admin=channel)
-            config.ADMIN_CHANNEL_ID = channel
-            scheduler.sync_review(controls.store())
         try:
             profile, configured = (profiles.from_info(info), False) if admin else _research(info)
             if not profile:
                 return
         except (OSError, ValueError) as exc:
             log.warning("workspace unavailable for %s (%s)", channel, type(exc).__name__)
+            if admin:
+                slack_delivery.post_reply(client, channel, thread, "管理用の設定を確認できません。時間をおいてもう一度お試しください。")
+                return
             threadstate.update(channel + ":setup", blocked=True)
-            client.chat_postEphemeral(user=inviter, channel=channel, text=(
+            slack_delivery.post_reply(client, channel, thread, (
                 "研究フォルダを作成できません。既存フォルダを使う場合は管理者が config/channels.local.toml に"
                 "接続先を設定してください。設定後に Research Agent をメンションしてください。"))
             return
+        if not config.ADMIN_CHANNEL_ID:
+            threadstate.update(_KEY, admin=channel)
+            config.ADMIN_CHANNEL_ID = channel
+            scheduler.sync_review(controls.store())
         # 招待者が週報の登録者。案内の送信結果には依存しない。
         if not admin and profile.research:
+            setup = threadstate.get(channel + ":setup")
+            # 旧版は管理先の設定を待つ案内の宛先だけを保存していた。
+            owner = setup.get("inviter") or setup.get("notified") or inviter
             scope = controls.scope(profile)
-            if weekly_report.remember_inviter(channel, inviter, scope):
-                research_review.track(channel, inviter, scope)
+            if weekly_report.remember_inviter(channel, owner, scope) and owner in config.ALLOWED_USER_IDS:
+                research_review.track(channel, owner, scope)
                 try:
-                    weekly_report.register(controls.store(), channel, inviter, profile)
+                    weekly_report.register(controls.store(), channel, owner, profile)
                 except Exception as exc:
                     log.warning("週報は次の定期確認で登録します (%s)", type(exc).__name__)
         # 成否が分からない投稿の再送を避ける。相談はメンションと本文で始められる。
         sent[channel] = None
         threadstate.update(_KEY, welcome=sent)
+        if proposal:
+            text = "管理チャンネルに設定しました。" if admin else "このチャンネルで研究を始められます。"
+            try:
+                controls.finish_card(client, key, inviter, "setup", card, text)
+            except Exception as exc:
+                log.warning("setup result unconfirmed (%s)", type(exc).__name__)
         try:
             response = slack_delivery.without_retries(client).chat_postMessage(
                 channel=channel, text=TITLE, mrkdwn=False,
@@ -224,32 +251,32 @@ def _start(client, channel, inviter, *, expected=None):
         log.warning("welcome reply unconfirmed for %s (%s)", channel, type(exc).__name__)
 
 
-def offer_setup(client, channel, owner):
+def offer_setup(client, channel, owner, *, thread):
     """招待を受け取れなかったチャンネルで、メンションだけ届いたときに初期設定を補う。"""
     if owner not in config.ALLOWED_USER_IDS or channel == config.ADMIN_CHANNEL_ID:
         return
     info = slack_reader.internal_channel(client, channel)
     if not info or profiles.configured(info) or registry.lookup(channel):
         return
-    choices = []
     if config.ADMIN_CHANNEL_ID:
         text = "チャンネル名で研究フォルダを作り、この研究の記録を始めます。"
-        choices.append(("research", "研究フォルダを作る"))
+        choice = ("research", "研究フォルダを作る")
     elif not config.ADMIN_USER_IDS or owner in config.ADMIN_USER_IDS:
         text = "最初のチャンネルで、改善案や既定モデルの変更を確認できます。"
-        choices.append(("admin", "管理チャンネルにする"))
+        choice = ("admin", "管理チャンネルにする")
     else:
-        text = WAIT_FOR_ADMIN
-    blocks = [plain(text)]
-    if choices:
-        blocks.append(actions("setup", channel, choices))
-    client.chat_postEphemeral(user=owner, channel=channel, text=text, blocks=blocks)
+        return slack_delivery.post_reply(client, channel, thread, WAIT_FOR_ADMIN)
+    with _lock:
+        if channel not in threadstate.get(_KEY).get("welcome", {}):
+            controls.show_card(client, sessions.thread_key(channel, thread), owner, "setup",
+                               title=text, body=text, choices=[choice], values={}, action=choice[0])
 
 
 def respond(client, body):
     channel, owner = body["channel"]["id"], body["user"]["id"]
     action = body["actions"][0]
-    if owner not in config.ALLOWED_USER_IDS or action.get("value") != channel:
+    message = body.get("message", {})
+    if owner not in config.ALLOWED_USER_IDS or not message.get("thread_ts") or not message.get("ts"):
         return
     if action["action_id"] in ("setup_research", "setup_admin"):
-        return _start(client, channel, owner, expected=action["action_id"].removeprefix("setup_"))
+        return _start(client, channel, owner, proposal=(message["thread_ts"], message["ts"], action))

@@ -43,6 +43,7 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual((row["task"], row["next_at"], row["notion"]), ("集計", 123, ""))
         with store._db() as db:
             self.assertEqual(db.execute("SELECT owner FROM weekly WHERE channel='C3'").fetchone()[0], "U1")
+            self.assertEqual(db.execute("SELECT initial_timezone FROM weekly WHERE channel='C3'").fetchone()[0], "UTC")
         self.assertEqual(store.deleted_weekly("U1", "C1", "study"), 4)
         self.assertIsNone(store.deleted_weekly("U2", "C1", "study"))
         self.assertIsNone(store.deleted_weekly("U1", "C2", "study"))
@@ -227,6 +228,43 @@ class StoreTest(unittest.TestCase):
             row = self.store.save(**edit, cancel_due_at=consent)
             self.assertEqual((row["revision"], row["next_at"]), (1, self.due + 86400))
         self.assertEqual(self.store.take_ready(self.due)["run_id"], prepared)
+        self.assertIsNone(self.store.take_ready(self.due))
+
+    def test_equivalent_cron_preserves_the_prepared_run_even_after_cancellation_approval(self):
+        prepared = self.prepare()
+        edit = dict(self.params, job_id=self.job["id"], revision=1, now=self.start + 60,
+                    cancel_due_at=self.due)
+        for cron in ("0  8 * * *", " 00 08 * * * "):
+            job = self.store.save(**dict(edit, cron=cron))
+            self.assertEqual((job["revision"], job["next_at"]), (1, self.due + 86400))
+            self.assertIsNone(self.store.claim(self.start + 61))
+        self.assertEqual(self.store.take_ready(self.due)["run_id"], prepared)
+
+    def test_retry_during_delivery_cannot_discard_the_rest_or_the_receipt(self):
+        prepared = self.prepare()
+        edit = dict(self.params, job_id=self.job["id"], revision=1, now=self.due + 1,
+                    cancel_due_at=self.due, task="変更")
+        for state in ('{"first_ts":"200.1","receipt":null,"text":"続き"}', '{"receipt":"check","text":"照合中"}'):
+            self.store.take_ready(self.due)
+            self.store.save_delivery(prepared, state, retry=True)
+            self.store = Store(self.path)
+            self.store.recover()
+            self.assertEqual(self.store.list(*self.identity)[0]["last_status"], "sending")
+            with self.assertRaises(PendingDelivery):
+                self.store.save(**edit)
+            for action in ("pause", "delete"):
+                with self.assertRaises(PendingDelivery):
+                    self.store.change(self.job["id"], 1, *self.identity, action, self.due, cancel_due_at=self.due)
+        self.assertEqual(self.store.take_ready(self.due)["result"], state)
+        self.store.finish(prepared, "sent")
+        self.assertEqual(self.store.save(**edit)["revision"], 2)
+
+    def test_preflight_retry_can_still_be_cancelled(self):
+        prepared = self.prepare()
+        self.store.take_ready(self.due)
+        self.store.save_delivery(prepared, '{"receipt":null}', retry=True)
+        self.assertEqual(self.store.list(*self.identity)[0]["last_status"], "ready")
+        self.store.change(self.job["id"], 1, *self.identity, "pause", self.due, cancel_due_at=self.due)
         self.assertIsNone(self.store.take_ready(self.due))
 
     def test_recovery_keeps_ready_and_does_not_repeat_interrupted_work(self):

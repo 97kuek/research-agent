@@ -24,6 +24,13 @@ _PENDING = "status IN ('waiting','running','ready','sending')"
 # 部分索引 one_pending_run と同じ条件で候補を絞り、完了した履歴を毎回読まずに済ませる。
 _PENDING_RUNS = "SELECT j.*, r.run_id, r.due_at, r.result " + _CURRENT + " AND " + _PENDING
 _ACTIVE_RUN = "SELECT 1 " + _CURRENT + " AND run_id=? AND status IN ('running','ready','sending')"
+# 再試行待ちでも、一部を送信済みか受領の照合中なら、表示と取消の両方で配信中として扱う。
+_DELIVERY_STATUS = """
+    CASE WHEN r.status='ready' AND json_valid(r.result)
+         THEN CASE WHEN coalesce(json_extract(r.result,'$.first_ts'),json_extract(r.result,'$.receipt')) IS NOT NULL
+                   THEN 'sending' ELSE 'ready' END
+         ELSE r.status END
+"""
 
 
 class PendingDelivery(ValueError):
@@ -98,9 +105,11 @@ def same_schedule(job, values):
     """本人・対象・版の照合後に、実行条件と外部連携を比較する。"""
     # 更新前に出した確認カードも、旧書式との差だけで配信を取り消さない。
     task = _weekly_task(values["task"]) if is_weekly(job) else values["task"]
-    fields = ("cron", "timezone", "lead_minutes", "model", "effort")
+    fields = ("timezone", "lead_minutes", "model", "effort")
     return (job["task"] == task and all(job[k] == values[k] for k in fields)
-            and job["notion"] == values.get("notion", ""))
+            and job["notion"] == values.get("notion", "")
+            and (job["cron"] == values["cron"] or
+                 _schedule(job["cron"], "UTC", 0).expanded == _schedule(values["cron"], "UTC", 0).expanded))
 
 
 def _schedule(cron, timezone, now):
@@ -177,7 +186,7 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS weekly (
                     channel TEXT PRIMARY KEY, owner TEXT, scope TEXT,
-                    registered INTEGER NOT NULL DEFAULT 0, deleted_revision INTEGER
+                    registered INTEGER NOT NULL DEFAULT 0, deleted_revision INTEGER, initial_timezone TEXT
                 );
                 CREATE TABLE IF NOT EXISTS runs (
                     run_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -185,6 +194,7 @@ class Store:
                     status TEXT NOT NULL, result TEXT, UNIQUE(job_id, revision, due_at)
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_run ON runs(job_id) WHERE {_PENDING};
+                CREATE INDEX IF NOT EXISTS latest_run ON runs(job_id, started_at);
             """)
             self._upgrade(db)
 
@@ -195,21 +205,28 @@ class Store:
             db.execute("ALTER TABLE jobs ADD COLUMN notion TEXT NOT NULL DEFAULT ''")
         # 削除者の記録がない旧版も、初回登録済みのチャンネルには週報を復活させない。
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        db.create_function("weekly_id", 1, weekly_id)
         if "weekly_defaults" in tables:
-            db.create_function("weekly_id", 1, weekly_id)
             db.execute("""INSERT INTO weekly(channel, owner, scope, registered)
                           SELECT w.channel, j.owner, j.scope, 1 FROM weekly_defaults w
                           LEFT JOIN jobs j ON j.id=weekly_id(w.channel) AND j.channel=w.channel AND j.thread=''""")
             db.execute("DROP TABLE weekly_defaults")
         if "deleted_weekly" in tables:
-            db.execute("""INSERT OR REPLACE INTO weekly
+            db.execute("""INSERT OR REPLACE INTO weekly(channel, owner, scope, registered, deleted_revision)
                           SELECT channel, owner, scope, 1, revision FROM deleted_weekly""")
             db.execute("DROP TABLE deleted_weekly")
+        if not db.execute("SELECT 1 FROM pragma_table_info('weekly') WHERE name='initial_timezone'").fetchone():
+            db.execute("ALTER TABLE weekly ADD COLUMN initial_timezone TEXT")
+        # 旧版でも、本人が一度も編集していない週報なら登録時のタイムゾーンが分かる。
+        db.execute("""UPDATE weekly SET initial_timezone=(
+                        SELECT timezone FROM jobs WHERE id=weekly_id(weekly.channel) AND revision=1 AND thread=''
+                      ) WHERE registered=1 AND deleted_revision IS NULL AND initial_timezone IS NULL""")
         # 起動時に残っていた旧版の初期登録だけを対象にする。
         legacy = db.execute("""SELECT channel, id FROM jobs JOIN weekly USING(channel)
                             WHERE thread='' AND revision=1 AND (model IS NOT NULL OR effort IS NOT NULL)""")
         self._legacy_weeklies = {r["id"] for r in legacy if r["id"] == weekly_id(r["channel"])}
         self._reset_weekly_models(db)
+
     def _reset_weekly_models(self, db):
         """配信中の週報は終了後にチャンネルの既定へ移し、旧カードは版で失効させる。"""
         if not self._legacy_weeklies:
@@ -271,10 +288,10 @@ class Store:
             raise ValueError("週報の内容、依頼者、チャンネル、作業場を確認してください。")
         with self._db(write=True) as db:
             # 予定を削除しても初期登録した事実だけは残す。登録に失敗すれば両方をロールバックする。
-            if not db.execute("""INSERT INTO weekly(channel,owner,scope,registered) VALUES (?,?,?,1)
-                                 ON CONFLICT(channel) DO UPDATE SET registered=1
+            if not db.execute("""INSERT INTO weekly(channel,owner,scope,registered,initial_timezone) VALUES (?,?,?,1,?)
+                                 ON CONFLICT(channel) DO UPDATE SET registered=1, initial_timezone=excluded.initial_timezone
                                  WHERE registered=0 AND owner=excluded.owner AND scope=excluded.scope""",
-                              (channel, owner, scope)).rowcount:
+                              (channel, owner, scope, timezone)).rowcount:
                 return False
             due = next_time(settings["cron"], settings["timezone"], settings["lead_minutes"], now)
             db.execute("""INSERT INTO jobs VALUES (:id,1,1,:owner,:channel,'',:task,:cron,:timezone,
@@ -292,10 +309,10 @@ class Store:
     def list(self, owner, channel, thread=None):
         """本人の予定をチャンネル全体か、指定した配信先と週報に絞って返す。"""
         with self._db() as db:
-            rows = db.execute("""
+            rows = db.execute(f"""
                 SELECT j.*, r.due_at AS last_due_at,
                     CASE WHEN r.status='running' AND r.revision!=j.revision THEN 'cancelled'
-                         ELSE r.status END AS last_status FROM jobs j
+                         ELSE {_DELIVERY_STATUS} END AS last_status FROM jobs j
                 LEFT JOIN runs r ON r.run_id=(
                     SELECT run_id FROM runs WHERE job_id=j.id ORDER BY started_at DESC, rowid DESC LIMIT 1
                 )
@@ -323,7 +340,8 @@ class Store:
     @staticmethod
     def _cancel_pending(db, job_id, revision, cancel_due_at):
         # 同じ回の準備が終わっても確認は有効。送信に入ったら途中で打ち切らない。
-        pending = db.execute(f"SELECT due_at, status FROM runs WHERE job_id=? AND revision=? AND {_PENDING}",
+        pending = db.execute(f"""SELECT due_at, {_DELIVERY_STATUS} AS status FROM runs r
+                              WHERE job_id=? AND revision=? AND {_PENDING}""",
                              (job_id, revision)).fetchone()
         if pending:
             if pending["status"] == "sending" or pending["due_at"] != cancel_due_at:
@@ -334,7 +352,8 @@ class Store:
                            (job_id, revision, cancel_due_at))
 
     def save(self, *, owner, channel, thread, task, cron, timezone, lead_minutes=0, model, effort,
-             scope, now, job_id=None, revision=None, notion="", cancel_due_at=None, restore_weekly=None):
+             scope, now, job_id=None, revision=None, notion="", cancel_due_at=None, restore_weekly=None,
+             initial_timezone=None):
         destination = channel if thread == "" and job_id == weekly_id(channel) else thread
         if not all(isinstance(v, str) and v.strip() for v in (owner, channel, destination, task, scope)):
             raise ValueError("予定の内容、依頼者、スレッド、作業場を確認してください。")
@@ -343,9 +362,9 @@ class Store:
             if job_id is None and revision is None:
                 if restore_weekly is not None:
                     # 同じ週報を複数のスレッドで提案しても、承認した最初の一件だけが有効。
-                    if not db.execute("""UPDATE weekly SET deleted_revision=NULL
+                    if not db.execute("""UPDATE weekly SET deleted_revision=NULL, initial_timezone=?
                                           WHERE owner=? AND channel=? AND scope=? AND deleted_revision=?""",
-                                      (owner, channel, scope, restore_weekly)).rowcount:
+                                      (initial_timezone or timezone, owner, channel, scope, restore_weekly)).rowcount:
                         raise ValueError("週報の設定が変わりました。最新の予定を確認してください。")
                     job_id, revision, thread = weekly_id(channel), restore_weekly + 1, ""
                 else:
@@ -386,6 +405,15 @@ class Store:
                 db.execute("UPDATE jobs SET active=:active, revision=:revision, next_at=:next_at WHERE id=:id", job)
             return job
 
+    @staticmethod
+    def _run(db, row):
+        job = _job(row)
+        if is_weekly(job):
+            weekly = db.execute("SELECT initial_timezone FROM weekly WHERE channel=?", (job["channel"],)).fetchone()
+            if weekly:
+                job["initial_timezone"] = weekly["initial_timezone"]
+        return job
+
     def claim(self, now):
         """準備を始める1件を予約する。停止中に複数回分がたまっていたら直近の1回だけを選ぶ。"""
         with self._db(write=True) as db:
@@ -398,7 +426,7 @@ class Store:
                 db.execute("UPDATE runs SET status=?, result=NULL WHERE run_id=?",
                            ("running" if retry else "skipped", waiting["run_id"]))
                 if retry:
-                    return _job(waiting)
+                    return self._run(db, waiting)
                 # 期限を過ぎた待機分は finish を通らず、ここで終了する。
                 self._reset_weekly_models(db)
             row = db.execute(f"""
@@ -408,7 +436,7 @@ class Store:
             """, (now,)).fetchone()
             if row is None:
                 return None
-            job = _job(row)
+            job = self._run(db, row)
             # 準備時間が周期より長くても、次回予告した未来の配信を飛ばさない。
             schedule = _schedule(job["cron"], job["timezone"], max(now, job["next_at"]))
             job["next_at"] = schedule.get_next(float)

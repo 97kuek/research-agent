@@ -240,6 +240,7 @@ def preview(client, key, owner, model, effort, target, args, rows, *, before_car
         if not deleted or previous:
             raise ValueError("週報の設定が変わりました。最新の予定を確認してください。")
         values["restore_weekly"] = deleted
+        values["initial_timezone"] = config.SCHEDULE_TIMEZONE
     if previous:
         # カードは依頼を受けたスレッドに出し、配信先は元の予定から引き継ぐ。
         values.update(job_id=previous["id"], revision=previous["revision"], thread=previous["thread"] or thread)
@@ -294,8 +295,7 @@ def _schedule_card(client, key, owner, values, action, *, before_card=None, repl
             pending = _cards(key, "schedule").get(owner, {})
             if (revise_pending and pending.get("action") == "update"
                     and all(pending["values"].get(k) == values[k] for k in ("job_id", "revision", "scope"))):
-                finish_card(client, key, owner, "schedule", pending, note)
-                return CardReceipt(note)
+                return finish_card(client, key, owner, "schedule", pending, note)
             raise ValueError(note)
     profile = profiles.for_channel(client, values["channel"])
     if not profile or scope(profile) != values["scope"]:
@@ -348,8 +348,7 @@ def respond_schedule(client, key, owner, message_ts, action):
         # Slack の一時的な障害で作業場を確認できなければ、本人が同じカードで再試行できる。
         profile = profiles.for_channel(client, channel)
         if profile is None:
-            client.chat_postEphemeral(channel=channel, thread_ts=thread, user=owner,
-                                      text="作業場を確認できません。時間をおいてもう一度ボタンを押してください。")
+            slack_delivery.post_reply(client, channel, thread, "作業場を確認できません。時間をおいてもう一度ボタンを押してください。")
             return
     if "result" not in card and not matching_card(key, owner, "schedule", message_ts, card["token"]):
         return
@@ -392,7 +391,7 @@ def respond_schedule(client, key, owner, message_ts, action):
 
 def _save_result(key, owner, kind, card, text):
     """実行内容を手放し、同じ投稿の表示を直すための情報だけを残す。"""
-    values = {"scope": card["values"]["scope"]}
+    values = {} if kind == "setup" else {"scope": card["values"]["scope"]}
     if kind == "notion":
         values["database"] = card["values"]["args"]["database"]
     with threadstate.edit(key) as state:
@@ -410,10 +409,11 @@ def finish_card(client, key, owner, kind, card, text):
         posted_ts(updated, channel, expected=message_ts)
     except Exception as exc:
         log.warning("%s card update failed (%s)", kind, type(exc).__name__)
-        client.chat_postEphemeral(channel=channel, thread_ts=thread, user=owner,
-                                  text="カードの表示を更新できませんでした。同じボタンで結果を確認できます。")
-    else:
-        matching_card(key, owner, kind, message_ts, card["token"])
+        notice = "カードの表示を更新できませんでした。操作した本人が同じボタンで結果を確認できます。"
+        slack_delivery.post_reply(client, channel, thread, notice)
+        return CardReceipt(notice)
+    matching_card(key, owner, kind, message_ts, card["token"])
+    return CardReceipt(text, message_ts, updated=True)
 
 
 def notion_target(client, owner, channel, grant, *, delivering):
@@ -443,8 +443,7 @@ def respond_notion(client, key, owner, message_ts, action):
             text = card["result"] if scope(profile) == values["scope"] else unknown
         except Exception as exc:
             if slack_delivery.temporary(exc) or isinstance(exc, notion.NotionTemporaryError):
-                client.chat_postEphemeral(channel=channel, thread_ts=thread, user=owner,
-                                          text="接続を確認できません。同じボタンで結果をもう一度確認できます。")
+                slack_delivery.post_reply(client, channel, thread, "接続を確認できません。同じボタンで結果をもう一度確認できます。")
                 return
             text = unknown
         return finish_card(client, key, owner, "notion", card, text)
@@ -467,8 +466,8 @@ def respond_notion(client, key, owner, message_ts, action):
             text = notion.write(client, owner, channel, values["args"], current=current, consume=consume)
         except Exception as exc:
             if (slack_delivery.temporary(exc) or isinstance(exc, notion.NotionTemporaryError)) and match() == card:
-                client.chat_postEphemeral(channel=channel, thread_ts=thread, user=owner,
-                                          text="接続を確認できず、更新前に止まりました。同じボタンでもう一度お試しください。")
+                slack_delivery.post_reply(client, channel, thread,
+                                          "接続を確認できず、更新前に止まりました。同じボタンでもう一度お試しください。")
                 return
             if isinstance(exc, notion.NotionError):
                 text = str(exc)

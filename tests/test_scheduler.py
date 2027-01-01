@@ -90,6 +90,10 @@ class SchedulerTest(SchedulerCase):
             self.turn.assert_not_called()
             self.assertIsNone(self.store.take_ready(due))
             self.assertIn("利用レポート", weekly_report.on_demand(self.store, "U1", "C1", job["scope"]))
+            with mock.patch.object(config, "SCHEDULE_TIMEZONE", "America/New_York"):
+                self.assertIsNone(weekly_report.materials(run, scheduled=True))
+                changed = run | {"timezone": config.SCHEDULE_TIMEZONE}
+                self.assertTrue(weekly_report.materials(changed, scheduled=True))
             for change in (dict(task="今週の進捗を報告"), dict(cron="0 8 * * 5"), dict(model="opus")):
                 with self.subTest(change=change):
                     self.assertTrue(weekly_report.materials(run | change, scheduled=True))
@@ -351,6 +355,9 @@ class SchedulerTest(SchedulerCase):
         self.post.side_effect = ["200.1", SlackApiError("rate limit", {"error": "ratelimited"}), "200.2"]
         self.defer_delivery(self.due)
         self.assertEqual(json.loads(self.saved()[1])["text"], "続き")
+        self.assertEqual(self.store.list("U1", "C1")[0]["last_status"], "sending")
+        with self.assertRaises(scheduler.jobs.PendingDelivery):
+            self.store.change(self.job["id"], 1, "U1", "C1", "100.1", "delete", self.due, cancel_due_at=self.due)
         self.upload.assert_not_called()
         self.store.recover()
         self.deliver(self.store.take_ready(self.due + 30))

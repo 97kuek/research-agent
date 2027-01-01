@@ -269,7 +269,9 @@ class ControlsTest(BotTestCase):
         for checks in ([TimeoutError()], [info, TimeoutError()]):
             with mock.patch.object(self.client, "conversations_info", side_effect=checks):
                 self.press(card)
-            self.assertIn("同じボタン", self.client.chat_postEphemeral.call_args.kwargs["text"])
+            notice = self.client.chat_postMessage.call_args.kwargs
+            self.assertIn("同じボタン", notice["text"])
+            self.assertEqual((notice["channel"], notice["thread_ts"]), ("C1", "100.1"))
             self.client.chat_update.assert_not_called()
             send.assert_not_called()
         self.press(card)
@@ -475,7 +477,8 @@ class ControlsTest(BotTestCase):
         with mock.patch.object(profiles, "for_channel", return_value=None):
             self.press(card)
         self.assertFalse(self.tasks())
-        self.client.chat_postEphemeral.assert_called_once()
+        self.client.chat_postEphemeral.assert_not_called()
+        self.assertIn("作業場を確認できません", self.posted_card()["text"])
         self.client.chat_update.assert_not_called()
         self.press(card)
         self.assertEqual(len(self.tasks()), 1)
@@ -548,7 +551,8 @@ class ControlsTest(BotTestCase):
         saved, = self.tasks()
         shown = update.call_args
         self.assertIn("登録しました", shown.kwargs["text"])
-        self.client.chat_postEphemeral.assert_called_once()
+        self.client.chat_postEphemeral.assert_not_called()
+        self.assertIn("同じボタン", self.posted_card()["text"])
         self.press(card, owner="U2")
         self.press(card, token="wrong")
         self.press(card)
@@ -576,6 +580,30 @@ class ControlsTest(BotTestCase):
         self.press(pending)
         self.assertEqual(self.tasks()[0]["revision"], job["revision"])
         self.assertEqual(store.take_ready(run["due_at"])["run_id"], run["run_id"])
+
+    def test_withdrawn_schedule_revision_updates_history_and_usage_only_after_confirmation(self):
+        from src.usage import thread_usage
+
+        job = self.register_schedule()
+        change = {"job_id": job["id"], "cron": "0 9 * * *"}
+        undo = {"job_id": job["id"], "cron": " 0  8 * * 1-5 "}
+        for failed, ts in ((False, "101"), (True, "102")):
+            self.request("schedule_task", change, ts + ".1", "astra")
+            card = self.posted_card()
+            update = mock.patch.object(self.client, "chat_update", side_effect=TimeoutError()) if failed else nullcontext()
+            with update:
+                self.request("schedule_task", undo, ts + ".2", "opus")
+            latest = threadstate.get(self.KEY)["context"]["exchanges"][-1]["text"]
+            replies = json.loads(thread_usage(self.KEY))["replies"]
+            row, = [r for r in replies if r["message_ts"] == card["ts"]]
+            if failed:
+                self.assertIn("カードの表示を更新できません", latest)
+                self.assertNotIn("すでに月", latest)
+                self.assertEqual(row["model"], config.MODELS["astra"]["id"])
+            else:
+                self.assertIn("すでに月", latest)
+                self.assertEqual(row["model"], config.MODELS["opus"]["id"])
+            self.assertEqual(self.tasks()[0]["revision"], 1)
 
     def test_deleted_weekly_is_manual_until_owner_confirms_reinstatement(self):
         profile = self.research_profile()

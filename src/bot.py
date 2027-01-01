@@ -868,12 +868,12 @@ def on_mention(event, client, context=None):
                 thread.update(model=model or current_model, effort=effort or current_effort)
     if not prompt and not event.get("files"):
         if not (model or effort):
-            return onboarding.offer_setup(client, channel, event["user"])
+            return onboarding.offer_setup(client, channel, event["user"], thread=thread_ts)
         sessions.register(key)
         selected = threadstate.get(key)
         label = MODELS[selected["model"]]["label"]
         text = f"このスレッドでは {label} ({selected['effort']}) を使います。"
-        client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text)
+        slack_delivery.without_retries(client).chat_postMessage(channel=channel, thread_ts=thread_ts, text=text)
         return
     sessions.register(key)
     route(client, event, prompt, model, effort, profile=defaults)
