@@ -5,7 +5,6 @@ import json
 import re
 import shlex
 import shutil
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -20,7 +19,7 @@ from unittest import mock
 from PIL import Image
 from slack_sdk.errors import SlackApiError
 
-from bot_case import config
+from bot_case import config, require_local_socket
 from src import controls, experiment_records, experiment_runner, experiments, figures, gpu
 from src import memory, model_updates, profiles, registry, reply_records, request_tools, sessions
 from src import skill_settings, threadstate
@@ -411,11 +410,7 @@ class ExperimentTest(unittest.TestCase):
             self.poll(recover=True)
 
     def require_reader(self):
-        try:
-            with socket.socket(socket.AF_UNIX) as probe:
-                probe.bind(str(self.root / "probe.sock"))
-        except PermissionError:
-            self.skipTest("この環境ではローカルソケットを開けません。")
+        require_local_socket(self.root)
         self.reader.side_effect = self.serve_reader
 
     def test_report_reads_only_its_own_experiment_thread_and_keeps_the_notebook_factual(self):

@@ -1,7 +1,6 @@
 """0時の予定から研究の現在地まで。架空の実験、Slack とモデルを使う。"""
 
 import json
-import socket
 import sqlite3
 import tempfile
 import unittest
@@ -9,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from bot_case import config
+from bot_case import config, require_local_socket
 from src import controls, experiment_records, experiments, profiles, registry, request_tools
 from src import replies, research_memory, research_review, scheduler, threadstate
 
@@ -17,13 +16,6 @@ MIDNIGHT = 1_800_025_200
 
 
 class ResearchReviewTest(unittest.TestCase):
-    def require_reader(self):
-        try:
-            with socket.socket(socket.AF_UNIX) as probe:
-                probe.bind(str(self.work / "probe.sock"))
-        except PermissionError:
-            self.skipTest("この環境ではローカルソケットを開けません。")
-
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "threads.sqlite3"))
@@ -61,7 +53,7 @@ class ResearchReviewTest(unittest.TestCase):
         threadstate.update(key, experiment=run)
 
     def test_night_preserves_late_comparisons_and_sources_even_when_metrics_need_paging(self):
-        self.require_reader()
+        require_local_socket(self.work)
         rows = [(f"score_{i}", i) for i in range(75)] + [("baseline", 80), ("variant", 87), ("TOP5ACCURACY", 2)]
         rows += [("curve", value) for value in [10, 2, 99] + [12] * 100]
         self.evidence(metrics=rows)
@@ -102,7 +94,7 @@ class ResearchReviewTest(unittest.TestCase):
         self.assertFalse(self.turn.call_args.args[6].request_dir.exists())
 
     def test_night_can_cite_an_intermediate_value_without_expanding_the_initial_summary(self):
-        self.require_reader()
+        require_local_socket(self.work)
         self.evidence(metrics=[("score", n) for n in range(10, 140, 10)])
         observed = []
 

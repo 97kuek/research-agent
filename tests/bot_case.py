@@ -3,6 +3,7 @@
 import importlib
 import logging
 import os
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,16 @@ from uuid import uuid4
 with (mock.patch.dict(os.environ, SLACK_BOT_TOKEN="test", SLACK_APP_TOKEN="test", ALLOWED_USER_IDS="test"),
       mock.patch("dotenv.load_dotenv"), mock.patch("dotenv.dotenv_values", return_value={})):
     from src import approvals, config, sessions, threadstate
+
+
+def require_local_socket(folder):
+    path = folder / "probe.sock"
+    try:
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.bind(str(path))
+    except PermissionError:
+        raise unittest.SkipTest("この環境ではローカルソケットを開けません。") from None
+    path.unlink()
 
 
 def approval_files(folder):
