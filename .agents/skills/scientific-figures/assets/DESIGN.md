@@ -165,6 +165,8 @@ components:
 
 **研究フォルダでの作図**　`assets` を Python の探索先に加え、`import paper` で配色と掲載用のスタイルを読む。`read_research_guide` で実行環境と場所を確認できる。
 
+PDF と PNG は、下の例のように同じ図から一度に書き出す。保存先のフォルダは先に用意する。
+
 以下は研究フォルダで CSV を読む例。同じ対象で測った処理時間と正解率を手法ごとに一行ずつ記録している。原稿に合わせて列名、掲載幅、文字サイズ、記号を選ぶ。
 
 ```python
@@ -179,7 +181,7 @@ import matplotlib.pyplot as plt
 
 with Path(source).open(encoding="utf-8") as f:
     rows = list(csv.DictReader(f))
-width = paper.width_inches(float(width_mm), dpi=300 if Path(output).suffix == ".png" else None)
+width = paper.width_inches(float(width_mm))
 size = 8
 plt.rcParams.update({"font.size": size, "legend.fontsize": size, "axes.labelsize": size,
                      "xtick.labelsize": size, "ytick.labelsize": size})
@@ -201,11 +203,11 @@ ax.set(xlabel="処理時間 (ms)", ylabel="正解率 (%)")
 if len(styles) > 1:
     ax.legend()
 paper.finalize_figure(fig, ax, height="M")
-fig.savefig(output, dpi=300, facecolor="white")
+print(paper.save_pair(fig, output))  # output は拡張子を除いた保存先
 ```
 
-- PNG では保存後の横幅を画素数で確認する。例えば 85 mm・300 dpi なら最低 1,004 px。上の `paper.width_inches` は PNG の端数を切り上げ、PDF では指定した掲載幅を保つ。
+- `paper.save_pair(fig, stem, dpi=300)` は PDF の幅（mm）、TrueType フォントの埋め込みの有無、PNG の画素数を返す。85 mm・300 dpi なら横幅は最低 1,004 px。画像を開いて掲載幅と白黒で確かめる。
 - 白黒での区別を検査できるよう、凡例を別に作る場合も線・点・棒を描くたびに `label=系列名` を渡す。繰り返す名前は凡例で一つにまとめる。値の注記は `gid="value-label"` で枠内に収めやすくなる。
 - 軸、凡例、カラーバーを置いてから `paper.finalize_figure(fig, axes)` に全パネルを渡す。縦横比の自動調整には `aspect="auto"` を使う。正方形の比較図なら `height="SQ"`。軸の範囲や目盛り、文字の重なりと見切れを見直す。混み合うと文字が5 ptまで縮む場合がある。投稿先の下限を割ったら配置を変えて再出力する。
-- 指定幅を保つには通常の `savefig` で保存する。`bbox_inches="tight"` は余白とともにページ幅も変える。出力した PDF の幅を `pdfinfo` などで測る。`pdffonts` では埋め込み欄（`emb`）が全行 `yes` か、投稿先が認める種類かを見る。
+- 指定幅を保つには通常の `savefig` で保存する。`bbox_inches="tight"` は余白とともにページ幅も変える。幅を取得できなければ `pdfinfo` などで測る。投稿時は `pdffonts` などで全書体の埋め込みと種類を照合する。
 - 写真に文字を重ねたら圧縮後も小さな文字が読めるか確かめる。点が多くて表示が重ければ点の層だけを画像化し、軸と文字はベクトルのまま残す。元画像に必要な画素数は掲載幅（mm）÷ 25.4 × 指定の画素密度（ppi）を切り上げる。

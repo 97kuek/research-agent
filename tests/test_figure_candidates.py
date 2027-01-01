@@ -3,6 +3,8 @@
 import hashlib
 import io
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +22,25 @@ class FigureCandidatesTest(unittest.TestCase):
         self.figures = self.run / "figures"
         self.figures.mkdir(parents=True)
         self.image = Image.new("RGBA", (3, 2), (10, 80, 150, 40))
+
+    def test_paper_pair_preserves_the_print_width_and_checks_the_png(self):
+        # 同梱フォントと描画設定を他のテストから分ける。
+        script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import paper
+from matplotlib.figure import Figure
+
+width = paper.width_inches(85)
+fig = Figure(figsize=(width, 2))
+fig.subplots().set_xlabel("検索件数")
+info = paper.save_pair(fig, "figure")
+assert fig.get_figwidth() == width
+assert info["pdf_width_mm"] == 85 and info["pdf_has_fontfile2"]
+assert info["png_pixels"] == (1004, 600)
+"""
+        subprocess.run([sys.executable, "-I", "-c", script, figures.SKILL / "assets"],
+                       cwd=self.root, check=True, env={**os.environ, "MPLCONFIGDIR": str(self.root)})
 
     def test_only_pixels_survive_metadata_stripping(self):
         info = PngImagePlugin.PngInfo()
