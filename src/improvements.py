@@ -5,13 +5,12 @@ import re
 import secrets
 import sqlite3
 from contextlib import closing, contextmanager
-from copy import deepcopy
 from pathlib import Path
 
 from slack_sdk.errors import SlackApiError
 
 from . import slack_delivery, slack_reader
-from .slack_blocks import actions, labeled, plain, posted_ts, proposal_blocks
+from .slack_blocks import actions, labeled, plain, posted_ts, proposal_blocks, same_card
 
 log = logging.getLogger(__name__)
 
@@ -109,17 +108,9 @@ def _posted_card(client, proposal):
             ts = message.get("ts")
             if (message.get("bot_id") != bot_id or message.get("channel", channel) != channel
                     or message.get("hidden") or (message.get("thread_ts") or ts) != ts
-                    or message.get("text") != expected["text"] or not isinstance(ts, str) or not ts):
+                    or not isinstance(ts, str) or not ts):
                 continue
-            # Slack が補うブロック ID とボタンの絵文字設定だけを除き、本文・ボタン・提案 ID を照合する。
-            blocks = deepcopy(message.get("blocks", []))
-            for block in blocks:
-                block.pop("block_id", None)
-                for button in block.get("elements", []):
-                    label = button.get("text", {})
-                    if isinstance(label, dict) and label.get("emoji") is True:
-                        del label["emoji"]
-            if blocks == expected["blocks"]:
+            if same_card(message, **expected):
                 matches.append(ts)
     except Exception as exc:
         log.warning("改善案の投稿を照合できませんでした (%s)", type(exc).__name__)

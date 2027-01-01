@@ -1,6 +1,6 @@
 """Slack の操作カードで共通の本文とボタン。操作の権限は各ハンドラーで照合する。"""
 
-from copy import copy
+from copy import copy, deepcopy
 
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
@@ -22,12 +22,25 @@ def posted_ts(response, channel, *, expected=None):
     return ts
 
 
+def same_card(message, *, text, blocks):
+    """Slack が補う ID と絵文字設定だけを除き、本文とボタンの値を照合する。"""
+    received = deepcopy(message.get("blocks", []))
+    for block in received:
+        block.pop("block_id", None)
+        for button in block.get("elements", []):
+            label = button.get("text", {})
+            if isinstance(label, dict) and label.get("emoji") is True:
+                del label["emoji"]
+    return message.get("text") == text and received == blocks
+
+
 def publish_card(client, channel, thread, ts, *, text, blocks, **post_options):
     """確認中なら同じ投稿を更新する。削除が確認できた場合だけ新しく投稿し直す。"""
     client = without_retries(client)
     if ts:
         try:
-            updated = client.chat_update(channel=channel, ts=ts, text=text, blocks=blocks)
+            metadata = {"metadata": post_options["metadata"]} if "metadata" in post_options else {}
+            updated = client.chat_update(channel=channel, ts=ts, text=text, blocks=blocks, **metadata)
         except SlackApiError as exc:
             if exc.response.get("error") != "message_not_found":
                 raise

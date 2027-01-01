@@ -223,7 +223,7 @@ class FeedbackTest(unittest.TestCase):
             self.api.side_effect = [result]
             with self.assertRaisesRegex(RuntimeError, "非公開"):
                 feedback.approve()
-        self.api.side_effect = [self.private, {"sha": "other"}]
+        self.api.side_effect = [self.private, [], {"sha": "other"}]
         with self.assertRaisesRegex(RuntimeError, "基点"):
             feedback.approve()
         feedback.GITHUB_REPO = "team/other"
@@ -232,11 +232,18 @@ class FeedbackTest(unittest.TestCase):
         self.assertFalse(self.pushes)
 
     def test_retry_verifies_existing_pr_after_response_was_lost(self):
+        for status in ("open", "closed", "merged"):
+            with self.subTest(status=status):
+                self.api.reset_mock()
+                self.pushes.clear()
+                self.retry_existing_pr(status)
+
+    def retry_existing_pr(self, status):
         self.start(remote=True)
         self.write()
         self.show()
         self.api.assert_not_called()
-        self.api.side_effect = [self.private, {"sha": self.base}, [], TimeoutError()]
+        self.api.side_effect = [self.private, [], {"sha": self.base}, TimeoutError()]
         with self.assertRaises(TimeoutError):
             feedback.approve()
         sha = feedback.pending()["commit"]
@@ -244,17 +251,19 @@ class FeedbackTest(unittest.TestCase):
         self.assertNotIn("example.org", str(self.api.call_args))
         self.assertNotIn("秘密", str(self.api.call_args))
         self.assertEqual(self.pushes[0][-1], f"{sha}:refs/heads/{feedback.pending()['branch']}")
-        self.api.side_effect = [self.private, {"sha": self.base}, [
-            {"number": 7, "html_url": "pr", "head": {"sha": sha}, "base": {"ref": "main"}}
-        ]]
-        self.assertEqual(feedback.approve()["commit"], sha)
+        pr = {"number": 7, "html_url": "pr", "head": {"sha": sha}, "base": {"ref": "main"},
+              "state": "open" if status == "open" else "closed",
+              "merged_at": "2026-01-01T00:00:00Z" if status == "merged" else None}
+        self.api.side_effect = [self.private, [pr]]
+        result = feedback.approve()
+        self.assertEqual((result["commit"], result["status"]), (sha, status))
         self.assertEqual(len(self.pushes), 1)
 
     def test_owner_can_close_an_unconfirmed_pr_after_main_moves_and_keep_the_branch(self):
         self.start(remote=True)
         self.write()
         self.show()
-        self.api.side_effect = [self.private, {"sha": self.base}, [], TimeoutError(), self.private, {"sha": "new"}]
+        self.api.side_effect = [self.private, [], {"sha": self.base}, TimeoutError(), self.private, [], {"sha": "new"}]
         with self.assertRaises(TimeoutError):
             feedback.approve(owner="U9")
         saved = feedback.pending()

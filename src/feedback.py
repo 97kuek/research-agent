@@ -267,8 +267,7 @@ def approve(*, owner=None):
         tree, diff = _reviewed(p, worktree)
         if GITHUB_REPO != p["destination"] or enabled() != p["remote"] or bool(GITHUB_REPO) != bool(GITHUB_TOKEN):
             raise RuntimeError("GitHub の設定が不完全か変更されました。破棄してやり直してください。")
-        if enabled():
-            _check_remote(p)
+        existing = _check_remote(p) if enabled() else None
         if not p.get("commit"):
             p["commit"] = _git(REPOSITORY, "commit-tree", tree, "-p", p["base"], "-m", "Update Research Agent")
             _git(REPOSITORY, "update-ref", f"refs/heads/{p['branch']}", p["commit"])
@@ -276,38 +275,40 @@ def approve(*, owner=None):
             state_file.write(path, state)
         result = {"branch": p["branch"], "commit": p["commit"], "diff": diff}
         if enabled():
-            result.update(_publish(p))
+            pr = existing or _publish(p)
+            status = "merged" if pr.get("merged_at") or pr.get("merged") else pr["state"]
+            result.update(number=pr["number"], url=pr["html_url"], status=status)
         state_file.write(path, {})
         _remove(worktree)
         return result
 
 
 def _check_remote(p):
+    """同じ変更の PR は main が進んだ後も参照できる。新規作成時だけ基点を照合する。"""
     if not re.fullmatch(r"[\w-]+/[\w.-]+", GITHUB_REPO, re.ASCII):
         raise RuntimeError("GITHUB_REPO は owner/name を指定してください。")
     repo = _api("GET", "")
     if (repo.get("private") is not True or repo.get("visibility", "private") != "private"
             or repo.get("full_name", "").lower() != GITHUB_REPO.lower()):
         raise RuntimeError("指定された非公開 GitHub リポジトリを確認できません。")
+    owner = GITHUB_REPO.split("/")[0]
+    prs = _api("GET", f"/pulls?state=all&head={owner}:{p['branch']}")
+    if prs:
+        pr = prs[0]
+        if not p.get("commit") or pr["head"]["sha"] != p["commit"] or pr["base"]["ref"] != "main":
+            raise RuntimeError("同じ名前の別の PR が見つかりました。")
+        return pr
     if _api("GET", "/commits/main").get("sha") != p["base"]:
         raise RuntimeError("GitHub の main と変更の基点が異なります。管理者が版を確認してください。")
 
 
 def _publish(p):
     branch = p["branch"]
-    owner = GITHUB_REPO.split("/")[0]
-    prs = _api("GET", f"/pulls?state=all&head={owner}:{branch}")
-    if prs:
-        pr = prs[0]
-        if pr["head"]["sha"] != p["commit"] or pr["base"]["ref"] != "main":
-            raise RuntimeError("同じ名前の別の PR が見つかりました。")
-    else:
-        _git(REPOSITORY, "push", "-q", f"https://github.com/{GITHUB_REPO}.git", f"{p['commit']}:refs/heads/{branch}")
-        pr = _api("POST", "/pulls", {
-            "title": "Research Agent の改善案", "head": branch, "base": "main",
-            "body": "管理者が差分を確認した変更です。本番への反映は別途行ってください。",
-        })
-    return {"number": pr["number"], "url": pr["html_url"]}
+    _git(REPOSITORY, "push", "-q", f"https://github.com/{GITHUB_REPO}.git", f"{p['commit']}:refs/heads/{branch}")
+    return _api("POST", "/pulls", {
+        "title": "Research Agent の改善案", "head": branch, "base": "main",
+        "body": "管理者が差分を確認した変更です。本番への反映は別途行ってください。",
+    })
 
 
 def discard(*, reviewed=False):

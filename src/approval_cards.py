@@ -7,8 +7,8 @@ from collections import defaultdict
 
 from . import approvals, config, feedback, sessions, slack_reader, threadstate
 from .config import APPROVE_ACTION, DIFF_MAX_LEN, REJECT_ACTION
-from .slack_blocks import actions, labeled, plain, publish_card
-from .slack_delivery import post_chunks, post_reply, without_retries
+from .slack_blocks import actions, labeled, plain, publish_card, same_card
+from .slack_delivery import not_sent, post_chunks, post_reply, without_retries
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +29,23 @@ def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
     if refresh:
         is_error = interrupted or card.get("incomplete", False)
 
+    def metadata(receipt):
+        return {"event_type": "research_agent_feedback", "event_payload": {"receipt": receipt}}
+
+    if card.get("receipt"):
+        # 前回の送信直後に履歴が追い付かなかった場合、同じ投稿を更新する。
+        try:
+            previous = slack_reader.report_message(client, channel, thread_ts, metadata(card["receipt"]))
+        except Exception:
+            post_reply(client, channel, thread_ts, "前回の投稿を確認できません。時間をおいて「差分を再表示」と返信してください。")
+            return
+        if previous:
+            card["ts"] = previous["ts"]
+        elif not refresh and not card.get("ts"):
+            post_reply(client, channel, thread_ts, "差分の投稿を確認できません。「差分を再表示」と返信してください。")
+            return
+        del card["receipt"]
+
     def publish(text, *, diff="", review=None, retry=False):
         token = secrets.token_hex(16)
         choices = []
@@ -39,7 +56,21 @@ def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
         choices.append(("reject", "修正案を破棄"))
         blocks = [plain(diff)] if diff and len(diff) <= DIFF_MAX_LEN else []
         blocks.extend([plain(text), actions("feedback", token, choices)])
-        ts = publish_card(client, channel, thread_ts, card.get("ts"), text=text, blocks=blocks)
+        # 送信前の記録には承認用の token を持たせない。履歴で差分とボタンを確認してから有効にする。
+        card["receipt"] = token
+        threadstate.update(key, feedback_card=dict(ts=card.get("ts"), branch=pending["branch"],
+                                                   incomplete=is_error, receipt=token))
+        try:
+            ts = publish_card(client, channel, thread_ts, card.get("ts"), text=text, blocks=blocks,
+                              metadata=metadata(token))
+        except Exception as exc:
+            if not_sent(exc):
+                del card["receipt"]
+                raise
+            message = slack_reader.report_message(client, channel, thread_ts, metadata(token))
+            if not message or not same_card(message, text=text, blocks=blocks):
+                raise
+            ts = message["ts"]
         if review:
             feedback.mark_shown(diff)
         threadstate.update(key, feedback_card=dict(ts=ts, token=token, branch=pending["branch"],
@@ -72,6 +103,10 @@ def post_proposal(client, channel, thread_ts, is_error, *, refresh=False):
             lines.insert(0, labeled("差分の全文", filename))
         publish("\n\n".join(lines), diff=diff, review=review)
     except Exception as exc:
+        if card.get("receipt"):
+            log.warning("feedback card unconfirmed (%s)", type(exc).__name__)
+            post_reply(client, channel, thread_ts, "差分の投稿を確認できません。「差分を再表示」と返信してください。")
+            return
         unsupported = isinstance(exc, feedback.UnsupportedChange)
         if not unsupported:
             log.exception("failed to post proposal")
@@ -118,7 +153,8 @@ def finish_feedback(client, key, card, action, user):
         if action == "feedback_approve":
             saved = feedback.approve(owner=user)
             if saved.get("url"):
-                text = f"<{saved['url']}|PR #{saved['number']}> 作成済み\n反映は管理者が行います。"
+                status = {"open": "確認待ち", "merged": "マージ済み", "closed": "未マージで終了"}
+                text = f"<{saved['url']}|PR #{saved['number']}> {status[saved['status']]}"
             else:
                 text = labeled("ローカルに保存済み", f"`{saved['branch']}`")
             if (diff := saved.get("diff")) and len(diff) <= DIFF_MAX_LEN:
