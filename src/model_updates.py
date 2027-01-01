@@ -69,7 +69,7 @@ def _available(candidate, effort):
     else:
         cmd = [config.CLAUDE_BIN, "-p", "--model", model, "--effort", effort, "--tools", "",
                "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--output-format", "json"]
-    usage = Usage(None, model, effort, None, False, probe_provider=candidate["provider"])
+    usage = Usage(None, model, effort, task="probe", probe_provider=candidate["provider"])
     available = False
     try:
         with tempfile.TemporaryDirectory() as folder:

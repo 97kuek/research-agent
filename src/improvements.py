@@ -179,20 +179,24 @@ class Improvements:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.row_factory = sqlite3.Row
-            db.execute("""CREATE TABLE IF NOT EXISTS improvements (
-                id TEXT PRIMARY KEY, admin TEXT NOT NULL, source TEXT NOT NULL,
-                reason TEXT NOT NULL, instruction TEXT NOT NULL, message_ts TEXT,
-                state TEXT NOT NULL DEFAULT 'pending', created INTEGER DEFAULT (unixepoch()),
-                reviewer TEXT, reviewed INTEGER, undone_by TEXT, undone INTEGER,
-                UNIQUE(admin, message_ts)
-            )""")
             if write:
                 db.execute("BEGIN IMMEDIATE")
+            if not db.execute("PRAGMA user_version").fetchone()[0]:
+                if not write:
+                    db.execute("BEGIN IMMEDIATE")
+                db.execute("""CREATE TABLE IF NOT EXISTS improvements (
+                    id TEXT PRIMARY KEY, admin TEXT NOT NULL, source TEXT NOT NULL,
+                    reason TEXT NOT NULL, instruction TEXT NOT NULL, message_ts TEXT,
+                    state TEXT NOT NULL DEFAULT 'pending', created INTEGER DEFAULT (unixepoch()),
+                    reviewer TEXT, reviewed INTEGER, undone_by TEXT, undone INTEGER,
+                    UNIQUE(admin, message_ts)
+                )""")
                 # 保存済みの承認・カード ID を維持したまま初回だけ列を足す。
                 columns = {row["name"] for row in db.execute("PRAGMA table_info(improvements)")}
                 for column in ("target_id", "target_scope", "previous", "requester"):
                     if column not in columns:
                         db.execute(f"ALTER TABLE improvements ADD COLUMN {column} TEXT")
+                db.execute("PRAGMA user_version=1")
             yield db
 
     def proposal_source(self, client, channel):

@@ -17,14 +17,14 @@ def _db():
     if not path.exists():
         path.touch(mode=0o600)
     with closing(sqlite3.connect(path)) as db, db:
-        db.executescript("""
-            BEGIN IMMEDIATE;
-            CREATE TABLE IF NOT EXISTS replies (
-                channel TEXT, thread_ts TEXT, message_ts TEXT, reply_id TEXT, PRIMARY KEY (channel, message_ts));
-        """)
-        # 以前の回答に ID を推測で割り当てない。
-        if "reply_id" not in {row[1] for row in db.execute("PRAGMA table_info(replies)")}:
-            db.execute("ALTER TABLE replies ADD COLUMN reply_id TEXT")
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("PRAGMA user_version").fetchone()[0]:
+            db.execute("""CREATE TABLE IF NOT EXISTS replies (
+                channel TEXT, thread_ts TEXT, message_ts TEXT, reply_id TEXT, PRIMARY KEY (channel, message_ts))""")
+            # 以前の回答に ID を推測で割り当てない。
+            if "reply_id" not in {row[1] for row in db.execute("PRAGMA table_info(replies)")}:
+                db.execute("ALTER TABLE replies ADD COLUMN reply_id TEXT")
+            db.execute("PRAGMA user_version=1")
         yield db
 
 

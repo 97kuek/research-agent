@@ -56,9 +56,12 @@ class ReplyRecordsTest(BotTestCase):
                 self.client.chat_postMessage.assert_called_once()
                 self.client.reset_mock()
         self.assertFalse(self.db.exists())
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("CREATE TABLE replies(channel,thread_ts,message_ts,PRIMARY KEY(channel,message_ts))")
+            db.execute("INSERT INTO replies VALUES ('C1','100.1','100.2')")
         self.client.chat_postMessage.side_effect = [
             self.bot.SlackApiError("Slack", {"error": "invalid_blocks"}), {"ts": "200.1"}]
-        usage = self.bot.Usage("C1:100.1", "opus", "high", None, False)
+        usage = self.bot.Usage("C1:100.1", "opus", "high")
         text = "本文" * 1700
         usage.finish(False)
         self.bot.post_reply(self.client, "C1", "100.1", text, **usage.reply_fields())
@@ -67,7 +70,7 @@ class ReplyRecordsTest(BotTestCase):
         self.assertNotIn(usage.reply_id, str(last))
         self.assertEqual(last, dict(channel="C1", thread_ts="100.1", text=f"{text}\n\n{usage.footer}"))
         record = json.loads((self.folder / "usage.jsonl").read_text())
-        self.assertEqual(self.rows("SELECT reply_id FROM replies"), [(record["reply_id"],)])
+        self.assertEqual(self.rows("SELECT reply_id FROM replies ORDER BY message_ts"), [(None,), (record["reply_id"],)])
         self.assertNotIn("本文", str(record))
         self.assertNotIn("本文".encode(), self.db.read_bytes())
 
