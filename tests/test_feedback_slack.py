@@ -34,9 +34,12 @@ class FeedbackSlackTest(BotTestCase):
         self.diff = "diff --git a/README.md b/README.md\n+表示例 <@U1> ```"
         self.snapshot = self.enterContext(mock.patch.object(feedback, "_snapshot", return_value=("tree", self.diff, [])))
 
+    def set_draft(self, draft):
+        feedback.state_file.write(self.folder / "state-C9.json", {"pending": draft} if draft else {})
+
     def begin(self, thread=KEY, permalink="", *, remote=False):
-        feedback._save({"pending": {"thread": thread, "branch": "feedback/test", "remote": remote,
-                                    "destination": "team/bot" if remote else "", "permalink": permalink}})
+        self.set_draft({"thread": thread, "branch": "feedback/test", "remote": remote,
+                        "destination": "team/bot" if remote else "", "permalink": permalink})
 
     def click(self, action, *, user="U9", channel="C9", ts=None, thread="200.1"):
         proposal = action["action_id"].startswith("improvement_")
@@ -139,10 +142,10 @@ class FeedbackSlackTest(BotTestCase):
         pending = feedback.pending()
         for change in ({"branch": "feedback/another"}, {"review": {"shown": True, "digest": "different"}}):
             with self.subTest(draft=change):
-                feedback._save({"pending": {**pending, **change}})
+                self.set_draft({**pending, **change})
                 self.click(action, ts=ts)
                 self.save.assert_not_called()
-        feedback._save({"pending": pending})
+        self.set_draft(pending)
         with mock.patch.object(self.client, "conversations_info", return_value={
             "channel": {"id": "C9", "is_member": True, "is_ext_shared": True}
         }):
@@ -193,7 +196,7 @@ class FeedbackSlackTest(BotTestCase):
 
     def test_unconfirmed_pr_can_be_closed_only_by_the_approver_with_the_new_button(self):
         def interrupted(*, owner):
-            feedback._save({"pending": {**feedback.pending(), "commit": "abc", "approved_by": owner}})
+            self.set_draft({**feedback.pending(), "commit": "abc", "approved_by": owner})
             raise TimeoutError()
 
         self.enterContext(mock.patch.object(config, "ALLOWED_USER_IDS", {"U8", "U9"}))
@@ -229,7 +232,7 @@ class FeedbackSlackTest(BotTestCase):
         with mock.patch.object(self.client, "chat_update", side_effect=TimeoutError()) as failed:
             self.click(action, ts=ts)
         self.assertIn("結果の表示だけ", self.client.chat_postEphemeral.call_args.kwargs["text"])
-        feedback._save({})
+        self.set_draft(None)
         self.click(action, ts=ts)
         self.click(action, ts=ts)
         self.save.assert_called_once()

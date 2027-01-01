@@ -41,18 +41,18 @@ def enabled():
     return bool(GITHUB_TOKEN and GITHUB_REPO)
 
 
-def _paths():
-    """管理先を替えても古い作業を保持し、元のチャンネルに戻したときだけ再開する。"""
+def _load():
+    """操作の開始時に、管理先とその作業コピー・確認状況をまとめて確定する。"""
     channel = config.ADMIN_CHANNEL_ID
-    if not channel:
-        return STATE_FILE, WORKTREE
-    if not re.fullmatch(r"[CG][A-Z0-9]+", channel):
+    if channel and not re.fullmatch(r"[CG][A-Z0-9]+", channel):
         raise ValueError("管理チャンネル ID を確認してください。")
     # 旧版で開始した作業は Git の登録先を動かさずに引き継ぐ。
-    previous = state_file.read(STATE_FILE).get("pending")
-    if previous and previous["thread"].startswith(channel + ":"):
-        return STATE_FILE, WORKTREE
-    return STATE_FILE.with_stem(f"state-{channel}"), WORKTREE.with_name(f"worktree-{channel}")
+    state = state_file.read(STATE_FILE)
+    previous = state.get("pending")
+    if not channel or (previous and previous["thread"].startswith(channel + ":")):
+        return STATE_FILE, WORKTREE, state
+    path = STATE_FILE.with_stem(f"state-{channel}")
+    return path, WORKTREE.with_name(f"worktree-{channel}"), state_file.read(path)
 
 
 def matches_card(draft, key, card, owner):
@@ -64,7 +64,8 @@ def matches_card(draft, key, card, owner):
 
 
 def pending():
-    return _load().get("pending")
+    _, _, state = _load()
+    return state.get("pending")
 
 
 def start(thread, permalink):
@@ -72,8 +73,8 @@ def start(thread, permalink):
     with _lock:
         if config.ADMIN_CHANNEL_ID and not thread.startswith(config.ADMIN_CHANNEL_ID + ":"):
             raise ValueError("現在の管理チャンネルから依頼してください。")
-        _, worktree = _paths()
-        if current := pending():
+        path, worktree, state = _load()
+        if current := state.get("pending"):
             return current
         base = _git(ROOT_DIR, "rev-parse", "HEAD")
         if not REPOSITORY.exists():
@@ -82,7 +83,7 @@ def start(thread, permalink):
             _remove(worktree)
         _git(REPOSITORY, "fetch", "-q", "--no-tags", str(ROOT_DIR), base)
         _git(REPOSITORY, "worktree", "add", "-q", "--detach", str(worktree), base)
-        _save({"pending": {
+        state_file.write(path, {"pending": {
             "thread": thread, "permalink": permalink, "base": base, "branch": f"feedback/{secrets.token_hex(8)}",
             "destination": GITHUB_REPO, "remote": enabled(), "session": None,
         }})
@@ -99,13 +100,13 @@ def session(model, effort):
 
 def set_session(session_id, model, effort):
     with _lock:
-        state = _load()
+        path, _, state = _load()
         state["pending"].update(session=session_id, model=model, effort=effort)
-        _save(state)
+        state_file.write(path, state)
 
 
 def profile(base):
-    _, worktree = _paths()
+    _, worktree, _ = _load()
     settings = base_settings()
     settings["autoMemoryEnabled"] = False
     permissions = settings.setdefault("permissions", {})
@@ -159,9 +160,8 @@ def _remove(worktree):
     _git(REPOSITORY, "worktree", "remove", "--force", str(worktree))
 
 
-def _snapshot(p):
+def _snapshot(p, worktree):
     """作業コピーの全変更を点検して、固定したツリーから表示する差分を作る。"""
-    _, worktree = _paths()
     _check_worktree(worktree)
     if _git(worktree, "rev-parse", "HEAD") != p["base"]:
         raise RuntimeError("変更の基点が変わりました。破棄してやり直してください。")
@@ -223,38 +223,38 @@ def _digest(diff):
 def proposal():
     """提示済みのファイルと差分が同じ場合だけ、前回の確認を引き継ぐ。"""
     with _lock:
-        state = _load()
+        path, worktree, state = _load()
         p = state["pending"]
         if p.get("commit"):
             raise RuntimeError("承認済みの変更です。")
         previous = p.pop("review", None)
         if previous:
-            _save(state)  # 差分の検査中に中断しても、古いボタンで保存させない。
-        tree, diff, broken = _snapshot(p)
+            state_file.write(path, state)  # 差分の検査中に中断しても、古いボタンで保存させない。
+        tree, diff, broken = _snapshot(p, worktree)
         if diff and not broken:
             digest = _digest(diff)
             shown = previous == {"tree": tree, "digest": digest, "shown": True}
             p["review"] = dict(tree=tree, digest=digest, shown=shown)
-            _save(state)
+            state_file.write(path, state)
         return diff, broken
 
 
 def mark_shown(diff):
     """Slack に差分の全文を届けた後にのみ呼ぶ。"""
     with _lock:
-        state = _load()
+        path, _, state = _load()
         review = state["pending"].get("review")
         if not review or review["digest"] != _digest(diff):
             raise RuntimeError("提示した差分が一致しません。")
         review["shown"] = True
-        _save(state)
+        state_file.write(path, state)
 
 
-def _reviewed(p):
+def _reviewed(p, worktree):
     review = p.get("review")
     if not review or not review["shown"]:
         raise RuntimeError("全文を提示した有効な差分がありません。")
-    tree, diff, broken = _snapshot(p)
+    tree, diff, broken = _snapshot(p, worktree)
     if broken or tree != review["tree"] or _digest(diff) != review["digest"]:
         raise RuntimeError("提示後に変更がありました。差分を再確認してください。")
     return tree, diff
@@ -262,9 +262,9 @@ def _reviewed(p):
 
 def approve(*, owner=None):
     with _lock:
-        state = _load()
+        path, worktree, state = _load()
         p = state["pending"]
-        tree, diff = _reviewed(p)
+        tree, diff = _reviewed(p, worktree)
         if GITHUB_REPO != p["destination"] or enabled() != p["remote"] or bool(GITHUB_REPO) != bool(GITHUB_TOKEN):
             raise RuntimeError("GitHub の設定が不完全か変更されました。破棄してやり直してください。")
         if enabled():
@@ -273,12 +273,11 @@ def approve(*, owner=None):
             p["commit"] = _git(REPOSITORY, "commit-tree", tree, "-p", p["base"], "-m", "Update Research Agent")
             _git(REPOSITORY, "update-ref", f"refs/heads/{p['branch']}", p["commit"])
             p["approved_by"] = owner
-            _save(state)
+            state_file.write(path, state)
         result = {"branch": p["branch"], "commit": p["commit"], "diff": diff}
         if enabled():
             result.update(_publish(p))
-        _, worktree = _paths()
-        _save({})
+        state_file.write(path, {})
         _remove(worktree)
         return result
 
@@ -313,39 +312,29 @@ def _publish(p):
 
 def discard(*, reviewed=False):
     with _lock:
-        p = pending()
+        path, worktree, state = _load()
+        p = state.get("pending")
         if not p or p.get("commit"):
             raise RuntimeError("破棄できる修正案を確認できません。")
         if reviewed:
-            _reviewed(p)
-        _, worktree = _paths()
+            _reviewed(p, worktree)
         if worktree.exists():
             _remove(worktree)
-        _save({})
+        state_file.write(path, {})
 
 
 def close_saved(commit, owner):
     """PR の結果が不明な依頼を閉じる。保存済みのブランチと GitHub には触れない。"""
     with _lock:
-        p = pending()
+        path, worktree, state = _load()
+        p = state.get("pending")
         if (not p or not commit or p.get("commit") != commit or not p["remote"]
                 or p.get("approved_by") not in (None, owner)
                 or _git(REPOSITORY, "rev-parse", "--verify", f"refs/heads/{p['branch']}") != commit):
             raise RuntimeError("保存したブランチか承認者を確認できません。")
-        _, worktree = _paths()
         if worktree.exists():
             _remove(worktree)
-        _save({})
-
-
-def _load():
-    path, _ = _paths()
-    return state_file.read(path)
-
-
-def _save(state):
-    path, _ = _paths()
-    state_file.write(path, state)
+        state_file.write(path, {})
 
 
 def _git(cwd, *args):

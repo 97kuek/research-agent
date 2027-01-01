@@ -17,6 +17,8 @@ log = logging.getLogger(__name__)
 
 # 上限に達したら既存の指示を黙って落とさず、管理者に取り消しを依頼する。
 SCOPE_LIMIT = 1200
+# 新規案は提案元、編集と削除は変更元の指示 ID で同じ申請を判定する。
+_SAME_REQUEST = """state=:state AND target_id IS :target_id AND (source=:source OR :target_id IS NOT NULL)"""
 _LABELS = {"source": "提案元だけに適用", "all": "全チャンネルに適用", "reject": "却下", "undo": "適用を取り消す",
            "code": "修正案を作る"}
 _CHOICES = {"pending": ("source", "all", "reject"), "proposed": ("code", "reject"),
@@ -268,10 +270,9 @@ class Improvements:
             # Slack の照会は書き込みロックの外で行い、予約時に重複を再確認する。
             if self.path.exists():
                 with self._db() as db:
-                    rows = db.execute("""SELECT * FROM improvements WHERE admin=:admin AND state=:state
+                    matches = db.execute(f"""SELECT id, admin, state, message_ts FROM improvements WHERE admin=:admin
                         AND instruction=:instruction AND message_ts IS NOT NULL
-                        AND (source=:source OR :target_id IS NOT NULL)""", proposal).fetchall()
-                matches = [r for r in rows if dict(r).get("target_id") == target_id]
+                        AND {_SAME_REQUEST}""", proposal).fetchall()
                 if self._retire_deleted(client, matches):
                     # 削除の照会中に提案元が非公開に変わった場合も、再掲前に止める。
                     try:
@@ -292,8 +293,8 @@ class Improvements:
                     proposal.update(target_scope=target["state"], previous=target["instruction"])
                 if before_submit and (status := before_submit(source)):
                     return status, ""
-                existing = db.execute("""SELECT state FROM improvements WHERE admin=:admin AND instruction=:instruction
-                    AND (state=:state AND target_id IS :target_id AND (source=:source OR :target_id IS NOT NULL)
+                existing = db.execute(f"""SELECT state FROM improvements WHERE admin=:admin AND instruction=:instruction
+                    AND (({_SAME_REQUEST})
                          OR (:state='pending' AND (state='all' OR (source=:source AND state='source'))))
                     ORDER BY state""", proposal).fetchone()
                 if existing:
