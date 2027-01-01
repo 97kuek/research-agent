@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sqlite3
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -15,12 +16,15 @@ _INVITERS = "_weekly_inviters"
 
 
 def remember_inviter(channel, owner, scope):
-    """週報の登録前に停止しても、棚卸しの直近の利用者に登録者を替えない。"""
-    with threadstate.edit(_INVITERS) as inviters:
-        if channel in inviters:
-            return False
-        inviters[channel] = {"owner": owner, "scope": scope}
-    return True
+    """予定 DB が使えない間だけ、従来の保管場所に招待者を退避する。"""
+    if channel in threadstate.get(_INVITERS):
+        return False
+    try:
+        return controls.store().remember_inviter(channel, owner, scope)
+    except (OSError, sqlite3.Error):
+        with threadstate.edit(_INVITERS) as inviters:
+            inviters.setdefault(channel, {"owner": owner, "scope": scope})
+        return True
 
 
 def register(store, channel, owner, profile):
@@ -32,9 +36,14 @@ def register(store, channel, owner, profile):
 
 def sync(client, store):
     """既存の研究と、招待時に登録できなかった研究を補う。停止・削除した予定には触れない。"""
-    targets = threadstate.review_targets()
+    if threadstate.get(_INVITERS):
+        with threadstate.edit(_INVITERS) as inviters:
+            for channel, state in inviters.items():
+                store.remember_inviter(channel, state["owner"], state["scope"])
+            inviters.clear()
     # 招待者の記録がない旧版の研究だけ、従来の棚卸し対象から週報を作る。
-    targets.update(threadstate.get(_INVITERS))
+    targets = threadstate.review_targets()
+    targets.update(store.weekly_inviters())
     for channel in targets.keys() - store.weekly_defaults():
         try:
             state = targets[channel]

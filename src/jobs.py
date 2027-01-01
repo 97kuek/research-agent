@@ -140,6 +140,7 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as db:
             db.executescript(f"""
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY, revision INTEGER NOT NULL, active INTEGER NOT NULL,
                     owner TEXT NOT NULL, channel TEXT NOT NULL, thread TEXT NOT NULL,
@@ -147,9 +148,9 @@ class Store:
                     lead_minutes INTEGER NOT NULL, model TEXT, effort TEXT, scope TEXT NOT NULL,
                     next_at REAL NOT NULL, notion TEXT NOT NULL DEFAULT ''
                 );
-                CREATE TABLE IF NOT EXISTS weekly_defaults (channel TEXT PRIMARY KEY);
-                CREATE TABLE IF NOT EXISTS deleted_weekly (
-                    channel TEXT PRIMARY KEY, owner TEXT NOT NULL, scope TEXT NOT NULL, revision INTEGER NOT NULL
+                CREATE TABLE IF NOT EXISTS weekly (
+                    channel TEXT PRIMARY KEY, owner TEXT, scope TEXT,
+                    registered INTEGER NOT NULL DEFAULT 0, deleted_revision INTEGER
                 );
                 CREATE TABLE IF NOT EXISTS runs (
                     run_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -160,18 +161,32 @@ class Store:
                 DROP INDEX IF EXISTS one_active_run;
             """)
             if not db.execute("SELECT 1 FROM pragma_table_info('jobs') WHERE name='notion'").fetchone():
-                db.execute("BEGIN IMMEDIATE")
-                if not db.execute("SELECT 1 FROM pragma_table_info('jobs') WHERE name='notion'").fetchone():
-                    db.execute("ALTER TABLE jobs ADD COLUMN notion TEXT NOT NULL DEFAULT ''")
-            # 旧版で初回に作ったままの週報だけ、CLI 固有の初期値を解除する。
-            # 確認待ちの旧カードは版で失効させ、配信中の回がある場合は次回の照合に回す。
-            legacy = db.execute("""SELECT channel, id FROM jobs JOIN weekly_defaults USING(channel)
+                db.execute("ALTER TABLE jobs ADD COLUMN notion TEXT NOT NULL DEFAULT ''")
+            # 削除者の記録がない旧版も、初回登録済みのチャンネルには週報を復活させない。
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "weekly_defaults" in tables:
+                db.execute("""INSERT INTO weekly(channel, owner, scope, registered)
+                              SELECT w.channel, j.owner, j.scope, 1 FROM weekly_defaults w
+                              LEFT JOIN jobs j ON j.channel=w.channel AND j.thread=''""")
+                db.execute("DROP TABLE weekly_defaults")
+            if "deleted_weekly" in tables:
+                db.execute("""INSERT OR REPLACE INTO weekly
+                              SELECT channel, owner, scope, 1, revision FROM deleted_weekly""")
+                db.execute("DROP TABLE deleted_weekly")
+            # 起動時に残っていた旧版の初期登録だけを対象にする。
+            legacy = db.execute("""SELECT channel, id FROM jobs JOIN weekly USING(channel)
                                 WHERE thread='' AND revision=1 AND (model IS NOT NULL OR effort IS NOT NULL)""")
-            for row in legacy.fetchall():
-                if row["id"] == weekly_id(row["channel"]):
-                    db.execute(f"""UPDATE jobs SET model=NULL, effort=NULL, revision=revision+1
-                                  WHERE id=? AND revision=1 AND NOT EXISTS (
-                                    SELECT 1 FROM runs WHERE job_id=jobs.id AND {_PENDING})""", (row["id"],))
+            self._legacy_weeklies = {r["id"] for r in legacy if r["id"] == weekly_id(r["channel"])}
+            self._reset_weekly_models(db)
+
+    def _reset_weekly_models(self, db):
+        """配信中の週報は終了後にチャンネルの既定へ移し、旧カードは版で失効させる。"""
+        for job_id in self._legacy_weeklies.copy():
+            if db.execute(f"SELECT 1 FROM runs WHERE job_id=? AND {_PENDING}", (job_id,)).fetchone():
+                continue
+            db.execute("UPDATE jobs SET model=NULL, effort=NULL, revision=revision+1 WHERE id=? AND revision=1",
+                       (job_id,))
+            self._legacy_weeklies.remove(job_id)
 
     @contextmanager
     def _db(self, *, write=False):
@@ -199,9 +214,19 @@ class Store:
                     OR jobs.timezone!=excluded.timezone
             """, (REVIEW_JOB, owner, channel, REVIEW_JOB, cron, timezone, REVIEW_JOB, due))
 
+    def remember_inviter(self, channel, owner, scope):
+        """招待から初回登録までに停止しても、最初の招待者と作業場を保つ。"""
+        with self._db(write=True) as db:
+            return bool(db.execute("INSERT INTO weekly(channel,owner,scope) VALUES (?,?,?) ON CONFLICT DO NOTHING",
+                                   (channel, owner, scope)).rowcount)
+
+    def weekly_inviters(self):
+        with self._db() as db:
+            return {row["channel"]: dict(row) for row in db.execute("SELECT * FROM weekly WHERE registered=0")}
+
     def weekly_defaults(self):
         with self._db() as db:
-            return {row["channel"] for row in db.execute("SELECT channel FROM weekly_defaults")}
+            return {row["channel"] for row in db.execute("SELECT channel FROM weekly WHERE registered=1")}
 
     def ensure_weekly(self, *, owner, channel, scope, timezone, now):
         """チャンネルに週報を一度だけ登録する。以降の変更・停止・削除は本人の設定を保つ。"""
@@ -210,7 +235,10 @@ class Store:
             raise ValueError("週報の内容、依頼者、チャンネル、作業場を確認してください。")
         with self._db(write=True) as db:
             # 予定を削除しても初期登録した事実だけは残す。登録に失敗すれば両方をロールバックする。
-            if not db.execute("INSERT INTO weekly_defaults VALUES (?) ON CONFLICT DO NOTHING", (channel,)).rowcount:
+            if not db.execute("""INSERT INTO weekly(channel,owner,scope,registered) VALUES (?,?,?,1)
+                                 ON CONFLICT(channel) DO UPDATE SET registered=1
+                                 WHERE registered=0 AND owner=excluded.owner AND scope=excluded.scope""",
+                              (channel, owner, scope)).rowcount:
                 return False
             due = next_time(settings["cron"], settings["timezone"], settings["lead_minutes"], now)
             db.execute("""INSERT INTO jobs VALUES (:id,1,1,:owner,:channel,'',:task,:cron,:timezone,
@@ -221,9 +249,9 @@ class Store:
     def deleted_weekly(self, owner, channel, scope):
         """削除した週報の本文や外部連携を残さず、本人と作業場が同じときだけ再登録を許す。"""
         with self._db() as db:
-            row = db.execute("SELECT revision FROM deleted_weekly WHERE owner=? AND channel=? AND scope=?",
+            row = db.execute("SELECT deleted_revision FROM weekly WHERE owner=? AND channel=? AND scope=?",
                              (owner, channel, scope)).fetchone()
-            return row["revision"] if row else None
+            return row["deleted_revision"] if row else None
 
     def list(self, owner, channel, thread=None):
         """本人の予定をチャンネル全体か、指定した配信先と週報に絞って返す。"""
@@ -279,8 +307,8 @@ class Store:
             if job_id is None and revision is None:
                 if restore_weekly is not None:
                     # 同じ週報を複数のスレッドで提案しても、承認した最初の一件だけが有効。
-                    if not db.execute("""DELETE FROM deleted_weekly
-                                          WHERE owner=? AND channel=? AND scope=? AND revision=?""",
+                    if not db.execute("""UPDATE weekly SET deleted_revision=NULL
+                                          WHERE owner=? AND channel=? AND scope=? AND deleted_revision=?""",
                                       (owner, channel, scope, restore_weekly)).rowcount:
                         raise ValueError("週報の設定が変わりました。最新の予定を確認してください。")
                     job_id, revision, thread = weekly_id(channel), restore_weekly + 1, ""
@@ -314,7 +342,8 @@ class Store:
             if action == "delete":
                 db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
                 if job_id == weekly_id(channel):
-                    db.execute("INSERT INTO deleted_weekly VALUES (:channel,:owner,:scope,:revision)", job)
+                    db.execute("""UPDATE weekly SET deleted_revision=:revision, owner=:owner, scope=:scope
+                                  WHERE channel=:channel""", job)
             else:
                 if action == "resume":
                     job["next_at"] = next_time(job["cron"], job["timezone"], job["lead_minutes"], now)
@@ -400,6 +429,7 @@ class Store:
             db.execute("""UPDATE runs SET status=:status,
                           result=CASE WHEN :status='unconfirmed' THEN result END
                           WHERE run_id=:id AND status IN ('running','sending')""", {"status": status, "id": run_id})
+            self._reset_weekly_models(db)
 
     def recover(self):
         """receipt が null なら未送信、文字列なら履歴を照合。旧版の送信中の記録は再送しない。"""
@@ -408,3 +438,4 @@ class Store:
                           AND CASE WHEN json_valid(result) THEN json_type(result,'$.receipt') END IN ('null','text')
                           AND run_id IN (SELECT r.run_id """ + _CURRENT + ")")
             db.execute("UPDATE runs SET status='interrupted', result=NULL WHERE status IN ('running','sending')")
+            self._reset_weekly_models(db)

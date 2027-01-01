@@ -21,7 +21,7 @@ class ScheduleTest(unittest.TestCase):
         monday = at("2026-03-09T08:00:00-04:00")
         self.assertEqual(next_time("0 8 * * 1-5", "America/New_York", 10, friday), monday)
 
-    def test_old_schedule_table_migrates_with_no_notion_access(self):
+    def test_old_schedule_migration_preserves_deleted_weeklies_and_grants_no_notion_access(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "older.sqlite3"
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("""CREATE TABLE jobs(
@@ -30,8 +30,18 @@ class ScheduleTest(unittest.TestCase):
                 next_at REAL)""")
             db.execute("""INSERT INTO jobs VALUES('old',1,1,'U1','C1','100.1','集計','0 8 * * *','UTC',
                                                    0,'opus','high','study',123)""")
-        row, = Store(path).list("U1", "C1", "100.1")
+            db.execute("CREATE TABLE weekly_defaults (channel TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO weekly_defaults VALUES ('C1'), ('C2')")
+            db.execute("CREATE TABLE deleted_weekly (channel TEXT PRIMARY KEY, owner TEXT, scope TEXT, revision INTEGER)")
+            db.execute("INSERT INTO deleted_weekly VALUES ('C1', 'U1', 'study', 4)")
+        store = Store(path)
+        row, = store.list("U1", "C1", "100.1")
         self.assertEqual((row["task"], row["next_at"], row["notion"]), ("集計", 123, ""))
+        self.assertEqual(store.deleted_weekly("U1", "C1", "study"), 4)
+        self.assertIsNone(store.deleted_weekly("U2", "C1", "study"))
+        self.assertIsNone(store.deleted_weekly("U1", "C2", "study"))
+        for channel in ("C1", "C2"):
+            self.assertFalse(store.ensure_weekly(owner="U1", channel=channel, scope="study", timezone="UTC", now=0))
 
     def test_review_cannot_use_the_previous_admin_channel(self):
         store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db")
@@ -47,6 +57,10 @@ class ScheduleTest(unittest.TestCase):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
         store = Store(path)
         params = dict(owner="U1", scope="study", timezone="Asia/Tokyo", now=0)
+        store.ensure_weekly(channel="C3", **params)
+        pending, = store.list("U1", "C3", "")
+        run = store.claim(pending["next_at"])
+        store.complete(run["run_id"], "{}", pending["next_at"])
         for channel in ("C1", "C2"):
             store.ensure_weekly(channel=channel, **params)
         with store._db(write=True) as db:
@@ -60,6 +74,10 @@ class ScheduleTest(unittest.TestCase):
         edited, = store.list("U1", "C2", "any")
         self.assertEqual((current["model"], current["effort"], current["next_at"]), (None, None, weekly["next_at"]))
         self.assertEqual((edited["model"], edited["effort"]), ("haiku", "medium"))
+        ready = store.take_ready(pending["next_at"])
+        self.assertEqual((ready["run_id"], ready["model"]), (run["run_id"], "sonnet"))
+        store.finish(ready["run_id"], "sent")
+        self.assertIsNone(store.list("U1", "C3", "")[0]["model"])
 
     def test_weekly_is_seeded_once_and_keeps_edits_pause_and_deletion_across_restarts(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "jobs.db"
