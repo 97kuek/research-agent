@@ -63,7 +63,9 @@ Notion は両 CLI が共通の MCP を使う。対話で `notion_search` が有�
 | 4. モデル | `bot.run_turn` が [cli.py](../src/cli.py) 経由で CLI を起動し、[進捗](../src/status.py) と [実行記録](../src/usage.py) を残す。 |
 | 5. 返信 | [replies.py](../src/replies.py) と [controls.py](../src/controls.py) で回答・操作確認・管理者への提案を分ける。[slack_blocks.py](../src/slack_blocks.py) で表示し、[slack_delivery.py](../src/slack_delivery.py) で配信を確認。 |
 
-担当モデルは、その依頼で使えるスキルから必要なものを選ぶ。[本人の指定](features.md#スキルごとにモデルを選ぶ)が今回のモデルやエフォートと異なる作業だけを `run_skill` に任せ、結果を受け取って返信する。
+会話側は、[本人の指定](features.md#スキルごとにモデルを選ぶ)が今回のモデルやエフォートと異なる作業を、根拠の確認まで含めて `run_skill` に任せる。結果を待ち、判断に響く不足や矛盾を確認して返信する。
+
+スキルの参考資料は `read_research_guide` の `section` で節を選べる。`references/` の第2見出しが一つに絞れれば、冒頭・節一覧・該当節とその小見出しを渡す。省略時や曖昧な場合は全文を渡す。スキル本体と `assets/` の検査手順は常に全文を渡す。
 
 ### 二つの CLI の違い
 

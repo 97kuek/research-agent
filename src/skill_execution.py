@@ -64,7 +64,8 @@ def _run(profile, context, usage, read, stopped, *, skill, task):
     others = [name for name, route in context["skill_models"].items() if route != choice]
     child["other_skills"] = others + context.get("local_skills", [])
     instruction = (f"\n\n## 担当する作業　{skill}\n{guide}\n\n"
-                   "依頼された部分を実行し、結果と成果物の場所を呼び出し元に返す。"
+                   "依頼された作業と検証を行い、結果・根拠・判断に響く未確認点を本文にまとめる。"
+                   "ファイルを作った場合は保存先と検査結果も返す。"
                    "参考資料は read_research_guide で読む。承認や外部への送信、ほかの担当への依頼は呼び出し元が行う。")
     if child["other_skills"]:
         instruction += "\n次の作業が必要なときは呼び出し元に引き継ぐ。 " + "、".join(child["other_skills"])

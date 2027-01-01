@@ -185,12 +185,14 @@ def _available_tools(context, *, topics=None):
         tools.append(_tool(
             "read_research_guide",
             "スキル名で手順を読む。参考資料はスキル名/相対パスで指定する。",
-            {"topic": _choice(topics)}, ["topic"],
+            {"topic": _choice(topics), "section": {**_text(120), "description":
+                "references の該当箇所に絞るときは節名の一部。省略時や一致が1件以外なら全文。"}}, ["topic"],
         ))
     if routes := context.get("skill_models"):
         tools.append(_tool(
             "run_skill", "本人が設定したモデルで該当部分を実行する。task には目的、必要な資料や条件、期待する成果を渡す。"
-            "会話履歴は渡らない。確認カードと最終回答は呼び出し元が担当する。",
+            "会話履歴は渡らない。使うツールは担当が選ぶ。待ち時間を指定できれば yield_time_ms=120000 を目安に待つ。"
+            "確認カードと最終回答は呼び出し元が担当する。",
             {"skill": _choice(routes), "task": _text(12000)}, ["skill", "task"]))
     if context.get("scheduled_research") or context.get("paper_thread"):
         tools.append(_tool(
@@ -670,7 +672,7 @@ def _call(directory, context, name, args, reader_key=None, *, schemas=None):
     if name == "read_research_guide":
         if args["topic"].split("/", 1)[0] in context.get("skill_models", {}):
             return _result("この作業には本人がモデルを指定しています。run_skill にスキル名と依頼内容を渡してください。")
-        return _result(skills.read(files, args["topic"]))
+        return _result(skills.read(files, **args))
     if name == "list_tasks":
         if context is None:
             return _result("定期実行の設定を確認できませんでした。", True)

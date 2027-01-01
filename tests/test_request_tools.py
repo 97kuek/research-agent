@@ -52,6 +52,26 @@ class RequestToolsTest(unittest.TestCase):
             denied, = self.run_stdio(call("read_research_guide", topic="experiment-setup"), context=context)
             self.assertIn("error", denied)
 
+    def test_reference_section_keeps_context_and_falls_back_to_the_complete_guide(self):
+        topic = "scientific-figures/references/relationships.md"
+
+        def read(section):
+            reply, = self.run_stdio(call("read_research_guide", topic=topic, section=section))
+            return reply["result"]["content"][0]["text"]
+
+        full = skills.read(skills.guides(CONTEXT), topic)
+        excerpt = read("折れ線図")
+        self.assertTrue(excerpt.startswith(full.partition("## ")[0]))
+        self.assertIn("## 折れ線図", excerpt)
+        self.assertIn("### しきい値", excerpt)
+        self.assertIn("散布図", excerpt)
+        self.assertNotIn("## 散布図", excerpt)
+        self.assertLess(len(excerpt), len(full) // 2)
+        for section in ("図", "存在しない節"):
+            self.assertEqual(read(section), full)
+        code = "## 手順\n```python\n## 例\nprint(1)\n```"
+        self.assertEqual(skills._section(code, "手順"), code)
+
     def test_new_skill_is_discovered_on_the_next_turn_without_granting_tools_or_file_access(self):
         folder = self.root / "seminar"
         self.enterContext(patch.object(skills, "ROOT", self.root))

@@ -102,7 +102,8 @@ def instructions(context):
                      "参考資料は名前に続けて相対パスを指定する。\n" + "\n".join(local))
     if delegated:
         parts.append("## 本人が担当モデルを指定した作業\n以下に当てはまる部分は、手元の資料だけで答えられる場合も"
-                     "必ず run_skill に任せる。複数あるときは必要な順に依頼し、返った結果を使って回答する。"
+                     "必ず run_skill に任せる。根拠の確認までまとめて依頼し、結果を待つ。"
+                     "返った根拠を点検し、結論に関わる不足や矛盾だけ追加で確かめる。複数の担当には必要な順に依頼する。"
                      "設定の相談だけなら作業は不要。\n" + "\n".join(delegated))
     return "".join("\n\n" + part for part in parts)
 
@@ -125,7 +126,20 @@ def guides(context):
     return files
 
 
-def read(files, topic):
+def _section(text, heading):
+    """参考資料の導入と該当節（小見出しを含む）を返す。曖昧なときは全文を保つ。"""
+    sections = re.split(r"(?m)(?=^##[ \t]+)", text)
+    # コード例の中にある見出しで分割しそうな場合は例を丸ごと渡す。
+    if any(len(re.findall(r"(?m)^ {0,3}(?:`{3,}|~{3,})", part)) % 2 for part in sections):
+        return text
+    matches = [part for part in sections[1:] if heading in part.partition("\n")[0][2:]]
+    if len(matches) != 1:
+        return text
+    titles = "、".join(part.partition("\n")[0][2:].strip() for part in sections[1:])
+    return f"{sections[0]}節一覧　{titles}\n\n{matches[0]}"
+
+
+def read(files, topic, section=None):
     """同じ呼び出しで検査した一覧を使い、開く直前にもファイルの種類と場所を確かめる。"""
     path = files.get(topic)
     try:
@@ -136,6 +150,8 @@ def read(files, topic):
         raise ValueError("スキルの資料を読み取れません。") from None
     if match := _HEADER.match(text):
         text = text[match.end():].strip()
+    if section and path.parent.name == "references":
+        text = _section(text, section)
     if path.parent.name == "assets":
         text += f"\n\nPython は {sys.executable}、assets は {path.parent}。"
     return text
