@@ -19,6 +19,13 @@ class ReceiptPending(Exception):
     """Slack の履歴にまだ投稿を確認できない。"""
 
 
+def slack_configuration_error(error):
+    return error.response.get("error") in {
+        "not_authed", "invalid_auth", "token_revoked", "token_expired", "account_inactive",
+        "missing_scope", "not_allowed_token_type", "app_not_installed", "socket_mode_disabled",
+    }
+
+
 def without_retries(client):
     # SDK が受領の確認前に同じ投稿を再送しないようにする。
     if isinstance(client, WebClient):

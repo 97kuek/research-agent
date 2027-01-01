@@ -16,13 +16,6 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG_ERROR = os.EX_CONFIG
 
 
-def slack_configuration_error(error):
-    return error.response.get("error") in {
-        "not_authed", "invalid_auth", "token_revoked", "token_expired", "account_inactive",
-        "missing_scope", "not_allowed_token_type", "app_not_installed", "socket_mode_disabled",
-    }
-
-
 def _available(args, env):
     """診断に CLI の出力（アカウント名や秘密情報を含み得る）を取り込まない。"""
     try:
@@ -120,6 +113,8 @@ def _worker(detailed):
 
     from slack_bolt.error import BoltError
     from slack_sdk.errors import SlackApiError
+    from .slack_delivery import slack_configuration_error
+
     try:
         from . import bot
         bot.main()

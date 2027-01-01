@@ -56,9 +56,8 @@ from .config import (
     WORK_DIR,
 )
 from .prompts import render
-from .slack_delivery import post_reply
+from .slack_delivery import post_reply, slack_configuration_error
 from .status import StatusReporter
-from .startup import slack_configuration_error
 from .turn import Turn, thread_settings
 from .usage import Usage
 
