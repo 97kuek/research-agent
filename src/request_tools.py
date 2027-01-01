@@ -190,8 +190,9 @@ def _available_tools(context, *, topics=None):
         ))
     if routes := context.get("skill_models"):
         tools.append(_tool(
-            "run_skill", "本人が設定したモデルで該当部分を実行する。task には目的、必要な資料や条件、期待する成果を渡す。"
-            "会話履歴は渡らない。使うツールは担当が選ぶ。待ち時間を指定できれば yield_time_ms=120000 を目安に待つ。"
+            "run_skill", "本人が設定したモデルで該当部分を実行する。task は本人の依頼の該当部分を原文で渡す。"
+            "会話履歴は渡らないので必要な背景や資料だけ補う。本人が指定していない形式・手順は担当スキルに任せる。"
+            "待ち時間を指定できれば yield_time_ms=120000 を目安に待つ。"
             "確認カードと最終回答は呼び出し元が担当する。",
             {"skill": _choice(routes), "task": _text(12000)}, ["skill", "task"]))
     if context.get("scheduled_research") or context.get("paper_thread"):
