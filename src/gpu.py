@@ -2,19 +2,11 @@
 
 import re
 import subprocess
-from dataclasses import dataclass
 
 # ドライバなどの少量の常駐分だけを許容する。計算プロセスがあれば使用量にかかわらず止める。
 IDLE_MEMORY_MIB = 32
 _UUID = re.compile(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 _FIELDS = "index,uuid,utilization.gpu,utilization.memory,memory.used,memory.total,mig.mode.current,mig.mode.pending"
-
-
-@dataclass(frozen=True)
-class GPU:
-    uuid: str
-    index: int
-    summary: str
 
 
 class Busy(ValueError):
@@ -38,8 +30,8 @@ def _query(target, query, fmt):
     return result.stdout.splitlines()
 
 
-def idle_gpu(index: int) -> GPU:
-    """確認できた物理 GPU を返す。番号は変わり得るので、開始時には UUID も照合する。"""
+def idle_gpu(index: int) -> str:
+    """空きを確認できた GPU の UUID を返す。番号が変わっても開始時に同じ機器か照合できる。"""
     if type(index) is not int or not 0 <= index < 2**31:
         raise ValueError("GPU 番号は 0 以上の整数で指定してください。")
     rows = _query(index, f"--query-gpu={_FIELDS}", "csv,noheader,nounits")
@@ -69,4 +61,4 @@ def idle_gpu(index: int) -> GPU:
         raise ValueError(f"GPU {index} の計算プロセスを確認できませんでした。")
     if len(apps) > 1:
         raise Busy(uuid, f"GPU {index} には実行中の計算プロセスがあります。")
-    return GPU(uuid, index, f"GPU {index}　使用率 {util}%　メモリ {used}/{total} MiB　計算プロセスなし")
+    return uuid

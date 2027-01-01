@@ -90,11 +90,11 @@ def experiment_threads():
         records = thread_store.pending(db)
     active = {}
     for key, state in records.items():
-        run, cards = state.get("experiment"), state.get("experiment_cards")
+        run, cards = state.get("experiment"), thread_store.active_cards(state)
         if not thread_store.needs_poll(run):
             run = None
         if run or cards:
-            active[key] = {"experiment": run, "experiment_cards": cards or {}}
+            active[key] = {"experiment": run, "experiment_cards": cards}
     return active
 
 
@@ -314,7 +314,12 @@ def remember(key, scope, provider, user, request, reply, files, *, attachments_t
         return True
 
 
-def review_targets():
+def review_targets(*, include_experiments_for=()):
     """チャンネルを最後に利用した本人と、研究フォルダの照合に必要な情報だけを返す。"""
-    records = thread_store.group(THREADS_FILE, "_research_review")
-    return {key.split(":", 1)[1]: row for key, row in records.items()}
+    with thread_store.connect(THREADS_FILE) as db:
+        targets = {key.split(":", 1)[1]: row for key, row in thread_store.channel_rows(db, "_research_review")}
+        if include_experiments_for:
+            for channel, owner, scope in thread_store.untracked_experiments(db):
+                if channel and scope and owner in include_experiments_for:
+                    targets.setdefault(channel, dict(scope=scope, owner=owner))
+    return targets

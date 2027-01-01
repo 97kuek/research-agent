@@ -59,7 +59,7 @@ class ExperimentTest(unittest.TestCase):
             "permalink": f"https://example.invalid/archives/{channel}/p{message_ts.replace('.', '')}"
         }
         self.idle = self.enterContext(mock.patch.object(gpu, "idle_gpu"))
-        self.idle.return_value = gpu.GPU("GPU-00000000-0000-0000-0000-000000000001", 2, "GPU 2 空き")
+        self.idle.return_value = "GPU-00000000-0000-0000-0000-000000000001"
         # モデルが実際に資料や図を取得するときだけローカルソケットを開く。
         self.serve_reader = request_tools.serve_reader
         self.reader = self.enterContext(mock.patch.object(request_tools, "serve_reader", return_value=nullcontext()))
@@ -691,7 +691,7 @@ class ExperimentTest(unittest.TestCase):
                         state["experiment_cards"]["U1"].pop("action")
                 else:
                     self.assertNotIn(question, str(self.client.chat_postMessage.call_args.kwargs))
-                self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+                self.idle.side_effect = gpu.Busy(self.idle.return_value, "使用中")
                 self.press()
                 self.assertNotIn(question, str(self.updated_card()))
                 buttons = self.updated_card()["blocks"][-1]["elements"]
@@ -716,7 +716,7 @@ class ExperimentTest(unittest.TestCase):
     def test_busy_gpu_in_revised_proposal_keeps_only_the_new_start(self):
         self.preview()
         old = self.pending_cards()["U1"]
-        self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+        self.idle.side_effect = gpu.Busy(self.idle.return_value, "使用中")
         # 旧投稿の表示を閉じられなくても、有効な開始ボタンは新しい案だけ。
         with (mock.patch.object(self.client, "chat_update", side_effect=TimeoutError()),
               self.assertLogs(experiments.log, "WARNING")):
@@ -725,7 +725,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertIn("共有GPU 2", card["text"])
         self.assertIn("合計が12を超えれば採用します。", card["text"])
         self.assertIn("使用中", card["text"])
-        self.assertNotIn(self.idle.return_value.uuid, card["text"])
+        self.assertNotIn(self.idle.return_value, card["text"])
         token = card["blocks"][-1]["elements"][0]["value"]
         self.press(ts=old["ts"], nonce=old["token"])
         self.press(nonce=token, action_ts="201.1")
@@ -741,7 +741,7 @@ class ExperimentTest(unittest.TestCase):
             self.press(nonce=token, action_ts="201.3")
         launch.assert_called_once()
         self.assertEqual(launch.call_args.args[2][-1], "6")
-        self.assertEqual(launch.call_args.args[3], self.idle.return_value.uuid)
+        self.assertEqual(launch.call_args.args[3], self.idle.return_value)
 
     def test_unidentified_gpu_invalidates_previous_start(self):
         self.preview()
@@ -786,7 +786,7 @@ class ExperimentTest(unittest.TestCase):
 
         def take_gpu(*args):
             record(*args)
-            self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+            self.idle.side_effect = gpu.Busy(self.idle.return_value, "使用中")
 
         with mock.patch.object(experiment_records, "record", side_effect=take_gpu):
             self.press(action_ts="201.1")
@@ -848,7 +848,7 @@ class ExperimentTest(unittest.TestCase):
 
     def test_busy_notebook_during_cancel_only_retries_the_provisional_record(self):
         self.preview(2)
-        self.idle.side_effect = [self.idle.return_value, gpu.Busy(self.idle.return_value.uuid, "使用中")]
+        self.idle.side_effect = [self.idle.return_value, gpu.Busy(self.idle.return_value, "使用中")]
         with mock.patch.object(experiment_runner, "launch") as start:
             with mock.patch.object(experiment_records, "cancel_start", side_effect=experiment_records.NotebookBusy):
                 self.press()
@@ -867,7 +867,7 @@ class ExperimentTest(unittest.TestCase):
     def test_expired_cpu_and_busy_gpu_cards_close_without_starting(self):
         for gpu_index in (-1, 2):
             with self.subTest(gpu_index=gpu_index):
-                self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+                self.idle.side_effect = gpu.Busy(self.idle.return_value, "使用中")
                 self.preview(gpu_index)
                 created = self.pending_cards()["U1"]["values"]["at"]
                 self.client.chat_update.reset_mock()
@@ -885,7 +885,7 @@ class ExperimentTest(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.idle.side_effect = None
                 self.preview(2)
-                self.idle.side_effect = [self.idle.return_value, gpu.Busy(self.idle.return_value.uuid, "使用中")]
+                self.idle.side_effect = [self.idle.return_value, gpu.Busy(self.idle.return_value, "使用中")]
                 self.press()
                 card = self.pending_cards()["U1"]
                 parent = card["values"]["parent_ts"]
@@ -933,7 +933,7 @@ class ExperimentTest(unittest.TestCase):
             with self.subTest(dismiss=dismiss):
                 self.preview(2)
                 created = self.pending_cards()["U1"]["values"]["at"]
-                self.idle.side_effect = gpu.Busy(self.idle.return_value.uuid, "使用中")
+                self.idle.side_effect = gpu.Busy(self.idle.return_value, "使用中")
                 with mock.patch.object(experiments.time, "time", return_value=created + 3500):
                     self.press()
                     self.assertIn("U1", self.pending_cards())
@@ -951,7 +951,7 @@ class ExperimentTest(unittest.TestCase):
             with self.subTest(resource=resource):
                 self.preview(2 if resource == "gpu" else -1)
                 if resource == "gpu":
-                    self.idle.return_value = gpu.GPU("GPU-other", 2, "GPU 2 空き")
+                    self.idle.return_value = "GPU-other"
                 else:
                     self.install_venv()
                 self.press()
@@ -960,8 +960,9 @@ class ExperimentTest(unittest.TestCase):
 
     def test_another_run_already_reserved_the_same_gpu(self):
         self.preview(2)
-        threadstate.update("C1:100.2", experiment={"uuid": self.idle.return_value.uuid, "phase": "starting"})
-        self.press()
+        threadstate.update("C2:100.2", experiment={"uuid": self.idle.return_value, "phase": "starting"})
+        with mock.patch.object(threadstate, "experiments", side_effect=AssertionError("全履歴を読み込んだ")):
+            self.press()
         self.assertNotIn(self.key, threadstate.experiments())
         self.assertIn("使用中", self.updated_card()["text"])
         self.assertFalse((self.root / "experiments").exists())

@@ -56,9 +56,9 @@ def context(key, run, owner, allowed, target, *, paper=False):
     text = (f"\n\n【実験ノート {key}】{run['title']}　{status}\n{run['command']}"
             "\n実行時刻、ログの場所、測定値は作業場の EXPERIMENTS.sqlite3 で確認できる。")
     if paper:
-        plot = run["figure"]
-        text += (f"\n終了時の図は測定値から作図済み（掲載幅 {plot.get('width_mm', 85)} mm、"
-                 f"基本の文字サイズ {plot.get('font_pt', 8)} pt）。")
+        size = figures.dimensions(run["figure"])
+        text += (f"\n終了時の図は測定値から作図済み（掲載幅 {size['width_mm']} mm、"
+                 f"基本の文字サイズ {size['font_pt']} pt）。")
     elif run.get("figure") and run["owner"] == owner and not run["figure"].get("code"):
         text += "\n以前の図は作図コードがないため、元の測定値から改めて作図する。"
     elif run.get("artifact") and run["owner"] == owner:

@@ -54,7 +54,7 @@ def prepare_preview(client, key, owner, model, effort, target, args):
     run["uuid"] = None
     if args["gpu_index"] >= 0:
         try:
-            run["uuid"] = gpu.idle_gpu(args["gpu_index"]).uuid
+            run["uuid"] = gpu.idle_gpu(args["gpu_index"])
         except gpu.Busy as exc:
             # 機器を特定できたときだけ、空き次第本人が開始できる案を残す。
             if not exc.uuid:
@@ -89,7 +89,7 @@ def _checked_command(client, proposal):
     profile = _start_profile(client, proposal)
     if proposal["uuid"]:
         try:
-            current = gpu.idle_gpu(proposal["gpu_index"]).uuid
+            current = gpu.idle_gpu(proposal["gpu_index"])
         except gpu.Busy as exc:
             if exc.uuid == proposal["uuid"]:
                 raise RetryStart(_GPU_WAIT) from exc
@@ -144,10 +144,7 @@ def start(client, card):
     proposal = card["values"]
     _checked_command(client, proposal)
     # 開始操作は直列に処理する。自分の仮記録を作る前に他の実験の予約だけを調べる。
-    if proposal["uuid"] and any(
-        other["uuid"] == proposal["uuid"] and other["phase"] in ("starting", "running")
-        for other in threadstate.experiments().values()
-    ):
+    if proposal["uuid"] and thread_store.gpu_reserved(threadstate.THREADS_FILE, proposal["uuid"]):
         raise RetryStart(_GPU_WAIT)
     folder = output_folder({"id": card["token"]})
     if folder.exists():

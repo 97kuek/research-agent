@@ -22,9 +22,15 @@ def needs_poll(run):
     return phase != "unconfirmed"
 
 
+def active_cards(state):
+    """差し替え先の投稿時刻や取消済みの結果は、次の操作時だけ参照する。"""
+    return {owner: card for owner, card in state.get("experiment_cards", {}).items()
+            if "result" not in card and card.get("values")}
+
+
 def _pending(state):
     """定期監視と再起動時の復旧に必要な行だけを索引に入れる。"""
-    return bool(state.get("turns") or state.get("replies") or state.get("experiment_cards")
+    return bool(state.get("turns") or state.get("replies") or active_cards(state)
                 or needs_poll(state.get("experiment")))
 
 
@@ -74,7 +80,11 @@ def _verify(db, path, records):
                       "SELECT key, data, pending FROM threads ORDER BY rowid")
     for key, state in records.items():
         expected = (key, _encode(state)) if sessions else (key, _encode(state), _pending(state))
-        if next(rows, None) != expected:
+        actual = next(rows, None)
+        # 旧版は差し替え・取消済みカードも監視していた。原本との照合後に索引だけ整理する。
+        if not sessions and state.get("experiment_cards") and actual == (*expected[:2], 1):
+            continue
+        if actual != expected:
             raise ValueError(f"{path.name} の移行結果が元の記録と一致しません。")
     if next(rows, None) is not None:
         raise ValueError(f"{path.name} の移行件数が一致しません。")
@@ -164,11 +174,13 @@ def connect(path, *, write=False):
 
 def initialize(path):
     """ほかの復旧処理に入る前に、保存先とスレッドの整合性を調べる。"""
-    with connect(path) as db:
+    with connect(path, write=True) as db:
         if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise ValueError("スレッド DB の整合性を確認できません。")
-        db.execute("SELECT key, data, pending FROM threads LIMIT 0")
         db.execute("SELECT key, data FROM sessions LIMIT 0")
+        for key, state in pending(db).items():
+            if not _pending(state):
+                db.execute("UPDATE threads SET pending=0 WHERE key=?", (key,))
 
 
 @contextmanager
@@ -214,6 +226,25 @@ def group(path, group_id):
 def pending(db):
     rows = db.execute("SELECT key, data FROM threads WHERE pending=1 ORDER BY rowid")
     return {key: json.loads(data) for key, data in rows}
+
+
+def gpu_reserved(path, uuid):
+    """他のチャンネルでも、起動直前から終了までは同じ GPU を予約済みとする。"""
+    with connect(path) as db:
+        return db.execute("""SELECT 1 FROM threads WHERE pending=1
+                             AND json_extract(data,'$.experiment.phase') IN ('starting','running')
+                             AND json_extract(data,'$.experiment.uuid')=? LIMIT 1""", (uuid,)).fetchone() is not None
+
+
+def untracked_experiments(db):
+    """夜間の確認先が未登録の研究だけ、直近の依頼者を探す。"""
+    return db.execute("""
+        SELECT json_extract(data,'$.experiment.channel'), json_extract(data,'$.experiment.owner'),
+               json_extract(data,'$.experiment.scope')
+        FROM threads AS t WHERE json_type(data,'$.experiment')='object'
+          AND NOT EXISTS (SELECT 1 FROM threads WHERE key='_research_review:' || substr(t.key,1,instr(t.key,':')-1))
+          AND json_extract(data,'$.experiment.channel')=substr(t.key,1,instr(t.key,':')-1)
+        ORDER BY coalesce(json_extract(data,'$.experiment.started'),0) DESC, rowid""")
 
 
 def experiments(path, channel):

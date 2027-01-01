@@ -18,11 +18,9 @@ class IdleGPUTest(unittest.TestCase):
     def setUp(self):
         self.run_smi = self.enterContext(patch("src.gpu.subprocess.run"))
 
-    def test_checks_only_the_requested_device_and_keeps_ids_out_of_the_card(self):
+    def test_checks_only_the_requested_device(self):
         self.run_smi.side_effect = [result(IDLE), result("gpu_uuid\n")]
-        gpu = idle_gpu(2)
-        self.assertEqual((gpu.index, gpu.uuid), (2, UUID))
-        self.assertNotIn(UUID, gpu.summary)
+        self.assertEqual(idle_gpu(2), UUID)
         device, apps = self.run_smi.call_args_list
         self.assertIn("--id=2", device.args[0])
         self.assertIn(f"--id={UUID}", apps.args[0])

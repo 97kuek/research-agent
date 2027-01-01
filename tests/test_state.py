@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bot_case import sessions, threadstate
-from src import controls, state_file
+from src import controls, state_file, thread_store
 
 
 class StateTests(unittest.TestCase):
@@ -113,6 +113,40 @@ class StateTests(unittest.TestCase):
         self.assertFalse(threadstate.experiment_threads())
         self.assertFalse(threadstate.due_replies(21))
         self.assertEqual(threadstate.experiments(), {self.key: sent, "C2:200.1": {"phase": "unconfirmed"}})
+
+    def test_only_actionable_cards_remain_in_the_poll_index_after_upgrade(self):
+        stale = {"U1": {"ts": "1"}, "U2": {"ts": "2", "values": {"at": 1}, "result": "取消"}}
+        active = {"U3": {"ts": "3", "values": {"at": 2}, "token": "active"}}
+        source = {self.key: {"experiment_cards": stale}, "C1:2": {"experiment_cards": stale | active}}
+        state_file.write(self.legacy, source)
+        threadstate.initialize()
+        # 旧版の取り込み直後、原本を退避する直前に中断した状態。
+        self.backup.rename(self.legacy)
+        with thread_store.connect(threadstate.THREADS_FILE, write=True) as db:
+            db.execute("UPDATE threads SET pending=1")
+        threadstate.initialize()
+        self.assertTrue(self.backup.exists())
+        self.assertEqual(threadstate.get(self.key), source[self.key])
+        with thread_store.connect(threadstate.THREADS_FILE) as db:
+            self.assertEqual(list(thread_store.pending(db)), ["C1:2"])
+        self.assertEqual(threadstate.experiment_threads()["C1:2"]["experiment_cards"], active)
+        threadstate.update("C1:2", experiment_cards=stale)
+        self.assertFalse(threadstate.experiment_threads())
+
+    def test_unregistered_research_uses_latest_allowed_owner_and_gpu_check_ignores_finished_history(self):
+        threadstate.update("_research_review:C1", owner="U1", scope="first")
+        with thread_store.connect(threadstate.THREADS_FILE, write=True) as db:
+            for channel in ("C1", "C10"):
+                for i in range(100):
+                    run = dict(uuid="GPU-a", phase="sent", channel=channel, started=i, scope=str(i),
+                               owner="U2" if i < 99 else "removed")
+                    thread_store.put(db, f"{channel}:{i}", {"experiment": run})
+        self.assertEqual(threadstate.review_targets(include_experiments_for={"U1", "U2"}), {
+            "C1": {"owner": "U1", "scope": "first"}, "C10": {"owner": "U2", "scope": "98"}})
+        self.assertFalse(thread_store.gpu_reserved(threadstate.THREADS_FILE, "GPU-a"))
+        threadstate.update("C2:1", experiment={"uuid": "GPU-b", "phase": "running"})
+        self.assertTrue(thread_store.gpu_reserved(threadstate.THREADS_FILE, "GPU-b"))
+        self.assertFalse(thread_store.gpu_reserved(threadstate.THREADS_FILE, "GPU-a"))
 
     def test_damaged_records_are_never_overwritten(self):
         state_file.write(self.legacy, {self.key: {"model": "opus"}})

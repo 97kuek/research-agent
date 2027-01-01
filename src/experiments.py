@@ -217,7 +217,7 @@ def publish_figure(client, key, owner, target, args):
     profile = _profile(client, run)
     points = experiment_records.figure_data(profile.work_dir, key, run, _folder(run))
     plot = run["figure"]
-    paper = {"width_mm": plot.get("width_mm", 85), "font_pt": plot.get("font_pt", 8)} | args
+    paper = figures.dimensions(plot) | args
     try:
         pdf, _ = figures.draw(figures.series(points), plot, paper)
         _profile(client, run)
@@ -446,23 +446,27 @@ def _retry_started_card(client, key, run_id):
             _update_card(client, key, run)
 
 
+def _retry_due(pending, recover):
+    """再試行の時刻が未設定なら、起動時の復旧でだけ処理を引き継ぐ。"""
+    due = pending.get("retry_at")
+    return recover if due is None else time.time() >= due
+
+
 def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
     if run["phase"] == "not_started" and "cancel_pending" in run:
         pending = run["cancel_pending"]
-        due = pending.get("retry_at")
-        if (recover and due is None) or (due is not None and time.time() >= due):
+        if _retry_due(pending, recover):
             pending.pop("retry_at", None)
             threadstate.update(key, experiment=run)
             submit(experiment_run.cancel_start, client, key, run)
         return
     if run["phase"] == "sent":
         # 更新中の重複を避ける。再起動後は同じカードだけを再度更新できる。
-        pending = run.get("result_card", {})
-        due = pending.get("retry_at")
-        if due is not None and time.time() >= due:
-            del pending["retry_at"]
-            threadstate.update(key, experiment=run)
-        elif not (recover and (run.get("followup") or pending and due is None)):
+        pending = run.get("result_card")
+        if pending and _retry_due(pending, recover):
+            if pending.pop("retry_at", None) is not None:
+                threadstate.update(key, experiment=run)
+        elif not (recover and run.get("followup")):
             return
         submit(_after_report, slack_delivery.without_retries(client), key, run, post_reply)
         return
@@ -491,12 +495,10 @@ def _poll_one(client, key, run, run_turn, post_reply, submit, recover):
         _profile(client, run)
         sessions.register_posted(key)
     if state == "running":
-        if "start_card" in run:
-            due = run["start_card"].get("retry_at")
-            if (recover and due is None) or (due is not None and time.time() >= due):
-                with threadstate.edit(key) as thread:
-                    thread["experiment"]["start_card"].pop("retry_at", None)
-                submit(_retry_started_card, slack_delivery.without_retries(client), key, run["id"])
+        if "start_card" in run and _retry_due(run["start_card"], recover):
+            with threadstate.edit(key) as thread:
+                thread["experiment"]["start_card"].pop("retry_at", None)
+            submit(_retry_started_card, slack_delivery.without_retries(client), key, run["id"])
     else:
         ended = (_folder(run) / "returncode").stat().st_mtime if code is not None else time.time()
         with threadstate.edit(key) as thread:
@@ -523,10 +525,8 @@ def poll(client, run_turn, post_reply, submit, *, recover=False):
                 if run := state.get("experiment"):
                     _poll_one(client, key, run, run_turn, post_reply, submit, recover)
                 for owner, card in state.get("experiment_cards", {}).items():
-                    if "result" in card:
-                        continue
-                    pending = card.get("values", {})
-                    if (pending and now - pending["at"] > controls.CARD_TTL
+                    pending = card["values"]
+                    if (now - pending["at"] > controls.CARD_TTL
                             and pending["channel"] == key.split(":", 1)[0] and pending["owner"] == owner
                             and controls.matching_card(key, owner, "experiment", card["ts"], card["token"])):
                         submit(_expire_card, client, pending, card["ts"])

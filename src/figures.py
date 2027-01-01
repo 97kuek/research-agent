@@ -19,6 +19,13 @@ from .guarded_shell import _result
 from . import AGENTS_DIR
 
 SKILL = AGENTS_DIR / "skills" / "scientific-figures"
+DEFAULT_WIDTH_MM = 85
+DEFAULT_FONT_PT = 8
+
+
+def dimensions(spec):
+    """プレビュー、掲載用の出力、後日の問い合わせに同じ寸法を使う。"""
+    return dict(width_mm=spec.get("width_mm", DEFAULT_WIDTH_MM), font_pt=spec.get("font_pt", DEFAULT_FONT_PT))
 
 
 def thumbnail(content):
@@ -76,9 +83,7 @@ def draw(groups, spec, paper=None, *, preview_warnings=None):
     digest = source_digest(groups, spec["code"])
     if paper and digest != spec["source"]:
         raise ValueError("終了時と作図コードまたは測定値が異なります。")
-    size = paper or spec
-    data = dict(metrics=groups, code=spec["code"], format="pdf" if paper else "png",
-                width_mm=size.get("width_mm", 85), font_pt=size.get("font_pt", 8))
+    data = dict(metrics=groups, code=spec["code"], format="pdf" if paper else "png", **dimensions(paper or spec))
     lib = f"lib/python{sys.version_info.major}.{sys.version_info.minor}"
     cmd = [
         "/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
