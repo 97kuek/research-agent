@@ -165,7 +165,7 @@ def _analyze(client, key, run, profile, tail, groups):
                 return slack_reader.read_thread(client, channel, config.ALLOWED_USER_IDS, thread,
                                                 after=args.get("after"), requester=run["owner"])
             if name == "read_metrics":
-                return experiment_records.read_metrics(profile.work_dir, key, run, output, **args)
+                return experiment_records.read_metrics(profile.work_dir, key, run, output, groups=groups, **args)
             raise ValueError("この実験の会話か測定値を指定してください。")
 
         env = {"AGENT_THREAD": "experiment:" + run["id"]}

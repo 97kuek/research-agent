@@ -61,6 +61,32 @@ class ExperimentRecordsTest(unittest.TestCase):
             with self.subTest(read=read.__name__), self.assertRaises(ValueError):
                 read(self.work, KEY, run, self.folder)
 
+    def test_pages_compare_saved_values_and_raw_rows_with_the_log(self):
+        self.log.write_text(METRIC)
+        args = self.work, KEY, dict(self.run, ended=20, code=0), self.folder
+        record(*args, code=0, finished=True)
+        digest = hashlib.sha256(METRIC.encode()).hexdigest()
+        for raw in (METRIC, METRIC.replace("91.20", "999")):
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute("UPDATE metrics SET value=999, raw_line=?", (raw,))
+            for verified in (None, digest):
+                with self.subTest(raw=raw, verified=verified), self.assertRaises(ValueError):
+                    metric_page(*args, verified_digest=verified)
+
+    def test_report_pages_merge_the_checked_figure_series_in_log_order(self):
+        from src.figures import series
+
+        latency = 'METRIC {"name":"latency","value":7,"unit":"ms"}'
+        self.log.write_text("\n".join([METRIC, latency, METRIC]))
+        run = dict(self.run, ended=20, code=0)
+        args = self.work, KEY, run, self.folder
+        record(*args, code=0, finished=True)
+        groups = series(figure_data(*args))
+        for query in ({"limit": 2}, {"after_line": 1}, {"metric": "accuracy"}, {"unit": "ms"}):
+            self.assertEqual(metric_page(*args, groups=groups, **query), metric_page(*args, **query))
+        with self.assertRaises(ValueError):
+            metric_page(self.work, KEY, dict(run, ended=21), self.folder, groups=groups)
+
     def test_start_finish_and_duplicate_delivery(self):
         self.assertIsNone(record(self.work, KEY, self.run, self.folder))
         self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)

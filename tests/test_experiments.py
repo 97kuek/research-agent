@@ -312,6 +312,41 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "次の実験案\n再測定\nCPUのみ")
         self.assertNotIn("followup", self.current_run())
 
+    def test_recovered_followup_cannot_replace_a_newer_proposal(self):
+        self.simulate_exit()
+        self.propose_next()
+        with (mock.patch.object(self.client, "chat_update", side_effect=KeyboardInterrupt),
+              self.assertRaises(KeyboardInterrupt)):
+            self.poll()
+        queued = mock.Mock()
+        experiments.poll(self.client, queued, recover=True)
+        self.preview(key=self.run_key, title="本人の新案")
+        pending = threadstate.get(self.run_key)["experiment_cards"]
+        fn, *args = queued.call_args.args
+        fn(*args)
+        self.poll(recover=True)
+        self.assertEqual(threadstate.get(self.run_key)["experiment_cards"], pending)
+        self.assertNotIn("followup", self.current_run())
+        self.assertEqual(self.client.chat_postMessage.call_count, 4)
+        self.post.assert_called_once()
+
+    def test_revoked_memory_during_figure_check_stops_image_text_and_followup(self):
+        report = dict(text="分析結果", image={"name": "plot"}, memory={"team": "T1"}, followup={"title": "再測定"})
+        run = dict(id="demo", channel="C1", owner="U1", scope=self.scope, title="合計", phase="sending", report=report)
+
+        def verify(*args):
+            check.side_effect = PermissionError()
+            return b"png"
+
+        with mock.patch.object(memory, "check") as check, mock.patch.object(figures, "reviewed_png", side_effect=verify):
+            experiments._deliver(self.client, self.run_key, run)
+        self.client.files_upload_v2.assert_not_called()
+        self.client.chat_postMessage.assert_not_called()
+        self.post.assert_called_once()
+        self.assertIn("古い分析の送信を止めました", self.post.call_args.args[3])
+        self.assertNotIn("artifact", self.current_run())
+        self.assertNotIn("followup", self.current_run())
+
     def test_access_revoked_after_report_stops_followup_and_error_notice(self):
         self.simulate_exit()
         estimate = self.assert_started(2, "▶︎合計を確認")
@@ -474,6 +509,9 @@ class ExperimentTest(unittest.TestCase):
         def analyze(prompt, model, profile, usage, env):
             root = profile.request_dir
             ctx = json.loads((root / "context.json").read_text())
+            # 作図用に読み取った後でノートだけが変わっても、報告に別の値を渡さない。
+            with closing(sqlite3.connect(self.notebook)) as db, db:
+                db.execute("UPDATE metrics SET value=999 WHERE line_no=6")
             for _ in range(2):
                 after = pages[-1]["next_after_line"] if pages else 0
                 result = request_tools._call(root, ctx, "read_metrics", {"after_line": after, "limit": 3},

@@ -4,6 +4,7 @@ import ctypes
 import errno
 import fcntl
 import hashlib
+import heapq
 import json
 import logging
 import math
@@ -249,28 +250,38 @@ def record(work_dir: Path, key: str, run: dict, folder: Path, *,
 
 
 def metric_page(work_dir: Path, key: str, run: dict, folder: Path, *,
-                metric=None, unit=None, after_line=0, limit=100, verified_digest=None):
-    """実験ノートの測定行を読む。夜間は今回照合した正常終了の記録に絞る。"""
-    log = _output_log(folder, run)
-    with _database(work_dir, readonly=True) as db:
-        record = _finished_experiment(db, key, run, log)
-        # 終了分析では指標名を完全一致で指定し、夜間は要約にない指標を部分一致で探せる。
-        if verified_digest is not None:
-            if (record["output_sha256"] != verified_digest or record["invalid_metrics"]
-                    or record["status"] != "succeeded"):
-                raise ValueError(_MISMATCH)
-            if metric:
-                metric = metric.casefold()
-            db.create_function("casefold", 1, str.casefold)
-            match = "instr(casefold(name), ?)"
-        else:
-            match = "name=?"
-        rows = db.execute(f"""
-            SELECT line_no, name, value, unit FROM metrics
-            WHERE thread_key=? AND line_no>? AND (? IS NULL OR {match}) AND (? IS NULL OR unit=?)
-            ORDER BY line_no LIMIT ?
-        """, (key, after_line, metric, metric, unit, unit, limit + 1)).fetchall()
-    result = {"invalid_metrics": record["invalid_metrics"], "rows": [
+                metric=None, unit=None, after_line=0, limit=100, verified_digest=None, groups=None):
+    """終了分析には作図と同じ測定値を渡す。ノートから値を取り直す場合はログと全行照合する。"""
+    nightly = verified_digest is not None
+
+    def matches(name, label):
+        if unit is not None and unit != label:
+            return False
+        if metric is None:
+            return True
+        return metric.casefold() in name.casefold() if nightly else metric == name
+
+    if groups and not nightly:
+        # 開始・終了記録が同じ実験に限り、作図用の系列から元ログの順で1ページ分取り出す。
+        with _database(work_dir, readonly=True) as db:
+            _finished_experiment(db, key, run, _output_log(folder, run))
+        invalid = 0
+        rows = heapq.nsmallest(limit + 1, (
+            (line, group["name"], value, group["unit"])
+            for group in groups.values() if matches(group["name"], group["unit"])
+            for line, value in zip(group["lines"], group["values"]) if line > after_line
+        ))
+    else:
+        rows = []
+
+        def collect(point):
+            if len(rows) <= limit and point[0] > after_line and matches(point[1], point[3]):
+                rows.append(point)
+
+        _, invalid, digest = _verify(work_dir, key, run, folder, collect, report=not nightly, diagnostics=True)
+        if nightly and (invalid or digest != verified_digest):
+            raise ValueError(_MISMATCH)
+    result = {"invalid_metrics": invalid, "rows": [
         {"line_no": line, "name": name, "value": value, "unit": label}
         for line, name, value, label in rows[:limit]
     ]}
@@ -283,7 +294,7 @@ def read_metrics(work_dir: Path, key: str, run: dict, folder: Path, **args) -> s
     return json.dumps(metric_page(work_dir, key, run, folder, **args), ensure_ascii=False, allow_nan=False)
 
 
-def _verify(work_dir, key, run, folder, collect, *, report):
+def _verify(work_dir, key, run, folder, collect, *, report, diagnostics=False):
     """ログと実験ノートの全行を照合する。呼び出し元は照合が終わってから集計を使う。"""
     try:
         log = _output_log(folder, run)
@@ -299,7 +310,7 @@ def _verify(work_dir, key, run, folder, collect, *, report):
             def verify(row):
                 if next(rows, None) != row:
                     raise ValueError(_MISMATCH)
-                if code == 0:
+                if code == 0 or diagnostics:
                     collect(row[:4])
 
             digest, invalid, tail = _measurements(log, verify)

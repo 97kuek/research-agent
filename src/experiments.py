@@ -94,7 +94,7 @@ def preview(client, key, owner, model, effort, target, args, *, before_card=None
             run["at"] = time.time()
             action = "followup" if previous else "start"
             text, blocks = _preview(run, action, notice)
-            receipt = controls.show_card(slack_delivery.without_retries(client), key, owner, "experiment",
+            receipt = controls.show_card(client, key, owner, "experiment",
                                          title=text, body=text, choices=_CHOICES, values=run, action=action,
                                          before_card=before_card, body_blocks=blocks)
         except Exception:
@@ -203,8 +203,8 @@ def _send_figure(client, key, run, content, *, paper=None):
     title = run["title"]
     if paper:
         title += f"（幅 {paper['width_mm']} mm、文字 {paper['font_pt']} pt）"
-    response = client.files_upload_v2(channel=channel, thread_ts=thread, file=content,
-                                      filename="figure.pdf" if paper else "figure.png", title=title)
+    response = slack_delivery.without_retries(client).files_upload_v2(
+        channel=channel, thread_ts=thread, file=content, filename="figure.pdf" if paper else "figure.png", title=title)
     if not response.get("ok") or not response.get("files"):
         raise ValueError("図の添付を確認できませんでした。")
 
@@ -233,7 +233,7 @@ def _retry(key, run, exc=None):
     threadstate.update(key, experiment=run)
 
 
-def _deliver_figure(client, key, run, profile):
+def _deliver_figure(client, key, run, profile, check_memory):
     report = run["report"]
     image = report["image"]
     failure = "\n図の添付を確認できませんでした。"
@@ -256,6 +256,8 @@ def _deliver_figure(client, key, run, profile):
         return
     # 図の確認中の権限変更も検知する。照会の一時障害なら画像を残したまま再試行する。
     _profile(client, run)
+    if not check_memory():
+        return
     del report["image"]
     text = report["text"]
     report["text"] += failure
@@ -350,13 +352,14 @@ def _deliver(client, key, run):
                 report = run["report"] = dict(text="メモリーの設定が変わったため、古い分析の送信を止めました。"
                                                    "実験の終了記録は実験ノートで確認できます。")
                 save()
+                return False
+        return True
+
     try:
         if channel != run["channel"]:
             raise ValueError("実験の投稿先が変わりました。")
-        if "image" in report:
-            check_memory()
-            if "image" in report:
-                _deliver_figure(client, key, run, _profile(client, run))
+        if "image" in report and check_memory():
+            _deliver_figure(client, key, run, _profile(client, run), check_memory)
         while True:
             _profile(client, run)
             check_memory()
@@ -399,8 +402,12 @@ def _after_report(client, key, run):
                 return
         choice = run.get("report_settings", run)
         item = {"name": "propose_experiment", "arguments": followup}
-        _, notice = controls.offer_card(client, key, run["owner"], choice["model"], choice["effort"],
-                                        run["scope"], item, {})
+        # 復旧や結果リンクの更新を待つ間に本人が提案した案は、古い自動提案で取り下げない。
+        with _lock:
+            if run["owner"] in controls._cards(key, "experiment"):
+                return
+            _, notice = controls.offer_card(client, key, run["owner"], choice["model"], choice["effort"],
+                                            run["scope"], item, {})
         if notice:
             try:
                 if not _profile(client, run).experiments:
