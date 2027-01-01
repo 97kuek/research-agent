@@ -38,76 +38,105 @@ def put(db, key, state):
                   WHERE data<>excluded.data OR pending<>excluded.pending""", (key, _encode(state), _pending(state)))
 
 
+def put_sessions(db, key, sessions):
+    db.execute("""INSERT INTO sessions(key, data) VALUES (?, ?)
+                  ON CONFLICT(key) DO UPDATE SET data=excluded.data""", (key, _encode(sessions)))
+
+
 def _unique(pairs):
     record = dict(pairs)
     if len(record) != len(pairs):
-        raise ValueError("threads.json に同名の項目が複数あります。")
+        raise ValueError("移行元の JSON に同名の項目が複数あります。")
     return record
+
+
+def _valid_session(row):
+    # 初回の登録だけなら null、旧版の CLI の ID だけなら文字列のまま保つ。
+    if row is None or isinstance(row, str):
+        return True
+    return isinstance(row, dict) and all(
+        isinstance(item, dict) and isinstance(item.get("id"), str) for item in row.values()
+    )
 
 
 def _legacy(path):
     records = json.loads(path.read_bytes(), object_pairs_hook=_unique)
-    if not isinstance(records, dict) or not all(isinstance(row, dict) for row in records.values()):
-        raise ValueError("threads.json の形式を確認してください。")
+    check = _valid_session if path.stem == "sessions" else lambda row: isinstance(row, dict)
+    if not isinstance(records, dict) or not all(map(check, records.values())):
+        raise ValueError(f"{path.name} の形式を確認してください。")
     return records
 
 
-def _verify(db, records):
+def _verify(db, path, records):
     # 入れ子の表示順や数値と文字列の違いも保つ。内容はログに出さない。
-    rows = db.execute("SELECT key, data, pending FROM threads ORDER BY rowid")
+    sessions = path.stem == "sessions"
+    rows = db.execute("SELECT key, data FROM sessions ORDER BY rowid" if sessions else
+                      "SELECT key, data, pending FROM threads ORDER BY rowid")
     for key, state in records.items():
-        if next(rows, None) != (key, _encode(state), _pending(state)):
-            raise ValueError("スレッドの移行結果が元の記録と一致しません。")
+        expected = (key, _encode(state)) if sessions else (key, _encode(state), _pending(state))
+        if next(rows, None) != expected:
+            raise ValueError(f"{path.name} の移行結果が元の記録と一致しません。")
     if next(rows, None) is not None:
-        raise ValueError("スレッドの移行件数が一致しません。")
+        raise ValueError(f"{path.name} の移行件数が一致しません。")
 
 
-def _initialize(db, legacy, backup):
+def _initialize(db, threads, sessions):
     # 別の起動処理が先に移行を終えた場合に備え、ロック取得後に再確認する。
     db.execute("BEGIN IMMEDIATE")
     version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, 1, 2):
+        raise ValueError("未対応のスレッド DB です。")
+    sources = ((threads, 1, put), (sessions, 2, put_sessions))
+    for path, added, _ in sources:
+        backup = path.with_suffix(".json.bak")
+        if version < added and (backup.exists() or backup.is_symlink()):
+            raise ValueError(f"{backup.name} と移行先のスレッド DB を確認してください。")
     if version == 0:
-        if backup.exists() or db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+        if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
             raise ValueError("既存のスレッド DB を確認してください。初期化を中止します。")
-        records = _legacy(legacy) if legacy.exists() else {}
         db.execute("""CREATE TABLE threads (
             key TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL CHECK(json_type(data)='object'),
             pending INTEGER NOT NULL CHECK(pending IN (0, 1)))""")
         db.execute("CREATE INDEX pending_threads ON threads(pending) WHERE pending=1")
         db.execute("CREATE INDEX experiments ON threads(key) WHERE json_type(data,'$.experiment')='object'")
-        for key, state in records.items():
-            put(db, key, state)
-        _verify(db, records)
-        db.execute("PRAGMA user_version=1")
+    if version < 2:
+        # 登録済みで履歴がないスレッドと、未登録のスレッドを区別する。
+        db.execute("CREATE TABLE sessions (key TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)))")
+        for path, added, write in sources:
+            if version >= added or not path.exists():
+                continue
+            records = _legacy(path)
+            for key, state in records.items():
+                write(db, key, state)
+            _verify(db, path, records)
+        db.execute("PRAGMA user_version=2")
         db.commit()
-        if not legacy.exists():
-            return
         db.execute("BEGIN IMMEDIATE")
-    elif version != 1:
-        raise ValueError("未対応のスレッド DB です。")
-    # コミットの直後に停止した場合も、全件一致したときだけ原本を退避する。
-    if legacy.exists():
-        if backup.exists() or backup.is_symlink():
-            raise ValueError("旧版と移行済みのスレッド記録が両方あります。")
-        _verify(db, _legacy(legacy))
-        legacy.rename(backup)
+    # コミット直後の停止や原本の変更にも備え、全件一致したときだけ退避する。
+    for path, _, _ in sources:
+        if path.exists():
+            backup = path.with_suffix(".json.bak")
+            if backup.exists() or backup.is_symlink() or path.is_symlink():
+                raise ValueError(f"{path.name} の退避先を確認してください。")
+            _verify(db, path, _legacy(path))
+            path.rename(backup)
     db.commit()
 
 
 @contextmanager
 def _open(path):
-    legacy = path.with_suffix(".json")
-    backup = path.with_suffix(".json.bak")
-    if path.is_symlink() or legacy.is_symlink():
+    threads = path.with_suffix(".json")
+    sessions = path.with_name("sessions.json")
+    if path.is_symlink() or threads.is_symlink() or sessions.is_symlink():
         raise ValueError("スレッドの保存先を確認してください。")
     if not path.exists():
-        if backup.exists() and not path.exists():
+        if any(p.with_suffix(".json.bak").exists() for p in (threads, sessions)) and not path.exists():
             raise ValueError("移行済みのスレッド DB が見つかりません。バックアップを確認してください。")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.touch(mode=0o600, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=15, check_same_thread=False)) as db, db:
-        if db.execute("PRAGMA user_version").fetchone()[0] != 1 or legacy.exists():
-            _initialize(db, legacy, backup)
+        if db.execute("PRAGMA user_version").fetchone()[0] != 2 or threads.exists() or sessions.exists():
+            _initialize(db, threads, sessions)
         yield db
 
 
@@ -139,6 +168,7 @@ def initialize(path):
         if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise ValueError("スレッド DB の整合性を確認できません。")
         db.execute("SELECT key, data, pending FROM threads LIMIT 0")
+        db.execute("SELECT key, data FROM sessions LIMIT 0")
 
 
 @contextmanager

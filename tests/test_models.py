@@ -48,7 +48,7 @@ class ModelSelectionTest(BotTestCase):
         self.codex.side_effect = self.watch_action(False)
         self.reply("100.2", "ここからは必要な時に呼ぶね")
         self.assertTrue(threadstate.get(self.KEY)["mentions_only"])
-        self.assertEqual(sessions.load()[self.KEY]["codex"]["id"], "session")
+        self.assertEqual(sessions.get(self.KEY)["codex"]["id"], "session")
         self.client.reset_mock()
         self.bot.post_reply.reset_mock()
         with mock.patch.object(self.bot.attachments, "download") as download:
@@ -277,7 +277,7 @@ class ModelSelectionTest(BotTestCase):
         self.assertIsNone(retry.args[1])
         for text in ("条件を選んで", "5件で進めます", "比較相手は10件です", "両方を表にして", str(path)):
             self.assertEqual(retry.args[0].count(text), 1)
-        self.assertEqual(sessions.load()[self.KEY]["claude"]["id"], "E")
+        self.assertEqual(sessions.get(self.KEY)["claude"]["id"], "E")
 
     def show_review(self, question, *, legacy=False):
         self.bot.ALLOWED_USER_IDS.add("U2")

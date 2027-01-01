@@ -21,7 +21,7 @@ class StateTests(unittest.TestCase):
         self.legacy = root / "threads.json"
         self.backup = root / "threads.json.bak"
         self.enterContext(patch.object(threadstate, "THREADS_FILE", root / "threads.sqlite3"))
-        self.enterContext(patch.object(sessions, "SESSIONS_FILE", root / "sessions.json"))
+        self.sessions = root / "sessions.json"
 
     def test_import_keeps_the_whole_record_and_only_one_worker_resumes_it(self):
         turn = {"100.2": {"user": "U1", "prompt": "続き", "model": "opus"}}
@@ -113,23 +113,55 @@ class StateTests(unittest.TestCase):
 
     def test_damaged_records_are_never_overwritten(self):
         state_file.write(self.legacy, {self.key: {"model": "opus"}})
-        for path, save, error in [
-            (sessions.SESSIONS_FILE, sessions.register, json.JSONDecodeError),
-            (threadstate.THREADS_FILE, threadstate.update, (sqlite3.Error, OSError, ValueError)),
-        ]:
-            with self.subTest(path=path.name):
-                save(self.key)
-                path.write_text("{")
-                with self.assertRaises(error):
-                    save("C1:100.2")
-                self.assertEqual(path.read_text(), "{")
+        for data in ('{', '{"a":{},"a":{}}', '{"a":{"claude":[]}}'):
+            self.sessions.write_text(data)
+            with self.assertRaises(ValueError):
+                sessions.register(self.key)
+            self.assertEqual(self.sessions.read_text(), data)
+            self.assertTrue(self.legacy.exists())
+        self.sessions.write_text("{}")
+        sessions.register(self.key)
+        threadstate.THREADS_FILE.write_text("{")
+        with self.assertRaises((sqlite3.Error, OSError, ValueError)):
+            threadstate.update("C1:100.2")
+        self.assertEqual(threadstate.THREADS_FILE.read_text(), "{")
+
+    def test_sessions_join_v1_threads_without_changing_registration_or_scope(self):
+        # スレッドを SQLite に移行済みの環境。既存のモデル設定も保持する。
+        threadstate.update(self.key, model="sol")
+        threadstate.update("C1:8", model="opus")
+        with sqlite3.connect(threadstate.THREADS_FILE) as db:
+            db.execute("DROP TABLE sessions")
+            db.execute("PRAGMA user_version=1")
+        db.close()
+        records = {self.key: {"codex": {"id": "c", "scope": ["lab"]},
+                              "claude": {"id": "a", "scope": ["private"]}},
+                   "C1:2": None, "C1:3": {}}
+        state_file.write(self.sessions, records)
+        original = self.sessions.read_bytes()
+        with patch.object(Path, "rename", side_effect=OSError("中断")), self.assertRaises(OSError):
+            threadstate.initialize()
+        self.assertEqual(self.sessions.read_bytes(), original)
+        threadstate.initialize()
+        self.assertEqual(self.sessions.with_suffix(".json.bak").read_bytes(), original)
+        self.assertEqual(threadstate.get(self.key), {"model": "sol"})
+        self.assertTrue(all(sessions.is_registered(key) for key in records))
+        self.assertFalse(sessions.is_registered("C1:8"))
+        self.assertEqual(sessions.get(self.key), records[self.key])
+        for provider, expected in (("codex", "c"), ("claude", None)):
+            session, _ = sessions.for_turn(self.key, provider, ["lab"], "U1", "lab", review=None, prior_review=False)
+            self.assertEqual(session, expected)
+        sessions.detach(self.key, "codex")
+        threadstate.initialize()
+        self.assertEqual(sessions.get(self.key), {"claude": records[self.key]["claude"]})
+        self.assertFalse(self.sessions.exists())
 
     def test_old_ids_and_cards_cannot_resume_work_or_override_current_records(self):
         old = {"id": "old", "card": "101.1", "owner": "U1", "scope": "lab", "channel": "C1",
                "at": 10, "title": "比較"}
         card = {"ts": "101.2", "token": "new", "values": {"owner": "U2", "scope": "lab"}}
+        state_file.write(self.sessions, {self.key: "claude-id", "C1:2": "untouched"})
         threadstate.update(self.key, experiment_card=old, experiment_cards={"U2": card})
-        state_file.write(sessions.SESSIONS_FILE, {self.key: "claude-id", "C1:2": "untouched"})
         self.assertTrue(sessions.is_registered(self.key))
         for provider in ("claude", "codex"):
             session, _ = sessions.for_turn(self.key, provider, ["lab"], "U1", "lab", review=None, prior_review=False)
@@ -137,7 +169,8 @@ class StateTests(unittest.TestCase):
         self.assertIsNone(controls.matching_card(self.key, "U1", "experiment", "101.1", "old"))
         self.assertEqual(controls._cards(self.key, "experiment"), {"U2": card})
         sessions.save(self.key, "new", "codex", ["lab"])
-        self.assertEqual(sessions.load(), {self.key: {"codex": {"id": "new", "scope": ["lab"]}}, "C1:2": "untouched"})
+        self.assertEqual(sessions.get(self.key), {"codex": {"id": "new", "scope": ["lab"]}})
+        self.assertTrue(sessions.is_registered("C1:2"))
 
     def test_delayed_or_replayed_watch_changes_do_not_overwrite_newer_instructions(self):
         self.assertTrue(threadstate.set_watch(self.key, "123.000001", enabled=False))

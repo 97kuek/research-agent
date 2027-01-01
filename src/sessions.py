@@ -1,35 +1,40 @@
 """Slack のスレッドごとに CLI と作業場を照合してセッションを再開する。"""
 
-import threading
+import json
 
-from . import state_file
-from .config import SESSIONS_FILE
-
-_lock = threading.Lock()
+from . import thread_store, threadstate
 
 
 def thread_key(channel, thread_ts):
     return f"{channel}:{thread_ts}"
 
 
-def load():
-    return state_file.read(SESSIONS_FILE)
-
-
 def is_registered(key):
-    return key in load()
+    with thread_store.connect(threadstate.THREADS_FILE) as db:
+        return db.execute("SELECT 1 FROM sessions WHERE key=?", (key,)).fetchone() is not None
 
 
-def _providers(sessions, key):
+def register(key):
+    with thread_store.connect(threadstate.THREADS_FILE, write=True) as db:
+        db.execute("INSERT INTO sessions VALUES (?, '{}') ON CONFLICT(key) DO NOTHING", (key,))
+
+
+def _providers(db, key):
     # 未使用のスレッドや権限の記録がない旧 ID は、新しい会話から始める。
-    entry = sessions.get(key)
+    row = db.execute("SELECT data FROM sessions WHERE key=?", (key,)).fetchone()
+    entry = json.loads(row[0]) if row else None
     return entry if isinstance(entry, dict) else {}
+
+
+def get(key):
+    with thread_store.connect(threadstate.THREADS_FILE) as db:
+        return _providers(db, key)
 
 
 def for_turn(key, provider, scope, owner, target, *, review, prior_review):
     """本人だけに見せた相談を含む CLI の履歴は、以後も本人だけが再開する。"""
     personal = [*scope, {"owner": owner, "target": target}]
-    record = _providers(load(), key).get(provider, {})
+    record = get(key).get(provider, {})
     if record.get("scope") == personal:
         return record["id"], personal
     if prior_review:
@@ -43,32 +48,20 @@ def for_turn(key, provider, scope, owner, target, *, review, prior_review):
 
 
 def save(key, session_id, provider="claude", scope=None):
-    with _lock:
-        sessions = load()
-        current = _providers(sessions, key)
-        record = {"id": session_id}
-        if scope is not None:
-            record["scope"] = scope
-        if current.get(provider) == record:
-            return
-        current[provider] = record
-        sessions[key] = current
-        state_file.write(SESSIONS_FILE, sessions)
-
-
-def register(key):
-    with _lock:
-        sessions = load()
-        if key not in sessions:
-            sessions[key] = None
-            state_file.write(SESSIONS_FILE, sessions)
+    record = {"id": session_id}
+    if scope is not None:
+        record["scope"] = scope
+    with thread_store.connect(threadstate.THREADS_FILE, write=True) as db:
+        current = _providers(db, key)
+        if current.get(provider) != record:
+            current[provider] = record
+            thread_store.put_sessions(db, key, current)
 
 
 def detach(key, provider):
     """今回の入力を含む CLI だけを切り離し、スレッドへの返信は引き続き受け取る。"""
-    with _lock:
-        sessions = load()
-        current = _providers(sessions, key)
+    with thread_store.connect(threadstate.THREADS_FILE, write=True) as db:
+        current = _providers(db, key)
         if provider in current:
             del current[provider]
-            state_file.write(SESSIONS_FILE, sessions)
+            thread_store.put_sessions(db, key, current)

@@ -49,7 +49,6 @@ class BotTestCase(unittest.TestCase):
         self.enterContext(mock.patch.multiple(self.bot, RUNTIME_DIR=self.folder, seen_events=set()))
         self.enterContext(mock.patch.multiple(config, RUNTIME_DIR=self.folder, ENV_FILE=self.folder / ".env",
                                               NOTION_TOKENS={}))
-        self.enterContext(mock.patch.object(sessions, "SESSIONS_FILE", self.folder / "sessions.json"))
         self.enterContext(mock.patch.object(threadstate, "THREADS_FILE", self.folder / "threads.sqlite3"))
         if not self.starts_bot:
             self.enterContext(threadstate.running())
