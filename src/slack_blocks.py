@@ -1,6 +1,17 @@
 """Slack の操作カードで共通の本文とボタン。操作の権限は各ハンドラーで照合する。"""
 
+from copy import copy
+
+from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
+
+
+def without_retries(client):
+    """SDK が受領の確認前に同じ投稿を再送しないよう、送信用のクライアントだけを変更する。"""
+    if isinstance(client, WebClient) and client.retry_handlers:
+        client = copy(client)
+        client.retry_handlers = []
+    return client
 
 
 def posted_ts(response, channel, *, expected=None):
@@ -13,6 +24,7 @@ def posted_ts(response, channel, *, expected=None):
 
 def publish_card(client, channel, thread, ts, *, text, blocks, **post_options):
     """確認中なら同じ投稿を更新する。削除が確認できた場合だけ新しく投稿し直す。"""
+    client = without_retries(client)
     if ts:
         try:
             updated = client.chat_update(channel=channel, ts=ts, text=text, blocks=blocks)

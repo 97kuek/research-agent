@@ -4,7 +4,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 from bot_case import BotTestCase, config
-from src import controls, memory, memory_store, memory_ui, profiles, replies, request_tools, sessions, threadstate
+from src import controls, memory, memory_store, memory_ui, profiles, replies, request_tools, sessions, slack_reader, threadstate
 from src.memory_store import Store
 
 
@@ -90,9 +90,15 @@ class MemoryTurnsTest(BotTestCase):
             call = self.tools(profile, env)
             for scope in ("shared", "personal"):
                 seen[scope] = call("read_memory", scope=scope)["items"]
+            seen["refs"] = threadstate.get(self.KEY)["turns"]["101.1"]["memory"]
             return answer, "session", False
 
         self.ask("U1", "101.1", "僕の呼び名と返信の好み、ゼミの曜日は？", run, model="astra")
+        self.assertTrue(memory.excluded("C1", "101.1"))
+        self.assertTrue(memory.excluded("C1", "201.1"))
+        self.assertEqual(len(seen["refs"]["settings"]), 2)
+        self.assertEqual(len(seen["refs"]["shared"]), 1)
+        self.assertNotIn("ユウさん", str(seen["refs"]))
         self.client.chat_postEphemeral.assert_not_called()
         card = self.client.chat_postMessage.call_args.kwargs
         self.assertEqual(card["thread_ts"], "100.1")
@@ -115,6 +121,49 @@ class MemoryTurnsTest(BotTestCase):
         self.store.delete("T1", "U1", nickname["id"], nickname["version"])
         with self.assertRaises(PermissionError):
             memory.check(self.client, "U1", "C1", self.target, ctx.refs)
+
+    def test_personal_request_and_every_reply_chunk_stay_out_of_other_peoples_reviews(self):
+        messages = [dict(ts="100.1", user="U1", text="研究の問い"), dict(ts="101.1", user="U2", text="呼び名を登録して")]
+        self.client.auth_test.return_value = {"bot_id": "B1"}
+        self.client.conversations_replies.return_value = {"messages": messages}
+
+        def post(**data):
+            ts = f"{100 + len(messages)}.1"
+            messages.append(dict(data, bot_id="B1", ts=ts))
+            if ts == "103.1":
+                raise TimeoutError
+            return {"ts": ts}
+
+        def run(prompt, resume, model, profile, on_event, env):
+            self.tools(profile, env)("manage_memory", kind="personal", text="ユウさん", basis="stated")
+            return "ユウさんと呼びます", "session", False
+
+        self.client.chat_postMessage.side_effect = post
+        with patch.object(config, "SLACK_CHUNK", 3):
+            self.ask("U2", "101.1", messages[1]["text"], run)
+        self.assertEqual([m["text"] for m in messages[2:]], ["ユウさ", "んと呼", "びます"])
+        self.assertTrue(all(memory.excluded("C1", m["ts"]) for m in messages[1:]))
+        messages.append(dict(thread_ts="100.1", ts="105.1", bot_id="B1", text="実験の結果"))
+        reviewed = set()
+        samples = slack_reader.nightly_conversations(
+            self.client, "C1", {"U1", "U2"}, [("100.1", "U1")], after=100, until=106, reviewed=reviewed)
+        self.assertEqual(reviewed, {"100.1", "105.1"})
+        self.assertEqual([m["本文"] for m in samples[0]["会話"]], ["研究の問い", "実験の結果"])
+
+    def test_unreadable_shared_record_does_not_block_personal_update_reply(self):
+        self.share("共有事項")
+        self.store.save("T1", "U1", "personal", "表を使う", use="style")
+        record = self.folder / "memory/T1/workspace/MEMORY.md"
+        record.write_text(record.read_text() + "未対応の書式\n")
+
+        def run(prompt, resume, model, profile, on_event, env):
+            self.assertIn("表を使う", profile.turn_hint)
+            self.tools(profile, env)("manage_memory", kind="personal", text="結論から伝える", basis="stated")
+            return "結論から伝えるようにします。", "session", False
+
+        self.ask("U1", "101.1", "結論から伝えて", run)
+        self.assertEqual([row["text"] for row in self.store.personal("T1", "U1")], ["表を使う", "結論から伝える"])
+        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], "結論から伝えるようにします。")
 
     def test_multiline_setting_from_the_old_editor_can_be_forgotten(self):
         text = "表で比較する。\n結論は先に。"

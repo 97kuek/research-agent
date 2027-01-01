@@ -42,13 +42,14 @@ class Turn:
         self.approval_ids = [item["id"] for item in approval]
         self.resumed = saved is not None
 
-        # 利用者の範囲や本人の Notion 接続が変わったら、以前の CLI の履歴を再開しない。
+        # 先頭3項目で過去の添付と親投稿の参照範囲を、全体で会話の再開範囲を照合する。
+        # target は作業場、プロファイル、外部共有、設定と guard.toml の内容を含む。
+        self.target = controls.scope(profile)
         self.members = replies.members(allowed)
-        self.base_scope = [*profiles.workspace_key(profile), profile.guard, self.members]
+        self.base_scope = [str(profile.work_dir.resolve()), profile.guard, self.target, self.members]
         self.use_notion = not feedback_mode and not profile.external and notion.supported(profile, self.channel)
         self.linked = notion.connection(self.owner) if self.use_notion else None
         self.scope = self._session_scope(self.owner, self.linked)
-        self.target = controls.scope(profile)
         self.use_memory = (not feedback_mode and not approval and not profile.external and memory.enabled()
                            and (profile.research or self.channel == config.ADMIN_CHANNEL_ID) and self.owner in allowed)
 
@@ -96,6 +97,7 @@ class Turn:
         self.request = prompt
         self.parent = {}
         self.followups = list(saved.get("followups", ()))
+        self.saved_memory = saved.get("memory")
         self.latest = self.followups[-1] if self.followups else self.ts
         defer = self.ts != self.thread and (self.use_memory or bool(automatic and selected.get("turns")))
         self.deferred_history = saved.get("deferred_history", defer)
@@ -136,6 +138,9 @@ class Turn:
             self.profile = self.memories.profile(self.profile)
         else:
             self.memories = memory.Context(self.channel, self.owner, self.target)
+        if self.saved_memory:
+            self._recover_drafts()
+        threadstate.remember_memory(self.key, self.ts, self.memories.refs)
         self.memories.followups.extend(self.followups)
         self.tools, self.rows = {}, {}
         self.extra = ""
@@ -152,6 +157,27 @@ class Turn:
             self.pending = {item["id"]: item["command"] for item in commands if item["owner"] == self.owner}
             if self.pending:
                 self.extra += "\n\n" + render("pending_review", commands=json.dumps(self.pending, ensure_ascii=False))
+
+    def _recover_drafts(self):
+        """中断前に読み取った設定も、添付を送る直前まで照合する。"""
+        try:
+            memory.check(self.client, self.owner, self.channel, self.target, self.saved_memory)
+        except Exception as exc:
+            log.warning("holding interrupted attachments (%s)", type(exc).__name__)
+            # 保留に失敗した場合は古い資料を送らず、再開自体を止める。
+            for path in workspace.unsent(self.outbox):
+                workspace.archive(path, sent=False)
+            if memory.personal_request(self.saved_memory):
+                # 版が失効しても、依頼文や回答には個人設定が含まれ得る。
+                self.memories.refs.update(team=self.saved_memory["team"], settings=[])
+            return
+        current = self.memories.refs
+        for key, value in self.saved_memory.items():
+            if key == "personal":
+                styles = current.setdefault(key, [])
+                styles.extend(ref for ref in value if ref not in styles)
+            else:
+                current[key] = value
 
     def _prepare_tools(self, current, run):
         if self.approval_ids or self.owner not in self.allowed:
@@ -299,8 +325,13 @@ def serve_tools(client, channel, owner, allowed, target, directory, context, env
         if name in ("read_memory", "manage_memory") and memories:
             with memories.lock:
                 if name == "read_memory":
-                    return memories.read(client, **args)
-                return memory_ui.change(memories, client, request_ts, **args)
+                    if args.get("scope") == "personal" and not memory.personal_request(memories.refs):
+                        memory.exclude(channel, request_ts, *memories.followups)
+                    result = memories.read(client, **args)
+                else:
+                    result = memory_ui.change(memories, client, request_ts, **args)
+                threadstate.remember_memory(sessions.thread_key(channel, context["activity"]), request_ts, memories.refs)
+                return result
         if name in ("read_usage_report", "read_paper_history", "read_experiment_timings"):
             profile = profiles.current(client, channel)
             if not profile or not profile.research or controls.scope(profile) != target:

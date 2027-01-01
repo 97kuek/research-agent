@@ -182,6 +182,21 @@ class ResearchReviewTest(NightlyCase):
         self.night(4)
         self.assertEqual(self.turn.call_count, 2)
 
+    def test_only_replaces_unedited_progress_under_the_final_nightly_heading(self):
+        original = self.agents.read_text()
+        _, digest = research_memory.update_progress(
+            self.work, research_memory.fingerprint({"AGENTS.md": original}), "前回", None)
+        text = self.agents.read_text()
+        head, _, tail = text.partition(research_memory.START)
+        for edited in (head, research_memory.START + tail + head, text + "\n## 次の問い\n",
+                       text.replace("## 夜間の棚卸し", "## 手動の記録")):
+            with self.subTest(text=edited):
+                self.agents.write_text(edited)
+                _, result = research_memory.update_progress(
+                    self.work, research_memory.fingerprint({"AGENTS.md": edited}), "次回", digest)
+                self.assertEqual(result, digest)
+                self.assertEqual(self.agents.read_text(), edited)
+
     def test_first_night_retries_the_same_conversation_after_an_outage(self):
         ts = f"{MIDNIGHT - 40}.1"
         research_review.track("C1", "U1", self.scope, ts, ts)

@@ -4,6 +4,8 @@ import json
 import time
 from unittest.mock import Mock, patch
 
+from slack_sdk.errors import SlackApiError
+
 from bot_case import BotTestCase, config
 from src import controls, memory, memory_review, profiles, scheduler
 from src.memory_store import Store
@@ -69,6 +71,28 @@ class MemoryReviewTest(BotTestCase):
         self.assertEqual(self.night(), "reviewed")
         self.assertEqual(self.night(), "skipped")
         self.assertEqual(self.turn.call_count, 4)
+
+    def test_inaccessible_research_does_not_block_other_settings(self):
+        self.pair("U1", "共通の好み")
+        self.pair("U1", "以前の研究", targets={"C1": "old"})
+        self.pair("U1", "退出した研究", targets={"C2": "left"})
+        self.pair("U1", "削除された研究", targets={"C3": "deleted"})
+        self.turn.return_value = ("[[1, 2]]", None, False)
+
+        def access(client, owner, channel):
+            if channel == "C2":
+                raise ValueError
+            if channel == "C3":
+                raise SlackApiError("deleted", {"error": "channel_not_found"})
+            return self.notes, "T1", "new"
+
+        with patch.object(memory, "access", access):
+            self.assertEqual(self.night(), "reviewed")
+            self.assertEqual(self.night(), "skipped")
+        self.turn.assert_called_once()
+        self.assertIn("共通の好み", self.turn.call_args.args[0])
+        self.assertNotIn("研究", self.turn.call_args.args[0])
+        self.assertEqual(len(self.notes.personal("T1", "U1")), 7)
 
     def test_rechecks_membership_and_versions_and_retries_without_private_logs(self):
         keep = self.pair("U1", "計測は夜", targets={"C1": "lab"})

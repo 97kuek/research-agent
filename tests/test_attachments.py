@@ -7,11 +7,12 @@ import subprocess
 import tempfile
 import unittest
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 from restart_case import RestartTestCase, init, init_and_die
-from src import attachments, config, memory
+from src import attachments, config, memory, memory_store, profiles, threadstate, workspace
 
 
 def fake_urlopen():
@@ -180,6 +181,25 @@ class TurnTest(RestartTestCase):
         self.assertTrue(path.exists())
         self.assertIn("missing.md", self.runs()[-1]["prompt"])
 
+    def test_permission_change_resets_cli_handoff_and_earlier_attachments(self):
+        self.request("旧設定の依頼")
+        self.assertIn("draft.md", self.runs()[0]["prompt"])
+        self.client.conversations_replies.reset_mock()
+        self.profile = replace(self.profile, settings='{"permissions":{"deny":["Bash"]}}')
+        with mock.patch.object(self.bot, "run_claude", wraps=self.fake_claude) as claude:
+            self.request("新しい依頼", ts="201.1")
+            self.assertIsNone(self.runs()[-1]["session"])
+            self.assertNotIn("旧設定の依頼", self.runs()[-1]["prompt"])
+            self.assertFalse(claude.call_args.args[3].attachments)
+        self.client.conversations_replies.assert_not_called()
+
+        self.profile = replace(self.profile, settings="{}")
+        with mock.patch.object(self.bot, "run_codex", wraps=self.fake_claude) as codex:
+            self.request("別のモデルへ", ts="202.1", model="astra")
+            self.assertNotIn("新しい依頼", self.runs()[-1]["prompt"])
+            self.assertFalse(codex.call_args.args[3].attachments)
+        self.client.conversations_replies.assert_not_called()
+
     def test_file_only_request_reports_each_failure_without_leaking_urls_or_errors(self):
         event = {"channel": "C1", "ts": "100.1", "user": "U1", "files": [
             {**file("large.pdf"), "size": 21 * 1024**2},
@@ -213,6 +233,34 @@ class TurnTest(RestartTestCase):
         self.request(ts="300.1")
         self.client.files_upload_v2.assert_called_once()
         self.assertEqual(self.client.files_upload_v2.call_args.kwargs["filename"], "result.csv")
+
+    def test_restart_holds_draft_after_a_setting_was_removed(self):
+        store = memory_store.Store(self.folder / "memory")
+        self.enterContext(mock.patch.multiple(memory, _team="T1", _store=store))
+        self.addCleanup(memory._hidden.cache_clear)
+        self.enterContext(mock.patch.object(config, "ADMIN_CHANNEL_ID", "C1"))
+        self.enterContext(mock.patch.object(profiles, "from_info", return_value=self.profile))
+        self.client.conversations_info.return_value = {"channel": {"id": "C1", "is_member": True, "is_ext_shared": False}}
+        self.client.conversations_members.return_value = {"members": ["U1"]}
+        item = store.save("T1", "U1", "personal", "前の呼び名", use="style")
+
+        def interrupted(prompt, session, model, profile, on_event, env):
+            self.assertIn(item["text"], profile.turn_hint)
+            profile.edit_dir.mkdir(parents=True)
+            (profile.edit_dir / "draft.txt").write_text(item["text"])
+            init_and_die(on_event)
+
+        with mock.patch.object(self.bot, "run_claude", interrupted):
+            self.killed_in(self.request)
+        saved = threadstate.get(self.KEY)["turns"]["200.1"]["memory"]
+        self.assertEqual(saved["personal"], [[item["id"], item["version"]]])
+        self.assertNotIn(item["text"], str(saved))
+        store.delete("T1", "U1", item["id"], item["version"])
+        self.start_bot()
+        self.client.files_upload_v2.assert_not_called()
+        draft = workspace.outbox_dir(self.profile.work_dir, "reply-C1-200.1") / workspace.HELD / "draft.txt"
+        self.assertEqual(draft.read_text(), item["text"])
+        self.assertEqual(len(self.runs()), 1)
 
     def test_a_turn_stopped_by_a_restart_still_has_them(self):
         # 保存済みの履歴は再起動時にメモリーが有効になっても取り直さない。

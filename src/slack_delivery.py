@@ -4,13 +4,11 @@ import logging
 import secrets
 import socket
 import time
-from copy import copy
 
-from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
-from . import reply_records, slack_reader
-from .slack_blocks import context_line, posted_ts
+from . import memory, reply_records, slack_reader
+from .slack_blocks import context_line, posted_ts, without_retries
 
 log = logging.getLogger(__name__)
 
@@ -24,14 +22,6 @@ def slack_configuration_error(error):
         "not_authed", "invalid_auth", "token_revoked", "token_expired", "account_inactive",
         "missing_scope", "not_allowed_token_type", "app_not_installed", "socket_mode_disabled",
     }
-
-
-def without_retries(client):
-    # SDK が受領の確認前に同じ投稿を再送しないようにする。
-    if isinstance(client, WebClient):
-        client = copy(client)
-        client.retry_handlers = []
-    return client
 
 
 def defer(state, exc, *, now=None):
@@ -64,14 +54,22 @@ def temporary(exc):
     )
 
 
-def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=None, footer=None):
+def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=None, footer=None, personal=False):
     """長い文は分けて投稿し、投稿したメッセージの ts をすべて返す。thread_ts が None ならチャンネルに投稿する。
 
     last_blocks は最後のメッセージに足すブロック（ボタンなど）。
     """
     from .config import SLACK_CHUNK
 
+    client = without_retries(client)
     posted = []
+
+    def record(response):
+        ts = posted_ts(response, channel)
+        if personal:
+            memory.exclude(channel, ts)
+        posted.append(ts)
+
     if metadata and len(text) > SLACK_CHUNK:
         raise ValueError("送信を照合する投稿は1件ずつ渡してください。")
     destination = {"channel": channel, "thread_ts": thread_ts}
@@ -95,18 +93,18 @@ def post_chunks(client, channel, thread_ts, text, last_blocks=(), *, metadata=No
             fallback = f"{chunk}\n\n{footer}" if last and footer else chunk
             res = client.chat_postMessage(**destination, text=fallback)
             if last_blocks and last:
-                posted.append(posted_ts(res, channel))
+                record(res)
                 res = client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                                text="直前のコマンドを確認してください。", blocks=list(last_blocks))
-        posted.append(posted_ts(res, channel))
+        record(res)
         if last:
             return posted
 
 
-def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None, footer=None):
+def post_reply(client, channel, thread_ts, text, *, reply_id=None, metadata=None, footer=None, personal=False):
     """最後の投稿と実行記録を結び付ける。通知には reply_id を渡さない。"""
     try:
-        ts = post_chunks(client, channel, thread_ts, text, metadata=metadata, footer=footer)[-1]
+        ts = post_chunks(client, channel, thread_ts, text, metadata=metadata, footer=footer, personal=personal)[-1]
     except Exception:
         if reply_id:
             log.warning("reply unconfirmed reply_id=%s", reply_id)
@@ -135,6 +133,7 @@ def upload_outbox(client, channel, thread_ts, outbox, *, can_share=None):
         log.exception("failed to list attachments")
         workspace.hold(outbox)
         return
+    client = without_retries(client)
     notices = []
     blocked = False
     for index, path in enumerate(files):
@@ -211,6 +210,9 @@ def send_chunk(client, channel, thread, report, save):
         if not rest and report.get("reply_id"):
             reply_records.register(channel, thread, ts, report.get("reply_id"))
         log.info("reply confirmed reply_id=%s", report.get("reply_id"))
+    if memory.personal_request(report.get("memory")):
+        # 送信後に中断し、受領確認で初めて ts が分かった場合も同じ投稿を除外する。
+        memory.exclude(channel, ts)
     report.setdefault("first_ts", ts)
     if not rest:
         return True

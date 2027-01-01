@@ -592,6 +592,7 @@ def _deliver_actions(turn, outcome, usage, status):
     result, figure = _deliver_answer(
         client, key, outcome.text, outcome.requests, usage, status,
         owner=owner, model=turn.model, schedule_selection=turn.schedule_selection, target=turn.target, rows=turn.rows,
+        personal=memory.personal_request(turn.memories.refs),
     )
     if owner in config.ALLOWED_USER_IDS and not turn.memories.restricted:
         replies.remember(key, turn.ts, turn.reply(result, usage, outcome.error))
@@ -620,7 +621,7 @@ def retry_replies(client):
 
 
 def _deliver_answer(client, key, answer, requests, usage, status, *, owner, model, schedule_selection,
-                    target, rows):
+                    target, rows, personal=False):
     """実際に表示した回答と、回答後に送る論文用の図の指定を返す。"""
     channel, thread = key.split(":", 1)
     shown = []
@@ -630,7 +631,7 @@ def _deliver_answer(client, key, answer, requests, usage, status, *, owner, mode
         nonlocal answer, recorded
         # 受領が不明な本文を次のカードでもう一度送らない。
         text, answer = answer, None
-        slack_delivery.post_reply(client, channel, thread, text, **usage.reply_fields())
+        slack_delivery.post_reply(client, channel, thread, text, personal=personal, **usage.reply_fields())
         recorded = True
         shown.append(text)
 
@@ -664,10 +665,12 @@ def _deliver_answer(client, key, answer, requests, usage, status, *, owner, mode
         receipt, notice = controls.offer_card(client, key, owner, *choice, target, item, rows, before_card=before)
         log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id, "not_confirmed" if notice else "sent")
         if notice:
-            slack_delivery.post_reply(client, channel, thread, notice)
+            slack_delivery.post_reply(client, channel, thread, notice, personal=personal)
             shown.append(notice)
             continue
         shown.append(receipt.text)
+        if personal and receipt.ts:
+            memory.exclude(channel, receipt.ts)
         if not recorded and (receipt.updated or not receipt.ts):
             status.clear()
         if receipt.ts and (not recorded or receipt.updated):

@@ -116,9 +116,13 @@ def _ref(item):
     return [item["id"], item["version"]]
 
 
+def personal_request(refs):
+    return bool(refs and ("settings" in refs or refs.get("modified")))
+
+
 def consulted(refs):
     """設定を自動で返信に使う場合と、本文を読んで回答する場合を区別する。"""
-    return bool(refs and (refs.get("shared") or refs.get("settings") or refs.get("modified")))
+    return personal_request(refs) or bool(refs and refs.get("shared"))
 
 
 def expires_on(item):
@@ -185,7 +189,7 @@ class Context:
         items = (store.personal(team, self.owner, channel=self.channel, scope=target) if scope == "personal"
                  else store.shared(team, self.channel, target))
         page = items[offset:offset + 12]
-        if page:
+        if page or scope == "personal":
             self.refs["team"] = team
             used = self.refs.setdefault("settings" if scope == "personal" else "shared", [])
             for item in page:
@@ -212,7 +216,14 @@ def prepare(client, owner, channel, target, *, interactive=False, include_style=
         return context
     try:
         # 利用可能な設定が無い間は、通常の会話に Slack API の呼び出しを増やさない。
-        entries, shared = _store.visible(_team, channel, target, owner if interactive or include_style else None)
+        try:
+            entries, shared = _store.visible(_team, channel, target, owner if interactive or include_style else None)
+        except (ValueError, OSError):
+            if not (interactive or include_style):
+                raise
+            # 共有ファイルが読めなくても、本人の有効な設定だけは利用できる。
+            entries, shared = _store.personal(_team, owner, channel=channel, scope=target), []
+            log.warning("shared memory unavailable")
         if not interactive:
             entries = [row for row in entries if row["use"] == "style"]
         if entries and access(client, owner, channel)[2] != target:
@@ -243,11 +254,14 @@ def check(client, owner, channel, target, refs, *, require=None):
     used = refs.get("personal", []) + refs.get("settings", [])
     if refs.get("nickname"):
         used.append(refs["nickname"])
-    if used or refs.get("shared"):
+    if refs.get("shared"):
         personal, shared = store.visible(team, channel, target, owner if used else None)
         available = [_ref(x) for x in shared]
-        if any(ref not in available for ref in refs.get("shared", [])):
+        if any(ref not in available for ref in refs["shared"]):
             raise PermissionError("共有内容が変わりました。")
+    elif used:
+        personal = store.personal(team, owner, channel=channel, scope=target)
+    if used:
         active = {item["id"]: item["version"] for item in personal}
         if any(active.get(key) != version for key, version in used):
             raise PermissionError("本人の設定が変わりました。")

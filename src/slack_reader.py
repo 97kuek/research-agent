@@ -240,8 +240,9 @@ def nightly_conversations(client, channel, allowed, threads, *, after, until, ea
                 row = {"発言者": "Research Agent", "本文": _excerpt(post["text"], 400)}
                 if post["user"] == owner:
                     row["発言者"] = "依頼者"
-                    if reviewed is not None:
-                        reviewed.add(post["ts"])
+                if reviewed is not None:
+                    # 受領確認が遅れた Bot の投稿も、整理を確定する直前に除外対象か照合する。
+                    reviewed.add(post["ts"])
                 chat.append(row)
             samples.append({"会話": chat})
     return samples

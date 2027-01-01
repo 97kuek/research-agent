@@ -150,11 +150,15 @@ def update_progress(work_dir, expected, note, previous):
 
     def merge(text):
         if START not in text and END not in text:
-            heading = "" if _NIGHTLY in text.splitlines() else _NIGHTLY + "\n\n"
+            lines = text.rstrip().splitlines()
+            if previous or (_NIGHTLY in lines and lines[-1] != _NIGHTLY):
+                return None
+            heading = "" if _NIGHTLY in lines else _NIGHTLY + "\n\n"
             return text + ("\n" if text.endswith("\n") else "\n\n") + heading + block + "\n"
         head, _, tail = text.partition(START)
         body, _, rest = tail.partition(END)
         if (text.count(START) != 1 or text.count(END) != 1 or END not in tail
+                or rest.strip() or not head.endswith("\n") or head.rstrip().splitlines()[-1:] != [_NIGHTLY]
                 or fingerprint(START + body + END) != previous):
             # 手動で編集した欄には触れず、本人への質問や次回の確認は続ける。
             return None

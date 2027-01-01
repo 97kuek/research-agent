@@ -3,6 +3,8 @@
 import json
 import logging
 
+from slack_sdk.errors import SlackApiError
+
 from . import config, isolated, memory, model_updates, profiles, slack_reader, threadstate
 from .prompts import render
 from .research_memory import fingerprint
@@ -67,8 +69,16 @@ def _review(client, run, current, owner):
         groups.setdefault(tuple(row["targets"].items()), []).append(row)
 
     def allowed(scope):
-        return (owner in config.ALLOWED_USER_IDS and current() and memory._team == team and memory._store is store
-                and all(memory.access(client, owner, channel) == (store, team, target) for channel, target in scope))
+        if owner not in config.ALLOWED_USER_IDS or not current() or memory._team != team or memory._store is not store:
+            return False
+        try:
+            return all(memory.access(client, owner, channel) == (store, team, target) for channel, target in scope)
+        except ValueError:
+            return False
+        except SlackApiError as exc:
+            if exc.response.get("error") in {"channel_not_found", "not_in_channel", "is_archived"}:
+                return False
+            raise
 
     changes, reviewed = set(), {}
     for scope, rows in groups.items():
@@ -81,7 +91,8 @@ def _review(client, run, current, owner):
         if not any(_can_replace(old, keep) for old in rows for keep in rows):
             continue
         if not allowed(scope):
-            return "access_changed"
+            # 参加しなくなった研究の設定が残っていても、別の範囲の整理は続ける。
+            continue
         changes.update(_analyze(client, run, rows))
         reviewed[key] = (scope, versions)
     if not reviewed:

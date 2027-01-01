@@ -101,6 +101,21 @@ class ReplyRecordsTest(BotTestCase):
         self.assertEqual(threadstate.get(self.KEY)["experiment"]["phase"], "sent")
         self.assertEqual(self.rows("SELECT message_ts,reply_id FROM replies"), [("200.1", "internal")])
 
+    def test_sdk_never_reposts_a_card_or_answer_after_connection_reset(self):
+        from slack_sdk import WebClient
+        from src.slack_blocks import publish_card
+
+        client = WebClient(token="test")
+        handlers = client.retry_handlers.copy()
+        with mock.patch.object(WebClient, "_perform_urllib_http_request_internal",
+                               side_effect=ConnectionResetError) as http:
+            with self.assertRaises(ConnectionResetError):
+                slack_delivery.post_reply(client, "C1", "100.1", "本文")
+            with self.assertRaises(ConnectionResetError):
+                publish_card(client, "C1", "100.1", None, text="予定", blocks=[])
+        self.assertEqual([json.loads(call.args[1].data)["text"] for call in http.call_args_list], ["本文", "予定"])
+        self.assertEqual(client.retry_handlers, handlers)
+
     def send_chunk(self, report, thread=None):
         self.client.auth_test.return_value = {"bot_id": "B1"}
         return slack_delivery.send_chunk(self.client, "C1", thread, report,

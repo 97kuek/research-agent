@@ -121,6 +121,15 @@ def turn(key, ts, **record):
         end_turn(key, ts)
 
 
+def remember_memory(key, ts, refs):
+    """再起動時に作成途中の添付を照合できるよう、本文は含めず参照した版を残す。"""
+    if not refs:
+        return
+    with edit(key) as state:
+        if record := state.get("turns", {}).get(ts):
+            record["memory"] = refs
+
+
 def end_turn(key, ts, *, reply_id=None):
     """再開対象から外し、送信に移る提案は同じ書き込みで再実行も止める。"""
     with thread_store.connect(THREADS_FILE, write=True) as db:
