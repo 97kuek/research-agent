@@ -169,6 +169,19 @@ class NotionMenuTest(unittest.TestCase):
         self.api.create.assert_not_called()
         self.assertTrue(self.target(channel="C2")["write"])
 
+    def test_reuse_rechecks_permissions_and_revokes_removed_keys(self):
+        auth = notion.account()
+        old = notion.connection("U1")
+        self.assertIs(notion.account(), auth)
+        auth._path.chmod(0o644)
+        with self.assertRaises(PermissionError):
+            notion.connection("U1")
+        auth._path.chmod(0o600)
+        key = self.tokens.pop("U1")
+        self.assertIsNone(notion.connection("U1"))
+        self.tokens["U1"] = key
+        self.assertNotEqual(notion.connection("U1"), old)
+
     def test_connection_change_during_search_discards_the_old_results(self):
         def rotate(*args, **kwargs):
             self.tokens["U1"] = "mock-new-key"

@@ -1,6 +1,7 @@
 """Notion の接続先を Slack 利用者・研究チャンネルごとに管理する。認証情報は Bot 内だけで使う。"""
 
 import hashlib
+import os
 import secrets
 import sqlite3
 from contextlib import closing, contextmanager
@@ -32,8 +33,7 @@ class Auth:
             raise PermissionError("Notion の保存先を本人だけが読めるよう設定してください。")
         if not self._path.exists():
             self._path.touch(mode=0o600)
-        if self._path.stat().st_mode & 0o077:
-            raise PermissionError("Notion の接続先の記録を本人だけが読めるよう設定してください。")
+        self._file = self._path.stat()
         with self._db() as db:
             # 通常の会話でも接続を確認する。初期化と鍵の変更時だけ書き込む。
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
@@ -64,8 +64,16 @@ class Auth:
             for user, fingerprint in self._fingerprints.items():
                 db.execute("INSERT OR IGNORE INTO accounts VALUES(?,?,?)", (user, fingerprint, secrets.token_hex(16)))
 
+    def matches(self, path, tokens):
+        return path == self._path and tokens == self._tokens and os.path.samestat(path.stat(), self._file)
+
     @contextmanager
     def _db(self, *, write=False):
+        private = self._path.parent
+        current = self._path.lstat()
+        if (private.is_symlink() or private.stat().st_mode & 0o077 or self._path.is_symlink()
+                or current.st_mode & 0o077 or not os.path.samestat(current, self._file)):
+            raise PermissionError("Notion の保存先と権限を確認してください。")
         with closing(sqlite3.connect(self._path)) as db, db:
             db.execute("PRAGMA foreign_keys=ON")
             if write:

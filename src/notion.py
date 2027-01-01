@@ -5,6 +5,7 @@ import logging
 import shlex
 import sqlite3
 import sys
+import threading
 import unicodedata
 
 from . import config, profiles, slack_reader
@@ -22,14 +23,28 @@ _METHODS = {
 }
 
 
-def account():
-    return Auth(config.RUNTIME_DIR, config.notion_tokens())
+_account_lock = threading.Lock()
+_account = None
+
+
+def account(*, optional_for=None):
+    """鍵が変わったときだけ接続先を初期化する。権限と鍵の照合は操作のたびに行う。"""
+    global _account
+    with _account_lock:
+        tokens = config.notion_tokens()
+        path = config.RUNTIME_DIR / "notion" / "bindings.sqlite3"
+        if not path.exists():
+            _account = None
+            if optional_for and optional_for not in tokens:
+                return None
+        if _account is None or not _account.matches(path, tokens):
+            _account = Auth(config.RUNTIME_DIR, tokens)
+        return _account
 
 
 def connection(owner):
-    if owner not in config.notion_tokens() and not (config.RUNTIME_DIR / "notion" / "bindings.sqlite3").exists():
-        return None
-    return account().version(owner)
+    auth = account(optional_for=owner)
+    return auth.version(owner) if auth else None
 
 
 def supported(profile, channel):
