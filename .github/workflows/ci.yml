@@ -1,5 +1,10 @@
 name: Research Agent
-on: [push, pull_request]
+on:
+  push:
+    # Bot の修正案は、マージ判定に使う pull_request で検証する。
+    branches-ignore: ['feedback/*']
+    tags: ['**']
+  pull_request:
 
 permissions:
   contents: read
