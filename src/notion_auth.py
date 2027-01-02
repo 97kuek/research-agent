@@ -132,5 +132,6 @@ class Auth:
                     (owner, channel, source, secrets.token_hex(16), item["title"], restricted is None, kind)).fetchone()
                 if row:
                     found.append({"database": row[0], "title": item["title"], "kind": kind,
-                                  "write": bool(row[1]), "used_before": bool(row[2])})
+                                  "write": bool(row[1]), "used_before": bool(row[2]),
+                                  **{k: item[k] for k in ("schema", "url", "database_url") if k in item}})
         return found

@@ -1,9 +1,12 @@
 """外部通信を使わず、Notion に送る宛先、共有範囲、重複防止を確認する。"""
 
+import io
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
+from src import request_tools
 from src.notion_api import Notion, NotionError, NotionTemporaryError
 
 SOURCE = "00000000-0000-4000-8000-000000000001"
@@ -49,6 +52,43 @@ class NotionTest(unittest.TestCase):
                 self.call.assert_called_with("POST", "search", {
                     "filter": {"property": "object", "value": row["object"]}, "page_size": 25,
                     "start_cursor": "start", "query": "例"})
+                self.assertNotIn("schema", result["items"][0])
+
+        self.call.return_value = {**EMPTY, "results": [SCHEMA]}
+        self.assertNotIn("schema", self.api.targets("database")["items"][0])
+        self.call.reset_mock()
+        target, = self.api.targets("database", query="論文")["items"]
+        self.assertEqual(target["schema"]["properties"]["DOI"], "rich_text")
+        self.call.assert_called_once()
+        # 通常の受信上限を超える選択肢も、保存先を絞った後の列照会では全件取得できる。
+        options = [{"name": f"{i}-" + "題" * 75} for i in range(1200)]
+        tags = {"type": "multi_select", "multi_select": {"options": options}}
+        large = SCHEMA | {"properties": SCHEMA["properties"] | {"分類": tags}}
+        self.call.return_value = {**EMPTY, "results": [large]}
+        target, = self.api.targets("database", query="論文")["items"]
+        self.assertEqual(target["id"], SOURCE)
+        self.assertEqual(target["schema"]["properties"]["分類"], "multi_select")
+        self.assertNotIn("options", target["schema"])
+        self.assertIn("database", target["schema"]["hint"])
+        self.call.return_value = large
+        data = request_tools._result(json.dumps(self.api.schema(SOURCE), ensure_ascii=False))
+        with patch.object(request_tools.socket, "socket") as socket:
+            socket.return_value.__enter__.return_value.makefile.return_value = io.BytesIO(
+                json.dumps(data, ensure_ascii=False).encode() + b"\n")
+            reply = request_tools._call(Path("."), {"notion": {"k": {"write": False}}},
+                                        "find_notion_targets", {"database": "k"})
+        self.assertEqual(json.loads(reply["content"][0]["text"])["options"]["分類"], [o["name"] for o in options])
+
+        linked = {**SCHEMA, "url": "https://untrusted.invalid/", "parent": {"type": "database_id", "database_id": ID}}
+        self.call.return_value = {**EMPTY, "results": [linked, {**SCHEMA, "id": OTHER}]}
+        first, second = self.api.targets("database", query="論文")["items"]
+        self.assertEqual(first["database_url"], URL)
+        self.assertNotIn("database_url", second)
+        self.assertNotIn("schema", first)
+        for rows in ([{**SCHEMA, "properties": {"締切": {"type": "date"}}}],
+                     [{**SCHEMA, "properties": {"題名": {"type": "title"}, "分類": {"type": "select"}}}]):
+            self.call.return_value = {**EMPTY, "results": rows}
+            self.assertTrue(all("schema" not in item for item in self.api.targets("database", query="論文")["items"]))
 
     def test_archived_source_cannot_be_written(self):
         self.call.return_value = {**SCHEMA, "is_archived": True}

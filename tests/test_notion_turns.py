@@ -81,6 +81,7 @@ class NotionTurnsTest(BotTestCase):
         def add(result):
             target, = result["items"]
             self.assertEqual(target["title"], name)
+            self.assertEqual(target["schema"]["properties"], {"題名": "title", "集計対象": "date"})
             self.assertFalse(target["used_before"])
             return "add_notion_page", {"database": target["database"], "properties": fields}
 
@@ -93,11 +94,13 @@ class NotionTurnsTest(BotTestCase):
                 thread = f"200.{number}"
                 source = f"33333333-3333-4333-8333-33333333333{number}"
                 self.api.reset_mock()
-                self.api.targets.return_value = {"items": [{"id": source, "title": name}]}
+                schema = {"properties": {"題名": "title", "集計対象": "date"}}
+                self.api.targets.return_value = {"items": [{"id": source, "title": name, "schema": schema}]}
                 seen = self.turn(model, thread=thread, request=f"Notion の「{name}」に今週の測定を追加して",
-                                 tool=("find_notion_targets", {"kind": "database"}), followup=add,
+                                 tool=("find_notion_targets", {"kind": "database", "query": name}), followup=add,
                                  reply="今週の測定を保存しました。")
-                self.api.targets.assert_called_once_with("database", None, query=None)
+                self.api.targets.assert_called_once_with("database", None, query=name)
+                self.api.schema.assert_not_called()
                 self.api.create.assert_called_once_with(source, properties=fields)
                 self.assertEqual(seen["followup"], self.api.create.return_value)
                 self.assertEqual(self.post.call_args.args[1:4], ("C1", thread, "今週の測定を保存しました。"))
@@ -112,9 +115,18 @@ class NotionTurnsTest(BotTestCase):
     def test_same_title_targets_and_cli_handoff_stay_with_requester(self):
         name = "架空の合同ゼミ"
         sources = [PAGE, "44444444-4444-4444-8444-444444444444"]
-        self.api.targets.return_value = {"items": [{"id": uid, "title": name} for uid in sources]}
+        url = "https://www.notion.so/" + "1" * 32
+        self.api.targets.return_value = {"items": [{"id": sources[0], "title": name, "database_url": url},
+                                                    {"id": sources[1], "title": name}]}
+        self.api.schema.return_value = {"properties": {"議題": "title"}}
         seen = self.turn("astra", tool=("find_notion_targets", {"kind": "database", "query": name}),
+                         followup=lambda result: ("find_notion_targets", {"database": result["items"][1]["database"]}),
                          reply=f"「{name}」が2件あります。どちらに追加しますか？")
+        self.api.schema.assert_called_once_with(sources[1])
+        self.assertEqual(seen["followup"], self.api.schema.return_value)
+        self.assertIn("内部キー", seen["result"]["hint"])
+        self.assertEqual(seen["result"]["items"][0]["database_url"], url)
+        self.assertNotIn("database_url", seen["result"]["items"][1])
         keys = [item["database"] for item in seen["result"]["items"]]
         self.assertEqual(len(set(keys)), 2)
         self.assertCountEqual([notion.grant("U1", "C1", "read:" + key)[0].source_id for key in keys], sources)

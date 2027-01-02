@@ -105,6 +105,10 @@ class NotionMenuTest(unittest.TestCase):
 
     def test_discovery_from_another_channel_uses_a_separate_key_for_the_same_target(self):
         key = self.target()["database"]
+        for args in ({}, {"database": key, "kind": "page"}, {"database": key, "query": "別の資料"}):
+            with self.assertRaises(notion.NotionError):
+                notion.tool(self.client, "U1", "C1", "find_notion_targets", args)
+        self.api.schema.assert_not_called()
         self.assertEqual(key, self.target()["database"])
         self.assertFalse(self.target()["used_before"])
         self.api.create.return_value = {"created": True}

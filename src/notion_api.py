@@ -54,7 +54,31 @@ def _source(row, expected=None):
     uid = _id(row.get("id"))
     if row.get("object") != "data_source" or _removed(row) or expected and uid != expected:
         raise NotionError("選択した Notion データベースを確認できません。")
-    return {"id": uid, "title": _text(row.get("title") or []).strip()[:120] or f"無題（{uid[:8]}）"}
+    info = {"id": uid, "title": _text(row.get("title") or []).strip()[:120] or f"無題（{uid[:8]}）"}
+    # データソースの ID と、利用者が開ける親データベースの ID は別。
+    parent = row.get("parent") or {}
+    if parent.get("type") == "database_id":
+        info["database_url"] = _link(_id(parent.get("database_id")))["url"]
+    return info
+
+
+def _columns(row):
+    columns = row.get("properties")
+    if not isinstance(columns, dict):
+        raise NotionError("Notion の列を確認できません。")
+    fields = {k: v for k, v in columns.items() if v["type"] in _TYPES}
+    title = next((k for k, v in fields.items() if v["type"] == "title"), None)
+    if not title:
+        raise NotionError("Notion のタイトル列を確認できません。")
+    return title, fields
+
+
+def _schema(fields):
+    return {
+        "properties": {k: v["type"] for k, v in fields.items()},
+        "options": {k: [o["name"] for o in v[v["type"]]["options"]]
+                    for k, v in fields.items() if v["type"] in ("select", "multi_select")},
+    }
 
 
 def _link(uid):
@@ -248,7 +272,23 @@ class Notion:
             items = [_source(row) for row in active]
         else:
             items = [_parent(row) for row in active if row.get("parent", {}).get("type") in _REGULAR]
-        return _listing(data, items)
+        listing = _listing(data, items)
+        # 題名で1件に絞れたら検索応答の列を再利用する。一覧や同名候補には全列を付けない。
+        if (kind == "database" and query and not cursor and not listing["truncated"]
+                and items and len(data["results"]) == 1):
+            try:
+                title, fields = _columns(data["results"][0])
+                schema = {"title_property": title, **_schema(fields)}
+                # 保存先を選ぶだけの検索で、大量の選択肢までモデルに渡さない。
+                if len(json.dumps(schema["options"], ensure_ascii=False).encode()) > 16 * 1024:
+                    del schema["options"]
+                    schema["hint"] = ("選択肢が多いため一覧を省略しました。必要なときは "
+                                      "find_notion_targets に database だけを指定してください。")
+                items[0]["schema"] = schema
+            except (KeyError, TypeError, NotionError):
+                # 検索応答に列や選択肢が揃わないときは、キーで個別に確認できる。
+                pass
+        return listing
 
     def parent(self, page):
         page = _id(page)
@@ -271,22 +311,12 @@ class Notion:
     def _fields(self, source):
         row = self._request("GET", f"data_sources/{source}")
         info = _source(row, source)
-        # 同名のデータソースを、本人が共有したデータベースのリンクと照合する。
-        parent = row.get("parent") or {}
-        if parent.get("type") == "database_id":
-            info["database_url"] = _link(_id(parent.get("database_id")))["url"]
-        fields = {k: v for k, v in row["properties"].items() if v["type"] in _TYPES}
-        title = next((k for k, v in fields.items() if v["type"] == "title"), None)
-        if not title:
-            raise NotionError("Notion のタイトル列を確認できません。")
+        title, fields = _columns(row)
         return {**info, "title_property": title}, fields
 
     def schema(self, source):
         info, fields = self._fields(_id(source))
-        info["properties"] = {k: v["type"] for k, v in fields.items()}
-        info["options"] = {k: [o["name"] for o in v[v["type"]]["options"]]
-                           for k, v in fields.items() if v["type"] in ("select", "multi_select")}
-        return info
+        return info | _schema(fields)
 
     def _body(self, page):
         data = self._request("GET", f"pages/{page}/markdown")

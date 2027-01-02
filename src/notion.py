@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import threading
 import unicodedata
+from collections import Counter
 
 from . import config, profiles, slack_reader
 from .notion_api import Notion, NotionError, NotionTemporaryError, NotionUnauthorized, _encode
@@ -16,7 +17,7 @@ from .slack_blocks import labeled
 
 # ツールから指定できるのはこの4操作だけ。既存のページの更新は承認カードを通す。
 _METHODS = {
-    "notion_schema": {"database": "schema", "page": "parent"},
+    "find_notion_targets": {"database": "schema", "page": "parent"},
     "search_notion": {"database": "search", "page": "search_children"},
     "read_notion": {"database": "read", "page": "read_child"},
     "add_notion_page": {"database": "create", "page": "create_child"},
@@ -117,6 +118,13 @@ def _find(owner, channel, kind, query=None, cursor=None):
         listing = {**listing, "hint": "query を省くと共有済み DB の一覧を取得できます。"}
     # 検索中のキー交換を反映し、古い接続の結果は保存先にも応答にも使わない。
     items = account().discover(owner, channel, listing["items"], kind=kind, version=version)
+    titles = Counter(item["title"] for item in items)
+    if len(titles) < len(items):
+        listing["hint"] = ("database は内部キーです。リンクには Notion が返した URL を使います。"
+                           "同名で列や用途でも区別できなければ、使う方のリンクを本人に尋ねます。")
+    for item in items:
+        if titles[item["title"]] == 1:
+            item.pop("database_url" if kind == "database" else "url", None)
     return json.dumps({**listing, "items": items}, ensure_ascii=False)
 
 
@@ -135,7 +143,7 @@ def grant(owner, channel, value, *, verify=False):
     token, binding = account().authorize(owner, channel, key, write=action == "add")
     if verify:
         # 準備後に Notion 側で共有を解除された場合も、配信前に検知する。
-        _call(Notion(token), binding, "notion_schema", {})
+        _call(Notion(token), binding, "find_notion_targets", {})
     return binding, action == "add"
 
 
@@ -167,7 +175,9 @@ def _target(client, owner, channel, key, *, current, write, consume=None):
 def tool(client, owner, channel, name, args, *, scheduled=None, current=None):
     if name == "manage_notion" and scheduled is None:
         return _check_connection(client, owner, channel, current, **args)
-    if name == "find_notion_targets" and scheduled is None:
+    if name == "find_notion_targets" and args.keys() != {"database"}:
+        if scheduled is not None or "database" in args or "kind" not in args:
+            raise NotionError("保存先の検索には kind、列や親ページの確認には database だけを指定してください。")
         checked_channel(client, owner, channel, current=current)
         return _find(owner, channel, **args)
     if name not in _METHODS:

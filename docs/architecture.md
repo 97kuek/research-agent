@@ -42,7 +42,7 @@
 | 研究の棚卸し | [research_review.py](../src/research_review.py) で更新分を選び、終了報告と共通の [experiment_history.py](../src/experiment_history.py) で過去の実験を照合。[research_memory.py](../src/research_memory.py) で未評価欄を更新。[自動更新と取り消し](../src/nightly_changes.py) を記録し、[方針の相談](../src/review_card.py) を次の会話で表示 | `search_experiments`、`read_metrics`、共有事項があるときだけ `read_memory`。対話では `nightly_changes` |
 | 共通の改善 | [improvements.py](../src/improvements.py) で承認と適用先を管理。[feedback.py](../src/feedback.py) で別の作業コピーと差分を照合 | `propose_improvement` |
 | コードの自動反映 | [隔離テスト](../src/proposal_tests.py) → 差分の承認 → [GitHub のテストとマージ](../src/github_merge.py) → [本番の切り替え](../src/deployment.py) | 管理チャンネルの承認ボタン |
-| Notion 接続・検索 | [setup_notion.py](../src/setup_notion.py) で初期設定、[notion_auth.py](../src/notion_auth.py) で接続と権限を確認 | `manage_notion`、`find_notion_targets`、`notion_schema`、`search_notion` |
+| Notion 接続・検索 | [setup_notion.py](../src/setup_notion.py) で初期設定、[notion_auth.py](../src/notion_auth.py) で接続と権限を確認 | `manage_notion`、`find_notion_targets`（保存先・列）、`search_notion` |
 | Notion 読み書き | [notion.py](../src/notion.py) で操作を確かめ、[notion_api.py](../src/notion_api.py) で通信 | `read_notion`、`add_notion_page`、`propose_notion_change` |
 
 Notion は両 CLI が共通の MCP を使う。対話で `notion_search` が有効なら本人の共有先を検索できる。未接続なら接続確認と設定を案内する。定期実行の `notion` には承認済みの1件を渡す。各操作時と書き込み直前に本人・チャンネル・接続キー・[保存先の権限](database.md#notion-の接続先)を照合する。

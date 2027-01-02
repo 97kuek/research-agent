@@ -504,7 +504,7 @@ class SchedulerTest(SchedulerCase):
         self.assertIsNone(restarted.claim(self.due))
 
 
-_READ = {"notion_schema", "search_notion", "read_notion", "read_research_guide", "read_paper_history"}
+_READ = {"find_notion_targets", "search_notion", "read_notion", "read_research_guide", "read_paper_history"}
 
 
 class ScheduledNotionTest(SchedulerCase):
@@ -556,10 +556,16 @@ class ScheduledNotionTest(SchedulerCase):
 
     def test_read_only_schedule_cannot_write_even_with_writable_binding(self):
         notes = discover_notion(notion.account(), "議事録")
+        self.api.schema.return_value = {"properties": {"論文名": "title"}}
         self.schedule("read:" + self.papers.key)
 
         def check(tools, call):
             self.assertEqual(tools, _READ)
+            self.assertFalse(call("find_notion_targets")["isError"])
+            with self.assertRaises(ValueError):
+                call("find_notion_targets", kind="database")
+            with self.assertRaises(ValueError):
+                call("find_notion_targets", database=notes.key)
             self.assertFalse(call("search_notion", query="比較")["isError"])
             with self.assertRaises(ValueError):
                 call("add_notion_page", properties={"題名": "例"})
