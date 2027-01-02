@@ -605,6 +605,9 @@ def serve_reader(directory, context, env, read, *, guide_reads=None):
     """依頼ごとの一時ソケットで Bot に資料の取得や Notion の操作を依頼する。"""
     key = secrets.token_hex(32)
     stopped = threading.Event()
+    if guide_reads is None:
+        guide_reads = []
+    guide_lock = threading.Lock()
     schemas = _schemas(_tools(context, has_guides=True))
 
     class Handler(socketserver.StreamRequestHandler):
@@ -625,7 +628,11 @@ def serve_reader(directory, context, env, read, *, guide_reads=None):
                 checked = _validate(item["name"], item.get("arguments"), context, schemas)
                 name = checked["name"]
                 args = checked["arguments"]
-                value = _guide(context, args, guide_reads) if name == "read_research_guide" else read(name, args)
+                if name == "read_research_guide":
+                    with guide_lock:
+                        value = _guide(context, args, guide_reads)
+                else:
+                    value = read(name, args)
                 result = value if name in FIGURE_TOOLS else _result(value)
             except (NotionError, memory.RequestError, RequestError) as exc:
                 result = _result(str(exc), True)
@@ -679,14 +686,14 @@ def _save_proposal(directory, item):
         os.close(root)
 
 
-def _call(directory, context, name, args, reader_key=None, *, schemas=None):
+def _call(directory, context, name, args, reader_key=None, *, schemas=None, guide_reads=None):
     # 利用可能な手順は読む時点でも確かめ、他の操作ではスキルを探索しない。
     if schemas is None:
         schemas = _schemas(_tools(context, has_guides=name == "read_research_guide"))
     item = _validate(name, args, context, schemas)
     if name == "read_research_guide" and reader_key is None:
         # 単体の stdio 実行。Bot 経由では読み取った原本の版を返信と一緒に記録する。
-        return _result(_guide(context, args))
+        return _result(_guide(context, args, guide_reads))
     if _direct(name, args):
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -740,9 +747,10 @@ def main():
         context = None
     tools = _tools(context)
     schemas = _schemas(tools)
+    guide_reads = []
 
     def call(name, args):
-        return _call(directory, context, name, args, reader_key, schemas=schemas)
+        return _call(directory, context, name, args, reader_key, schemas=schemas, guide_reads=guide_reads)
 
     serve(lambda request: mcp_response(request, "requests", tools, call))
 

@@ -39,11 +39,14 @@ class RequestToolsTest(unittest.TestCase):
         return [json.loads(line) for line in output.getvalue().splitlines()]
 
     def test_research_guide_serves_only_the_topics_available_in_this_context(self):
-        main, details, setup, invalid = self.run_stdio(*(
+        invalid, details, main, setup = self.run_stdio(*(
             call("read_research_guide", topic=topic)
-            for topic in ("literature-review", "literature-review/references/search.md", "experiment-setup", "../../config/.env")
+            for topic in ("../../config/.env", "literature-review/references/search.md", "literature-review", "experiment-setup")
         ))
         self.assertIn("実験を提案する前", main["result"]["content"][0]["text"])
+        self.assertIn("返信時の確認", main["result"]["content"][0]["text"])
+        self.assertNotIn("返信時の確認", setup["result"]["content"][0]["text"])
+        self.assertNotIn("返信時の確認", details["result"]["content"][0]["text"])
         self.assertIn("PRISMA", details["result"]["content"][0]["text"])
         for name in ("METRIC", "AGENT_EXPERIMENT_DIR", "RESEARCH_FIGURE_DIR"):
             self.assertIn(name, setup["result"]["content"][0]["text"])

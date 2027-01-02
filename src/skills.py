@@ -150,7 +150,9 @@ def read(files, topic, section=None, *, reads=None):
         extra = [key for key in files if key.startswith(topic + "/") and key.removeprefix(topic + "/") not in text]
         if extra:
             text += "\n\n参考資料　" + "、".join(extra)
-        text += "\n\n" + prompts.render("skill_reply")
+        # 資料や取得失敗を数えず、この依頼で最初に読めた手順にだけ添える。
+        if not any(item["file"] == "SKILL.md" and item["success"] for item in reads or ()):
+            text += "\n\n" + prompts.render("skill_reply")
     if section and path.parent.name == "references":
         text = _section(text, section)
     if path.parent.name == "assets":
