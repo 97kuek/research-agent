@@ -50,7 +50,8 @@
 | `チャンネルID:setup`、`_onboarding` | 研究フォルダの準備、管理先、初回案内 |
 | `_channel_models` | 既定モデルと変更案。承認時に変更前のモデル ID まで照合。確認中だけ依頼元と通知文も保持 |
 | `_weekly_inviters` | 予定 DB の障害中に招待者と作業場を退避。復旧時に `weekly` へ移す |
-| `_research_review:チャンネルID` | 棚卸しの対象期間と相談中の内容 |
+| `_research_review:チャンネルID` | 棚卸しの対象期間、相談中の内容、研究の教訓の変更履歴 |
+| `_nightly_rules:管理チャンネルID` | 自動で追加した共通の指針と変更履歴 |
 | `_memory_review:対象のハッシュ` | 本人・適用範囲ごとに確認した項目 ID と版のハッシュ |
 
 - **監視**　`pending_threads` は処理中の依頼、配信待ち、有効な開始カード、追跡中の実験が対象。GPU の予約確認はこの中の起動中・実行中だけを調べる。完了した実験も `experiments` から参照できる。
@@ -63,7 +64,7 @@
 
 - 分割回答は最後の投稿、カードだけなら最初のカードを登録する。カード修正時は最新版に更新し、本文も届いた場合は本文を優先する。
 - `usage.jsonl` の `guide_reads` は、再試行を含めて `read_research_guide` が扱った資料の一覧。`skill`、相対名 `file`、原本の版 `version`（SHA-256 の先頭16桁）、成否 `success` を残す。失敗時の版と、確認できなかった名前は `null`。本文や検索語は含めない。
-- `prompt_versions` は使った固定指示の版（SHA-256 の先頭16桁）。Markdown はファイル単位、`turns.toml` は値を差し込む前の項目単位。`approved` は適用順に並べた承認済みの変更 ID から作る。
+- `prompt_versions` は使った固定指示の版（SHA-256 の先頭16桁）。Markdown はファイル単位、`turns.toml` は値を差し込む前の項目単位。`approved` は適用順に並べた承認済みの変更 ID から、`nightly` は自動の指針から作る。
 - `sources` は今回の実験資料（`experiment_notes`）、過去の実験の検索・参照（`experiment_history`）、共有事項（`shared_memory`）、本人の記録（`personal_memory`）、返信の好み（`reply_style`）のうち使った種類。検索結果が0件でも検索は記録する。研究の棚卸しは `review` と対象の `channel` で探せる。本文は記録せず、導入前の参照状況は不明とする。
 - `read_reply_usage` で同じスレッドの返信ごとに確認できる。空の一覧は今回の取得記録が0件、項目がない旧記録は不明。直接開いたファイルや以前に取得した内容の再利用は集計の対象外。
 - `read_experiment_timings` は同じ依頼者・研究の直近6件の測定時間を返す。分析成功と投稿を照合できた場合は、開始から `replies.message_ts` までの合計秒数とモデル・エフォートも返す。提案時の見積もりと案内文は開始カードに保存する。
@@ -157,6 +158,7 @@ ORDER BY j.next_at, j.id;
 | テーブル | 主キー | ほかの列 |
 | --- | --- | --- |
 | `documents` | `team`、`owner`（研究室は空文字） | `items` に順序付きの項目情報、`previous`? と `staged`? に更新前後のハッシュ |
+| `nightly_history` | `team`、`owner`（共有は空文字） | `events` に自動更新の履歴と取り消しに必要な旧文・対象・版を保存 |
 | `exclusions` | `team`、`channel` | `posts` に再検索から除く投稿 ID の配列。旧版のチャンネル不明分は `*` |
 
 - **項目**　ID・版・見出し・本文のハッシュ・範囲・出典・更新時刻・期限を保存。期限は Unix 秒の整数、0 は無期限。

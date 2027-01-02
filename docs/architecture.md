@@ -38,8 +38,8 @@
 | 変更したいこと | 担当コード | モデルが使うツール |
 | --- | --- | --- |
 | 予定 | [jobs.py](../src/jobs.py) で登録・履歴を管理。予定一覧の時刻と適用モデルは照会時に計算。[scheduler.py](../src/scheduler.py) で本文・添付の送信ごとに配信先と共有事項の版を照合 | `list_tasks`、`schedule_task`、`manage_task` |
-| 週報 | [weekly_report.py](../src/weekly_report.py) で実験・利用回数を集計。自動配信は管理先に合計のみ。手動で頼んだ研究の詳細はその研究内でモデルに渡す | `read_usage_report` |
-| 研究の棚卸し | [research_review.py](../src/research_review.py) で更新分を選び、終了報告と共通の [experiment_history.py](../src/experiment_history.py) で過去の実験を照合。[research_memory.py](../src/research_memory.py) で未評価欄を更新。教訓は [review_card.py](../src/review_card.py) で本人が承認 | `search_experiments`、`read_metrics`、承認済みの共有事項があるときだけ `read_memory` |
+| 週報 | [weekly_report.py](../src/weekly_report.py) で実験・利用回数・改善件数を集計。管理先には合計だけを配信。研究ごとの詳細は依頼時にその研究内でモデルに渡す | `read_usage_report` |
+| 研究の棚卸し | [research_review.py](../src/research_review.py) で更新分を選び、終了報告と共通の [experiment_history.py](../src/experiment_history.py) で過去の実験を照合。[research_memory.py](../src/research_memory.py) で未評価欄を更新。[自動更新と取り消し](../src/nightly_changes.py) を記録し、[方針の相談](../src/review_card.py) を次の会話で表示 | `search_experiments`、`read_metrics`、共有事項があるときだけ `read_memory`。対話では `nightly_changes` |
 | 共通の改善 | [improvements.py](../src/improvements.py) で承認と適用先を管理。[feedback.py](../src/feedback.py) で別の作業コピーと差分を照合 | `propose_improvement` |
 | コードの自動反映 | [隔離テスト](../src/proposal_tests.py) → 差分の承認 → [GitHub のテストとマージ](../src/github_merge.py) → [本番の切り替え](../src/deployment.py) | 管理チャンネルの承認ボタン |
 | Notion 接続・検索 | [setup_notion.py](../src/setup_notion.py) で初期設定、[notion_auth.py](../src/notion_auth.py) で接続と権限を確認 | `manage_notion`、`find_notion_targets`、`notion_schema`、`search_notion` |
@@ -99,7 +99,7 @@ Notion は両 CLI が共通の MCP を使う。対話で `notion_search` が有�
 ## メモリーの参照と配信
 
 1. **入力**　ワークスペース ID とユーザー ID で本人を識別し、共通・チャンネル限定の `style` を渡す。今回の依頼、チャンネル限定の希望、本人の明言、推測の順に優先する。
-2. **参照**　`read_memory` は承認済みの共有事項を12件ずつ返す。対話の `scope=personal` ではここで使える本人の背景も読める。定期実行と実験報告のツールは共有事項だけ。実験報告には開始者の `style` を渡す。
+2. **参照**　`read_memory` は現在の共有事項を12件ずつ返す。対話の `scope=personal` ではここで使える本人の背景も読める。定期実行と実験報告のツールは共有事項だけ。実験報告には開始者の `style` を渡す。
 3. **更新**　[保存処理](../src/memory_store.py) は見出し・用途・明言か推測かを記録。個人設定の照会や変更は元の投稿と Bot の返答を研究の棚卸しから外す。
 4. **送信**　本人・Bot の参加、ワークスペース、外部共有、作業場・権限、項目 ID・版・期限を照合。中断から復旧した添付や実験の図も送信直前に確かめる。
 5. **再開**　好みを使った回は本人・ワークスペース・作業場・設定 ID と版の一致が条件。ツールでメモリーを読んだ回は再開 ID と引き継ぎ要約を残さない。設定変更・共有申請時もセッションを切り離す。投稿済みの内容と CLI 側の履歴は残る。
