@@ -48,6 +48,24 @@
 
 [図の種類・目的別の資料](scientific-figures/references/) · [作図と検査](scientific-figures/assets/DESIGN.md)
 
+### 参考図と投稿用の書式
+
+| 参照先 | 取り込んだこと |
+| --- | --- |
+| [AgentFigureGallery 軽量版](https://github.com/Dsadd4/AgentFigureGallery/tree/53fbfa2c566bcf577fc7944184709a0f8b798e71/assets/packs/minimal) | 284候補のうち画像が異なる86点を確認し、[29例を問い別に整理](scientific-figures/references/gallery.md)。参考図は手元で見る。好みは本人の既存のメモリーを使う。 |
+| [SciencePlots](https://github.com/garrettj403/SciencePlots/tree/b9b16959570bd2fbc9ff5118bacc423c3bddd592/src/scienceplots/styles) | Nature・IEEE 向けの目盛り、書体、線種を [paper.style](scientific-figures/assets/paper/__init__.py) に取り込んだ。追加パッケージや TeX は不要。 |
+| [nature-figure](https://github.com/Yuan1z0825/nature-skills/tree/912dda8ff4c4fed4f1518a52504cb903bd3c83eb/skills/nature-figure) | [小図の選び方](scientific-figures/references/comparisons.md#複数パネルの図)に、各図が結論に加える根拠の点検を取り入れた。 |
+
+[ライセンスと変更点](scientific-figures/THIRD_PARTY_NOTICES.txt) · [参考図の出典と利用条件](https://github.com/Dsadd4/AgentFigureGallery/blob/53fbfa2c566bcf577fc7944184709a0f8b798e71/THIRD_PARTY_ATTRIBUTION.md)
+
+参考図の画像を手元でも開く場合は、初回に次を実行する。画像がなくても問い別の表を読める。
+
+```sh
+dest="$HOME/.cache/research-agent/AgentFigureGallery/53fbfa2"
+git clone --filter=blob:none --no-checkout --single-branch https://github.com/Dsadd4/AgentFigureGallery.git "$dest" &&
+  git -C "$dest" restore --source=53fbfa2c566bcf577fc7944184709a0f8b798e71 --worktree -- assets/packs/minimal LICENSE THIRD_PARTY_ATTRIBUTION.md
+```
+
 ### クローン元から引き継いだもの
 
 [bigohofone/paper-figure-skill](https://github.com/bigohofone/paper-figure-skill/tree/c814b23db96e8bdbd83b676b04f95fc227083137) をクローンし、研究の用途に合わせて次の内容を日本語に翻案した。[MIT ライセンス](scientific-figures/LICENSE)と [Inter のフォントライセンス](scientific-figures/assets/paper/Inter-LICENSE.txt) を同梱している。
@@ -89,10 +107,14 @@ K-Dense の2スキルは同じ版をクローンし、配色と手法図の判�
 
 ## スライド
 
+[「良い発表をするために」](https://www.graco.c.u-tokyo.ac.jp/labs/morihata/presentation_memo.htm)を参考に、[導入とページのつながり](slides/references/story.md)、[発表練習からの見直し](slides/references/review.md#発表練習を資料に生かす)、[図の投影時の確認](scientific-figures/SKILL.md#何を渡すか)をまとめた。
+
 [本人の Slide Craft](https://github.com/97kuek/slide-craft/tree/d67236a60e8ff24df02421efd7a8ad0c78520640/skill/slide-craft) をクローンし、[骨子](slides/references/story.md)・[文章](slides/references/writing.md)・[図表](slides/references/diagrams.md)・[点検](slides/references/review.md)を Slack 向けに整えた。[ラボセミナーの雛形と CSS](https://github.com/97kuek/slide-craft/tree/d67236a60e8ff24df02421efd7a8ad0c78520640/templates/lab-seminar)を単体の [HTML](slides/assets/template.html) にまとめ、見本から[部品](slides/assets/components.html)、build.py から[ブラウザでの表示検査](slides/assets/check.js)を抽出した。[使い方](slides/assets/layout.md)に沿って作業場で使う。専用アプリの起動や外部への公開は不要。
 
 書体は原版と同じ [Noto Sans JP 5.3.0](https://www.npmjs.com/package/@fontsource-variable/noto-sans-jp/v/5.3.0) を使う。同梱の [配布パッケージ](slides/assets/noto-sans-jp-5.3.0.tgz) からフォントと SIL Open Font License を [HTML に埋め込む](slides/scripts/embed_font.py)。
 
 ## プロンプトとスキルの設計
+
+松尾研究所テックブログの[「暗黙知をAIで言語化する」](https://zenn.dev/mkj/articles/2a126f37f30b4a)を参考に、本人の選択から好みと適用範囲を確かめる方法を[プロンプト設計](prompt-engineering/SKILL.md)と[図の比較](scientific-figures/references/gallery.md)に取り入れた。
 
 [GitHub の prompt-optimizer](https://github.com/github/awesome-copilot/tree/72b50b3a8e3730d0d4f715cb8202740894414f74/skills/prompt-optimizer) をクローンし、目的と読み手の確認、役割の使い分け、具体的な行動の書き方を日本語で再構成した。[MIT ライセンス](prompt-engineering/LICENSE)を同梱している。再利用する指示では実行時に渡す変数を保つ。例の比較は [OpenAI の指針](https://help.openai.com/en/articles/6654000-best-practices-for-prompt-engineering-with-the-openai-api)、例と資料の区切り方は [Anthropic の指針](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices)も参照した。

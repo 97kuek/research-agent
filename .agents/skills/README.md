@@ -38,7 +38,7 @@ Slack では普段の言葉で依頼する。Claude Code と Codex は同じ一�
 
 [scientific-figures](scientific-figures/SKILL.md) が、研究の問いに合う図を選ぶ。グラフも手法図も最初から掲載幅で描き、[配色・文字・出力](scientific-figures/assets/DESIGN.md)を画像で確認する。
 
-- [比較と内訳](scientific-figures/references/comparisons.md) · [推移と関係](scientific-figures/references/relationships.md) · [分布とばらつき](scientific-figures/references/distributions.md)
+- [問い別の参考図](scientific-figures/references/gallery.md) · [比較と内訳](scientific-figures/references/comparisons.md) · [推移と関係](scientific-figures/references/relationships.md) · [分布とばらつき](scientific-figures/references/distributions.md)
 - [アーキテクチャ図](scientific-figures/references/architecture.md) · [具体例と投稿規定](scientific-figures/references/communication.md)
 - 終了報告では実験中に用意した画像か、測定値から[描いた図](scientific-figures/scripts/render.py)を確認し、必要な1枚を選ぶ。
 
@@ -50,7 +50,7 @@ Slack では普段の言葉で依頼する。Claude Code と Codex は同じ一�
 
 ## スライド
 
-[slides](slides/SKILL.md) が[骨子](slides/references/story.md)、[文章](slides/references/writing.md)、[図表の配置](slides/references/diagrams.md)、[投影時の点検](slides/references/review.md)を担う。標準は [lab-seminar の HTML](slides/assets/layout.md)。グラフや手法図の新規作成・修正は作図スキルに任せ、完成図の色と比率を保って貼る。
+[slides](slides/SKILL.md) が[骨子](slides/references/story.md)、[文章](slides/references/writing.md)、[図表の配置](slides/references/diagrams.md)、[投影と発表練習の点検](slides/references/review.md)を担う。標準は [lab-seminar の HTML](slides/assets/layout.md)。グラフや手法図の新規作成・修正は作図スキルに任せ、完成図の色と比率を保って貼る。
 
 ## 学会ポスター
 
@@ -58,7 +58,7 @@ Slack では普段の言葉で依頼する。Claude Code と Codex は同じ一�
 
 ## プロンプトとスキルの設計
 
-[prompt-engineering](prompt-engineering/SKILL.md) で目的と合格条件を決め、実行できる初稿を書く。[全件で検証する例](prompt-engineering/references/comparison.md)に沿って、指示、質問、データのどこを直すかを見分ける。管理者が Slack で修正案の作成を選ぶと、両 CLI は修正用コピーの手順を読む。
+[prompt-engineering](prompt-engineering/SKILL.md) で目的と合格条件を決め、実行できる初稿を書く。好みが曖昧なら、本人が選んだ案を手掛かりに、違いを一つに絞って比べる。[全件で検証する例](prompt-engineering/references/comparison.md)に沿って、指示、質問、データのどこを直すかを見分ける。管理者が Slack で修正案の作成を選ぶと、両 CLI は修正用コピーの手順を読む。
 
 ## スキルを追加するとき
 
