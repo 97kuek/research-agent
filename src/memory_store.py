@@ -81,6 +81,92 @@ class Store:
     def pending(self, team):
         return [v for v in self.shared_items(team) if v["status"] == "pending"]
 
+    def _nightly_change(self, buckets, team, owner, targets, ref, text, *, restore=None):
+        """夜間の整理と取り消しは、同じ研究・本人の自動記録だけを変更する。"""
+        _check(owner)
+        channel, scope = next(iter(targets.items()))
+        source = f"{_check(channel)}:{_check(scope)}"
+        bucket, items = self._items(buckets, team)
+        records = buckets.setdefault(bucket, {})
+        old = {}
+        if ref is not None:
+            if not isinstance(ref, (list, tuple)) or len(ref) != 2 or not isinstance(ref[0], str):
+                raise ValueError(_STALE)
+            old = self._current(items, owner, *ref, admin=False)
+            if (not old.get("nightly") or old["status"] != "active" or old["targets"] != targets
+                    or old["source"] != source or old["expires"]
+                    or any(row.get("replaces") == old["id"] for row in items.values())):
+                raise ValueError(_STALE)
+        if text:
+            if not _check(text, 1000).isprintable() or text.strip() != text:
+                raise ValueError("共有する内容を1行で指定してください。")
+            check_content(text)
+            if any(row["targets"].get(channel) == scope and row["text"] == text for row in items.values()):
+                raise ValueError("同じ共有事項か申請があります。")
+
+        if restore:
+            # 削除した項目を復元しても、以前の版を参照した操作は失効したままにする。
+            key, version = restore["row_id"], restore["version"] + 1
+            if key in records:
+                raise ValueError(_STALE)
+        else:
+            key = old["id"] if old else secrets.token_hex(16)
+            version = old.get("version", 0) + 1
+        if text:
+            records[key] = dict(id=key, team=team, owner=owner, targets=targets, source=source, version=version,
+                                text=text, updated=int(time.time()), expires=0, status="active", kind="shared",
+                                nightly=True, approver="")
+        else:
+            del records[key]
+        return key, version, old.get("text", "")
+
+    def nightly(self, team, owner, channel, scope, action, before, text, *, reason="", at=None):
+        """共有先を固定して自動反映し、履歴の ID だけを返す。"""
+        if (action not in ("add", "edit", "delete") or (action == "add") != (before is None)
+                or not isinstance(text, str) or (action == "delete") != (text == "")):
+            raise ValueError("共有事項の変更内容を確認してください。")
+        check_content(reason)
+        targets = {channel: scope}
+        with open_memory(self._directory, team=team, write=True, history=True) as (buckets, _, events):
+            key, version, previous = self._nightly_change(buckets, team, owner, targets, before, text)
+            event = secrets.token_hex(16)
+            events[event] = dict(id=event, owner=owner, targets=targets, row_id=key, version=version, kind="shared",
+                                 action=action, before=previous, text=text, reason=reason, undone=False,
+                                 at=int(time.time()) if at is None else at)
+        return {"id": event}
+
+    def nightly_history(self, team, owner, channel, scope):
+        fields = ("id", "kind", "action", "before", "text", "reason", "at", "undone")
+        with open_memory(self._directory, team=team, history=True) as (_, _, events):
+            return [{k: event[k] for k in fields} for event in events.values()
+                    if event["owner"] == owner and event["targets"] == {channel: scope}]
+
+    def shared_review_count(self, team, targets, start, end):
+        """週報には今も対象の研究で有効な変更の件数だけを返す。"""
+        with open_memory(self._directory, team=team, history=True) as (_, _, events):
+            return sum(1 for event in events.values()
+                       if not event["undone"] and start <= event["at"] < end
+                       and event["targets"].items() <= targets.items())
+
+    def undo_nightly(self, team, owner, channel, scope, handle):
+        with open_memory(self._directory, team=team, write=True, history=True) as (buckets, _, events):
+            event = events.get(_check(handle.get("id"))) if isinstance(handle, dict) else None
+            if (not event or event["undone"] or event["owner"] != owner or event["targets"] != {channel: scope}):
+                raise ValueError(_STALE)
+            restore = event["action"] == "delete"
+            ref = None if restore else [event["row_id"], event["version"]]
+            key, version, _ = self._nightly_change(buckets, team, owner, event["targets"], ref, event["before"],
+                                                   restore=event if restore else None)
+            # 復元した文を残した直前の変更だけ、新しい版で引き続き取り消せるようにする。
+            if event["before"]:
+                previous = next((row for row in reversed(events.values())
+                                 if row is not event and row["row_id"] == key and not row["undone"]), None)
+                if (previous and previous["owner"] == owner and previous["targets"] == event["targets"]
+                        and previous["text"] == event["before"]):
+                    previous["version"] = version
+            # 取り消した本文や理由が次の回答に再登場しないよう、変更の記録だけを残す。
+            event.update(undone=True, before="", text="", reason="")
+
     @staticmethod
     def _current(items, actor, id, version, admin):
         item = items.get(id)
@@ -178,16 +264,58 @@ class Store:
             buckets[bucket] = items
             return item
 
-    def review(self, team, owner, expected, drop):
-        """確認中に本人が訂正したら、その人の棚卸しを丸ごと見送る。"""
-        with open_memory(self._directory, write=True, team=team, owner=owner) as (buckets, _):
+    def review(self, team, owner, expected, drop, *, at):
+        """整理する前の文と、整理直後の版を本人・適用範囲ごとに残す。"""
+        with open_memory(self._directory, write=True, team=team, owner=owner, history=True) as (buckets, _, events):
             bucket, items = self._items(buckets, team, _check(owner))
             if ({k: v["version"] for k, v in items.items()} != expected
                     or not set(drop) <= items.keys()):
                 return False
             if drop:
-                buckets[bucket] = {k: v for k, v in items.items() if k not in drop}
+                remaining = buckets[bucket] = {k: v for k, v in items.items() if k not in drop}
+                groups = {}
+                for i, (key, row) in enumerate(items.items()):
+                    if key in drop:
+                        groups.setdefault(tuple(row["targets"].items()), []).append((i, row))
+                for scope, rows in groups.items():
+                    targets = dict(scope)
+                    after = {k: v["version"] for k, v in remaining.items() if v["targets"] == targets}
+                    key = secrets.token_hex(16)
+                    events[key] = dict(id=key, at=at, kind="personal", count=len(rows),
+                                       targets=targets, rows=rows, after=after, undone=False)
             return True
+
+    def review_history(self, team, owner, channel, scope):
+        """個人の整理履歴は、会話に出せる時刻と件数だけを返す。"""
+        with open_memory(self._directory, team=team, owner=_check(owner), history=True) as (_, _, events):
+            return [{k: event[k] for k in ("id", "at", "kind", "count", "undone")} for event in events.values()
+                    if event["kind"] == "personal" and event["targets"] in ({}, {channel: scope})]
+
+    def undo_review(self, team, owner, channel, scope, change_id):
+        """整理後の訂正・失効があれば、その範囲の古いメモを復活させない。"""
+        with open_memory(self._directory, write=True, team=team, owner=owner, history=True) as (buckets, _, events):
+            event = events.get(_check(change_id))
+            if (not event or event["kind"] != "personal" or event["undone"] or not event.get("rows")
+                    or event["targets"] not in ({}, {channel: scope})):
+                raise ValueError(_STALE)
+            bucket, items = self._items(buckets, team, _check(owner))
+            targets = event["targets"]
+            versions = {k: v["version"] for k, v in items.items() if v["targets"] == targets}
+            if versions != event["after"]:
+                raise ValueError(_STALE)
+            restored = list(items.items())
+            for i, row in event.pop("rows"):
+                if (row["owner"] != owner or row["team"] != team or row["targets"] != targets
+                        or row["id"] in items or row["expires"] and row["expires"] <= time.time()):
+                    raise ValueError(_STALE)
+                check_content(row["text"], row["section"])
+                row["version"] += 1
+                versions[row["id"]] = row["version"]
+                restored.insert(i, (row["id"], row))
+            buckets[bucket] = dict(restored)
+            event["undone"] = True
+            del event["after"]
+            return tuple(targets.items()), versions
 
     def decide(self, team, admin, id, version, approve):
         with open_memory(self._directory, write=True, team=team) as (buckets, _):
@@ -206,9 +334,16 @@ class Store:
     def delete(self, team, owner, id, version, *, admin=False, shared=False):
         _check(owner)
         document_owner = None if shared else owner
-        with open_memory(self._directory, write=True, team=team, owner=document_owner) as (buckets, _):
+        with open_memory(self._directory, write=True, team=team, owner=document_owner, history=True) as (buckets, _, events):
             bucket, items = self._items(buckets, team, document_owner)
-            self._current(items, owner, id, version, admin)
+            item = self._current(items, owner, id, version, admin)
+            # 忘れてほしいと頼まれたら、同じ内容を含み得る復元用の控えも外す。
+            for key, event in list(events.items()):
+                if shared and event.get("row_id") == id:
+                    del events[key]
+                elif not shared and event["targets"] == item["targets"]:
+                    event.pop("rows", None)
+                    event.pop("after", None)
             buckets[bucket] = {k: v for k, v in items.items() if k != id and v.get("replaces") != id}
 
     def exclude(self, team, channel, ts, *followups):

@@ -94,6 +94,61 @@ class MemoryReviewTest(BotTestCase):
         self.assertNotIn("研究", self.turn.call_args.args[0])
         self.assertEqual(len(self.notes.personal("T1", "U1")), 7)
 
+    def test_owner_can_restore_one_scope_once_without_publishing_or_repeating_the_cleanup(self):
+        self.pair("U1", "全体で表を使う")
+        self.pair("U1", "この研究で図を使う", targets={"C1": "lab"})
+        self.turn.return_value = ("[[1, 2]]", None, False)
+        self.enterContext(patch.object(memory, "access", return_value=(self.notes, "T1", "lab")))
+        self.assertEqual(self.night(), "reviewed")
+        listing = memory_review.history(self.client, "U1", "C1", "lab")
+        self.assertEqual(len(listing), 2)
+        self.assertEqual(memory_review.history(self.client, "U2", "C1", "lab"), [])
+        common, = memory_review.history(self.client, "U1", "C2", "lab")
+        local, = [r for r in listing if r != common]
+        self.assertEqual(set(local), {"id", "at", "kind", "count", "undone"})
+        self.assertEqual((local["kind"], local["count"], local["undone"]), ("personal", 1, False))
+        for user, channel, scope in (("U2", "C1", "lab"), ("U1", "C2", "lab"), ("U1", "C1", "old")):
+            with self.assertRaises(ValueError):
+                memory_review.undo(self.client, user, channel, scope, local["id"])
+        memory_review.undo(self.client, "U1", "C1", "lab", local["id"])
+        rows = self.notes.personal("T1", "U1")
+        self.assertEqual(len(rows), 3)
+        restored, = [r for r in rows if r["basis"] == "inferred"]
+        self.assertEqual((restored["targets"], restored["version"]), ({"C1": "lab"}, 2))
+        with self.assertRaises(ValueError):
+            memory_review.undo(self.client, "U1", "C1", "lab", local["id"])
+        memory_review.undo(self.client, "U1", "C2", "lab", common["id"])
+        self.assertTrue(all(r["undone"] for r in memory_review.history(self.client, "U1", "C1", "lab")))
+        self.assertEqual(len(self.notes.personal("T1", "U1")), 4)
+        self.assertEqual(self.night(), "skipped")
+        self.assertEqual(self.turn.call_count, 2)
+        for path in self.folder.glob("*"):
+            if path.is_file():
+                self.assertNotIn(restored["text"].encode(), path.read_bytes())
+
+    def test_correction_expiry_and_forgetting_each_prevent_restore(self):
+        until = int(time.time()) + 3600
+        self.pair("U1", "図が好き", expires=until)
+        self.pair("U1", "研究室の好み", targets={"C1": "lab"})
+        keep = self.pair("U2", "忘れてほしい設定")
+        self.enterContext(patch.object(memory, "access", return_value=(self.notes, "T1", "lab")))
+        self.turn.return_value = ("[[1, 2]]", None, False)
+        self.assertEqual(self.night(), "reviewed")
+        common, = memory_review.history(self.client, "U1", "C2", "lab")
+        local, = [r for r in memory_review.history(self.client, "U1", "C1", "lab") if r != common]
+        forget, = memory_review.history(self.client, "U2", "C1", "lab")
+        with patch("time.time", return_value=until + 1), self.assertRaises(ValueError):
+            memory_review.undo(self.client, "U1", "C1", "lab", common["id"])
+        path = self.folder / "memory/T1/users/U1/MEMORY.md"
+        path.write_text(path.read_text().replace("研究室の好み", "本人が編集した内容"))
+        with self.assertRaises(ValueError):
+            memory_review.undo(self.client, "U1", "C1", "lab", local["id"])
+        self.assertIn("本人が編集した内容", path.read_text())
+        self.notes.delete("T1", "U2", keep["id"], keep["version"])
+        with self.assertRaises(ValueError):
+            memory_review.undo(self.client, "U2", "C1", "lab", forget["id"])
+        self.assertEqual(self.notes.personal("T1", "U2"), [])
+
     def test_rechecks_membership_and_versions_and_retries_without_private_logs(self):
         keep = self.pair("U1", "計測は夜", targets={"C1": "lab"})
         access = self.enterContext(patch.object(memory, "access", return_value=(self.notes, "T1", "lab")))

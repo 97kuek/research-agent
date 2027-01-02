@@ -12,6 +12,32 @@ from .usage import Usage
 
 log = logging.getLogger(__name__)
 
+
+def _key(team, owner, scope):
+    return "_memory_review:" + fingerprint([team, owner, scope])
+
+
+def _access(client, owner, channel, scope):
+    store, team, current = memory.access(client, owner, channel)
+    if scope != current:
+        raise ValueError("メモリーの適用範囲が変わりました。")
+    return store, team
+
+
+def history(client, owner, channel, scope):
+    if not memory.enabled():
+        return []
+    store, team = _access(client, owner, channel, scope)
+    return store.review_history(team, owner, channel, scope)
+
+
+def undo(client, owner, channel, scope, change_id):
+    store, team = _access(client, owner, channel, scope)
+    targets, versions = store.undo_review(team, owner, channel, scope, change_id)
+    # 本人が戻した内容を、次の晩にそのまま整理し直すのを防ぐ。
+    threadstate.update(_key(team, owner, targets), fingerprint=fingerprint(versions))
+
+
 def _can_replace(old, keep):
     if old["id"] == keep["id"] or old["use"] != keep["use"]:
         return False
@@ -86,7 +112,7 @@ def _review(client, run, current, owner):
     for scope, rows in groups.items():
         if len(rows) < 2 or any(row["updated"] > run["due_at"] for row in rows):
             continue
-        key = "_memory_review:" + fingerprint([team, owner, scope])
+        key = _key(team, owner, scope)
         versions = {row["id"]: row["version"] for row in rows}
         if threadstate.get(key).get("fingerprint") == fingerprint(versions):
             continue
@@ -99,7 +125,9 @@ def _review(client, run, current, owner):
         reviewed[key] = (scope, versions)
     if not reviewed:
         return "skipped"
-    if not all(allowed(scope) for scope, _ in reviewed.values()) or not store.review(team, owner, expected, changes):
+    if not all(allowed(scope) for scope, _ in reviewed.values()):
+        return "access_changed"
+    if not store.review(team, owner, expected, changes, at=run["due_at"]):
         return "access_changed"
     # 次回は前回の整理後から変化した範囲だけを読む。本文はスレッド DB に残さない。
     for key, (_, versions) in reviewed.items():

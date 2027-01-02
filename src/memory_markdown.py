@@ -1,4 +1,4 @@
-"""人物・研究室ごとに本文を Markdown に、適用範囲・版・承認は非公開の索引に保存する。"""
+"""人物・研究室ごとに本文を Markdown に、適用範囲・版・承認と夜間の履歴は非公開の索引に保存する。"""
 
 import fcntl
 import hashlib
@@ -33,6 +33,8 @@ def _digest(text):
 
 def _heading(item):
     if item["kind"] == "shared":
+        if item.get("nightly"):
+            return "夜間に追加した共有事項（未評価）"
         return "承認待ち" if item["status"] == "pending" else "共有事項"
     section = item["section"]
     if not section.strip() or section.splitlines() != [section] or "\0" in section:
@@ -79,6 +81,7 @@ def _parse(key, raw, metadata):
         edited = True
         item.update(version=item["version"] + 1, updated=int(time.time()))
         if item["kind"] == "shared":
+            item.pop("nightly", None)
             item.update(status="pending", approver="")
             item.setdefault("requested_by", item["owner"])
         else:
@@ -182,6 +185,9 @@ def _index(root, create):
                        "staged TEXT, PRIMARY KEY(team,owner))")
             db.execute("CREATE TABLE IF NOT EXISTS exclusions (team TEXT, channel TEXT, posts TEXT, "
                        "PRIMARY KEY(team,channel))")
+        if create:
+            db.execute("CREATE TABLE IF NOT EXISTS nightly_history (team TEXT, owner TEXT, events TEXT, "
+                       "PRIMARY KEY(team,owner))")
         yield db
 
 
@@ -217,7 +223,7 @@ def _load(root, db, team=None, owner=None, channel=None, include_shared=False):
     return buckets, excluded, originals, edited
 
 
-def _save(root, db, buckets, excluded, originals):
+def _save(root, db, buckets, excluded, originals, history=None):
     with db:
         for key in buckets.keys() | originals.keys():
             team, owner = key
@@ -252,6 +258,10 @@ def _save(root, db, buckets, excluded, originals):
         for (team, channel), posts in excluded.items():
             db.execute("INSERT INTO exclusions VALUES(?,?,?) ON CONFLICT(team,channel) DO UPDATE SET posts=excluded.posts "
                        "WHERE exclusions.posts != excluded.posts", (team, channel, json.dumps(posts)))
+        if history is not None:
+            team, owner, events = history
+            db.execute("INSERT OR REPLACE INTO nightly_history VALUES(?,?,?)",
+                       (team, owner, json.dumps(events, ensure_ascii=False)))
     _finish(root, db)
 
 
@@ -276,7 +286,8 @@ def _split(root, db, buckets, excluded, originals):
 
 
 @contextmanager
-def open_memory(path, *, create=False, write=False, team=None, owner=None, channel=None, include_shared=False):
+def open_memory(path, *, create=False, write=False, team=None, owner=None, channel=None, include_shared=False,
+                history=False):
     _private(path.lstat(), stat.S_ISDIR)
     root = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -290,8 +301,19 @@ def open_memory(path, *, create=False, write=False, team=None, owner=None, chann
             # 直接編集した版を、古い承認ボタンの照合より先に確定する。
             elif edited:
                 _save(root, db, buckets, excluded, originals)
-            yield buckets, excluded
+            # 履歴は通常のメモリー参照から分け、対象者の整理と取り消しだけで開く。
+            changes = None
+            if history:
+                if not team or channel is not None:
+                    raise ValueError(_INVALID)
+                row = db.execute("SELECT events FROM nightly_history WHERE team=? AND owner=?",
+                                 (team, owner or "")).fetchone()
+                events = json.loads(row[0]) if row else {}
+                changes = (team, owner or "", events)
+                yield buckets, excluded, events
+            else:
+                yield buckets, excluded
             if write:
-                _save(root, db, buckets, excluded, originals)
+                _save(root, db, buckets, excluded, originals, changes)
     finally:
         os.close(root)

@@ -280,6 +280,105 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertFalse(self.store.pending("T"))
         self.assertFalse(self.store.shared("T", "C", "青葉"))
 
+    def test_nightly_history_undo_and_forget_are_scoped_to_the_same_research_and_owner(self):
+        store = self.store
+        scope = ("T", "U1", "C", "青葉")
+        shared = self.path / "T/workspace/MEMORY.md"
+
+        def ref():
+            item, = store.shared("T", "C", "青葉")
+            return [item["id"], item["version"]]
+
+        first = store.nightly(*scope, "add", None, "ゼミは月曜", reason="全員に連絡済み", at=101)
+        self.assertEqual(set(first), {"id"})
+        self.assertEqual(store.shared_review_count("T", {"C": "青葉"}, 101, 102), 1)
+        self.assertEqual(store.shared_review_count("T", {"C": "別"}, 101, 102), 0)
+        self.assertEqual(store.shared_review_count("T", {"C": "青葉"}, 100, 101), 0)
+        self.assertIn("（未評価）", shared.read_text())
+        self.assertFalse(store.pending("T"))
+        self.assertFalse(store.shared("T", "D", "青葉"))
+        self.assertFalse(store.shared("T", "C", "別"))
+        for wrong in (("T", "U2", "C", "青葉"), ("T", "U1", "D", "青葉"),
+                      ("T", "U1", "C", "別"), ("T2", "U1", "C", "青葉")):
+            self.assertFalse(store.nightly_history(*wrong))
+            with self.assertRaises(ValueError):
+                store.undo_nightly(*wrong, first)
+            with self.assertRaises(ValueError):
+                store.nightly(*wrong, "edit", ref(), "ゼミは火曜")
+
+        old = ref()
+        change = store.nightly(*scope, "edit", old, "ゼミは水曜", at=102)
+        store = Store(self.path)
+        self.assertNotIn("ゼミは月曜", shared.read_text())
+        entry, edit = store.nightly_history(*scope)
+        self.assertEqual((entry["at"], entry["reason"]), (101, "全員に連絡済み"))
+        self.assertEqual((edit["before"], edit["text"]), ("ゼミは月曜", "ゼミは水曜"))
+        with self.assertRaises(ValueError):
+            store.undo_nightly(*scope, first)
+        store.undo_nightly(*scope, change)
+        self.assertTrue(store.nightly_history(*scope)[1]["undone"])
+        self.assertNotIn("ゼミは水曜", str(store.nightly_history(*scope)))
+        self.assertEqual(store.shared_review_count("T", {"C": "青葉"}, 101, 103), 1)
+        self.assertIn("ゼミは月曜", shared.read_text())
+        with self.assertRaises(ValueError):
+            store.nightly(*scope, "delete", old, "")
+        remove = store.nightly(*scope, "delete", ref(), "")
+        self.assertFalse(store.shared("T", "C", "青葉"))
+        store.undo_nightly(*scope, remove)
+        with self.assertRaises(ValueError):
+            store.undo_nightly(*scope, remove)
+        key, version = ref()
+        store.delete("T", "U1", key, version, shared=True)
+        self.assertFalse(store.nightly_history(*scope))
+        addition = store.nightly(*scope, "add", None, "別の予定", reason="別の予定が必要")
+        store.undo_nightly(*scope, addition)
+        self.assertFalse(store.shared("T", "C", "青葉"))
+        self.assertNotIn("別の予定", str(store.nightly_history(*scope)))
+
+    def test_nightly_edits_can_be_undone_in_order_without_reviving_old_references(self):
+        store = self.store
+        scope = ("T", "U1", "C", "青葉")
+
+        def ref():
+            item, = store.shared("T", "C", "青葉")
+            return [item["id"], item["version"]]
+
+        add = store.nightly(*scope, "add", None, "月曜")
+        initial = ref()
+        edit = store.nightly(*scope, "edit", initial, "水曜")
+        remove = store.nightly(*scope, "delete", ref(), "")
+        store.undo_nightly(*scope, remove)
+        store.undo_nightly(*scope, edit)
+        with self.assertRaises(ValueError):
+            store.nightly(*scope, "edit", initial, "金曜")
+        Store(self.path).undo_nightly(*scope, add)
+        self.assertFalse(store.shared("T", "C", "青葉"))
+
+    def test_nightly_updates_cannot_replace_approved_pending_or_human_changes(self):
+        store = self.store
+        scope = ("T", "U1", "C", "青葉")
+        shared = self.path / "T/workspace/MEMORY.md"
+        saved = store.nightly(*scope, "add", None, "提出日は月曜")
+        item, = store.shared("T", "C", "青葉")
+        pending = store.save("T", "U1", "shared", "提出日は火曜", targets=item["targets"],
+                             source=item["source"], **revision(item))
+        with self.assertRaises(ValueError):
+            store.undo_nightly(*scope, saved)
+        with self.assertRaises(ValueError):
+            store.nightly(*scope, "add", None, "提出日は火曜")
+        active = store.decide("T", "U2", **revision(pending), approve=True)
+        self.assertNotIn("nightly", active)
+        with self.assertRaises(ValueError):
+            store.nightly(*scope, "edit", [active["id"], active["version"]], "提出日は水曜")
+        entry = store.nightly(*scope, "add", None, "連絡は事前")
+        shared.write_text(shared.read_text().replace("連絡は事前", "連絡は前日"))
+        with self.assertRaises(ValueError):
+            store.undo_nightly(*scope, entry)
+        self.assertEqual(store.shared("T", "C", "青葉"), [active])
+        correction, = store.pending("T")
+        self.assertNotIn("nightly", correction)
+        self.assertEqual(correction["text"], "連絡は前日")
+
     def test_only_personal_and_shared_records_are_supported(self):
         with self.assertRaises(ValueError):
             self.store.save("T", "U1", "note", "個人メモ")

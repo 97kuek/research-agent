@@ -169,6 +169,8 @@ def update_progress(work_dir, expected, note, previous):
 
 
 _LESSONS = "## 合意した教訓"
+_AUTO = "## AI が整理した教訓（未評価）"
+_SEAL = "<!-- research-agent:lessons "
 
 
 def _standalone(lines, i):
@@ -203,7 +205,7 @@ def _section(lines):
             fence = re.compile(r" {0,3}" + marker + marker[0] + r"*[ \t]*")
             continue
         # 夜間の測定行は、見出しや箇条書きの形でも承認済みの教訓に含めない。
-        if line.strip() in (_NIGHTLY, START):
+        if line.strip() in (_AUTO, _NIGHTLY, START):
             end = i
             break
         # コメント内の例や下線式見出しの次の節まで、変更対象に含めない。
@@ -244,7 +246,7 @@ def lessons(docs):
     return {f"L{i}": text for i, text in enumerate(unique, 1)}
 
 
-def apply_lesson(work_dir, expected, action, before, lesson):
+def _validate_lesson(action, before, lesson):
     if (action not in ("add", "edit", "delete") or not isinstance(before, str)
             or not isinstance(lesson, str) or (action == "add") != (before == "")
             or (action == "delete") != (lesson == "")):
@@ -253,6 +255,72 @@ def apply_lesson(work_dir, expected, action, before, lesson):
                    or "<!--" in lesson or "-->" in lesson
                    or slack_reader.contains_credential(lesson)):
         raise ValueError("教訓は1行の平文で指定してください。")
+
+
+def _auto_block(items, nl):
+    if not items:
+        return ""
+    body = nl.join("- " + item for item in items)
+    return f"{_AUTO}{nl}{nl}{body}{nl}{_SEAL}{fingerprint(body)} -->{nl}{nl}"
+
+
+def _auto_parts(text):
+    """夜間の実測値の直前（まだなければ末尾）にある、Bot が書いたままの教訓だけを扱う。"""
+    lines = text.splitlines(keepends=True)
+    _, agreed, end = _section(lines)
+    head, tail = "".join(lines[:end]), "".join(lines[end:])
+    nl = "\r\n" if "\r\n" in text else "\n"
+    items = []
+    if _AUTO in text or _SEAL in text:
+        body = tail.partition(_SEAL)[0]
+        items = [line[2:] for line in body.splitlines() if line.startswith("- ")]
+        block = _auto_block(items, nl)
+        if (not items or len(items) != len(set(items)) or text.count(_AUTO) != 1
+                or text.count(_SEAL) != 1 or not tail.startswith(block)):
+            raise ValueError("未評価の教訓が手動で編集されています。")
+        tail = tail[len(block):]
+        if not tail:
+            head = head.removesuffix(nl)
+    if tail and tail.lstrip("\r\n").splitlines()[:1] != [_NIGHTLY]:
+        raise ValueError("未評価の教訓の位置を確認できません。")
+    return head, items, tail, nl, agreed
+
+
+def auto_lessons(docs):
+    try:
+        _, items, *_ = _auto_parts(docs.get(FILE, ""))
+    except ValueError:
+        return {}
+    return {f"L{i}": text for i, text in enumerate(items, 1)}
+
+
+def apply_auto_lesson(work_dir, expected, action, before, lesson):
+    """手書きの教訓と分けて保存する。取り消しも同じ検査を通す。"""
+    _validate_lesson(action, before, lesson)
+
+    def change(text):
+        head, items, tail, nl, agreed = _auto_parts(text)
+        if _AUTO in lesson or len(lesson) > 240:
+            raise ValueError("未評価の教訓は240字以内の本文だけを指定してください。")
+        if lesson and (lesson in agreed or lesson in items):
+            raise ValueError("同じ教訓があります。")
+        if before:
+            if before not in items:
+                raise ValueError("対象の教訓を特定できません。")
+            items.remove(before)
+        if lesson:
+            items.append(lesson)
+        if len("\n".join(items)) > 1200:
+            raise ValueError("未評価の教訓が上限を超えます。")
+        if items and head and not tail:
+            head += nl
+        return head + _auto_block(sorted(items), nl) + tail
+
+    return _replace(work_dir, expected, change)
+
+
+def apply_lesson(work_dir, expected, action, before, lesson):
+    _validate_lesson(action, before, lesson)
 
     def change(text):
         lines = text.splitlines(keepends=True)
