@@ -22,6 +22,7 @@ from bot_case import config, install_venv, require_local_socket
 from src import controls, experiment_records, experiment_runner, experiments, figures, gpu
 from src import memory, model_updates, profiles, registry, reply_records, request_tools, sessions
 from src import threadstate
+from src.experiment_history import History
 
 
 class ExperimentTest(unittest.TestCase):
@@ -571,6 +572,35 @@ class ExperimentTest(unittest.TestCase):
         for name in ("C1:91.1", "C1:92.1", "C2:93.1", "moved", "shared", "mismatch"):
             self.assertTrue(results[name]["isError"], name)
         self.assertEqual([c.kwargs["ts"] for c in self.client.conversations_replies.call_args_list], ["90.1", "90.1"])
+
+    def test_nightly_history_checks_the_cutoff_and_rechecks_past_outputs_before_saving(self):
+        run = dict(id="past", channel="C1", owner="U2", scope=self.scope, title="旧方式",
+                   question="精度は十分か", command="python sum.py 3", digest="script",
+                   gpu_index=-1, uuid=None, phase="sent", started=91, ended=95, code=0)
+        key = "C1:90.1"
+        folder = self.root / "experiments" / run["id"]
+        self.write_exit(folder, 'METRIC {"name":"accuracy","value":83,"unit":"%"}\n')
+        experiment_records.record(self.work, key, run, folder, code=0, finished=True)
+        threadstate.update(key, experiment=run)
+        hidden = {"C1:91.1": dict(ended=96), "C1:92.1": dict(phase="recording"),
+                  "C1:93.1": dict(phase="retry"), "C1:94.1": dict(owner="removed"),
+                  "C1:95.1": dict(scope="other"), "C2:90.1": {}}
+        history = History(self.work, "C1", self.scope, until=95)
+        self.assertFalse(history.used)
+        for other, changes in hidden.items():
+            threadstate.update(other, experiment=dict(run, **changes))
+            with self.assertRaises(ValueError):
+                history.metrics(thread_key=other)
+        self.assertEqual([r["thread_key"] for r in history.search()["matches"]], [key])
+        self.assertTrue(history.used)
+        page = history.metrics(thread_key=key, metric="ACCU")
+        self.assertEqual([r["value"] for r in page["rows"]], [83])
+        self.assertFalse({"command", "permalink", "output_sha256"} & page.keys())
+        self.assertTrue(history.valid())
+        with mock.patch.object(config, "ALLOWED_USER_IDS", {"U1"}):
+            self.assertFalse(history.valid())
+        (folder / "output.log").write_text("変更済み")
+        self.assertFalse(history.valid())
 
     def test_report_can_page_through_measurements_with_shared_memory(self):
         self.require_reader()

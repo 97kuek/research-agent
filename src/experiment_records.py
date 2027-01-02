@@ -250,9 +250,9 @@ def record(work_dir: Path, key: str, run: dict, folder: Path, *,
 
 
 def metric_page(work_dir: Path, key: str, run: dict, folder: Path, *,
-                metric=None, unit=None, after_line=0, limit=100, verified_digest=None, groups=None):
+                metric=None, unit=None, after_line=0, limit=100, verified_digest=None, groups=None, nightly=False):
     """終了分析には作図と同じ測定値を渡す。ノートから値を取り直す場合はログと全行照合する。"""
-    nightly = verified_digest is not None
+    nightly = nightly or verified_digest is not None
 
     def matches(name, label):
         if unit is not None and unit != label:
@@ -279,7 +279,7 @@ def metric_page(work_dir: Path, key: str, run: dict, folder: Path, *,
                 rows.append(point)
 
         _, invalid, digest = _verify(work_dir, key, run, folder, collect, report=not nightly, diagnostics=True)
-        if nightly and (invalid or digest != verified_digest):
+        if nightly and (invalid or verified_digest is not None and digest != verified_digest):
             raise ValueError(_MISMATCH)
     result = {"invalid_metrics": invalid, "rows": [
         {"line_no": line, "name": name, "value": value, "unit": label}
@@ -287,6 +287,9 @@ def metric_page(work_dir: Path, key: str, run: dict, folder: Path, *,
     ]}
     if len(rows) > limit:
         result["next_after_line"] = rows[limit - 1][0]
+    if nightly and verified_digest is None:
+        # 過去の実験は初めて参照した時点のログを、夜間の保存直前に再照合する。
+        result["output_sha256"] = digest
     return result
 
 

@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from slack_sdk.errors import SlackApiError
 
 from bot_case import MIDNIGHT, NightlyCase, config
-from src import claude, codex, controls, profiles, reply_records, research_review, scheduler
+from src import claude, codex, controls, profiles, reply_records, request_tools, research_review, scheduler
 
 IDEA = dict(kind="instruction", action="add", basis="explicit", reason="条件をそろえると差を読み取れた。",
             instruction="比較表では条件と単位をそろえる。")
@@ -64,7 +64,7 @@ class NightlyImprovementsTest(NightlyCase):
         self.assertTrue(profile.transient)
         self.assertEqual(env["AGENT_THREAD"], usage.key)
         self.assertFalse(profile.work_dir.exists())
-        self.assertIsNone(profile.request_dir)
+        self.assertEqual(profile.request_dir, profile.work_dir)
         self.assertIn("架空の結果", body)
         self.assertIn("非公開の回答C1", body)
         self.assertIn("単位をそろえてほしい", body)
@@ -240,18 +240,27 @@ class NightlyImprovementsTest(NightlyCase):
         self.assertEqual(self.night(4), "skipped")
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
 
-    def test_both_clis_run_without_research_tools_or_session_persistence(self):
+    def test_both_clis_get_only_the_nightly_reader_and_no_persistent_session(self):
+        def review(payload, profile, usage, env):
+            context = json.loads((profile.request_dir / "context.json").read_text())
+            self.assertEqual({t["name"] for t in request_tools._tools(context)},
+                             {"search_experiments", "read_metrics"})
+            return self.turn.return_value
+
+        self.turn.side_effect = review
         self.track()
-        self.night()
+        self.assertEqual(self.night(), "sent")
         profile = self.turn.call_args.args[1]
         with patch.object(codex, "CODEX_BIN", "/bin/true"):
             cmd = codex.command("test", profile, None)
         for flag in ("--ephemeral", "shell_tool", "unified_exec", 'web_search="disabled"'):
             self.assertIn(flag, cmd)
-        self.assertNotIn("mcp_servers", str(cmd))
+        self.assertEqual([arg.split("=")[0] for arg in cmd if arg.startswith("mcp_servers.")],
+                         ["mcp_servers.requests"])
         with patch.object(claude, "stream") as stream:
             claude.run_claude("text", None, "test", profile, Mock())
         cmd = stream.call_args.args[0]
         self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+        self.assertEqual(list(json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"]), ["requests"])
         self.assertIn("--strict-mcp-config", cmd)
         self.assertIn("--no-session-persistence", cmd)

@@ -9,7 +9,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_records, memory, memory_review, model_updates, profiles
-from . import isolated, research_memory, review_card, slack_reader, threadstate
+from . import isolated, prompts, research_memory, review_card, slack_reader, threadstate
+from .experiment_history import History
 from .improvements import plain_instruction
 from .research_memory import fingerprint
 from .usage import Usage
@@ -152,7 +153,7 @@ def _proposal(change, materials, ids):
                     instruction=text, reason=f"{reason}（{basis}）")
 
 
-def _parse(text, materials, ids):
+def _parse(text, materials, ids, *, facts=None):
     data = json.loads(text.strip().removeprefix("```json").removesuffix("```").strip())
     if not isinstance(data, dict) or data.keys() - {"evidence", "open", "question", "proposal", "preferences"}:
         raise ValueError("棚卸しの形式を確認できません。")
@@ -164,7 +165,7 @@ def _parse(text, materials, ids):
                                          for t in private.values()):
                 del data[key]
     selected = data.pop("evidence", [])
-    known = {key for row in materials["実験"] for key in row["測定"]}
+    known = facts.keys() if facts is not None else {key for row in materials["実験"] for key in row["測定"]}
     if not isinstance(selected, list) or len(selected) > 3 or not set(selected) <= known:
         raise ValueError("実験の出典が一致しません。")
     local, admin = {}, None
@@ -175,55 +176,76 @@ def _parse(text, materials, ids):
             if not selected and not data.get("question"):
                 raise
             log.warning("変更案を確認できなかったため、照合済みの実測値と相談だけを残します。")
+    # 未解決の点が配列で届いても、1件なら同じ文字列の検査に通す。
+    if isinstance(data.get("open"), list) and len(data["open"]) == 1:
+        data["open"] = data["open"][0]
+    # 120字は読みやすさの目安。少し超えただけで照合済みの実測値まで失わないようにする。
     for line in data.values():
-        if (not isinstance(line, str) or len(line) > 120 or not line.isprintable()
+        if (not isinstance(line, str) or len(line) > 240 or not line.isprintable()
                 or slack_reader.contains_private_text(line) or any(ch in line for ch in "<>`")):
             raise ValueError("棚卸しの内容を確認できません。")
     return list(dict.fromkeys(selected)), data | local, admin
 
 
-def _review_input(materials, profile, channel, evidence, facts):
-    """処理対象の測定だけを公開する。省略した測定行は必要なときだけ実験ノートから読む。"""
-    measurements = {run["thread_key"]: run["測定"] for run in materials["実験"] if run["測定"]}
-    encoded = json.dumps(measurements, ensure_ascii=False, separators=(",", ":"))
-    compact = len(encoded.encode()) > INLINE_METRICS_BYTES
-    if not compact and not any("statistic" in point for _, point in facts.values()):
-        return materials, None
-    inputs = dict(materials)
-    if compact:
-        inputs["実験"] = [{**run, "測定": len(run["測定"])} for run in materials["実験"]]
-    inputs["測定の参照"] = "測定欄は要約または件数。途中の値も read_metrics で確認できる。"
-    sources = {run["thread_key"]: run["output_sha256"] for run in evidence if run["thread_key"] in measurements}
+def _review_input(materials):
+    """初回は更新分だけを渡し、大きな測定表は件数だけにする。"""
+    runs = materials["実験"]
+    encoded = json.dumps([r["測定"] for r in runs], ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode()) <= INLINE_METRICS_BYTES:
+        return materials
+    return {**materials, "実験": [{**r, "測定": len(r["測定"])} for r in runs],
+            "測定の参照": "測定欄は件数。read_metrics で値を確認できる。"}
+
+
+def _reader(client, profile, history, memories, evidence, facts, usage):
+    """今回と過去で測定 ID を共有する。追加の資料を読み取れるのはこの実行の間だけ。"""
+    sources = {run["thread_key"]: run["output_sha256"] for run in evidence if run["metrics"]}
     ids = {(key, point["line_no"]): label for label, (key, point) in facts.items()}
-    target = controls.scope(profile)
     lock = threading.Lock()
 
-    def read(name, args):
-        key = args["thread_key"]
-        if name != "read_metrics" or key not in sources:
-            raise ValueError("今回の実験を指定してください。")
-        run = threadstate.get(key).get("experiment")
-        if not controls.readable_experiment(run, channel, config.ALLOWED_USER_IDS, target):
+    def metrics(thread_key, **query):
+        if thread_key not in sources:
+            page = history.metrics(thread_key, **query)
+            usage.sources.add("experiment_history")
+            return page
+        run = threadstate.get(thread_key).get("experiment")
+        if not controls.readable_experiment(run, history.channel, config.ALLOWED_USER_IDS, history.scope):
             raise ValueError("この実験を参照できません。")
         path = threadstate.THREADS_FILE.parent / "experiments" / run["id"]
-        query = {k: v for k, v in args.items() if k != "thread_key"}
-        page = experiment_records.metric_page(profile.work_dir, key, run, path, verified_digest=sources[key], **query)
-        values = {}
+        return experiment_records.metric_page(profile.work_dir, thread_key, run, path,
+                                              verified_digest=sources[thread_key], **query)
+
+    def read(name, args):
+        if (memories.owner not in config.ALLOWED_USER_IDS or profiles.current(client, history.channel) != profile
+                or controls.scope(profile) != history.scope):
+            raise ValueError("研究の閲覧範囲が変わりました。")
         with lock:
+            if name == "read_memory":
+                result = memories.read(client, **args)
+                usage.sources.update(memories.sources)
+                return result
+            if name == "search_experiments":
+                result = history.search(**args)
+                usage.sources.add("experiment_history")
+                return json.dumps(result, ensure_ascii=False)
+            if name != "read_metrics":
+                raise ValueError("この棚卸しでは参照できません。")
+            page = metrics(**args)
+            key = args["thread_key"]
+            values = {}
             for point in page.pop("rows"):
                 if not slack_reader.public_metric(point):
                     continue
                 label = ids.setdefault((key, point["line_no"]), f"m{len(facts) + 1}")
-                if label not in facts:
-                    facts[label] = (key, point)
-                    measurements[key][label] = point
-                values[label] = measurements[key][label]
+                values[label] = facts.setdefault(label, (key, point))[1]
         return json.dumps({"測定": values, **page}, ensure_ascii=False, allow_nan=False)
 
-    return inputs, read
+    return read
 
 
-def _analyze(client, run, channel, profile, materials, active, evidence, facts):
+@prompts.track()
+def _analyze(client, run, profile, materials, active, evidence, facts, history, memories):
+    prompts.record_approved(active)
     ids = {f"G{i}": key for i, key in enumerate(active, 1)}
     materials["管理者の指示"] = {label: active[key] for label, key in ids.items()}
     # 管理者向けの改善を含む棚卸しは管理先のモデルで行う。資料と結果は研究ごとに分ける。
@@ -234,14 +256,21 @@ def _analyze(client, run, channel, profile, materials, active, evidence, facts):
             raise ValueError("管理チャンネルの設定を確認できません。")
         model, effort = model_updates.defaults_for(admin, admin_profile)
     else:
-        model, effort = model_updates.defaults_for(channel, profile)
+        model, effort = model_updates.defaults_for(history.channel, profile)
     key = f"nightly-review:{run['run_id']}"
-    prompt = (config.PROFILES_DIR / "research/nightly.md").read_text()
-    inputs, read = _review_input(materials, profile, channel, evidence, facts)
-    payload = json.dumps(inputs, ensure_ascii=False, separators=(",", ":"))
-    usage = Usage(key, model, effort, task="review")
-    return isolated.run(usage, prompt, payload,
-                        lambda text: _parse(text, materials, ids), read_metrics=read)
+    prompt = prompts.read(config.PROFILES_DIR / "research/nightly.md")
+    payload = json.dumps(_review_input(materials), ensure_ascii=False, separators=(",", ":"))
+    usage = Usage(key, model, effort, task="review", channel=history.channel)
+    if evidence:
+        usage.sources.add("experiment_notes")
+    read = _reader(client, profile, history, memories, evidence, facts, usage)
+
+    def parse(text):
+        if history.used:
+            materials["参照した過去の実験"] = history.descriptions()
+        return _parse(text, materials, ids, facts=facts)
+
+    return isolated.run(usage, prompt, payload, parse, read=read, shared_memory=memories.shared)
 
 
 def _current(store, run):
@@ -299,10 +328,16 @@ def _channel(client, store, run, channel, state):
         active = manager.active(channel)
         if can_share and (pending := manager.pending_for(channel, client=client)):
             materials["管理者の確認待ち"] = pending
+        history = History(profile.work_dir, channel, target, until=after)
+        memories = memory.prepare(client, owner, channel, target)
         selected, result, admin = _analyze(
-            client, run, channel, profile, materials, active, evidence, facts)
+            client, run, profile, materials, active, evidence, facts, history, memories)
 
         def check_access(source=None):
+            try:
+                memory.check(client, owner, channel, target, memories.refs)
+            except (ValueError, PermissionError):
+                return "access_changed"
             if (not _current(store, run) or owner not in config.ALLOWED_USER_IDS
                     or any(user not in config.ALLOWED_USER_IDS for _, user in recent)
                     or any(memory.excluded(channel, ts) for ts in reviewed)
@@ -310,13 +345,15 @@ def _channel(client, store, run, channel, state):
                 return "access_changed"
 
         citations = [facts[label] for label in selected]
-        if (check_access() or profiles.current(client, channel) != profile or manager.active(channel) != active
+        if (check_access() or not history.valid() or profiles.current(client, channel) != profile
+                or manager.active(channel) != active
                 or research_memory.documents(profile.work_dir) != docs
                 or experiment_records.nightly_evidence(profile.work_dir, channel, citations=citations,
                                                        **period) != (evidence, through)):
             return "access_changed"
 
-        if admin and can_share:
+        # 共有メモを読んだ回の提案は、その研究の範囲にとどめる。
+        if admin and can_share and not memories.restricted:
             status, _ = manager.submit(client, channel=channel, before_submit=check_access, **admin)
             if status not in ("sent", "duplicate", "unconfirmed"):
                 return status
@@ -345,6 +382,8 @@ def _channel(client, store, run, channel, state):
         previous = latest.get("pending")
         if result.get("question") or result.get("action"):
             result.pop("open", None)
+            if memories.refs:
+                result["memory"] = memories.refs
             latest["pending"] = dict(owner=owner, scope=target, token=secrets.token_hex(16),
                                      admin=run["channel"], fingerprint=signature, **result)
         elif previous and previous.get("fingerprint") != signature:

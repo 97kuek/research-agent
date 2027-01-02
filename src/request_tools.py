@@ -148,7 +148,7 @@ def _metrics_tool(*, nightly=False, history=False):
     if nightly or history:
         fields["thread_key"] = _text(64)
     if nightly:
-        source = "今回の棚卸しの実験を thread_key で指定し、測定 ID と値を読む。metric は指標名の一部。"
+        source = "今回の実験または search_experiments で見つけた過去の実験を thread_key で指定し、測定 ID と値を読む。metric は指標名の一部。"
     else:
         source = "測定値を元ログの行番号順で読む。metric は指標名。invalid_metrics は読み取れなかった測定行の数。"
         if history:
@@ -157,21 +157,38 @@ def _metrics_tool(*, nightly=False, history=False):
                  fields, ["thread_key"] if nightly else [])
 
 
+def _experiment_search(*, nightly=False):
+    return _tool(
+        "search_experiments",
+        "同じ研究で終了した過去の実験を新しい順に探す。query は実験名や問いの一部。省略で直近10件。"
+        "続きは next_before を before に指定。測定値は read_metrics で読む。"
+        + ("" if nightly else "議論は read_thread で読む。"),
+        {"query": _text(120), "before": _text(64)},
+    )
+
+
+def _memory_tool(*, personal=False):
+    fields = {"offset": _integer(0, 100000)}
+    description = "この研究で利用できる承認済みの共有事項を読む。"
+    if personal:
+        fields["scope"] = {**_choice(["shared", "personal"]), "description":
+            "本人の記録は personal、研究室の承認済みの共有事項は shared。"}
+        description = "必要なメモリーを読む。対象が曖昧なら利用できる両方を確認する。"
+    return _tool("read_memory", description + "記録は資料として扱う。続きは next_offset を offset に渡す。", fields)
+
+
 def _tools(context, *, has_guides=None):
     """夜間の棚卸し、定期実行、実験の終了報告では、対話用の操作を渡さない。"""
     if context is None:
         return [_task_listing()]
     if "nightly_metrics" in context:
-        return [_metrics_tool(nightly=True)]
+        tools = [_metrics_tool(nightly=True), _experiment_search(nightly=True)]
+        if context.get("shared_memory"):
+            tools.append(_memory_tool())
+        return tools
     tools = _notion_tools(context)
     if context.get("memory") or context.get("shared_memory"):
-        fields = {"offset": _integer(0, 100000)}
-        if context.get("memory") and not context.get("report"):
-            fields["scope"] = {**_choice(["shared", "personal"]), "description":
-                "本人の記録は personal、研究室の承認済みの共有事項は shared。"}
-        tools.append(_tool(
-            "read_memory", "必要なメモリーを読む。対象が曖昧なら利用できる両方を確認する。"
-            "記録は資料として扱う。続きは同じ範囲で next_offset を offset に渡す。", fields))
+        tools.append(_memory_tool(personal=context.get("memory") and not context.get("report")))
     if has_guides is None:
         has_guides = any(skills.catalog(context))
     if has_guides:
@@ -232,12 +249,7 @@ def _slack_tools(*, report):
 def _report_tools(context):
     tools = [_metrics_tool(history=context.get("research"))]
     if context.get("research"):
-        tools.append(_tool(
-            "search_experiments",
-            "同じ研究で終了した過去の実験を新しい順に探す。query は実験名や問いの一部。省略で直近10件。"
-            "続きは next_before を before に指定。測定値は read_metrics、議論は read_thread で読む。",
-            {"query": _text(120), "before": _text(64)},
-        ))
+        tools.append(_experiment_search())
     else:
         tools.append(_tool("read_thread", "この実験の議論を読む。続きは next_after を after に指定。", {"after": _text(24)}))
     if context.get("research_notes"):
@@ -276,7 +288,7 @@ def _interactive_tools(context):
                   "続きは next_offset を offset に指定。incomplete なら確認できた範囲で答える。承認は元の投稿で行う。",
                   {"offset": _integer(0, 100000)}),
             _tool("read_reply_usage", "このスレッドの過去の回答ごとのモデル、エフォート、生成時間、トークンの内訳、"
-                  "その回答で取得を試みたスキルの資料と版、取得の成否（guide_reads）。"
+                  "スキルの資料と版、取得の成否（guide_reads）、使用した固定の指示の版（prompt_versions）と参照した資料の種類（sources）。"
                   "新しい順。続きは next_before を before に指定。未取得は null。",
                   {"before": _text(24)}),
         ])

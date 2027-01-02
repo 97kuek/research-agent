@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bot_case import config
-from src import controls, profiles, research_memory, review_card, threadstate
+from src import controls, memory, memory_store, profiles, research_memory, review_card, threadstate
 
 
 class ReviewCardTest(unittest.TestCase):
@@ -205,6 +205,29 @@ class ReviewCardTest(unittest.TestCase):
         self.press("keep")
         self.client.chat_postMessage.assert_not_called()
         self.assertEqual(self.agents.read_text(), "改訂した原則")
+
+    def test_shared_memory_must_still_be_available_at_display_and_approval(self):
+        store = memory_store.Store(config.RUNTIME_DIR / "memory")
+        self.enterContext(patch.multiple(memory, _store=store, _team="T1"))
+        request = store.save("T1", "U1", "shared", "機器ごとに比較", targets={"C1": self.scope})
+        item = store.decide("T1", "U2", request["id"], request["version"], True)
+        refs = {"team": "T1", "shared": [[item["id"], item["version"]]]}
+        threadstate.update(self.key, pending=self.pending | dict(memory=refs, action="add", shareable=True))
+
+        self.client.conversations_members.return_value = {"members": ["U2"]}
+        self.show()
+        self.client.chat_postMessage.assert_not_called()
+        self.client.conversations_members.return_value = {"members": ["U1"]}
+        self.show()
+        self.assertEqual(threadstate.get(self.key)["pending"]["choices"], ["keep", "skip"])
+        self.press("share")
+        self.client.chat_postMessage.assert_called_once()
+
+        store.delete("T1", "U1", item["id"], item["version"], shared=True)
+        reply = Mock()
+        self.press("keep", reply=reply)
+        self.assertIn("反映していません", reply.call_args.kwargs["text"])
+        self.assertEqual(self.agents.read_text(), "既存の原則")
 
     def test_replacement_during_post_ends_the_old_choice_even_if_slack_is_unavailable(self):
         def replace(**kwargs):

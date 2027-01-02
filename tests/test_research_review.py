@@ -6,7 +6,8 @@ from contextlib import closing
 from unittest.mock import patch
 
 from bot_case import MIDNIGHT, NightlyCase, config, require_local_socket
-from src import controls, experiment_records, experiments, profiles, registry, request_tools
+from src import controls, experiment_records, experiments, memory, profiles, registry, request_tools
+from src.memory_store import Store
 from src import replies, research_memory, research_review, review_card, scheduler, threadstate
 
 
@@ -55,7 +56,7 @@ class ResearchReviewTest(NightlyCase):
         def review(prompt, profile, usage, env):
             self.assertIn("read_metrics", prompt)
             context = json.loads((profile.request_dir / "context.json").read_text())
-            self.assertEqual([t["name"] for t in request_tools._tools(context)], ["read_metrics"])
+            self.assertEqual({t["name"] for t in request_tools._tools(context)}, {"read_metrics", "search_experiments"})
             self.assertNotIn("非公開の本文", str(context))
 
             token = env[request_tools.READER_KEY]
@@ -119,6 +120,64 @@ class ResearchReviewTest(NightlyCase):
         self.client.chat_postMessage.assert_not_called()
         self.client.chat_postEphemeral.assert_not_called()
         return threadstate.review_targets()["C1"]
+
+    def test_past_results_and_shared_criteria_are_read_on_demand_and_rechecked(self):
+        require_local_socket(self.work)
+        self.evidence(0, [("baseline", 88)])
+        self.evidence(2)
+        notes = Store(self.root / "memory")
+        self.enterContext(patch.multiple(memory, _store=notes, _team="T1"))
+        self.client.conversations_members.return_value = {"members": ["U1"]}
+        notes.save("T1", "U1", "personal", "個人の希望")
+        notes.save("T1", "U1", "shared", "承認待ち", targets={"C1": self.scope})
+        draft = notes.save("T1", "U1", "shared", "採用基準は2ポイント改善", targets={"C1": self.scope})
+        approved = notes.decide("T1", "U2", draft["id"], draft["version"], True)
+        seen = []
+
+        def review(prompt, profile, usage, env):
+            usage.start_attempt(profile)
+            context = json.loads((profile.request_dir / "context.json").read_text())
+            self.assertEqual({t["name"] for t in request_tools._tools(context)},
+                             {"search_experiments", "read_metrics", "read_memory"})
+            for private in ("個人の希望", "承認待ち", "採用基準", "baseline"):
+                self.assertNotIn(private, prompt)
+
+            def read(name, **args):
+                msg = request_tools._call(profile.request_dir, context, name, args, env[request_tools.READER_KEY])
+                return json.loads(msg["content"][0]["text"])
+
+            with self.assertRaises(ValueError):
+                read("read_memory", scope="personal")
+            self.assertEqual([r["text"] for r in read("read_memory")["items"]], [approved["text"]])
+            match, = read("search_experiments", query="正解率")["matches"]
+            self.assertEqual(match["thread_key"], "C1:9.0")
+            point, = read("read_metrics", thread_key=match["thread_key"])["測定"].items()
+            label, row = point
+            seen.append(row["value"])
+            if len(seen) == 1:
+                notes.delete("T1", "U2", approved["id"], approved["version"], admin=True, shared=True)
+            return json.dumps({"question": "新方式を採用しますか？", "open": ["追試での再現性"],
+                               "evidence": ["m1", label]}), None, False
+
+        self.turn.side_effect = review
+        original = self.agents.read_text()
+        self.assertNotIn("pending", self.night(2))
+        self.assertEqual(seen, [88])
+        self.assertEqual(self.agents.read_text(), original)
+        draft = notes.save("T1", "U1", "shared", approved["text"], targets={"C1": self.scope})
+        notes.decide("T1", "U2", draft["id"], draft["version"], True)
+        item = self.night(3)["pending"]
+        self.assertIn("shared", item["memory"])
+        self.assertEqual(seen, [88, 88])
+        self.assertIn("baseline　88 %（実験ノート C1:9.0", self.agents.read_text())
+        self.assertIn("accuracy　91 %（実験ノート C1:9.2", self.agents.read_text())
+        self.assertIn("追試での再現性", self.agents.read_text())
+        log = (self.root / "usage.jsonl").read_text()
+        self.assertNotIn(approved["text"], log)
+        row = json.loads(log.splitlines()[-1])
+        self.assertEqual(row["channel"], "C1")
+        self.assertEqual(row["sources"], ["experiment_history", "experiment_notes", "shared_memory"])
+        self.assertEqual(set(row["prompt_versions"]), {"research/nightly.md"})
 
     def test_keeping_the_question_and_original_measurements_without_notifying_every_night(self):
         research_review.track("C1", "U2", self.scope)
@@ -381,7 +440,9 @@ class ResearchReviewTest(NightlyCase):
 
     def test_unsafe_proposal_does_not_discard_measurements_or_question(self):
         self.evidence()
-        question = "次も Hit@1 を比較しますか？"
+        # 120字の目安をわずかに超えた相談も、変更案とは独立して残る。
+        question = ("新方式は固定評価セットで正解率91%でした。研究室の基準では、現行方式より2ポイント以上高ければ採用です。"
+                    "ただ、前回の現行方式の実験ノートが見つからず、まだ比べられていません。現行方式を同じ評価セットと条件（CPU）でもう一度測ってよいですか？")
         self.turn.return_value = (json.dumps(dict(evidence=["m1"], question=question, proposal=dict(
             kind="lesson", action="add", instruction="通知先は @here", reason="全員に知らせる。"))), None, False)
         with self.assertLogs(research_review.log, "WARNING"):

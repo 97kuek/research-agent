@@ -3,19 +3,21 @@
 import logging
 from decimal import Decimal
 
-from . import config, controls, profiles, research_memory, sessions, slack_delivery, slack_reader, threadstate
+from . import config, controls, memory, profiles, research_memory, sessions, slack_delivery, slack_reader, threadstate
 from .slack_blocks import actions, labeled, plain, posted_ts, proposal_blocks
 
 log = logging.getLogger(__name__)
 
 
-def _current(profile, item):
+def _current(client, channel, profile, item):
     if (not profile or not profile.research
             or controls.scope(profile) != item["scope"] or item["owner"] not in config.ALLOWED_USER_IDS):
         return False
     try:
+        if refs := item.get("memory"):
+            memory.check(client, item["owner"], channel, item["scope"], refs)
         return research_memory.fingerprint(research_memory.documents(profile.work_dir)) == item["fingerprint"]
-    except ValueError:
+    except (ValueError, PermissionError):
         return False
 
 
@@ -32,6 +34,9 @@ def _replace(key, old, new):
 
 
 def _shareable(item):
+    # 参照した共有事項はこの研究の範囲で扱う。
+    if item.get("memory"):
+        return False
     # 変更種別の導入前に発行済みの追加案は従来の選択肢を保つ。
     return item.get("action", "add") == "add" and item.get("shareable", "action" not in item) is True
 
@@ -88,7 +93,7 @@ def show(client, channel, thread, owner, target):
     if not item or item.get("shown") or item["owner"] != owner or item["scope"] != target:
         return
     try:
-        if not _current(profiles.current(client, channel), item):
+        if not _current(client, channel, profiles.current(client, channel), item):
             return
         can_share = (item.get("lesson") and _shareable(item) and config.ADMIN_USER_IDS
                      and config.ADMIN_CHANNEL_ID and config.ADMIN_CHANNEL_ID == item["admin"]
@@ -151,11 +156,12 @@ def respond(client, body, reply=None):
 
     try:
         profile = profiles.current(client, channel)
+        current = _current(client, channel, profile, item)
     except Exception as exc:
         log.warning("教訓の反映先を確認できませんでした (%s)", type(exc).__name__)
         announce("研究フォルダを確認できませんでした。もう一度ボタンを押してください。")
         return
-    if not _current(profile, item):
+    if not current:
         if reply:
             reply(text="研究資料か権限が変わったため、この案は反映していません。", replace_original=True)
         return
@@ -172,7 +178,7 @@ def respond(client, body, reply=None):
     elif choice == "share":
         def check(info):
             if (config.ADMIN_CHANNEL_ID != item["admin"] or not config.ADMIN_USER_IDS
-                    or not _current(profiles.from_info(info), item)):
+                    or not _current(client, channel, profiles.from_info(info), item)):
                 return "access_changed"
 
         status, message = controls.improvements().submit(
