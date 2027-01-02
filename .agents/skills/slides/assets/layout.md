@@ -34,7 +34,8 @@ python3 "$assets/../scripts/embed_font.py" draft.html slides.html
 # page は完成版を開いたページ。expected は骨子の枚数。assets と preview は Path。
 page.set_viewport_size({"width": 1440, "height": 900})
 page.wait_for_load_state("load")
-report = page.evaluate((assets / "check.js").read_text(encoding="utf-8"))
+check = (assets / "check.js").read_text(encoding="utf-8")
+report = page.evaluate(check)
 assert len(report["slides"]) == expected, report
 assert not any(s["issues"] for s in report["slides"]), report
 assert not (report["drafts"] or report["unresolved"] or report["missing"]), report
@@ -43,3 +44,17 @@ for i, slide in enumerate(page.locator(".deck > section.slide").all(), 1):
 ```
 
 ページ数を骨子と照合し、はみ出し、配色や文字サイズの乱れ、仮置き、画像の欠落を直す。全画像で日本語の字形、文節での改行、図と本文の対応を確認する。PDF を求められたら CSS の用紙サイズと背景を有効にして印刷し、1枚1ページで出ているか確認する。描画できない環境では未確認のページと項目を伝える。
+
+### 図だけ差し替えるとき
+
+元版を `before`、修正版を `page` に同じブラウザ幅で開く。上の `report = page.evaluate(check)` を次に置き換える。
+
+```python
+before.set_viewport_size({"width": 1440, "height": 900})
+before.wait_for_load_state("load")
+inspect = "layoutBaseline => " + check
+baseline = before.evaluate(inspect, None)["layout"]
+report = page.evaluate(inspect, baseline)
+```
+
+ページ数と本文の変更、文字や画像枠の位置・寸法の差（1px超）を検出する。新しい図の縦横比で本文が動いたら、元の画像の表示幅と高さを `img` に指定し、`object-fit: contain` で図の比率を保つ。修正後に再検査し、投影時に文字が読めるか確かめる。

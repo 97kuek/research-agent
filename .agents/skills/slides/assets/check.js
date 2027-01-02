@@ -9,6 +9,10 @@
   const noto = name => name.split(',')[0].replace(/["']/g, '').trim() === 'Noto Sans JP';
   const loaded = [...document.fonts].some(face => noto(face.family) && face.status === 'loaded');
   const out = [], sizes = new Map();
+  // 図だけを差し替えるとき、呼び出し側が layoutBaseline に null（元版）か元版の配置を渡す。
+  const layout = typeof layoutBaseline === 'undefined' ? null : [];
+  if (layout && layoutBaseline && layoutBaseline.length !== slides.length)
+    throw new Error(`ページ数が変わりました（${layoutBaseline.length} → ${slides.length}）`);
   slides.forEach((s, i) => {
     const sr = s.getBoundingClientRect(), issues = [];
     const required = s.matches('.cover') ? ['.ct .big', '.foot']
@@ -16,6 +20,28 @@
     for (const part of required)
       if (!s.querySelector(':scope > ' + part)) issues.push('雛形の部品がありません ' + part);
     const zoom = sr.width / s.offsetWidth || 1;
+    if (layout) {
+      const rect = r => [r.left - sr.left, r.top - sr.top, r.width, r.height].map(v => v / zoom);
+      const frames = Array.from(s.querySelectorAll('figure.fig, img'), el => rect(el.getBoundingClientRect()));
+      const lines = [], walker = document.createTreeWalker(s, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.textContent.trim()) continue;
+        range.selectNodeContents(node);
+        lines.push(...Array.from(range.getClientRects(), rect));
+      }
+      const text = s.innerText;
+      const original = layoutBaseline?.[i];
+      if (original) {
+        const moved = (a, b) => a.length !== b.length ||
+          a.some((box, j) => box.some((v, k) => Math.abs(v - b[j][k]) > 1));
+        if (text !== original.text) issues.push('本文が変わりました');
+        if (moved(lines, original.lines)) issues.push('文字の位置や改行が変わりました');
+        if (moved(frames, original.frames)) issues.push('画像枠の位置や大きさが変わりました');
+      }
+      layout.push({text, lines, frames});
+    }
     const ttl = s.querySelector('.ttl');
     if (!loaded || [s, ttl, s.querySelector('.big'), s.querySelector('.body')].some(
         el => el && !noto(getComputedStyle(el).fontFamily))) issues.push('Noto Sans JP の埋め込みと書体を確認');
@@ -109,5 +135,7 @@
   const drafts = document.querySelectorAll('.sb-ph, .fig-ph, [data-ph], img[src^="ph:"]').length;
   const unresolved = document.body.innerText.match(/【[^】]*】/g) || [];
   const missing = [...document.images].filter(img => !img.naturalWidth).length;
-  return {slides: out, sizes: [...sizes.keys()], drafts, unresolved, missing};
+  const report = {slides: out, sizes: [...sizes.keys()], drafts, unresolved, missing};
+  if (layout && !layoutBaseline) report.layout = layout;
+  return report;
 })()
