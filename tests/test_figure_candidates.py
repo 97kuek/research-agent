@@ -23,21 +23,35 @@ class FigureCandidatesTest(unittest.TestCase):
         self.figures.mkdir(parents=True)
         self.image = Image.new("RGBA", (3, 2), (10, 80, 150, 40))
 
-    def test_paper_pair_preserves_the_print_width_and_checks_the_png(self):
+    def test_paper_styles_keep_japanese_labels_print_width_and_series_colors(self):
         # 同梱フォントと描画設定を他のテストから分ける。
         script = """
 import sys
+import warnings
+from contextlib import nullcontext
 sys.path.insert(0, sys.argv[1])
 import paper
+from matplotlib import rcParams
 from matplotlib.figure import Figure
 
+warnings.filterwarnings("error", message="Glyph .*missing.*")
 width = paper.width_inches(85)
-fig = Figure(figsize=(width, 2))
-fig.subplots().set_xlabel("検索件数")
-info = paper.save_pair(fig, "figure")
-assert fig.get_figwidth() == width
-assert info["pdf_width_mm"] == 85 and info["pdf_has_fontfile2"]
-assert info["png_pixels"] == (1004, 600)
+initial = rcParams.copy()
+for style in (None, "nature", "ieee"):
+    with paper.style(style) if style else nullcontext():
+        fig = Figure(figsize=(width, 2))
+        ax = fig.subplots()
+        ax.set_xlabel("検索件数")
+        lines = [ax.plot(data)[0] for data in ([1, 2], [3, 4])]
+        assert [line.get_color() for line in lines] == paper.series_colors[:2]
+        if style == "ieee":
+            assert lines[0].get_linestyle() != lines[1].get_linestyle()
+        info = paper.save_pair(fig, "figure")
+        assert fig.get_figwidth() == width
+        assert info["pdf_width_mm"] == 85 and info["pdf_has_fontfile2"]
+        assert info["png_pixels"] == (1004, 600)
+    for key in ("axes.prop_cycle", "font.family", "xtick.direction"):
+        assert rcParams[key] == initial[key]
 """
         subprocess.run([sys.executable, "-I", "-c", script, figures.SKILL / "assets"],
                        cwd=self.root, check=True, env={**os.environ, "MPLCONFIGDIR": str(self.root)})

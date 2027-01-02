@@ -6,7 +6,7 @@ import warnings
 
 import matplotlib.path as mpath
 import numpy as np
-from matplotlib import rcParams
+from matplotlib.font_manager import FontProperties
 from matplotlib.collections import FillBetweenPolyCollection, LineCollection, PathCollection, PolyCollection
 from matplotlib.container import BarContainer, ErrorbarContainer
 from matplotlib.colors import to_rgba
@@ -189,8 +189,9 @@ def cut_off_text(ctx):
 @check
 def wrong_font(ctx):
     texts, _, _ = _shown_texts(ctx.fig, ctx.panels)
+    expected = FontProperties().get_name()
     for t, where in texts:
-        if t.get_fontname() != rcParams["font.sans-serif"][0]:
+        if t.get_fontname() != expected:
             yield Problem(where, f"指定と異なるフォント（{t.get_fontname()}）です", "作図前に import paper を実行してください")
 
 
