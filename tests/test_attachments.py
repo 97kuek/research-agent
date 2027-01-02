@@ -138,7 +138,11 @@ class TurnTest(RestartTestCase):
         self.client.conversations_replies.side_effect = history
         self.request(ts="601.1")
         posts.append(message("602.1", files=["recent.md"]))
-        self.request(ts="603.1")
+        posts.append(message("602.2", text="続き"))
+        with mock.patch.object(memory, "excluded", wraps=memory.excluded) as excluded:
+            self.request(ts="603.1")
+            self.assertIn(mock.call("C1", "602.1"), excluded.call_args_list)
+            self.assertNotIn(mock.call("C1", "602.2"), excluded.call_args_list)
         self.assertEqual(pages, [3, 1])
         self.assertIn("recent.md", self.runs()[-1]["prompt"])
 

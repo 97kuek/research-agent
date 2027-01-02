@@ -16,6 +16,18 @@ def is_registered(key):
         return db.execute("SELECT 1 FROM sessions WHERE key=?", (key,)).fetchone() is not None
 
 
+def registered_state(key):
+    """登録済みで会話履歴がまだない場合は空の状態、未登録なら None を返す。"""
+    with thread_store.connect(threadstate.THREADS_FILE) as db:
+        row = db.execute(
+            "SELECT threads.data FROM sessions LEFT JOIN threads USING (key) WHERE sessions.key=?",
+            (key,),
+        ).fetchone()
+    if row is None:
+        return None
+    return json.loads(row[0]) if row[0] is not None else {}
+
+
 def register(key):
     with thread_store.connect(threadstate.THREADS_FILE, write=True) as db:
         db.execute("INSERT INTO sessions VALUES (?, '{}') ON CONFLICT(key) DO NOTHING", (key,))

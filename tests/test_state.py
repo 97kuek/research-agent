@@ -73,11 +73,11 @@ class StateTests(unittest.TestCase):
         self.assertEqual(threadstate.get(self.key), {"model": "opus"})
         # DB の確定後、元ファイルの退避前に停止した場合は、内容が一致するときだけ続行できる。
         self.backup.rename(self.legacy)
-        threadstate.initialize()
+        thread_store.initialize(threadstate.THREADS_FILE)
         threadstate.update(self.key, model="astra")
         self.backup.rename(self.legacy)
         with self.assertRaises(ValueError):
-            threadstate.initialize()
+            thread_store.initialize(threadstate.THREADS_FILE)
         self.legacy.rename(self.backup)
         self.assertEqual(threadstate.get(self.key), {"model": "astra"})
 
@@ -121,12 +121,12 @@ class StateTests(unittest.TestCase):
         active = {"U3": {"ts": "3", "values": {"at": 2}, "token": "active"}}
         source = {self.key: {"experiment_cards": stale}, "C1:2": {"experiment_cards": stale | active}}
         state_file.write(self.legacy, source)
-        threadstate.initialize()
+        thread_store.initialize(threadstate.THREADS_FILE)
         # 旧版の取り込み直後、原本を退避する直前に中断した状態。
         self.backup.rename(self.legacy)
         with thread_store.connect(threadstate.THREADS_FILE, write=True) as db:
             db.execute("UPDATE threads SET pending=1")
-        threadstate.initialize()
+        thread_store.initialize(threadstate.THREADS_FILE)
         self.assertTrue(self.backup.exists())
         self.assertEqual(threadstate.get(self.key), source[self.key])
         with thread_store.connect(threadstate.THREADS_FILE) as db:
@@ -179,9 +179,9 @@ class StateTests(unittest.TestCase):
         state_file.write(self.sessions, records)
         original = self.sessions.read_bytes()
         with patch.object(Path, "rename", side_effect=OSError("中断")), self.assertRaises(OSError):
-            threadstate.initialize()
+            thread_store.initialize(threadstate.THREADS_FILE)
         self.assertEqual(self.sessions.read_bytes(), original)
-        threadstate.initialize()
+        thread_store.initialize(threadstate.THREADS_FILE)
         self.assertEqual(self.sessions.with_suffix(".json.bak").read_bytes(), original)
         self.assertEqual(threadstate.get(self.key), {"model": "sol"})
         self.assertTrue(all(sessions.is_registered(key) for key in records))
@@ -191,7 +191,7 @@ class StateTests(unittest.TestCase):
             session, _ = sessions.for_turn(self.key, provider, ["lab"], "U1", "lab", review=None, prior_review=False)
             self.assertEqual(session, expected)
         sessions.detach(self.key, "codex")
-        threadstate.initialize()
+        thread_store.initialize(threadstate.THREADS_FILE)
         self.assertEqual(sessions.get(self.key), {"claude": records[self.key]["claude"]})
         self.assertFalse(self.sessions.exists())
 
@@ -201,7 +201,7 @@ class StateTests(unittest.TestCase):
         card = {"ts": "101.2", "token": "new", "values": {"owner": "U2", "scope": "lab"}}
         state_file.write(self.sessions, {self.key: "claude-id", "C1:2": "untouched"})
         threadstate.update(self.key, experiment_card=old, experiment_cards={"U2": card})
-        self.assertTrue(sessions.is_registered(self.key))
+        self.assertEqual(sessions.registered_state(self.key), threadstate.get(self.key))
         for provider in ("claude", "codex"):
             session, _ = sessions.for_turn(self.key, provider, ["lab"], "U1", "lab", review=None, prior_review=False)
             self.assertIsNone(session)
@@ -209,7 +209,8 @@ class StateTests(unittest.TestCase):
         self.assertEqual(controls._cards(self.key, "experiment"), {"U2": card})
         sessions.save(self.key, "new", "codex", ["lab"])
         self.assertEqual(sessions.get(self.key), {"codex": {"id": "new", "scope": ["lab"]}})
-        self.assertTrue(sessions.is_registered("C1:2"))
+        self.assertEqual(sessions.registered_state("C1:2"), {})
+        self.assertIsNone(sessions.registered_state("C1:3"))
 
     def test_delayed_or_replayed_watch_changes_do_not_overwrite_newer_instructions(self):
         self.assertTrue(threadstate.set_watch(self.key, "123.000001", enabled=False))

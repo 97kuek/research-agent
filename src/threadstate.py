@@ -22,10 +22,6 @@ from .prompts import render
 log = logging.getLogger(__name__)
 
 
-def initialize():
-    thread_store.initialize(THREADS_FILE)
-
-
 def running():
     return thread_store.running(THREADS_FILE)
 

@@ -158,7 +158,7 @@ def pick_effort(prompt, *, after_model=False):
     return None, prompt
 
 
-def accept(event):
+def accept(event, *, automatic=False):
     """二重に届いたイベントと、許可していないユーザーのメッセージを除外する。"""
     if event.get("user") not in config.ALLOWED_USER_IDS:
         log.info("ignored message from %s", event.get("user"))
@@ -166,7 +166,9 @@ def accept(event):
     channel, ts = event["channel"], event["ts"]
     key = sessions.thread_key(channel, event.get("thread_ts") or ts)
     # DB を読めなかった投稿は、再配信で受け取れるようにする。
-    state = threadstate.get(key)
+    state = sessions.registered_state(key) if automatic else threadstate.get(key)
+    if automatic and (state is None or not threadstate.accepts_reply(state, ts)):
+        return False
     if any(ts in state.get(field, {}) for field in ("turns", "replies", "deliveries")):
         return False
     event_key = channel, ts
@@ -910,14 +912,13 @@ def on_mention(event, client, context=None):
             with threadstate.edit(key) as thread:
                 experiments.capture_report_settings(thread)
                 thread.update(model=model or current_model, effort=effort or current_effort)
+    sessions.register(key)
     if not prompt and not event.get("files"):
-        sessions.register(key)
         selected = threadstate.get(key)
         label = MODELS[selected["model"]]["label"]
         text = f"このスレッドでは {label} ({selected['effort']}) を使います。"
         slack_delivery.without_retries(client).chat_postMessage(channel=channel, thread_ts=thread_ts, text=text)
         return
-    sessions.register(key)
     route(client, event, prompt, model, effort, profile=defaults)
 
 
@@ -932,10 +933,7 @@ def on_thread_message(event, client, context):
     # メンション付きの返信は app_mention 側で処理する（モデルやエフォートの指定もそちらで判定する）
     if f"<@{context.bot_user_id}>" in event.get("text", ""):
         return
-    key = sessions.thread_key(event["channel"], thread_ts)
-    if not sessions.is_registered(key) or not accept(event):
-        return
-    if not threadstate.accepts_reply(threadstate.get(key), event["ts"]):
+    if not accept(event, automatic=True):
         return
     prompt = event.get("text", "").strip()
     if prompt or event.get("files"):

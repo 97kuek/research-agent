@@ -170,7 +170,11 @@ def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=No
     try:
         # 返事が多いスレッドは何ページかに分かれる。SlackResponse を回すと、続きのページも取ってくる
         pages = client.conversations_replies(channel=channel, ts=thread_ts, limit=200, latest=before_ts, **window)
-        messages = [m for page in pages for m in page["messages"]]
+        # 再開時に必要なのは、新しい添付と未取得の親投稿だけ。
+        messages = [
+            m for page in pages for m in page["messages"]
+            if new_session or m.get("files") or (parent is not None and m.get("ts") == thread_ts)
+        ]
     except Exception as e:
         log.warning("could not read %s:%s for earlier posts: %s", channel, thread_ts, type(e).__name__)
         if notices is not None:
@@ -180,8 +184,8 @@ def earlier(client, channel, thread_ts, before_ts, new_session=False, notices=No
     for m in messages:
         if (m.get("channel", channel) != channel or m.get("thread_ts", thread_ts) != thread_ts
                 or m.get("hidden") or m.get("bot_id") or m.get("user") not in ALLOWED_USER_IDS
-                or memory.excluded(channel, m["ts"])
-                or Decimal(m["ts"]) >= Decimal(before_ts) or (since and Decimal(m["ts"]) <= Decimal(since))):
+                or Decimal(m["ts"]) >= Decimal(before_ts) or (since and Decimal(m["ts"]) <= Decimal(since))
+                or memory.excluded(channel, m["ts"])):
             continue
         # 題を取るためだけに親投稿を読み直さず、この依頼で参照できる本文を使う。
         if parent is not None and m["ts"] == thread_ts:
