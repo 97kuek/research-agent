@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config, controls, experiments, isolated, jobs, memory, model_updates, notion, profiles
+from . import config, controls, experiments, isolated, jobs, memory, model_updates, notion, profiles, prompts
 from . import request_tools, research_review, sessions, skills, slack_delivery, slack_reader, weekly_report, workspace
 from .prompts import render
 from .usage import Usage
@@ -88,6 +88,7 @@ def _outbox(profile, run):
     return workspace.outbox_dir(profile.work_dir, f"job-{run['run_id']}")
 
 
+@prompts.track()
 def execute(client, store, run):
     if run["id"] == jobs.REVIEW_JOB:
         store.finish(run["run_id"], research_review.execute(client, store, run))
@@ -145,6 +146,7 @@ def execute(client, store, run):
         else:
             result += "今回分が必要なら、このスレッドで「今回の分を確認して」と依頼してください。"
         workspace.hold(outbox)
+    usage.sources.update(memories.sources)
     usage.finish(error)
     payload = {"text": result, "error": error, **usage.reply_fields()}
     if memories.refs:

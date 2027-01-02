@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from datetime import UTC, datetime
 
-from . import model_catalog, threadstate, usage_report
+from . import model_catalog, prompts, threadstate, usage_report
 from .config import MODELS
 
 log = logging.getLogger(__name__)
@@ -100,9 +100,13 @@ class Usage:
         self._previous = {}
         self._steps = Counter()
         self.guide_reads = []
+        self.prompt_versions = prompts.versions()
+        self.sources = set()
         log.info("usage start reply_id=%s provider=%s", self.reply_id, self.provider)
 
-    def start_attempt(self):
+    def start_attempt(self, profile=None):
+        if profile is not None:
+            self.prompt_versions.update(profile.prompt_versions)
         if self.attempts:
             # Claude は呼び出しごと、Codex はセッション累計。途中の試行が未計測なら合計を推定しない。
             if not self.counts:
@@ -191,6 +195,8 @@ class Usage:
         }
         record.update(reply_id=self.reply_id, channel=self.channel, timestamp=datetime.now(UTC).isoformat(),
                       **usage_report.task_flags(self.task))
+        if self.attempts:
+            record.update(usage_report.references(self.prompt_versions, self.sources))
         self.footer = summary(self.model, self.effort, record["duration_seconds"], total)
         try:
             path = threadstate.THREADS_FILE.with_name("usage.jsonl")

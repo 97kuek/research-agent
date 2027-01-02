@@ -15,10 +15,10 @@ import shlex
 import sys
 import tomllib
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import config, registry, slack_reader, threadstate
+from . import config, prompts, registry, slack_reader, threadstate
 from .prompts import render
 from .config import (
     CHANNELS_FILE,
@@ -54,6 +54,7 @@ class Profile:
     experiments: bool = True  # Bot の開始カードによる新規実験だけを切り替える。
     turn_hint: str = ""
     transient: bool = False  # 一度だけ実行する処理は CLI の履歴に残さない。
+    prompt_versions: dict = field(default_factory=dict, compare=False, repr=False)
 
     def turn_input(self, text):
         """再開時も、変わり得る設定と添付先を依頼本文と一緒に渡す。"""
@@ -152,19 +153,21 @@ def base_settings():
     return settings
 
 
-def persona():
+def persona(*, versions=None):
     """研究用の指示を含まない、Slack の共通の返信方針。"""
-    return PERSONA_FILE.read_text().strip() if PERSONA_FILE.exists() else ""
+    return prompts.read(PERSONA_FILE, target=versions).strip() if PERSONA_FILE.exists() else ""
 
 
 def load(name, channel=None):
     """プロファイルを読む。channel はそのチャンネルの作業場・モデル・実験の設定。"""
     channel = channel or {}
     settings = base_settings()
-    prompt = [persona()]
+    # 権限照合でもプロファイルを読む。実行に選んだものだけを Usage に渡す。
+    versions = {}
+    prompt = [persona(versions=versions)]
     profile_dir = PROFILES_DIR / name
     if (profile_dir / "prompt.md").exists():
-        prompt.append((profile_dir / "prompt.md").read_text())
+        prompt.append(prompts.read(profile_dir / "prompt.md", target=versions))
     if (profile_dir / "permissions.json").exists():
         extra = json.loads((profile_dir / "permissions.json").read_text())
         permissions = settings.setdefault("permissions", {})
@@ -196,6 +199,7 @@ def load(name, channel=None):
         model,
         effort,
         experiments=channel.get("experiments", True) is True,
+        prompt_versions=versions,
     )
 
 

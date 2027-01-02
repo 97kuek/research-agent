@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 from uuid import UUID
 
-from . import memory_protection
+from . import memory_protection, prompts
 from .cli import environment, python_server, request_server, stream
 from .config import ATTACHMENTS_DIR, CODEX_BIN, PROFILES_DIR, ROOT_DIR, TIMEOUT_SEC
 from .guarded_shell import shell_environment
@@ -128,7 +128,7 @@ def run_codex(prompt, session_id, model, profile, on_event, env=None):
     cmd = command(model, profile, session_id)
     instructions = profile.prompt
     if profile.research:
-        instructions += "\n" + (PROFILES_DIR / "codex.md").read_text()
+        instructions += "\n" + prompts.read(PROFILES_DIR / "codex.md")
     text = f"{instructions}\n\n## 今回の入力\n\n{profile.turn_input(prompt)}"
     reply = None
     completed = failed = False

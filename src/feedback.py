@@ -18,7 +18,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-from . import config, deployment, github_merge, proposal_tests, state_file
+from . import config, deployment, github_merge, prompts, proposal_tests, state_file
 from .config import CLI_ENV, FEEDBACK_DIR, GIT_AUTHOR, GITHUB_REPO, GITHUB_TOKEN, PROFILES_DIR, ROOT_DIR
 from .profiles import Profile, base_settings, persona
 
@@ -125,7 +125,7 @@ def profile(base):
     permissions["allow"] = ["Read", "Grep", "Glob", f"Edit(/{worktree}/**)"]
     permissions.setdefault("deny", []).extend(["Bash", "Edit(~/.claude/**)", "Edit(./.git)", "Edit(./.git/**)",
                                               "Edit(./config/.env)", "Read(./config/.env)"])
-    template = (PROFILES_DIR / "feedback.md").read_text()
+    template = prompts.read(PROFILES_DIR / "feedback.md")
     prompt = persona() + "\n\n" + template.format(root=worktree)
     return Profile(f"{base.name}+feedback", prompt, json.dumps(settings, ensure_ascii=False),
                    work_dir=worktree, edit_dir=worktree, effort=base.effort)

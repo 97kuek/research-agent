@@ -19,6 +19,9 @@ TOKENS = ("input_tokens", "output_tokens", "cache_tokens", "total_tokens")
 STEPS = {"claude_turns": "Claude のターン", "web_search": "Web 検索", "mcp_tool_call": "MCP 呼び出し"}
 _MODEL_ID = re.compile(r"[a-z0-9._+\[\]:-]{1,100}")
 _POST_TS = re.compile(r"[0-9]{1,16}\.[0-9]{1,6}")
+_PROMPT = re.compile(r"approved|(?:persona|codex|feedback|research/nightly|(?:research|profile)/prompt)\.md"
+                     r"|turns\.toml#(?:interactive\.)?[a-z_]{1,48}")
+_SOURCES = {"shared_memory", "personal_memory", "reply_style", "experiment_notes", "experiment_history"}
 
 
 def task_flags(task):
@@ -119,6 +122,21 @@ def _guide_read(item):
     return dict(skill=skill, file=file, version=version, success=item["success"])
 
 
+def references(versions, sources):
+    """実行ごとに固定の指示の版と参照した資料の種類だけを残す。本文や識別子は含めない。"""
+    result = {}
+    if isinstance(versions, dict):
+        known = {key: value for key, value in versions.items()
+                 if isinstance(key, str) and _PROMPT.fullmatch(key)
+                 and isinstance(value, str) and re.fullmatch(r"[0-9a-f]{16}", value)}
+        if known:
+            result["prompt_versions"] = known
+    if isinstance(sources, (list, set)):
+        names = {name for name in sources if isinstance(name, str) and name in _SOURCES}
+        result["sources"] = sorted(names)
+    return result
+
+
 def _metrics(record, *, skill=False):
     """表示できる項目だけに絞る。本文、エラーの詳細、照合用 ID は含めない。"""
     provider, model, effort = (record[key] for key in ("provider", "model", "effort"))
@@ -132,6 +150,7 @@ def _metrics(record, *, skill=False):
     metrics.update({key: record[key] for key in STEPS if _number(record.get(key))})
     if isinstance(record.get("guide_reads"), list):
         metrics["guide_reads"] = [read for item in record["guide_reads"] if (read := _guide_read(item))]
+    metrics.update(references(record.get("prompt_versions"), record.get("sources")))
     if _number(record.get("attempts")) and _number(record.get("timeouts")):
         metrics.update(attempts=record["attempts"], timeouts=record["timeouts"])
     if skill:

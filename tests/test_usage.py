@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bot_case import require_local_socket, threadstate
-from src import reply_records, request_tools, skills, usage_report
+from src import profiles, prompts, reply_records, request_tools, skills, usage_report
 from src.usage import Usage, summary, thread_usage
 
 
@@ -20,6 +20,37 @@ class UsageTest(unittest.TestCase):
 
     def records(self):
         return [json.loads(line) for line in self.path.read_text().splitlines()]
+
+    def test_versions_follow_selected_instructions_across_edits_without_recording_input(self):
+        files = self.path.parent.parent
+        self.enterContext(patch.object(prompts, "PROFILES_DIR", files))
+        self.enterContext(patch.object(profiles, "PERSONA_FILE", files / "persona.md"))
+        (files / "persona.md").write_text("private persona")
+        template = files / "turns.toml"
+        for task, value in (("one", "private name"), ("one", "private detail"), ("two", "private name")):
+            template.write_text(f'scheduled = "{task} {{task}}"\nunused = "private"')
+            selected = profiles.load("default")
+            with prompts.track():
+                profiles.load("research")  # 権限照合のために読んだだけ
+                prompts.render("scheduled", task=value)
+                prompts.record_approved({"private change": {}})
+                usage = Usage("C1:100.1", "opus", "medium")
+                usage.start_attempt(selected)
+                with prompts.track():
+                    prompts.render("unused")
+                usage.sources.update(("shared_memory", "experiment_history", "private"))
+                usage.finish(False)
+        first, same, edited = self.records()
+        self.assertEqual(set(first["prompt_versions"]), {"persona.md", "turns.toml#scheduled", "approved"})
+        self.assertEqual(first["prompt_versions"], same["prompt_versions"])
+        self.assertNotEqual(first["prompt_versions"], edited["prompt_versions"])
+        self.assertEqual(prompts.versions(), {})
+        self.assertNotIn("private", self.path.read_text())
+        self.assertNotIn(str(files), self.path.read_text())
+        reply_records.register("C1", "100.1", "102.2", usage.reply_id)
+        reply, = json.loads(thread_usage("C1:100.1"))["replies"]
+        self.assertEqual(reply["prompt_versions"], edited["prompt_versions"])
+        self.assertEqual(reply["sources"], ["experiment_history", "shared_memory"])
 
     def test_guide_versions_follow_the_reply_across_retries_without_copying_arguments(self):
         root = self.path.parent.parent

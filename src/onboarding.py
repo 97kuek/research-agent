@@ -4,7 +4,7 @@ import json
 import logging
 import threading
 
-from . import config, controls, isolated, model_updates, profiles, registry, reply_records, scheduler, sessions
+from . import config, controls, isolated, model_updates, profiles, prompts, registry, reply_records, scheduler, sessions
 from . import research_review, slack_delivery, slack_reader, threadstate, weekly_report
 from .prompts import render
 from .slack_blocks import plain, posted_ts, context_line
@@ -67,6 +67,7 @@ def _welcome(text):
     return text
 
 
+@prompts.track()
 def _opening(info, key, admin, profile, configured):
     """初回は接続先や研究資料を開かず、チャンネルの情報だけで声をかける。"""
     model = usage = None

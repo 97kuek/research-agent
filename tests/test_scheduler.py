@@ -15,7 +15,7 @@ from uuid import uuid4
 from slack_sdk.errors import SlackApiError
 
 from bot_case import config, discover_notion
-from src import controls, notion, profiles, request_tools, scheduler, sessions
+from src import controls, notion, profiles, prompts, request_tools, scheduler, sessions
 from src import threadstate, weekly_report, workspace
 from src.turn import serve_tools
 from src.prompts import render
@@ -130,12 +130,13 @@ class SchedulerTest(SchedulerCase):
                 folder.mkdir()
                 context, _ = controls.prepare(folder, "U1", channel, "100.3", target, research=channel == "C1")
                 env = {}
-                with serve_tools(self.client, channel, "U1", {"U1"}, target, folder, context, env):
+                with prompts.track(), serve_tools(self.client, channel, "U1", {"U1"}, target, folder, context, env):
                     def read():
                         return request_tools._call(folder, context, "read_usage_report", {}, env[request_tools.READER_KEY])
                     manual = read()
                     self.assertFalse(manual["isError"])
                     self.assertTrue(context["weekly_read"])
+                    self.assertEqual("turns.toml#weekly_format" in prompts.versions(), channel == "C1")
                     self.info["is_ext_shared"] = True
                     self.assertTrue(read()["isError"])
                     self.info["is_ext_shared"] = False

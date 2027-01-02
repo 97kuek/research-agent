@@ -265,7 +265,9 @@ Claude Code と Codex は同じ[実行ルール](../.agents/profiles/research/gu
 
 個別の回答は `runtime/bot.log` で [同じ reply_id](database.md#返信と実行記録) を追います。`usage start`（開始）→ `usage saved`（記録）→ `reply sent`（送信）の順です。`reply unconfirmed` が出たら、後続の `reply confirmed` と Slack の履歴を確認します。
 
-どのスキルを読んだかは、同じスレッドで「さっきの回答でどのスキルを開いた？」と聞けます。[取得記録](database.md#返信と実行記録)と実際の回答・添付を見比べ、判断や見せ方にどう反映されたかを確かめます。
+同じスレッドで「さっきの回答でどのスキルを開いた？」「前の回答から指示の版や参照した資料の種類は変わった？」と聞けます。
+
+夜間の棚卸しは [実行記録](database.md#返信と実行記録) の `review` と研究チャンネルで絞ります。`sources` で参照先を、`prompt_versions` で指示の版を確認し、[同じ課題の回答](../.agents/README.md#指示の変更を確かめる)を見比べて、判断にどう役立ったかを評価します。
 
 ## 容量の確認と整理
 

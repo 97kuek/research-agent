@@ -5,7 +5,7 @@ import logging
 
 from slack_sdk.errors import SlackApiError
 
-from . import config, isolated, memory, model_updates, profiles, slack_reader, threadstate
+from . import config, isolated, memory, model_updates, profiles, prompts, slack_reader, threadstate
 from .prompts import render
 from .research_memory import fingerprint
 from .usage import Usage
@@ -42,6 +42,7 @@ def _drops(text, rows):
     return remove
 
 
+@prompts.track()
 def _analyze(client, run, rows):
     channel = run["channel"]
     admin = profiles.current(client, channel)
@@ -57,6 +58,7 @@ def _analyze(client, run, rows):
     key = f"memory-review:{run['run_id']}"
     prompt = render("memory_review")
     usage = Usage(key, model, effort, task="review")
+    usage.sources.add("personal_memory")
     return isolated.run(usage, prompt, payload, lambda text: _drops(text, rows))
 
 

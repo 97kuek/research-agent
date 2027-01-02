@@ -155,6 +155,7 @@ class Context:
     style: list = field(default_factory=list)
     has_context: bool = False
     refs: dict = field(default_factory=dict)
+    sources: set = field(default_factory=set)
     followups: list = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -174,6 +175,7 @@ class Context:
         if self.has_context:
             hint += "\n本人の背景が回答に必要なら read_memory の personal で確認できます。"
         if self.style:
+            self.sources.add("reply_style")
             hint += "\n" + render("reply_style", preferences=json.dumps(self.style, ensure_ascii=False))
         settings = {**json.loads(profile.settings), "autoMemoryEnabled": False}
         return replace(profile, turn_hint=hint, settings=json.dumps(settings),
@@ -197,6 +199,8 @@ class Context:
         items = (store.personal(team, self.owner, channel=self.channel, scope=target) if scope == "personal"
                  else store.shared(team, self.channel, target))
         page = items[offset:offset + 12]
+        if page:
+            self.sources.add("personal_memory" if scope == "personal" else "shared_memory")
         if page or scope == "personal":
             self.refs["team"] = team
             used = self.refs.setdefault("settings" if scope == "personal" else "shared", [])

@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from . import approvals, attachments, config, controls, experiments, feedback, memory, model_updates, notion
-from . import onboarding, profiles, replies, request_tools, review_card, sessions, threadstate, workspace
+from . import onboarding, profiles, prompts, replies, request_tools, review_card, sessions, threadstate, workspace
 from . import experiment_run, memory_ui, pending_actions, slack_reader, weekly_report
 from .config import MODELS
 from .prompts import interactive, render
@@ -302,6 +302,8 @@ class Turn:
 def serve_tools(client, channel, owner, allowed, target, directory, context, env, *,
                 connection=None, memories=None, pending_scope=None, request_ts=None, guide_reads=None):
     """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
+    versions = prompts.versions()  # 別スレッドで作る週報の指示もこの依頼に紐付ける。
+
     def current_profile():
         profile = profiles.current(client, channel)
         if not profile or profile.external or controls.scope(profile) != target:
@@ -337,7 +339,8 @@ def serve_tools(client, channel, owner, allowed, target, directory, context, env
                 if controls.is_admin(channel, owner):
                     report = weekly_report.totals(client, controls.store(), time.time(), config.SCHEDULE_TIMEZONE)
                 elif profile.research:
-                    report = weekly_report.on_demand(controls.store(), owner, channel, target)
+                    with prompts.track(versions):
+                        report = weekly_report.on_demand(controls.store(), owner, channel, target)
                 else:
                     raise ValueError("このチャンネルでは利用レポートを確認できません。")
                 context["weekly_read"] = True

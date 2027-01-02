@@ -40,6 +40,8 @@ class TurnsInAThreadTest(BotTestCase):
         self.assertEqual(calls, [None, "session-1"])
         self.assertEqual(text, "返答")
         self.assertEqual((record["attempts"], record["timeouts"], record["failure"]), (2, 1, None))
+        self.assertIn("turns.toml#timeout", record["prompt_versions"])
+        self.assertNotIn("turns.toml#approved", record["prompt_versions"])
 
 
 class ApprovalMessagesTest(BotTestCase):
@@ -227,6 +229,9 @@ class ApprovalMessagesTest(BotTestCase):
             self.assertFalse(approvals.consume(self.KEY, command))
         self.lookup.side_effect = None
         self.approve_and_run("201.1", command)
+        record = json.loads((self.folder / "usage.jsonl").read_text().splitlines()[-1])
+        self.assertIn("turns.toml#approved", record["prompt_versions"])
+        self.assertNotIn(command, str(record))
         self.press(self.bot.APPROVE_ACTION, "201.1")
         self.press(self.bot.REJECT_ACTION, "201.1")
         self.runner.assert_called_once()

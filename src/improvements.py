@@ -9,7 +9,7 @@ from pathlib import Path
 
 from slack_sdk.errors import SlackApiError
 
-from . import slack_delivery, slack_reader
+from . import prompts, slack_delivery, slack_reader
 from .slack_blocks import actions, labeled, plain, posted_ts, proposal_blocks, same_card
 
 log = logging.getLogger(__name__)
@@ -371,7 +371,9 @@ class Improvements:
         return pending
 
     def instructions(self, channel) -> str:
-        return "\n".join(dict.fromkeys(row["instruction"] for row in self.active(channel).values()))
+        active = self.active(channel)
+        prompts.record_approved(active)
+        return "\n".join(dict.fromkeys(row["instruction"] for row in active.values()))
 
     def applied_count(self, channels, start, end):
         """全体に反映した改善は研究数にかかわらず1件。管理先には本文を渡さない。"""

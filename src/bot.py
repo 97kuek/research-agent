@@ -21,7 +21,7 @@ from slack_bolt.middleware.ignoring_self_events import IgnoringSelfEvents
 from slack_sdk.errors import SlackApiError, SlackClientError
 
 from . import approvals, attachments, config, controls, deployment, experiments, feedback, model_updates
-from . import memory, memory_ui, notion, onboarding, profiles, reply_records, request_tools, review_card
+from . import memory, memory_ui, notion, onboarding, profiles, prompts, reply_records, request_tools, review_card
 from . import replies, scheduler, sessions, slack_delivery, slack_reader, threadstate, workspace
 from .approval_cards import (
     clear_approval_messages,
@@ -301,11 +301,8 @@ def finish_approval(client, event, approve, ids, message_ts):
         items = [item for item in approvals.pending(key) if item["owner"] == owner and item["id"] in ids]
         if len(items) != len(ids):
             return
-        waited = int((time.time() - min(item["at"] for item in items)) // 60)
-        commands = "\n".join(f"```\n{item['command']}\n```" for item in items)
-        prompt = render("approved", now=time.strftime("%H:%M"), waited=waited, commands=commands)
         try:
-            handle_request(client, event, prompt, None, approval=items)
+            handle_request(client, event, "", None, approval=items)
         finally:
             approvals.revoke_unused(key, items)
 
@@ -372,7 +369,7 @@ def run_turn(turn, usage, session):
 
     minutes = TIMEOUT_SEC // 60
     for attempt in range(continues + 1):
-        usage.start_attempt()
+        usage.start_attempt(profile)
         try:
             return runner(prompt, session, MODELS[turn.model]["id"], profile, track, turn.env)
         except subprocess.TimeoutExpired as exc:
@@ -435,6 +432,7 @@ def _begin_operation(turn, current):
     return True
 
 
+@prompts.track()
 def handle_request(client, event, prompt, model, effort=None, *, feedback_mode=False,
                    saved=None, approval=(), automatic=False, profile=None):
     """依頼と添付を先に記録し、同じスレッドの会話を準備・実行・配信の順で処理する。"""
@@ -444,6 +442,11 @@ def handle_request(client, event, prompt, model, effort=None, *, feedback_mode=F
     selected = threadstate.get(key)
     if saved:
         automatic = saved.get("automatic", False)
+        prompt = render("restart", now=time.strftime("%m/%d %H:%M"), prompt=prompt)
+    elif approval:
+        waited = int((time.time() - min(item["at"] for item in approval)) // 60)
+        commands = "\n".join(f"```\n{item['command']}\n```" for item in approval)
+        prompt = render("approved", now=time.strftime("%H:%M"), waited=waited, commands=commands)
     if automatic and not threadstate.accepts_reply(selected, ts):
         return
     profile = profile or _request_profile(client, channel, thread, approving=bool(approval))
@@ -550,6 +553,7 @@ def _execute_turn(turn, usage, status):
         result = _failure_message(turn.approval_ids, usage.failure)
     if turn.tools.get("weekly_read"):
         usage.task = "weekly"
+    usage.sources.update(turn.memories.sources)
     usage.finish(error)
     return _Outcome(result, session, error, requests)
 
@@ -745,9 +749,8 @@ def resume_thread(key, turns):
         log.exception("failed to post the restart notice to %s", key)
     for ts, turn in fresh.items():
         event = {"channel": channel, "ts": ts, "thread_ts": thread_ts, "user": turn.get("user")}
-        prompt = render("restart", now=time.strftime("%m/%d %H:%M"), prompt=turn["prompt"])
         try:
-            handle_request(client, event, prompt, turn["model"], turn.get("effort"), saved=turn)
+            handle_request(client, event, turn["prompt"], turn["model"], turn.get("effort"), saved=turn)
         except Exception:
             log.exception("failed to resume the turn %s in %s", ts, key)
 
