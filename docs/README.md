@@ -25,4 +25,4 @@
 | どこを変えるか | [スキルの追加](../.agents/skills/README.md#スキルを追加するとき) · [担当コード](architecture.md#どこを変更するか) · [データベース](database.md) |
 | どう確かめるか | [開発手順](../CONTRIBUTING.md) · [検証結果](validation.md) · [公開前の確認](release.md) |
 
-設計の参考資料　[常駐型エージェントの比較](always-on-research.md) · [実験ノートの再設計案](experiment-notebook-design.md)
+設計の参考資料　[常駐型エージェントの比較](always-on-research.md) · [実験ノートの保存形式を比べた結果](database.md#測定値の照合と保存形式)
