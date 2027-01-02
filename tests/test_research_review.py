@@ -8,7 +8,7 @@ from unittest.mock import patch
 from bot_case import MIDNIGHT, NightlyCase, config, require_local_socket
 from src import controls, experiment_records, experiments, memory, profiles, registry, request_tools
 from src.memory_store import Store
-from src import replies, research_memory, research_review, review_card, scheduler, threadstate
+from src import nightly_changes, replies, research_memory, research_review, review_card, scheduler, threadstate
 
 
 class ResearchReviewTest(NightlyCase):
@@ -208,23 +208,18 @@ class ResearchReviewTest(NightlyCase):
         self.evidence(3)
         item = self.night(3)["pending"]
         self.assertNotEqual(item["token"], state["pending"]["token"])
-        self.client.chat_update.assert_called_once()
-        closed = self.client.chat_update.call_args.kwargs
-        self.assertEqual((closed["channel"], closed["ts"]), ("C1", "10.2"))
-        self.assertEqual(closed["text"], state["pending"]["question"])
-        self.assertEqual([b["type"] for b in closed["blocks"]], ["section"])
+        self.client.chat_update.assert_not_called()
+        self.assertNotIn("lesson", item)
         updated = self.agents.read_text()
-        head, _, progress = updated.partition("## 夜間の棚卸し")
-        self.assertEqual(head.strip(), goal)
+        self.assertTrue(updated.startswith(goal))
         self.assertEqual(updated.count("## 夜間の棚卸し"), 1)
-        self.assertEqual(updated.count("未評価"), 1)
         self.assertIn("C1:9.3", updated)
         self.assertNotIn("C1:9.1", updated)
         self.assertFalse((self.work / "RESEARCH.md").exists())
-        # 教訓の見出しがない研究でも、最初の教訓は未評価欄より前に入る。
-        saved = research_memory.apply_lesson(self.work, item["fingerprint"], "add", "", item["lesson"])
-        self.assertEqual(research_memory.lessons(saved), {"L1": item["lesson"]})
-        self.assertTrue(saved["AGENTS.md"].endswith("## 夜間の棚卸し" + progress))
+        self.assertEqual(research_memory.auto_lessons(research_memory.documents(self.work)),
+                         {"L1": "評価時に標本数を示す。"})
+        self.assertEqual(len(state["changes"]), 1)
+        self.assertNotIn("合意した教訓", updated)
 
     def test_existing_research_retries_unknown_sources_but_respects_manual_edits(self):
         self.evidence()
@@ -405,6 +400,9 @@ class ResearchReviewTest(NightlyCase):
     def test_one_review_uses_experiment_conversation_and_existing_lesson_together(self):
         self.agents.write_text("task-specific と risk-based の手法を比較する。\n\n## 合意した教訓\n- 全例で評価する。\n")
         self.assertIn("task-specific", experiments.research_context(self.work))
+        previous = "結果は Hit@1 で報告する。"
+        research_memory.apply_auto_lesson(self.work, research_memory.fingerprint(research_memory.documents(self.work)),
+                                          "add", "", previous)
         self.evidence(metrics=[("Hit@1", 85)])
         research_review.track("C1", "U1", self.scope, "3.1", str(MIDNIGHT - 40))
         self.client.auth_test.return_value = {"bot_id": "B1", "user_id": "UB"}
@@ -413,30 +411,27 @@ class ResearchReviewTest(NightlyCase):
         self.turn.return_value = (json.dumps(dict(evidence=["m1"], proposal=dict(
             kind="lesson", action="edit", target="L1", subject="評価の対象", reason="試作を早めるため。",
             instruction="本比較のみ全例の Hit@1 と Recall@5 を示す。"))), None, False)
-        item = self.night()["pending"]
+        state = self.night()
+        self.assertNotIn("pending", state)
+        item, = state["changes"]
         data = json.loads(self.turn.call_args.args[0])
         self.assertIn("risk-based", data["研究の資料"]["AGENTS.md"])
-        self.assertIn("Recall@5", item["lesson"])
-        self.assertIn("Hit@1", self.agents.read_text())
         self.assertIn("本比較のみ", data["会話"][0]["会話"][0]["本文"])
-        self.assertEqual(data["教訓"]["L1"], item["before"])
+        self.assertEqual(item["before"], previous)
         self.assertEqual(item["action"], "edit")
-        self.assertEqual(item["subject"], "評価の対象")
-        # 表示用の名前が不正でも、承認する本文は変わらず、名前はボタンに出さない。
-        unsafe = dict(kind="lesson", action="edit", target="L1", subject="<@U1>",
-                      instruction=item["lesson"], reason=item["reason"])
-        fallback, _ = research_review._proposal(unsafe, data, {})
-        self.assertNotIn("subject", fallback)
-        self.assertEqual(fallback["lesson"], item["lesson"])
-        before = self.agents.read_text()
-        self.assertIn("C1:9.0", before)
-        self.assertNotIn("本比較のみ", before)
+        self.assertIn("Recall@5", self.agents.read_text())
+        self.assertEqual(research_memory.lessons(research_memory.documents(self.work)), {"L1": "全例で評価する。"})
         self.night(1)
         self.turn.assert_called_once()
-        # 夜間の実測値が加わった後でも、承認した教訓だけを変更できる。
-        self.assertEqual(research_memory.lessons(research_memory.documents(self.work)), data["教訓"])
-        research_memory.apply_lesson(self.work, item["fingerprint"], item["action"], item["before"], item["lesson"])
-        self.assertEqual(self.agents.read_text(), before.replace("全例で評価する。", item["lesson"]))
+        profile = profiles.from_info(self.info)
+        args = (self.client, "U1", "C1", self.scope, profile, set())
+        listed, = json.loads(nightly_changes.tool(*args))["changes"]
+        self.assertEqual(listed["text"], item["text"])
+        nightly_changes.tool(*args, undo=listed["id"])
+        self.assertEqual(research_memory.auto_lessons(research_memory.documents(self.work)), {"L1": previous})
+        self.assertIn("C1:9.0", self.agents.read_text())
+        with self.assertRaises(ValueError):
+            nightly_changes.tool(*args, undo=listed["id"])
 
     def test_unsafe_proposal_does_not_discard_measurements_or_question(self):
         self.evidence()

@@ -53,6 +53,10 @@ def record_approved(active):
         _record("approved", "\n".join(active))
 
 
+def nightly_rules(rules):
+    return _record("nightly", json.dumps(rules, ensure_ascii=False))
+
+
 # 内容が同じ間だけ解析結果を使う。テンプレートの修正は次の読み出しで反映する。
 _parse_templates = lru_cache(maxsize=1)(tomllib.loads)
 

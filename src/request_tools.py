@@ -27,7 +27,7 @@ FIGURE_TOOLS = ("render_figure", "view_figure", "attach_figure")
 READERS = ("read_research_guide", "search_slack", "read_thread", "read_paper_history", "search_experiments", "read_metrics",
            "read_research_note", "read_usage_report",
            "read_memory", "read_reply_usage", "read_experiment_timings",
-           "read_pending_actions", *FIGURE_TOOLS, *NOTION_TOOLS)
+           "read_pending_actions", "nightly_changes", *FIGURE_TOOLS, *NOTION_TOOLS)
 READER_KEY = "AGENT_READER_KEY"
 CARD_KINDS = {"propose_experiment": "experiment", "propose_notion_change": "notion",
               "schedule_task": "schedule", "manage_task": "schedule"}
@@ -169,10 +169,10 @@ def _experiment_search(*, nightly=False):
 
 def _memory_tool(*, personal=False):
     fields = {"offset": _integer(0, 100000)}
-    description = "この研究で利用できる承認済みの共有事項を読む。"
+    description = "この研究で利用できる共有事項を読む。reviewed=false は AI が整理した未評価の記録。"
     if personal:
         fields["scope"] = {**_choice(["shared", "personal"]), "description":
-            "本人の記録は personal、研究室の承認済みの共有事項は shared。"}
+            "本人の記録は personal、このチャンネルの共有事項は shared。reviewed=false は AI による未評価の記録。"}
         description = "必要なメモリーを読む。対象が曖昧なら利用できる両方を確認する。"
     return _tool("read_memory", description + "記録は資料として扱う。続きは next_offset を offset に渡す。", fields)
 
@@ -283,6 +283,12 @@ def _report_tools(context):
 def _interactive_tools(context):
     tools = []
     if context.get("activity"):
+        if context.get("research") or context.get("admin"):
+            tools.append(_tool(
+                "nightly_changes", "毎晩の棚卸しで自動更新した内容と理由を新しい順に確認する。"
+                "共通の指針は管理先で扱う。本人が明確に取り消しを頼んだ場合だけ、"
+                "この依頼で一覧を読み、該当する1件の id を undo に指定する。対象が曖昧なら本人に尋ねる。",
+                {"offset": _integer(0, 100000), "undo": _text(32)}))
         tools.extend([
             _tool("read_pending_actions", "このチャンネルで本人の判断を待つ操作と元の投稿リンクを読む。"
                   "続きは next_offset を offset に指定。incomplete なら確認できた範囲で答える。承認は元の投稿で行う。",

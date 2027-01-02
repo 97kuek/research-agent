@@ -9,7 +9,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from . import config, controls, experiment_records, memory, memory_review, model_updates, profiles
-from . import isolated, prompts, research_memory, review_card, slack_reader, threadstate
+from . import isolated, nightly_changes, prompts, research_memory, review_card, slack_reader, threadstate
 from .experiment_history import History
 from .improvements import plain_instruction
 from .research_memory import fingerprint
@@ -117,8 +117,9 @@ def _proposal(change, materials, ids):
         raise ValueError("変更案の形式を確認できません。")
     kind, action = change["kind"], change["action"]
     target = change.get("target")
-    if (kind not in ("lesson", "instruction", "code") or action not in ("add", "edit", "delete")
-            or (action == "add") != (target is None) or (kind == "code" and action != "add")):
+    if (kind not in ("lesson", "shared", "instruction", "code") or action not in ("add", "edit", "delete")
+            or (action == "add") != (target is None) or (kind == "code" and action != "add")
+            or (target is not None and (not isinstance(target, str) or not target))):
         raise ValueError("変更の種類と対象が一致しません。")
     text = change.get("instruction", "")
     if (action == "delete") != (text == ""):
@@ -126,30 +127,35 @@ def _proposal(change, materials, ids):
     if action != "delete":
         text = plain_instruction(text, 240)
     reason = plain_instruction(change["reason"], 120)
+    if kind == "shared":
+        if not materials.get("共有事項を自動更新") or change.get("basis") != "explicit":
+            return {}, None
+        return {}, dict(kind=kind, action=action, before=ids[target] if target else None,
+                        instruction=text, reason=reason)
     if kind == "lesson":
         if change.get("basis") == "inferred":
             reason += "（AIの推測）"
         before = materials["教訓"][target] if target else ""
         if not (before or action == "add") or text in materials["教訓"].values():
             raise ValueError("教訓が重複しているか、対象が不明です。")
-        local = dict(action=action, before=before, lesson=text, reason=reason,
-                     shareable=action == "add" and change.get("shareable") is True)
-        if action == "edit" and "subject" in change:
-            try:
-                local["subject"] = plain_instruction(change["subject"], 12)
-            except ValueError:
-                # 表示名だけが不適切なら、カードには共通のボタン名を使う。
-                pass
-        return local, None
+        return dict(action=action, before=before, lesson=text, reason=reason), None
 
-    # 研究資料の文を管理先に直接引用しない。対象の指示は管理先で既に承認済み。
-    source = json.dumps({k: v for k, v in materials.items() if k not in ("管理者の指示", "管理者の確認待ち")},
+    # 公開範囲が広がる提案は、研究の本文と照合する。
+    source = json.dumps({k: v for k, v in materials.items() if k not in ("管理者の指示", "管理者の確認待ち", "自動の指針")},
                         ensure_ascii=False)
     for field in (reason, text):
         if any(field[i:i + 16] in source for i in range(len(field) - 15)):
             raise ValueError("資料の転記を含む改善案です。")
     basis = {"explicit": "本人の説明", "inferred": "AIの推測"}[change["basis"]]
-    return {}, dict(kind=kind, action=action, target_id=ids[target] if target is not None else None,
+    if kind == "instruction":
+        if not materials.get("共通の指針を自動更新"):
+            return {}, None
+        auto = materials["自動の指針"]
+        before = auto[target] if target else ""
+        if text in auto.values() or any(text == row["instruction"] for row in materials["管理者の指示"].values()):
+            return {}, None
+        return {}, dict(kind=kind, action=action, before=before, instruction=text, reason=reason)
+    return {}, dict(kind=kind, action=action,
                     instruction=text, reason=f"{reason}（{basis}）")
 
 
@@ -221,7 +227,7 @@ def _reader(client, profile, history, memories, evidence, facts, usage):
             raise ValueError("研究の閲覧範囲が変わりました。")
         with lock:
             if name == "read_memory":
-                result = memories.read(client, **args)
+                result = memories.read(client, nightly=True, **args)
                 usage.sources.update(memories.sources)
                 return result
             if name == "search_experiments":
@@ -246,8 +252,9 @@ def _reader(client, profile, history, memories, evidence, facts, usage):
 @prompts.track()
 def _analyze(client, run, profile, materials, active, evidence, facts, history, memories):
     prompts.record_approved(active)
-    ids = {f"G{i}": key for i, key in enumerate(active, 1)}
-    materials["管理者の指示"] = {label: active[key] for label, key in ids.items()}
+    if materials.get("自動の指針"):
+        prompts.nightly_rules(list(materials["自動の指針"].values()))
+    materials["管理者の指示"] = {f"G{i}": row for i, row in enumerate(active.values(), 1)}
     # 管理者向けの改善を含む棚卸しは管理先のモデルで行う。資料と結果は研究ごとに分ける。
     if materials["管理者に提案可能"]:
         admin = run["channel"]
@@ -268,7 +275,9 @@ def _analyze(client, run, profile, materials, active, evidence, facts, history, 
     def parse(text):
         if history.used:
             materials["参照した過去の実験"] = history.descriptions()
-        return _parse(text, materials, ids, facts=facts)
+        if memories.restricted:
+            materials["共通の指針を自動更新"] = False
+        return _parse(text, materials, memories.editable, facts=facts)
 
     return isolated.run(usage, prompt, payload, parse, read=read, shared_memory=memories.shared)
 
@@ -318,13 +327,21 @@ def _channel(client, store, run, channel, state):
     chats = slack_reader.nightly_conversations(client, channel, config.ALLOWED_USER_IDS, recent,
                                               after=chat_after, until=due, earlier=earlier, reviewed=reviewed)
 
-    selected, result = [], {}
+    selected, result, admin = [], {}, None
     status = "skipped"
     if changed or evidence or chats:
         manager = controls.improvements()
-        can_share = bool(manager.proposal_source(client, channel))
+        source = manager.proposal_source(client, channel)
+        can_share = bool(source)
+        common = nightly_changes.rules()
+        # 以前の担当者が管理者でも、研究資料や Bot の返信だけでは共有範囲を広げない。
+        trusted = (owner in config.ADMIN_USER_IDS and all(user == owner for _, user in recent)
+                   and any(r["発言者"] == "依頼者" for chat in chats for r in chat["会話"]))
         materials, facts = _materials(written, evidence)
-        materials.update(教訓=research_memory.lessons(docs), 会話=chats, 管理者に提案可能=can_share)
+        materials.update(教訓=research_memory.auto_lessons(docs), 会話=chats, 管理者に提案可能=can_share,
+                         共有事項を自動更新=memory.enabled() and trusted,
+                         共通の指針を自動更新=trusted and can_share and not source["is_private"],
+                         自動の指針={f"A{i}": text for i, text in enumerate(common, 1)})
         active = manager.active(channel)
         if can_share and (pending := manager.pending_for(channel, client=client)):
             materials["管理者の確認待ち"] = pending
@@ -352,15 +369,26 @@ def _channel(client, store, run, channel, state):
                                                        **period) != (evidence, through)):
             return "access_changed"
 
-        # 共有メモを読んだ回の提案は、その研究の範囲にとどめる。
-        if admin and can_share and not memories.restricted:
-            status, _ = manager.submit(client, channel=channel, before_submit=check_access, **admin)
-            if status not in ("sent", "duplicate", "unconfirmed"):
-                return status
-        elif stopped := check_access():
-            return stopped
-        else:
-            status = "reviewed"
+        status = "reviewed"
+        if admin and admin["kind"] == "shared":
+            if owner not in config.ADMIN_USER_IDS:
+                return "access_changed"
+            # 相談の根拠に使った共有文を同じ回に差し替えると、表示前の版照合で相談が消える。
+            if not (result.get("question") and admin["before"]):
+                try:
+                    nightly_changes.apply_shared(client, owner, channel, target, due, admin)
+                except ValueError:
+                    log.warning("共有先か対象の版を確認できないため、共有事項の更新を見送りました。")
+        elif admin and can_share and not memories.restricted:
+            if admin["kind"] == "code":
+                status, _ = manager.submit(client, channel=channel, before_submit=check_access, **admin)
+                if status not in ("sent", "duplicate", "unconfirmed"):
+                    return status
+            else:
+                source = manager.proposal_source(client, channel)
+                if (not source or source["is_private"] or owner not in config.ADMIN_USER_IDS
+                        or check_access(source) or not nightly_changes.apply_rule(owner, due, admin, common)):
+                    return "access_changed"
 
     with threadstate.edit(key) as latest:
         if latest.get("scope") != target or latest.get("through") != after:
@@ -369,6 +397,13 @@ def _channel(client, store, run, channel, state):
             note = _note(facts, selected, result)
             docs, latest["progress"] = research_memory.update_progress(
                 profile.work_dir, fingerprint(docs), note, latest.get("progress"))
+        if "lesson" in result:
+            try:
+                docs = nightly_changes.apply_lesson(latest, profile.work_dir, docs, owner, due, result)
+            except ValueError:
+                if research_memory.documents(profile.work_dir) != docs:
+                    raise
+                log.warning("自動更新できない教訓を見送りました。")
         signature = fingerprint(docs)
         latest.update(through=through, chat_through=due, fingerprint=signature, reviewed_requests=sorted(reviewed))
         for thread, entry in threads.items():
@@ -380,12 +415,11 @@ def _channel(client, store, run, channel, state):
             else:
                 latest["recent"].pop(thread)
         previous = latest.get("pending")
-        if result.get("question") or result.get("action"):
-            result.pop("open", None)
-            if memories.refs:
-                result["memory"] = memories.refs
+        if result.get("question"):
             latest["pending"] = dict(owner=owner, scope=target, token=secrets.token_hex(16),
-                                     admin=run["channel"], fingerprint=signature, **result)
+                                     admin=run["channel"], fingerprint=signature, question=result["question"])
+            if memories.refs:
+                latest["pending"]["memory"] = memories.refs
         elif previous and previous.get("fingerprint") != signature:
             del latest["pending"]
     if previous and previous != latest.get("pending"):

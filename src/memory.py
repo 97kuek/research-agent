@@ -125,7 +125,7 @@ def _ref(item):
 
 
 def personal_request(refs):
-    return bool(refs and ("settings" in refs or refs.get("modified")))
+    return bool(refs and ("settings" in refs or refs.get("modified") or refs.get("history")))
 
 
 def consulted(refs):
@@ -155,6 +155,7 @@ class Context:
     style: list = field(default_factory=list)
     has_context: bool = False
     refs: dict = field(default_factory=dict)
+    editable: dict = field(default_factory=dict)
     sources: set = field(default_factory=set)
     followups: list = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -188,7 +189,7 @@ class Context:
         return [*scope, {"owner": self.owner, "team": self.refs["team"], "target": self.target,
                          "style": self.refs.get("personal", [])}]
 
-    def read(self, client, *, scope="shared", offset=0):
+    def read(self, client, *, scope="shared", offset=0, nightly=False):
         if not (self.interactive or self.shared):
             raise ValueError("この依頼で参照できる共有事項はありません。")
         if scope != "shared" and not (scope == "personal" and self.interactive):
@@ -209,6 +210,13 @@ class Context:
                     used.append(_ref(item))
         data = {"scope": scope, "items": [{"text": x["text"], "confirmed_at": x["updated"], "expires_on": expires_on(x)}
                           for x in page]}
+        for index, (row, item) in enumerate(zip(data["items"], page), offset + 1):
+            if item.get("nightly"):
+                row["reviewed"] = False
+                if nightly and item["owner"] == self.owner and item["targets"] == {self.channel: self.target}:
+                    label = f"M{index}"
+                    self.editable[label] = _ref(item)
+                    row["target"] = label
         if self.interactive and scope == "shared" and (self.has_context or self.style):
             data["personal_available"] = True
         if scope == "personal":

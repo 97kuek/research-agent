@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from slack_sdk.errors import SlackApiError
 
-from . import config, controls, profiles, threadstate, usage_report
+from . import config, controls, nightly_changes, profiles, threadstate, usage_report
 from .prompts import render
 from .usage import model_name, model_label
 
@@ -84,7 +84,7 @@ def totals(client, store, end, timezone, *, scheduled=False):
         for channel, state in sources.items():
             if state.get("owner") in config.ALLOWED_USER_IDS:
                 targets.setdefault(channel, set()).add(state["scope"])
-    channels = set()
+    channels = {}
     count = succeeded = 0
     partial = False
     for channel, scopes in targets.items():
@@ -99,13 +99,14 @@ def totals(client, store, end, timezone, *, scheduled=False):
             if channel != config.ADMIN_CHANNEL_ID:
                 partial = True
             continue
-        channels.add(channel)
+        channels[channel] = scope
         for _, item in _experiments(channel, scope, start, end):
             count += 1
             succeeded += item["code"] == 0
     changes = controls.improvements().applied_count(channels, start, end)
-    models, note = _models(channels, start, end, count or changes)
-    if scheduled and not (count or models or changes or note):
+    models, note = _models(channels.keys(), start, end, count or changes)
+    nightly = nightly_changes.weekly(channels, start, end)
+    if scheduled and not (count or models or changes or note or nightly):
         return None
     dates = [datetime.fromtimestamp(t, ZoneInfo(timezone)).strftime("%m/%d %H:%M") for t in (start, end)]
     lines = ["*Research Agent 利用レポート*", " 〜 ".join(dates), "",
@@ -116,6 +117,7 @@ def totals(client, store, end, timezone, *, scheduled=False):
     if note or not models:
         lines.append(note or "0回")
     lines.extend(f"・{model_label(model)}　{n}回" for model, n in models)
+    lines.extend(nightly)
     return "\n".join(lines)
 
 

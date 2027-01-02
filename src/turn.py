@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import approvals, attachments, config, controls, experiments, feedback, memory, model_updates, notion
 from . import onboarding, profiles, prompts, replies, request_tools, review_card, sessions, threadstate, workspace
-from . import experiment_run, memory_ui, pending_actions, slack_reader, weekly_report
+from . import experiment_run, memory_ui, nightly_changes, pending_actions, slack_reader, weekly_report
 from .config import MODELS
 from .prompts import interactive, render
 from .usage import thread_usage
@@ -303,6 +303,7 @@ def serve_tools(client, channel, owner, allowed, target, directory, context, env
                 connection=None, memories=None, pending_scope=None, request_ts=None, guide_reads=None):
     """モデルにチャンネルや閲覧者を指定させない。実験の背景も参照したときだけ渡す。"""
     versions = prompts.versions()  # 別スレッドで作る週報の指示もこの依頼に紐付ける。
+    seen_changes = set()
 
     def current_profile():
         profile = profiles.current(client, channel)
@@ -313,6 +314,16 @@ def serve_tools(client, channel, owner, allowed, target, directory, context, env
     def read(name, args):
         if owner not in allowed:
             raise ValueError("依頼者の権限を確認できません。")
+        if name == "nightly_changes" and memories:
+            with memories.lock:
+                profile = current_profile()
+                if memory.enabled():
+                    if context.get("notion_write") or (directory / "memory.json").exists():
+                        raise ValueError("外部への書き込みや共有申請は棚卸しの確認と分けてください。")
+                    memory.exclude(channel, request_ts, *memories.followups)
+                    memories.refs.update(team=memory.workspace_id(), history=True)
+                    threadstate.remember_memory(sessions.thread_key(channel, context["activity"]), request_ts, memories.refs)
+                return nightly_changes.tool(client, owner, channel, target, profile, seen_changes, **args)
         if name in ("read_reply_usage", "read_pending_actions"):
             profile = current_profile()
             key = f"{channel}:{context['activity']}"

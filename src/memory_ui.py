@@ -311,7 +311,7 @@ def _share(client, view, store, *, kind, refs, text="", previous="", action="sav
     if pending and not forget:
         return _pending(client, view, store)
     shared = refs.get("shared")
-    if (refs.get("settings") or refs.get("modified")) and not forget:
+    if (refs.get("settings") or refs.get("modified") or refs.get("history")) and not forget:
         return "共有する文は、本人の設定の確認と分けて依頼してください。"
     if shared and (pending or not previous.strip() or (channels and not forget)):
         return "メモリーは変更していません。共有事項を読んだ後は、その文だけを変更できます。"

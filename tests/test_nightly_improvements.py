@@ -7,8 +7,11 @@ from unittest.mock import Mock, patch
 
 from slack_sdk.errors import SlackApiError
 
-from bot_case import MIDNIGHT, NightlyCase, config
-from src import claude, codex, controls, profiles, reply_records, request_tools, research_review, scheduler
+from bot_case import MIDNIGHT, NightlyCase, config, require_local_socket
+from src import claude, codex, controls, memory, nightly_changes, profiles, reply_records, request_tools
+from src import research_review, scheduler, weekly_report
+from src.memory_store import Store
+from src.turn import serve_tools
 
 IDEA = dict(kind="instruction", action="add", basis="explicit", reason="条件をそろえると差を読み取れた。",
             instruction="比較表では条件と単位をそろえる。")
@@ -54,9 +57,9 @@ class NightlyImprovementsTest(NightlyCase):
             self.assertIsNone(result)
             return status
 
-    def test_conversation_feeds_one_approval_without_a_second_post(self):
+    def test_conversation_updates_common_guidance_without_a_post_and_admin_can_undo(self):
         self.track()
-        self.assertEqual(self.night(), "sent")
+        self.assertEqual(self.night(), "reviewed")
         self.assertEqual(self.night(1), "skipped")
         self.turn.assert_called_once()
         body, profile, usage, env = self.turn.call_args.args
@@ -70,23 +73,71 @@ class NightlyImprovementsTest(NightlyCase):
         self.assertIn("単位をそろえてほしい", body)
         self.assertNotIn("U1", body)
         self.assertNotIn("評価", json.loads(body))
-        self.client.chat_postMessage.assert_called_once()
-        card = self.client.chat_postMessage.call_args.kwargs
-        self.assertEqual(card["channel"], "C9")
-        self.assertEqual(card["blocks"][1]["text"]["text"], IDEA["instruction"])
-        self.assertIn(IDEA["reason"] + "（本人の説明）", str(card))
-        self.assertNotIn("U1", str(card))
+        self.client.chat_postMessage.assert_not_called()
+        self.assertEqual(nightly_changes.rules(), [IDEA["instruction"]])
+        for channel in ("C1", "C9"):
+            output = controls.improved(profiles.from_info(self.info[channel]), channel)
+            self.assertIn(IDEA["instruction"], output.prompt)
+            self.assertIn("未評価", output.prompt)
+        self.assertFalse(controls.improvements().active("C1"))
+        admin = profiles.from_info(self.info["C9"])
+        args = (self.client, "U1", "C9", controls.scope(admin), admin)
+        seen = set()
+        row, = json.loads(nightly_changes.tool(*args, seen))["changes"]
+        self.assertEqual(row["text"], IDEA["instruction"])
+        self.assertNotIn("U1", str(row))
         for word in ("架空の結果", "非公開の回答", "単位をそろえてほしい"):
-            self.assertNotIn(word, str(card))
             for path in self.root.rglob("*"):
                 if path.is_file():
                     self.assertNotIn(word.encode(), path.read_bytes())
-        manager = controls.improvements()
-        self.assertEqual(manager.instructions("C1"), "")
-        button = card["blocks"][-1]["elements"][0]
-        body = {"channel": {"id": "C9"}, "message": {"ts": "5.1"}, "actions": [button]}
-        manager.respond(self.client, body | {"user": {"id": "U1"}})
-        self.assertEqual(manager.instructions("C1"), IDEA["instruction"])
+        with self.assertRaises(ValueError):
+            nightly_changes.tool(*args, set(), undo=row["id"])
+        with self.assertRaises(ValueError):
+            nightly_changes.tool(self.client, "U2", *args[2:], seen, undo=row["id"])
+        weekly = str(nightly_changes.weekly({}, self.due, self.due + 1))
+        self.assertIn("共通の指針 1件", weekly)
+        self.assertNotIn(IDEA["instruction"], weekly)
+        nightly_changes.tool(*args, seen, undo=row["id"])
+        self.assertFalse(nightly_changes.rules())
+        self.assertFalse(nightly_changes.weekly({}, self.due, self.due + 1))
+
+    def test_explicit_shared_fact_stays_local_and_can_be_undone_from_chat(self):
+        require_local_socket(self.root)
+        notes = Store(self.root / "memory")
+        self.enterContext(patch.multiple(memory, _store=notes, _team="T1"))
+        self.client.conversations_members.return_value = {"members": ["U1"]}
+        self.track()
+        fact = "測定室は前日までに予約する。"
+        messages = self.messages("C1", f"{MIDNIGHT - 90}.1")
+        messages["messages"][-1]["text"] = "このチャンネルの決まりです。" + fact
+        self.client.conversations_replies.side_effect = lambda **kw: messages
+        self.turn.return_value = json.dumps({"proposal": IDEA | dict(kind="shared", instruction=fact)}), None, False
+        self.assertEqual(self.night(), "reviewed")
+        self.client.chat_postMessage.assert_not_called()
+        self.client.chat_postEphemeral.assert_not_called()
+        target = controls.scope(profiles.from_info(self.info["C1"]))
+        self.assertEqual([v["text"] for v in notes.shared("T1", "C1", target)], [fact])
+        self.assertFalse(notes.shared("T1", "C9", target))
+        weekly = weekly_report.totals(self.client, self.store, self.due + 1, "Asia/Tokyo", scheduled=True)
+        self.assertIn("共有事項 1件", weekly)
+        self.assertNotIn(fact, weekly)
+        self.assertNotIn("C1", weekly)
+        memories = memory.prepare(self.client, "U1", "C1", target, interactive=True)
+        directory, env = self.root / "request", {}
+        directory.mkdir()
+        context, _ = controls.prepare(directory, "U1", "C1", "10.1", target, research=True, memories=memories)
+        with serve_tools(self.client, "C1", "U1", {"U1"}, target, directory, context, env,
+                         memories=memories, request_ts="10.1"):
+            def call(**args):
+                result = request_tools._call(directory, context, "nightly_changes", args, env[request_tools.READER_KEY])
+                return json.loads(result["content"][0]["text"])
+
+            row, = call()["changes"]
+            self.assertTrue(memories.restricted)
+            self.assertEqual(row["text"], fact)
+            self.assertEqual(call(undo=row["id"]), {"undone": row["id"]})
+        self.assertFalse(notes.shared("T1", "C1", target))
+        self.assertFalse(nightly_changes.weekly({"C1": target}, self.due, self.due + 1))
 
     def test_historical_votes_remain_untouched_without_triggering_a_review(self):
         path = self.root / "ratings.sqlite3"
@@ -145,13 +196,14 @@ class NightlyImprovementsTest(NightlyCase):
         # 同じ文言を含んでいても、新しい判断材料を加えた別の変更案を送れる。
         self.turn.return_value = (json.dumps({"proposal": IDEA | {
             "instruction": rule + "換算した場合は元の単位も併記する。"}}), None, False)
-        self.assertEqual(self.night(), "sent")
+        self.assertEqual(self.night(), "reviewed")
         payload = json.loads(self.turn.call_args.args[0])
         pending = payload["管理者の確認待ち"]
         self.assertEqual([p["内容"] for p in pending], ["図を保存できるようにする。", rule])
         self.assertNotIn("U2", str(pending))
         self.assertFalse(payload["管理者の指示"])
-        self.assertIn("換算した場合", str(self.client.chat_postMessage.call_args))
+        self.assertIn("換算した場合", str(nightly_changes.rules()))
+        self.client.chat_postMessage.assert_not_called()
         self.assertFalse(controls.improvements().active("C1"))
 
     def test_private_research_can_review_locally_without_sharing(self):
@@ -164,6 +216,7 @@ class NightlyImprovementsTest(NightlyCase):
         self.assertEqual(self.turn.call_args.args[2].model, config.MODELS["astra"]["id"])
         self.assertFalse(json.loads(self.turn.call_args.args[0])["管理者に提案可能"])
         self.assertNotIn("共有済みの提案", self.turn.call_args.args[0])
+        self.assertFalse(nightly_changes.rules())
         self.client.chat_postMessage.assert_not_called()
 
     def test_access_checked_before_analysis_and_again_before_posting(self):
@@ -226,6 +279,7 @@ class NightlyImprovementsTest(NightlyCase):
 
     def test_only_confirmed_unsent_proposals_are_retried(self):
         self.track()
+        self.turn.return_value = json.dumps({"proposal": IDEA | {"kind": "code"}}), None, False
         with (patch("src.improvements.Improvements._db", side_effect=sqlite3.OperationalError("locked")),
               self.assertLogs("src", "WARNING")):
             self.assertEqual(self.night(), "failed")
@@ -249,7 +303,7 @@ class NightlyImprovementsTest(NightlyCase):
 
         self.turn.side_effect = review
         self.track()
-        self.assertEqual(self.night(), "sent")
+        self.assertEqual(self.night(), "reviewed")
         profile = self.turn.call_args.args[1]
         with patch.object(codex, "CODEX_BIN", "/bin/true"):
             cmd = codex.command("test", profile, None)

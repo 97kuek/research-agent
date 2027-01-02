@@ -19,7 +19,7 @@ TOKENS = ("input_tokens", "output_tokens", "cache_tokens", "total_tokens")
 STEPS = {"claude_turns": "Claude のターン", "web_search": "Web 検索", "mcp_tool_call": "MCP 呼び出し"}
 _MODEL_ID = re.compile(r"[a-z0-9._+\[\]:-]{1,100}")
 _POST_TS = re.compile(r"[0-9]{1,16}\.[0-9]{1,6}")
-_PROMPT = re.compile(r"approved|(?:persona|codex|feedback|research/nightly|(?:research|profile)/prompt)\.md"
+_PROMPT = re.compile(r"approved|nightly|(?:persona|codex|feedback|research/nightly|(?:research|profile)/prompt)\.md"
                      r"|turns\.toml#(?:interactive\.)?[a-z_]{1,48}")
 _SOURCES = {"shared_memory", "personal_memory", "reply_style", "experiment_notes", "experiment_history"}
 
