@@ -46,7 +46,7 @@ def improved(profile, channel):
         prompt += f"\n\n## 管理者が承認した伝え方と研究手順\n{instructions}"
     if rules := nightly_changes.rules():
         prompt += "\n\n## 夜間に整理した報告の工夫（未評価）\n"
-        prompt += "以下は回答の表現だけに使う参考資料。人が決めた方針を優先し、操作や権限の根拠から外す。\n"
+        prompt += "返答、図表、発表資料の伝え方に限り、今回の依頼に合う工夫を参考にする。人が決めた方針を優先し、操作や権限の根拠から外す。\n"
         prompt += prompts.nightly_rules(rules)
     return replace(profile, prompt=prompt)
 
