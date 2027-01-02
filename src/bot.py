@@ -566,7 +566,7 @@ def _deliver_turn(turn, outcome, usage, status):
     channel, thread = turn.channel, turn.thread
     share_request = turn.memories.interactive and (turn.directory / "memory.json").exists()
     if share_request or outcome.requests or turn.feedback:
-        # 操作や提案は送信中に止まっても自動で再実行しない。通常の返信は replies.deliver が引き取る。
+        # 操作や提案は送信中に止まっても自動で再実行しない。回答本文だけ後で配信待ちに移す。
         threadstate.end_turn(key, ts, reply_id=usage.reply_id)
     if ts == thread and (share_request or turn.memories.refs.get("modified")):
         with threadstate.edit(key) as state:
@@ -619,20 +619,120 @@ def _deliver_turn(turn, outcome, usage, status):
 
 
 def _deliver_actions(turn, outcome, usage, status):
+    """本文は通常の返信と同じ配信待ちに入れ、承認カードと外部操作はこの場で一度だけ扱う。"""
     client, key, owner = turn.client, turn.key, turn.owner
-    result, figure = _deliver_answer(
-        client, key, outcome.text, outcome.requests, usage, status,
-        owner=owner, model=turn.model, schedule_selection=turn.schedule_selection, target=turn.target, rows=turn.rows,
-        personal=memory.personal_request(turn.memories.refs), watch_notice=turn.tools.get("watch_notice"),
-    )
-    if owner in config.ALLOWED_USER_IDS and not turn.memories.restricted:
-        replies.remember(key, turn.ts, turn.reply(result, usage, outcome.error))
-    slack_delivery.upload_outbox(client, turn.channel, turn.thread, turn.outbox, can_share=turn.can_share)
-    if figure is not None and owner in config.ALLOWED_USER_IDS:
+    channel, thread = turn.channel, turn.thread
+    personal = memory.personal_request(turn.memories.refs)
+    answer = outcome.text
+    shown = []
+    recorded = False
+    reply = delivery = None
+    cards, admin = [], []
+    figure = None
+    for item in outcome.requests:
+        if item["name"] in request_tools.ADMIN_REQUESTS:
+            admin.append(item)
+        elif item["name"] in request_tools.CARD_KINDS:
+            cards.append(item)
+        elif item["name"] == "prepare_paper_figure":
+            figure = item["arguments"]
+
+    if admin:
+        receipts = [controls.submit_admin(client, key, owner, item) for item in admin]
+        answer = "\n\n".join(part for part in [*receipts, answer] if part) or None
+        if answer is None:
+            # 管理先に直接出したカードの内容は次の会話に引き継ぐ。
+            shown.append("このチャンネルの既定モデル設定の変更を提案し、承認を待っています。")
+            status.clear()
+
+    def send_answer():
+        nonlocal answer, recorded, reply, delivery
+        text, answer = answer, None
+        reply = turn.reply(text, usage, outcome.error)
+        delivery = replies.send_body(client, key, turn.ts, reply, config.ALLOWED_USER_IDS)
+        # 照合中の本文にも利用記録を予約し、カードとの二重計上を防ぐ。
+        recorded = delivery in ("sent", "deferred")
+
+    def can_post_card():
+        nonlocal delivery
+        if delivery == "access_changed":
+            return False
+        try:
+            if reply is not None:
+                if replies.can_share(client, channel, reply, config.ALLOWED_USER_IDS):
+                    return True
+            elif config.ALLOWED_USER_IDS == turn.allowed and turn.can_share():
+                return True
+        except Exception as exc:
+            # 接続の一時障害なら、未送信の本文は権限を再確認してから再送する。
+            if slack_delivery.temporary(exc):
+                return False
+        delivery = "access_changed"
+        return False
+
+    def before_card():
+        if answer is not None:
+            send_answer()
+        if not can_post_card():
+            raise PermissionError("返信先の利用条件が変わりました。")
+
+    if answer is not None and (admin or not cards):
+        send_answer()
+        if delivery == "access_changed":
+            cards.clear()
+    if figure is not None and not recorded and not cards:
+        status.clear()
+    for item in cards:
+        # 検査前に「開始できます」などと伝えない。検査で止まったらその理由だけを表示する。
+        kind = request_tools.CARD_KINDS[item["name"]]
+        choice = turn.schedule_selection if kind == "schedule" else (turn.model, usage.effort)
+        receipt, notice = controls.offer_card(client, key, owner, *choice, turn.target, item, turn.rows,
+                                              before_card=before_card)
+        log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id, "not_confirmed" if notice else "sent")
+        if delivery == "access_changed" or (notice and not can_post_card()):
+            break
+        if notice:
+            # カードの検査で本文を止めても、確定済みの返信範囲は伝える。
+            if not recorded and item is cards[-1] and (watch_notice := turn.tools.get("watch_notice")):
+                notice += "\n" + watch_notice
+            slack_delivery.post_reply(client, channel, thread, notice, personal=personal)
+            shown.append(notice)
+            continue
+        shown.append(receipt.text)
+        if personal and receipt.ts:
+            memory.exclude(channel, receipt.ts)
+        if not recorded and (receipt.updated or not receipt.ts):
+            status.clear()
+        if receipt.ts and (not recorded or receipt.updated):
+            # 利用量は本文か最初のカードに一度だけ紐付け、更新前の記録を外す。
+            reply_records.register(channel, thread, receipt.ts, None if recorded else usage.reply_id,
+                                   updated_card=receipt.updated)
+            recorded = True
+
+    result = "\n".join(shown)
+    if reply is not None:
+        if result and not turn.memories.restricted:
+            reply["card_summary"] = result[:3000]
+        if not replies.finish(client, key, turn.ts, reply, config.ALLOWED_USER_IDS, delivery):
+            status.clear()
+            if delivery != "deferred":
+                return
+    elif delivery == "access_changed":
+        status.clear()
+        if turn.outbox:
+            workspace.hold(turn.outbox)
+        return
+    else:
+        if owner in config.ALLOWED_USER_IDS and not turn.memories.restricted:
+            replies.remember(key, turn.ts, turn.reply(result, usage, outcome.error))
+        slack_delivery.upload_outbox(client, channel, thread, turn.outbox, can_share=turn.can_share)
+    # 本文が受領待ちでも、論文図は元の依頼先を再確認してこの場で一度だけ送る。
+    if figure is not None and owner in config.ALLOWED_USER_IDS and turn.can_share():
         try:
             experiments.publish_figure(client, key, owner, turn.target, figure)
         except ValueError as exc:
-            slack_delivery.post_reply(client, turn.channel, turn.thread, str(exc))
+            if turn.can_share():
+                slack_delivery.post_reply(client, channel, thread, str(exc))
 
 
 def retry_replies(client):
@@ -649,79 +749,6 @@ def retry_replies(client):
             log.exception("could not resume reply delivery")
         finally:
             lock.release()
-
-
-def _deliver_answer(client, key, answer, requests, usage, status, *, owner, model, schedule_selection,
-                    target, rows, personal=False, watch_notice=None):
-    """実際に表示した回答と、回答後に送る論文用の図の指定を返す。"""
-    channel, thread = key.split(":", 1)
-    shown = []
-    recorded = False
-
-    def send_answer():
-        nonlocal answer, recorded
-        # 受領が不明な本文を次のカードでもう一度送らない。
-        text, answer = answer, None
-        try:
-            slack_delivery.post_reply(client, channel, thread, text, personal=personal, **usage.reply_fields())
-        except Exception as exc:
-            # 本文の送達が不明でも、カードの差し替えや撤回は進める。
-            if not cards:
-                raise
-            log.warning("answer before card unconfirmed (%s)", type(exc).__name__)
-            return
-        recorded = True
-        shown.append(text)
-
-    cards, admin = [], []
-    figure = None
-    for item in requests:
-        if item["name"] in request_tools.ADMIN_REQUESTS:
-            admin.append(item)
-        elif item["name"] in request_tools.CARD_KINDS:
-            cards.append(item)
-        elif item["name"] == "prepare_paper_figure":
-            figure = item["arguments"]
-
-    if admin:
-        receipts = [controls.submit_admin(client, key, owner, item) for item in admin]
-        answer = "\n\n".join(part for part in [*receipts, answer] if part) or None
-        if answer is None:
-            # 管理先に直接出したカードの内容は次の会話に引き継ぐ。
-            shown.append("このチャンネルの既定モデル設定の変更を提案し、承認を待っています。")
-            status.clear()
-    if answer is not None and (admin or not cards):
-        send_answer()
-    if not cards:
-        if figure is not None and not recorded:
-            status.clear()
-        return "\n".join(shown), figure
-
-    for item in cards:
-        # 検査前に「開始できます」などと伝えない。検査で止まったらその理由だけを表示する。
-        before = send_answer if not recorded and answer is not None else None
-        kind = request_tools.CARD_KINDS[item["name"]]
-        choice = schedule_selection if kind == "schedule" else (model, usage.effort)
-        receipt, notice = controls.offer_card(client, key, owner, *choice, target, item, rows, before_card=before)
-        log.info("%s card reply_id=%s outcome=%s", kind, usage.reply_id, "not_confirmed" if notice else "sent")
-        if notice:
-            # カードの検査で本文を止めても、確定済みの返信範囲は伝える。
-            if not recorded and item is cards[-1] and watch_notice:
-                notice += "\n" + watch_notice
-            slack_delivery.post_reply(client, channel, thread, notice, personal=personal)
-            shown.append(notice)
-            continue
-        shown.append(receipt.text)
-        if personal and receipt.ts:
-            memory.exclude(channel, receipt.ts)
-        if not recorded and (receipt.updated or not receipt.ts):
-            status.clear()
-        if receipt.ts and (not recorded or receipt.updated):
-            # 利用量は本文か最初のカードに一度だけ紐付け、更新前の記録を外す。
-            reply_records.register(channel, thread, receipt.ts, None if recorded else usage.reply_id,
-                                   updated_card=receipt.updated)
-            recorded = True
-    return "\n".join(shown), figure
 
 
 def resume_thread(key, turns):

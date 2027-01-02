@@ -986,6 +986,26 @@ class ControlsTest(BotTestCase):
                     else:
                         publish.assert_called_once_with(self.client, self.KEY, self.owner, target, size)
                         self.client.chat_postMessage.assert_not_called()
+        # 本文の再開では図を送り直さない。本文の送信中に研究先が変われば図も止める。
+        for ts, moved in (("113.1", False), ("113.2", True)):
+            def refuse(**kwargs):
+                if moved:
+                    profiles.current.return_value = None
+                raise ConnectionRefusedError()
+
+            with mock.patch.object(self.bot.experiments, "publish_figure") as publish:
+                with mock.patch.object(self.client, "chat_postMessage", side_effect=refuse):
+                    self.request("prepare_paper_figure", size, ts)
+                pending = threadstate.get(self.KEY)["replies"][ts]
+                with mock.patch("time.time", return_value=pending["retry_at"] + 1):
+                    self.bot.retry_replies(self.client)
+                if moved:
+                    publish.assert_not_called()
+                else:
+                    publish.assert_called_once_with(self.client, self.KEY, self.owner, target, size)
+            sent = threadstate.get(self.KEY)["deliveries"][ts]["status"]
+            self.assertEqual(sent, "access_changed" if moved else "sent")
+        profiles.current.return_value = profile
         self.owner = "U2"
         self.request(None, {}, "100.3")
         self.assertFalse(self.runs[-1][2]["paper"])
@@ -1021,11 +1041,104 @@ class ControlsTest(BotTestCase):
         posted = self.client.chat_postMessage
         posted.reset_mock()
         posted.side_effect = [TimeoutError(), {"ts": "201.2"}, {"ts": "201.3"}]
+        self.client.auth_test.return_value = {"bot_id": "B1"}
         with mock.patch.object(request_tools, "read_requests", return_value=proposals):
             self.request(None, {}, "100.2")
         texts = [c.kwargs["text"] for c in posted.call_args_list]
         self.assertEqual(texts.count("応答"), 1)
         self.assertIn("登録", texts[-1])
+        pending = threadstate.get(self.KEY)["replies"]["100.2"]
+        body = dict(posted.call_args_list[0].kwargs, bot_id="B1", ts="201.1")
+        self.client.conversations_replies.side_effect = [
+            {"messages": [dict(body, thread_ts="100.9"), dict(body, bot_id="B2")]}, {"messages": [body]}]
+        with mock.patch("time.time", return_value=pending["retry_at"] + 1):
+            self.bot.retry_replies(self.client)
+        pending = threadstate.get(self.KEY)["replies"]["100.2"]
+        with mock.patch("time.time", return_value=pending["retry_at"] + 1):
+            self.bot.retry_replies(self.client)
+            self.bot.retry_replies(self.client)
+        state = threadstate.get(self.KEY)
+        self.assertNotIn("replies", state)
+        self.assertEqual(state["deliveries"]["100.2"]["status"], "sent")
+        for text in ("応答", args["title"], self.schedule["task"]):
+            self.assertEqual(state["context"]["exchanges"][-1]["text"].count(text), 1)
+        self.assertEqual(posted.call_count, 3)
+        self.assertEqual(list(self.bot.reply_records.posts(self.folder, "C1")), [("100.1", "201.1", pending["reply_id"])])
+
+        # 1枚目の送信中に利用権限を失ったら、2枚目とその通知を出さない。
+        posted.reset_mock()
+
+        def revoke(**kwargs):
+            if kwargs["text"].startswith("実験案"):
+                config.ALLOWED_USER_IDS.clear()
+            return {"ts": f"210.{posted.call_count}"}
+
+        posted.side_effect = revoke
+        proposals[0]["arguments"]["include_answer"] = True
+        with mock.patch.object(request_tools, "read_requests", return_value=proposals):
+            self.request(None, {}, "100.3", thread="100.3")
+        self.assertEqual(posted.call_count, 2)
+        state = threadstate.get("C1:100.3")
+        self.assertTrue(state.get("experiment_cards"))
+        self.assertEqual(state["deliveries"]["100.3"]["status"], "access_changed")
+        self.assertNotIn("schedule_cards", state)
+        self.assertNotIn("replies", state)
+
+    def test_reconnect_with_a_card_rechecks_access_and_only_retries_unsent_text(self):
+        for i, revoked in enumerate((False, True), 1):
+            ts = f"110.{i}"
+            key = f"C1:{ts}"
+            posted = self.client.chat_postMessage
+            posted.reset_mock()
+            posted.side_effect = [ConnectionRefusedError(), {"ts": f"201.{i}"}, {"ts": f"202.{i}"}]
+            self.request("schedule_task", {**self.schedule, "include_answer": True}, ts, thread=ts)
+            pending = threadstate.get(key)["replies"][ts]
+            self.assertNotIn("receipt", pending)
+            allowed = set() if revoked else config.ALLOWED_USER_IDS
+            with mock.patch.object(config, "ALLOWED_USER_IDS", allowed), mock.patch("time.time", return_value=pending["retry_at"] + 1):
+                self.bot.retry_replies(self.client)
+                self.bot.retry_replies(self.client)
+            texts = [c.kwargs["text"] for c in posted.call_args_list]
+            self.assertEqual(texts[1:], ["この定期実行を登録しますか？"] + ([] if revoked else ["応答"]))
+            self.assertTrue(all(c.kwargs["thread_ts"] == ts for c in posted.call_args_list))
+            self.assertEqual(threadstate.get(key)["deliveries"][ts]["status"], "access_changed" if revoked else "sent")
+            self.assertEqual(len(self.runs), i)
+            self.assertEqual(controls.store().list(self.owner, "C1", ts), [])
+
+        # 本文の送信中に作業場が変わったら、送達の成否にかかわらずカードも再送も止める。
+        for ts, failed in (("111.1", False), ("111.2", True)):
+            def move(**kwargs):
+                profiles.current.return_value = None
+                if failed:
+                    raise ConnectionRefusedError()
+                return {"ts": "201.3"}
+
+            with mock.patch.object(self.client, "chat_postMessage", side_effect=move) as send:
+                self.request("schedule_task", {**self.schedule, "include_answer": True}, ts, thread=ts)
+                profiles.current.return_value = self.profile
+                with mock.patch("time.time", return_value=time.time() + 3600):
+                    self.bot.retry_replies(self.client)
+                send.assert_called_once()
+                self.assertEqual(send.call_args.kwargs["text"], "応答")
+            state = threadstate.get(f"C1:{ts}")
+            self.assertEqual(state["deliveries"][ts]["status"], "access_changed")
+            self.assertNotIn("schedule_cards", state)
+            self.assertNotIn("replies", state)
+            self.assertFalse(state.get("context", {}).get("exchanges"))
+
+        # 本文は送信済み。カードの処理中に中断し、再開前に依頼者の利用権限がなくなる。
+        posted.reset_mock()
+        posted.side_effect = [{"ts": "203.1"}, KeyboardInterrupt()]
+        with self.assertRaises(KeyboardInterrupt):
+            self.request("schedule_task", {**self.schedule, "include_answer": True})
+        self.assertTrue(threadstate.get(self.KEY)["replies"]["100.1"]["body_sent"])
+        with mock.patch.object(config, "ALLOWED_USER_IDS", {"U2"}):
+            self.bot.retry_replies(self.client)
+        state = threadstate.get(self.KEY)
+        self.assertEqual(state["deliveries"]["100.1"]["status"], "access_changed")
+        self.assertNotIn("replies", state)
+        self.assertFalse(state.get("context", {}).get("exchanges"))
+        self.assertEqual(posted.call_count, 2)
 
     def test_admin_can_request_a_known_model_without_enabling_research_tools(self):
         updates = controls.model_updates
