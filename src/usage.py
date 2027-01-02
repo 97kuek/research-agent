@@ -184,6 +184,8 @@ class Usage:
         if counts is None:
             missing = "partial_retry" if self._incomplete else "baseline" if self.counts else "no_usage"
         record = {
+            "reply_id": self.reply_id, "channel": self.channel, "timestamp": datetime.now(UTC).isoformat(),
+            "task": self.task if self.task in usage_report.TASKS else "normal",
             "duration_seconds": round(elapsed, 3),
             "provider": self.provider, "model": self.model, "effort": self.effort,
             "resumed": bool(self.resume), "success": not is_error, "guide_reads": self.guide_reads,
@@ -193,8 +195,6 @@ class Usage:
             **self._steps,
             **(counts or {"input_tokens": None, "output_tokens": None, "cache_tokens": None}),
         }
-        record.update(reply_id=self.reply_id, channel=self.channel, timestamp=datetime.now(UTC).isoformat(),
-                      **usage_report.task_flags(self.task))
         if self.attempts:
             record.update(usage_report.references(self.prompt_versions, self.sources))
         self.footer = summary(self.model, self.effort, record["duration_seconds"], total)

@@ -78,6 +78,7 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(store.list("U1", "C2"), [regular])
         self.assertFalse(store.list("U1", "C3"))
         self.assertEqual(set(store.weekly_sources()), {"C1", "C2", "C3"})
+        self.assertEqual(set(store.weekly_sources("C1")), {"C1"})
         current, = store.list("U1", "C1")
         self.assertEqual((current["model"], current["effort"], current["revision"]), (None, None, 2))
         self.assertEqual(current["next_at"], due + 7 * 86400)

@@ -13,6 +13,7 @@ from .prompts import render
 from .usage import model_name, model_label
 
 _INVITERS = "_weekly_inviters"
+_WEEK = 7 * 86400
 
 
 def remember_inviter(channel, owner, scope):
@@ -45,15 +46,17 @@ def sync(client, store, refresh=False):
     admins = config.ADMIN_USER_IDS & config.ALLOWED_USER_IDS
     if not admin or not admins:
         return
-    sources = store.weekly_sources()
-    # 旧版の手動設定には招待記録がない。最初の移行時だけ棚卸しの登録者で補う。
-    for channel, state in threadstate.review_targets().items():
-        if channel not in sources and channel != admin and state.get("owner") in config.ALLOWED_USER_IDS:
-            store.remember_inviter(channel, state["owner"], state["scope"])
+    sources = store.weekly_sources(None if refresh else admin)
     current = sources.get(admin, {})
     owner = current.get("owner")
     if not refresh and current.get("registered") and owner in admins:
         return
+    # 旧版の手動設定には招待記録がない。起動時や管理先の登録時に棚卸しの登録者で補う。
+    if not refresh:
+        sources = store.weekly_sources()
+    for channel, state in threadstate.review_targets().items():
+        if channel not in sources and channel != admin and state.get("owner") in config.ALLOWED_USER_IDS:
+            store.remember_inviter(channel, state["owner"], state["scope"])
     register(store, admin, owner if owner in admins else min(admins), profiles.current(client, admin), previous=current)
 
 
@@ -77,7 +80,7 @@ def _models(channels, start, end, activity):
 
 def totals(client, store, end, timezone, *, scheduled=False):
     """管理先には数値と既知のモデル名だけを返す。研究名・リンク・改善の本文は組み立てない。"""
-    start = end - 7 * 86400
+    start = end - _WEEK
     # 最後に話した人が利用を終えても、招待者の有効な研究は引き続き集計する。
     targets = {}
     for sources in (store.weekly_sources(), threadstate.review_targets(include_experiments_for=config.ALLOWED_USER_IDS)):
@@ -127,7 +130,7 @@ def on_demand(store, owner, channel, scope):
             or store.weekly_owner(channel, scope) != owner):
         raise ValueError("この研究の週報を確認できません。")
     end = time.time()
-    start = end - 7 * 86400
+    start = end - _WEEK
     zone = ZoneInfo(config.SCHEDULE_TIMEZONE)
     experiments = [dict(thread_key=key, 実験名=item["title"], 成功=item["code"] == 0, リンク=item.get("permalink"))
                    for key, item in _experiments(channel, scope, start, end)]

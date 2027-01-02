@@ -521,7 +521,7 @@ class InvitationTest(BotTestCase):
         with patch.object(onboarding.reply_records, "register") as register:
             self.invite()
         record = json.loads((self.folder / "usage.jsonl").read_text())
-        self.assertTrue(record["onboarding"])
+        self.assertEqual(record["task"], "onboarding")
         register.assert_called_once_with("C1", "100.1", "100.2", record["reply_id"])
         self.assertNotIn("チャンネルの目的", self.generation.call_args.args[0])
         self.assertEqual(threadstate.get(self.KEY)["opening"], self.opening)

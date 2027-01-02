@@ -262,14 +262,15 @@ class Store:
 
     def weekly_owner(self, channel, scope):
         """通常の対話では、その研究の招待者だけを調べる。"""
-        with self._db() as db:
-            row = db.execute("SELECT owner FROM weekly WHERE channel=? AND scope=?", (channel, scope)).fetchone()
-            return row["owner"] if row else None
+        row = self.weekly_sources(channel).get(channel)
+        return row["owner"] if row and row["scope"] == scope else None
 
-    def weekly_sources(self):
-        """研究別の詳細を依頼できる招待者と、招待時の作業場。"""
+    def weekly_sources(self, channel=None):
+        """管理先や招待者を確認するときは対象の1件、移行と合計の計算時だけ全件を読む。"""
         with self._db() as db:
-            return {row["channel"]: dict(row) for row in db.execute("SELECT * FROM weekly")}
+            rows = (db.execute("SELECT * FROM weekly") if channel is None
+                    else db.execute("SELECT * FROM weekly WHERE channel=?", (channel,)))
+            return {row["channel"]: dict(row) for row in rows}
 
     def ensure_weekly(self, *, owner, channel, scope, timezone, now, previous=None):
         """管理先の週報を一度だけ登録し、担当の交代後も時刻・停止・削除を保つ。"""

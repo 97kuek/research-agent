@@ -110,7 +110,8 @@ class UsageTest(unittest.TestCase):
         self.assertEqual((record["input_tokens"], record["output_tokens"], record["cache_tokens"]), (50, 31, 100))
         self.assertFalse(record["success"])
         self.assertEqual(record["channel"], "C123")
-        self.assertFalse(record["weekly"])
+        self.assertEqual(record["task"], "normal")
+        self.assertTrue(usage_report.TASKS.keys().isdisjoint(record))
         self.assertNotIn("9876543210.123456", self.path.read_text())
         self.assertNotIn("private", self.path.read_text())
 
@@ -129,8 +130,7 @@ class UsageTest(unittest.TestCase):
         self.assertEqual([r["total_tokens"] for r in records], [10_300, 921, 5_100, 110, 22, 46, 11])
         self.assertEqual([(r["input_tokens"], r["output_tokens"], r["cache_tokens"]) for r in records[2:4]],
                          [(2_000, 100, 3_000), (50, 10, 50)])
-        self.assertEqual([(r["weekly"], r["scheduled"]) for r in records[4:]],
-                         [(True, False), (False, True), (False, False)])
+        self.assertEqual([r["task"] for r in records[4:]], ["weekly", "scheduled", "normal"])
 
     def test_historical_skill_usage_stays_readable_in_threads_and_reports(self):
         key = "C1:100.1"

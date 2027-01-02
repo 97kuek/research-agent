@@ -41,6 +41,7 @@ class UsageReportTest(unittest.TestCase):
         log("old-weekly", channel="C1", weekly=True, scheduled=True)
         for flag in ("probe", "review", "onboarding", "feedback", "weekly"):
             log(flag, channel="C1", **{flag: True})
+            log("new-" + flag, channel="C1", task=flag)
         with self.usage.open("ab") as out:
             out.write(b"\xff\nnull\n{\n")
         self.assertEqual(weekly_models(self.root, "C1", 10, 20), ([("gpt-6.3-astra", 1)], True))
@@ -50,8 +51,8 @@ class UsageReportTest(unittest.TestCase):
                 CREATE TABLE replies(channel, reply_id);
                 INSERT INTO replies VALUES ('C1','old'), ('C1','old'), ('C1','ambiguous'), ('C2','ambiguous');
             """)
-        for i in range(3):
-            log(f"job{i}", channel="C1", scheduled=True, model="gpt-6.2-sol")
+        for i, fields in enumerate(({"scheduled": True}, {"task": "scheduled"}, {"task": "experiment"})):
+            log(f"job{i}", channel="C1", model="gpt-6.2-sol", **fields)
         log("fourth", channel="C1", model="gpt-6-luna")
         log("experiment", channel="C1", experiment=True, model="claude-opus-5-5", provider="claude")
         self.assertEqual(weekly_models(self.root, "C1", 10, 20),

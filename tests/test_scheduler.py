@@ -91,13 +91,20 @@ class SchedulerTest(SchedulerCase):
 
     def test_weekly_totals_go_only_to_admin_and_details_stay_in_the_original_research(self):
         require_local_socket(self.root)
-        self.weekly_channels("C1", "C2", "C3")
+        self.weekly_channels("C1", "C3")
         scope = self.params["scope"]
+        # C2 は旧版の研究で、招待者の情報が棚卸しにだけ残っている。
+        threadstate.update("_research_review:C2", owner="U1", scope=scope)
         self.client.conversations_info.side_effect = lambda channel: {
             "channel": dict(self.info, id=channel, is_ext_shared=channel == "C3" or self.info["is_ext_shared"])}
         with mock.patch.object(weekly_report.time, "time", return_value=self.start):
-            weekly_report.sync(self.client, self.store)
-            weekly_report.sync(self.client, self.store)
+            weekly_report.sync(self.client, self.store, refresh=True)
+            self.assertEqual(self.store.weekly_owner("C2", scope), "U1")
+            with (mock.patch.object(threadstate, "review_targets") as targets,
+                  mock.patch.object(self.store, "weekly_sources", wraps=self.store.weekly_sources) as sources):
+                weekly_report.sync(self.client, self.store)
+                sources.assert_called_once_with("C9")
+                targets.assert_not_called()
             self.client.conversations_info.assert_called_once_with(channel="C9")
         job, = self.store.list("U1", "C9")
         due = job["next_at"]

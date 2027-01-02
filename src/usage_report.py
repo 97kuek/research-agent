@@ -24,12 +24,14 @@ _PROMPT = re.compile(r"approved|nightly|(?:persona|codex|feedback|research/night
 _SOURCES = {"shared_memory", "personal_memory", "reply_style", "experiment_notes", "experiment_history"}
 
 
-def task_flags(task):
-    return {key: key == task for key in TASKS if key != "skill"}
-
-
 def _task(record):
-    return next((key for key in TASKS if record.get(key) is True), "normal")
+    if "task" not in record:
+        # 旧形式の定期週報では weekly と scheduled の両方が立つ。週報を優先する。
+        return next((key for key in TASKS if record.get(key) is True), "normal")
+    task = record["task"]
+    if task != "normal" and task not in TASKS:
+        raise ValueError
+    return task
 
 
 def _number(value):
