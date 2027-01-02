@@ -95,6 +95,15 @@ def _materials(docs, evidence):
     return {"研究の資料": docs, "実験": experiments}, facts
 
 
+def _display_value(value):
+    """実験ノートの原値は保ち、小さな差がゼロに見えないよう表示だけを丸める。"""
+    if value.is_integer():
+        return str(value or 0).removesuffix(".0")
+    if abs(value) < 0.1:
+        return f"{value:.3g}"
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
 def _note(facts, selected, result):
     lines = ["**実測値**", ""]
     for key in selected:
@@ -103,7 +112,8 @@ def _note(facts, selected, result):
         label = {"min": "の最小値", "max": "の最大値", "first": "の初回値", "last": "の最終値"}.get(
             point.get("statistic"), "")
         display = "" if unit == "1" else " " + unit
-        lines.append(f"- {name}{label}　{point['value']}{display}（実験ノート {thread}、ログ {point['line_no']} 行目）")
+        value = _display_value(point["value"])
+        lines.append(f"- {name}{label}　{value}{display}（実験ノート {thread}、ログ {point['line_no']} 行目）")
     if result.get("open"):
         lines.extend(["", "**まだ分からないこと**", "", result["open"]])
     return "\n".join(lines)

@@ -39,6 +39,17 @@ class ResearchReviewTest(NightlyCase):
         experiment_records.record(self.work, key, run, folder, code=0, finished=True)
         threadstate.update(key, experiment=run)
 
+    def test_note_rounds_only_the_display_and_keeps_small_differences_and_sources(self):
+        for value, unit, expected in ((-0.987654321, "pp", "-0.99 pp"), (40.0, "%", "40 %"),
+                                      (0.30000000000000004, "s", "0.3 s"), (-0.0, "1", "0"),
+                                      (0.00271828, "s", "0.00272 s"), (-0.000012345, "1", "-1.23e-05"),
+                                      (2**63 - 1, "1", "9223372036854775807"), (1e80, "1", "1e+80")):
+            with self.subTest(value=value):
+                point = dict(name="score", value=value, unit=unit, line_no=7)
+                note = research_review._note({"m1": ("C1:9.0", point)}, ["m1"], {})
+                self.assertIn(f"score　{expected}（実験ノート C1:9.0、ログ 7 行目）", note)
+                self.assertEqual(point["value"], value)
+
     def test_night_preserves_late_comparisons_and_sources_even_when_metrics_need_paging(self):
         require_local_socket(self.work)
         rows = [(f"score_{i}", i) for i in range(75)] + [("baseline", 80), ("variant", 87), ("TOP5ACCURACY", 2)]
