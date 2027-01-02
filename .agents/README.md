@@ -6,7 +6,8 @@
 | 研究の進め方、実験ノート、公開前の確認 | [research/prompt.md](profiles/research/prompt.md) |
 | 夜間の研究の判断と出力 | [research/nightly.md](profiles/research/nightly.md) |
 | 個人メモの整理 | [turns.toml](profiles/turns.toml) の `memory_review` |
-| 研究の評価、実験準備、文献、図、論文、スライド、プロンプト | [スキルの使い分けと追加方法](skills/README.md) |
+| 研究の評価、実験準備、文献、図、論文、スライド、学会ポスター、プロンプト | [スキルの使い分けと追加方法](skills/README.md) |
+| スキルの選び方と本文を読んだあとの返信 | [turns.toml](profiles/turns.toml) の `skill_catalog` と `skill_reply` |
 | 実験、定期実行、管理者への提案など対話で使える機能の案内 | [turns.toml](profiles/turns.toml) の `[interactive]` |
 | 終了報告、引き継ぎ、承認、再起動など場面ごとの指示 | [turns.toml](profiles/turns.toml) |
 | Codex のコマンド実行 | [codex.md](profiles/codex.md) |

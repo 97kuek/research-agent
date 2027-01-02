@@ -167,14 +167,14 @@ components:
 
 PDF と PNG は、下の例のように同じ図から一度に書き出す。保存先のフォルダは先に用意する。
 
-以下は研究フォルダで CSV を読む例。同じ対象で測った処理時間と正解率を手法ごとに一行ずつ記録している。原稿に合わせて列名、掲載幅、文字サイズ、記号を選ぶ。
+以下は研究フォルダで CSV を読む例。同じ対象で測った処理時間と正解率を手法ごとに一行ずつ記録している。原稿に合わせて列名、掲載幅、文字サイズ、記号を選ぶ。複数の図に共通する色と記号は、出力先の後に全手法名を毎回同じ順で渡してそろえる。例えば A と B の比較図でも B だけの図でも末尾は `A B`。単独の図なら省略できる。
 
 ```python
 import csv
 import sys
 from pathlib import Path
 
-assets, source, width_mm, output = sys.argv[1:]
+assets, source, width_mm, output, *method_order = sys.argv[1:]
 sys.path.insert(0, assets)
 import paper
 import matplotlib.pyplot as plt
@@ -187,20 +187,21 @@ plt.rcParams.update({"font.size": size, "legend.fontsize": size, "axes.labelsize
                      "xtick.labelsize": size, "ytick.labelsize": size})
 fig, ax = plt.subplots(figsize=(width, 2), layout="constrained")
 markers = ("o", "s", "^", "D", "v", "P", "X")
-if len(rows) > min(len(markers), len(paper.series_colors)):
+methods = method_order or list(dict.fromkeys(row["method"] for row in rows))
+if len(methods) > min(len(markers), len(paper.series_colors)):
     raise ValueError("手法を区別できる記号を追加するか、図を分けてください。")
 styles = {}
-for row, marker, color in zip(rows, markers, paper.series_colors):
+for method, marker, color in zip(methods, markers, paper.series_colors):
     for _ in range(2):
         if paper.contrast_ratio(color) >= 3:
             break
         color = paper.shift_lightness(color, -1)
-    styles[row["method"]] = (marker, color)
+    styles[method] = (marker, color)
 for row in rows:
     marker, color = styles[row["method"]]
     ax.plot(float(row["latency_ms"]), float(row["accuracy_pct"]), marker, color=color, label=row["method"])
 ax.set(xlabel="処理時間 (ms)", ylabel="正解率 (%)")
-if len(styles) > 1:
+if len(rows) > 1:
     ax.legend()
 paper.finalize_figure(fig, ax, height="M")
 print(paper.save_pair(fig, output))  # output は拡張子を除いた保存先

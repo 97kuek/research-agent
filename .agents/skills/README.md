@@ -10,6 +10,7 @@ Slack では普段の言葉で依頼する。Claude Code と Codex は同じ一�
 | この差を図にして | [論文の図](#論文の図) | 研究・管理・定期・終了報告 |
 | 結果を英語の論文に書きたい | [論文の執筆](#論文の執筆) | 研究・管理・定期 |
 | ゼミで話す内容を5枚にまとめて | [スライド](#スライド) | 研究・管理・定期 |
+| 発表内容を学会のポスターにまとめて | [学会ポスター](#学会ポスター) | 研究・管理・定期 |
 | このスキルの指示を見直して | [プロンプトとスキルの設計](#プロンプトとスキルの設計) | 管理 |
 
 研究は研究チャンネルの対話、管理は管理チャンネルでの管理者の対話、定期は研究スレッドの定期実行を指す。管理チャンネルが研究も兼ねる場合、管理者は両方のスキルを使える。
@@ -51,9 +52,13 @@ Slack では普段の言葉で依頼する。Claude Code と Codex は同じ一�
 
 [slides](slides/SKILL.md) が[骨子](slides/references/story.md)、[文章](slides/references/writing.md)、[図表の配置](slides/references/diagrams.md)、[投影時の点検](slides/references/review.md)を担う。標準は [lab-seminar の HTML](slides/assets/layout.md)。グラフや手法図の新規作成・修正は作図スキルに任せ、完成図の色と比率を保って貼る。
 
+## 学会ポスター
+
+[conference-poster](conference-poster/SKILL.md) が、掲示条件に合わせて問い・主結果・裏付けを一枚にまとめる。全体の縮小表示と印刷寸法の両方で確認する。グラフや手法図の作成は[論文の図](#論文の図)に任せる。
+
 ## プロンプトとスキルの設計
 
-[prompt-engineering](prompt-engineering/SKILL.md) で判断に必要な情報を絞る。まず例なしで試し、[例を足した場合](prompt-engineering/references/comparison.md)と同じ課題で比べる。管理者が Slack で修正案の作成を選ぶと、両 CLI は修正用コピーの手順を読む。
+[prompt-engineering](prompt-engineering/SKILL.md) で目的と合格条件を決め、実行できる初稿を書く。[全件で検証する例](prompt-engineering/references/comparison.md)に沿って、指示、質問、データのどこを直すかを見分ける。管理者が Slack で修正案の作成を選ぶと、両 CLI は修正用コピーの手順を読む。
 
 ## スキルを追加するとき
 

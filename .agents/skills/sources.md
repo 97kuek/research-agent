@@ -77,6 +77,16 @@ K-Dense の [scientific-visualization](https://github.com/K-Dense-AI/scientific-
 
 K-Dense の2スキルは同じ版をクローンし、配色と手法図の判断・点検手順を日本語でまとめた。[MIT ライセンス](K-Dense-LICENSE.md)を同梱している。
 
+## 学会ポスターと研究発表の見やすさ
+
+名古屋大学高等教育研究センター『研究を視覚的に伝える　学術情報デザインの基礎』増補改訂版（2016年、第2版）を参考に、研究発表の判断と点検に使う手順を作成した。ページは冊子のノンブル。
+
+| 本文 | 取り入れた判断 |
+| --- | --- |
+| pp. 6–16、18–29 | [学会ポスター](conference-poster/SKILL.md)で、会場の視線、段組み、情報のまとまり、強調、文字の読みやすさを確認する。 |
+| pp. 32–41 | [図表の確認](scientific-figures/references/communication.md)で、比較条件を追う線・ラベル、写真の境界と縮尺、図単独での説明を照合する。 |
+| pp. 44–52 | [スライドの点検](slides/references/review.md)で、投影時の読み順、情報量、画面を切り替えたときの位置を確認する。 |
+
 ## スライド
 
 [本人の Slide Craft](https://github.com/97kuek/slide-craft/tree/d67236a60e8ff24df02421efd7a8ad0c78520640/skill/slide-craft) をクローンし、[骨子](slides/references/story.md)・[文章](slides/references/writing.md)・[図表](slides/references/diagrams.md)・[点検](slides/references/review.md)を Slack 向けに整えた。[ラボセミナーの雛形と CSS](https://github.com/97kuek/slide-craft/tree/d67236a60e8ff24df02421efd7a8ad0c78520640/templates/lab-seminar)を単体の [HTML](slides/assets/template.html) にまとめ、見本から[部品](slides/assets/components.html)、build.py から[ブラウザでの表示検査](slides/assets/check.js)を抽出した。[使い方](slides/assets/layout.md)に沿って作業場で使う。専用アプリの起動や外部への公開は不要。
