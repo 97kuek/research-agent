@@ -4,7 +4,7 @@ import json
 import tempfile
 
 from . import memory_protection
-from .cli import request_server, stream
+from .cli import completed_reply, request_server, stream
 from .config import CLAUDE_BIN, ROOT_DIR, TIMEOUT_SEC
 
 
@@ -62,15 +62,13 @@ def run_claude(prompt, session_id, model, profile, on_event, env=None):
         instructions.write(profile.prompt)
         instructions.flush()
         cmd += ["--append-system-prompt-file", instructions.name]
-        options = {"timeout": 25} if profile.name == "onboarding" else {}
-        code = stream(memory_protection.command(cmd), profile.turn_input(prompt), profile.work_dir,
+        code = stream(memory_protection.command(cmd), profile.turn_input(prompt), profile,
                       {"MCP_CONNECTION_NONBLOCKING": "0", "MCP_TOOL_TIMEOUT": str(TIMEOUT_SEC * 1000),
-                       **(env or {})}, receive, **options)
+                       **(env or {})}, receive)
     if result is None:
         return f"Claude Code が結果を返さずに終了しました (exit {code})。", session_id, True
     text = result.get("result") or ""
-    failed = not succeeded(code, result)
-    if not failed and not text.strip():
-        from .request_tools import has_proposal
-        return "", session_id, not has_proposal(profile)
-    return text, session_id, failed
+    if not succeeded(code, result):
+        return text, session_id, True
+    reply = completed_reply(profile, text)
+    return reply or "", session_id, reply is None

@@ -47,7 +47,7 @@ class ModelSelectionTest(BotTestCase):
     def test_watch_only_completions_require_a_successful_turn_on_both_clis(self):
         from src import claude, codex
 
-        def stream(cmd, prompt, cwd, env, receive, **options):
+        def stream(cmd, prompt, profile, env, receive):
             self.watch_action(False)(*runner.call_args.args)
             if code is None:
                 raise subprocess.TimeoutExpired("cli", 1800)

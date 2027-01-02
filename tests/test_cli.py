@@ -20,6 +20,8 @@ SESSION = "0199a213-81c0-7800-8aa1-bbab2a035a53"
 
 
 class StreamTest(unittest.TestCase):
+    profile = profiles.Profile("default", "", "{}", Path("."))
+
     def test_cli_environment_cannot_override_the_gpu_mask_or_restore_bot_tokens(self):
         script = """import json, os
 print(json.dumps({k: os.getenv(k) for k in
@@ -29,13 +31,13 @@ print(json.dumps({k: os.getenv(k) for k in
         extra = {"CUDA_VISIBLE_DEVICES": "2", "SLACK_BOT_TOKEN": "test", "GH_TOKEN": "test"}
         with patch.object(cli, "CLI_ENV", {"CUDA_VISIBLE_DEVICES": "1", "GITHUB_TOKEN": "test",
                                           "SLACK_APP_TOKEN": "test", "TMPDIR": "/tmp"}):
-            cli.stream([sys.executable, "-I", "-c", script], "", ".", extra, events.append)
+            cli.stream([sys.executable, "-I", "-c", script], "", self.profile, extra, events.append)
         self.assertEqual(events, [{"CUDA_VISIBLE_DEVICES": "", "SLACK_BOT_TOKEN": None, "SLACK_APP_TOKEN": None,
                                    "GH_TOKEN": None, "GITHUB_TOKEN": None, "TMPDIR": "/tmp"}])
 
     def test_timeout(self):
         with patch.object(cli, "TIMEOUT_SEC", 0.1), self.assertRaises(subprocess.TimeoutExpired):
-            cli.stream([sys.executable, "-c", "import time; time.sleep(10)"], "", ".", {}, self.fail)
+            cli.stream([sys.executable, "-c", "import time; time.sleep(10)"], "", self.profile, {}, self.fail)
 
     def test_claude_result_and_resume(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -70,7 +72,7 @@ class CodexTest(unittest.TestCase):
     def test_resume_is_explicit_and_prompt_is_not_an_argument(self):
         events = []
 
-        def stream(cmd, text, cwd, env, receive):
+        def stream(cmd, text, profile, env, receive):
             self.assertEqual(cmd[-3:], ["resume", SESSION, "-"])
             self.assertNotIn("--last", cmd)
             self.assertEqual(cmd[cmd.index("--model") + 1], "gpt-6.3-astra")
@@ -79,7 +81,7 @@ class CodexTest(unittest.TestCase):
             self.assertIn("非公開", text)
             self.assertEqual(text.count("outbox/reply-C1-102.2"), 1)
             self.assertIn(self.profile.prompt, text)
-            self.assertEqual(cwd, self.work)
+            self.assertEqual(profile.work_dir, self.work)
             receive({"type": "thread.started", "thread_id": SESSION})
             receive({"type": "item.completed", "item": {"type": "agent_message", "text": "結果"}})
             receive({"type": "item.completed", "item": {"type": "agent_message", "phase": "commentary", "text": "経過"}})
@@ -94,7 +96,7 @@ class CodexTest(unittest.TestCase):
 
     def test_partial_turn_does_not_leak_an_error_or_claim_success(self):
         for kind, code in [("turn.failed", 0), ("turn.completed", 1), ("error", 0)]:
-            def stream(cmd, text, cwd, env, receive):
+            def stream(cmd, text, profile, env, receive):
                 self.assertNotIn("resume", cmd)
                 receive({"type": "thread.started", "thread_id": SESSION})
                 receive({"type": "item.completed", "item": {"type": "agent_message", "text": "途中"}})

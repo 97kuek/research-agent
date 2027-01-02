@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import UUID
 
 from . import memory_protection, prompts
-from .cli import environment, python_server, request_server, stream
+from .cli import completed_reply, environment, python_server, request_server, stream
 from .config import ATTACHMENTS_DIR, CODEX_BIN, PROFILES_DIR, ROOT_DIR, TIMEOUT_SEC
 from .guarded_shell import shell_environment
 
@@ -147,15 +147,10 @@ def run_codex(prompt, session_id, model, profile, on_event, env=None):
             failed = True
         on_event(event)
 
-    options = {"timeout": 25} if profile.name == "onboarding" else {}
-    code = stream(cmd, text, profile.work_dir, env, receive, **options)
-    # ツールが提案を保存したターンでは、本文を返さず正常終了することがある。
-    if not code and completed and not failed and not (reply or "").strip():
-        from .request_tools import has_proposal
-        if has_proposal(profile):
-            return "", session_id, False
-        reply = None
-    if code or failed or not completed or not reply:
-        log.warning("Codex turn incomplete (model=%s exit=%d completed=%s)", model, code, completed)
-        return f"Codex から最終回答を受け取れませんでした。CLI のログインと {model} の利用可否を確認してください。", session_id, True
-    return reply, session_id, False
+    code = stream(cmd, text, profile, env, receive)
+    if code == 0 and completed and not failed:
+        text = completed_reply(profile, reply)
+        if text is not None:
+            return text, session_id, False
+    log.warning("Codex turn incomplete (model=%s exit=%d completed=%s)", model, code, completed)
+    return f"Codex から最終回答を受け取れませんでした。CLI のログインと {model} の利用可否を確認してください。", session_id, True

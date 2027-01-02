@@ -484,8 +484,10 @@ def _validate(name, args, context, schemas):
         args = _schedule_args(args, context)
     _check_fields(args, props)
     if name == "propose_experiment":
+        from .experiment_command import parse
         from .slack_reader import contains_private_text
 
+        parse(args["command"], args["gpu_index"])
         message = args["start_message"]
         if contains_private_text(message) or any(c in message for c in "<>"):
             raise ValueError("開始時の案内はメンションやリンク、識別子、認証情報を含まない文にしてください。")

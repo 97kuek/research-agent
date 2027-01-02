@@ -143,8 +143,10 @@ class RequestToolsTest(unittest.TestCase):
         args = {"title": "条件を比較", "command": "python run.py", "gpu_index": 0,
                 "start_message": "集計を含めて{eta}に報告します。", "report_seconds": 120}
         context = {"report": True, "experiments": True}
-        listing, denied, invalid, proposal = self.run_stdio(
+        listing, denied, invalid, bad_command, bad_device, proposal = self.run_stdio(
             LIST, call("schedule_task", **SCHEDULE), call("propose_experiment", **{**args, "gpu_index": True}),
+            call("propose_experiment", **{**args, "command": "python -c pass"}),
+            call("propose_experiment", **{**args, "command": "python run.py --device cpu"}),
             call("propose_experiment", **args), context=context)
         self.assertEqual({t["name"] for t in listing["result"]["tools"]},
                          {"read_research_guide", "propose_experiment", "read_metrics", "read_thread",
@@ -157,6 +159,9 @@ class RequestToolsTest(unittest.TestCase):
         self.assertNotIn("propose_experiment", tools)
         self.assertIn("error", denied)
         self.assertIn("error", invalid)
+        self.assertIn("python -m", bad_command["error"]["message"])
+        self.assertIn("GPU", bad_device["error"]["message"])
+        self.assertFalse(proposal["result"]["isError"])
         self.assertEqual(read_requests(self.root, context), [{"name": "propose_experiment", "arguments": args}])
         for message in ("まもなく報告", "{eta}と{eta}", "<!channel> {eta}", "連絡先 lab@example.org {eta}"):
             with self.subTest(message=message), self.assertRaises(ValueError):

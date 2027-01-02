@@ -37,15 +37,23 @@ def environment(extra=None):
     }
 
 
-def stream(cmd, prompt, cwd, env, receive, *, timeout=None):
+def completed_reply(profile, text):
+    """正常終了時、カードなどの提案だけなら空文字、回答の欠落なら None を返す。"""
+    if text and text.strip():
+        return text
+    from .request_tools import has_proposal
+    return "" if has_proposal(profile) else None
+
+
+def stream(cmd, prompt, profile, env, receive):
     """依頼を標準入力で渡す。引数、ログ、Slack のエラー文に依頼や標準エラーを含めない。"""
-    timeout = TIMEOUT_SEC if timeout is None else min(timeout, TIMEOUT_SEC)
+    timeout = min(25, TIMEOUT_SEC) if profile.name == "onboarding" else TIMEOUT_SEC
     timed_out = threading.Event()
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as source:
         source.write(prompt)
         source.seek(0)
         with subprocess.Popen(
-            cmd, cwd=cwd, env=environment(env), stdin=source, stdout=subprocess.PIPE,
+            cmd, cwd=profile.work_dir, env=environment(env), stdin=source, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace", start_new_session=True,
         ) as proc:
             def stop():

@@ -1,4 +1,4 @@
-"""確認カード作成時と開始直前に、作業場の Python 実験を同じ条件で検査する。"""
+"""実験案の入力時に書式を検査し、カード作成時と開始直前に作業場も照合する。"""
 
 import filecmp
 import hashlib
@@ -10,9 +10,8 @@ import sys
 from pathlib import Path
 
 from . import guard
-from .config import MODELS, PROFILES_DIR, ROOT_DIR
 
-_INVALID = "実験の起動方法を確認できず、開始カードを作れませんでした。実験は始まっていません。"
+_INVALID = "command を python run.py または python -m package.module の形式に直し、実験案を再送してください。"
 _UNSAFE = "作業場の外、隠しファイル、リンクは実験に指定できません。"
 # 同じ秒に同じ長さで編集した -m の主ファイルも、確認したソースから読み直す。
 _MODULE_FLAGS = ["-B", "-X", "pycache_prefix=/dev/null"]
@@ -64,24 +63,19 @@ def _python(root):
 
 
 def _script(root, parts):
-    if len(parts) >= 2 and parts[1].endswith(".py") and not parts[1].startswith("-"):
-        return _local(root, parts[1]), parts[2:]
-    if len(parts) < 3 or parts[1] != "-m":
-        raise ValueError(_INVALID)
-    names = parts[2].split(".")
-    if not all(name.isidentifier() for name in names) or names[0] in sys.stdlib_module_names:
-        raise ValueError(_INVALID)
+    if parts[1] != "-m":
+        return _local(root, parts[1])
     # import して調べると、承認前にモジュール本体や __init__.py が実行される。
-    module = _local(root, "/".join(names))
+    module = _local(root, parts[2].replace(".", "/"))
     for package in module.relative_to(root).parents:
         if package.parts and not _local(root, package / "__init__.py").is_file():
             raise ValueError("作業場の Python パッケージを確認できませんでした。")
     if module.is_dir() and _local(root, module / "__init__.py").is_file():
-        return _local(root, module / "__main__.py"), parts[3:]
-    return _local(root, module.with_suffix(".py")), parts[3:]
+        return _local(root, module / "__main__.py")
+    return _local(root, module.with_suffix(".py"))
 
 
-def _arguments(root, args, gpu):
+def _argument_paths(args, gpu):
     # 起動側が GPU を UUID で固定するので、プログラムから見える番号は 0。
     devices = {"device": {"cuda", "cuda:0"}, "gpu": {"0"}, "gpu-id": {"0"}} if gpu else {"device": {"cpu"}}
     for i, arg in enumerate(args):
@@ -102,23 +96,47 @@ def _arguments(root, args, gpu):
         for item in (value if eq else key).split(","):
             if ":" in item and not (gpu and item == "cuda:0"):
                 raise ValueError(_INVALID)
-            _local(root, item)
+            yield item
+
+
+def parse(command: str, gpu_index: int) -> tuple[list[str], list[str], list[str]]:
+    """設定・作業場に触れず、ガード用の原形、起動形、作業場と照合する引数を返す。"""
+    if not isinstance(command, str) or not command.isprintable() or not re.fullmatch(r"""[\w ./=+,:'"-]+""", command):
+        raise ValueError(_INVALID)
+    try:
+        original = shlex.split(command)
+    except ValueError:
+        raise ValueError(_INVALID) from None
+    if original[:2] == ["uv", "run"]:
+        raise ValueError("実験の開始では uv run を使えません。環境を準備してから python で指定してください。")
+    if len(original) < 2:
+        raise ValueError(_INVALID)
+    parts = original
+    # 実験ノートからの再利用。Python 本体のパスは Bot 側で作業場と照合する。
+    if original[0].startswith("/") and original[1:3] == ["-E", "-s"]:
+        parts = ["python", *recorded_argv(original)[3:]]
+    elif original[0] not in ("python", "python3", ".venv/bin/python"):
+        raise ValueError(_INVALID)
+    if len(parts) >= 3 and parts[1] == "-m":
+        names = parts[2].split(".")
+        if not all(name.isidentifier() for name in names) or names[0] in sys.stdlib_module_names:
+            raise ValueError(_INVALID)
+        args = parts[3:]
+    elif len(parts) >= 2 and parts[1].endswith(".py") and not parts[1].startswith("-"):
+        args = parts[2:]
+    else:
+        raise ValueError(_INVALID)
+    return original, parts, list(_argument_paths(args, gpu_index >= 0))
 
 
 def prepare(profile, model: str, command: str, gpu_index: int) -> tuple[list[str], str]:
     """起動引数と主スクリプトの SHA-256 を返す。実行・承認の消費はしない。"""
+    # MCP の書式検査では Bot の .env を読み込まない。
+    from .config import MODELS, PROFILES_DIR, ROOT_DIR
+
     if type(gpu_index) is not int or not -1 <= gpu_index <= 999 or not isinstance(model, str) or model not in MODELS:
         raise ValueError("モデルまたは GPU の指定が不正です。")
-    if not isinstance(command, str) or not command.isprintable() or not re.fullmatch(r"""[\w ./=+,:'"-]+""", command):
-        raise ValueError(_INVALID)
-    try:
-        parts = shlex.split(command)
-    except ValueError:
-        raise ValueError(_INVALID) from None
-    if parts[:2] == ["uv", "run"]:
-        raise ValueError("実験の開始では uv run を使えません。環境を準備してから python で指定してください。")
-    if not parts:
-        raise ValueError(_INVALID)
+    original, parts, paths = parse(command, gpu_index)
     if not profile.research:
         raise ValueError("実験には研究用のガードが必要です。")
     if not profile.experiments:
@@ -138,20 +156,17 @@ def prepare(profile, model: str, command: str, gpu_index: int) -> tuple[list[str
             raise ValueError(_UNSAFE)
         python = _python(root)
         prefix = [python, "-E", "-s"]
-        # 実験ノートに残した起動形を再利用できる。別の仮想環境の同じ実体へのリンクは認めない。
-        original = " ".join(parts)
-        if parts[:3] == prefix:
-            parts = ["python", *recorded_argv(parts)[3:]]
-        elif parts[0] not in ("python", "python3", ".venv/bin/python"):
+        if original[0].startswith("/") and original[:3] != prefix:
             raise ValueError(_INVALID)
         if parts[0] == ".venv/bin/python" and python != str(root / parts[0]):
             raise ValueError("指定された作業場の .venv/bin/python がありません。")
         # GPU の承認だけを実験カードで扱う。入力と、起動形を戻した後の両方を調べる。
         other = [r for r in rules if not (gpu_index >= 0 and r.get("name") == "gpu")]
-        if any(guard.match(text, other) for text in {command, original, " ".join(parts)}):
+        if any(guard.match(text, other) for text in {command, " ".join(original), " ".join(parts)}):
             raise ValueError("ガードで禁止または個別の承認が必要な操作は、実験に含められません。")
-        script, args = _script(root, parts)
-        _arguments(root, args, gpu_index >= 0)
+        script = _script(root, parts)
+        for path in paths:
+            _local(root, path)
         if not script.is_file():
             raise ValueError("作業場にある実験用の Python ファイルを指定してください。")
         with script.open("rb") as source:
