@@ -92,6 +92,8 @@ class MemoryReviewTest(BotTestCase):
         self.assertEqual(self.night(), "reviewed")
         listing = memory_review.history(self.client, "U1", "C1", "lab")
         self.assertEqual(len(listing), 2)
+        with self.assertRaises(ValueError):
+            memory_review.history(self.client, "U1", "C1", "old")
         self.assertEqual(memory_review.history(self.client, "U2", "C1", "lab"), [])
         common, = memory_review.history(self.client, "U1", "C2", "lab")
         local, = [r for r in listing if r != common]

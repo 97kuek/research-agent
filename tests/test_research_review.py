@@ -431,7 +431,7 @@ class ResearchReviewTest(NightlyCase):
         self.assertEqual(item["before"], previous)
         self.assertEqual(item["action"], "edit")
         self.assertIn("Recall@5", self.agents.read_text())
-        self.assertEqual(research_memory.lessons(research_memory.documents(self.work)), {"L1": "全例で評価する。"})
+        self.assertIn("## 合意した教訓\n- 全例で評価する。\n", self.agents.read_text())
         self.night(1)
         self.turn.assert_called_once()
         profile = profiles.from_info(self.info)

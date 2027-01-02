@@ -62,32 +62,25 @@ def apply_lesson(state, work_dir, docs, owner, at, change):
     return updated
 
 
-def _access(client, owner, channel, scope):
-    store, team, current = memory.access(client, owner, channel)
-    if current != scope:
-        raise ValueError("共有先の研究が変わりました。")
-    return store, team
-
-
 def apply_shared(client, owner, channel, scope, at, change):
-    store, team = _access(client, owner, channel, scope)
+    store, team = memory.access_for_scope(client, owner, channel, scope)
     store.nightly(team, owner, channel, scope, change["action"], change["before"], change["instruction"],
                   reason=change["reason"], at=at)
 
 
 def weekly(targets, start, end):
     """管理チャンネルには期間中の未取消の件数だけを渡す。"""
-    def recent(state):
-        return [r for r in state.get("changes", []) if start <= r["at"] < end and not r["undone"]]
+    def recent_count(state):
+        return sum(1 for r in state.get("changes", []) if start <= r["at"] < end and not r["undone"])
 
-    common = recent(threadstate.get(_key()))
-    local = sum(len(recent(s)) for key, s in threadstate.channel_threads("_research_review", "scope", "changes").items()
+    common = recent_count(threadstate.get(_key()))
+    local = sum(recent_count(s) for key, s in threadstate.channel_threads("_research_review", "scope", "changes").items()
                 if s.get("scope") and targets.get(key.split(":", 1)[1]) == s["scope"])
     shared = (memory._store.shared_review_count(memory.workspace_id(), targets, start, end)
               if memory.enabled() else 0)
     if not (common or local or shared):
         return []
-    summary = f"研究の教訓 {local}件、共有事項 {shared}件、共通の指針 {len(common)}件"
+    summary = f"研究の教訓 {local}件、共有事項 {shared}件、共通の指針 {common}件"
     return ["", "*夜間の自動更新（未評価）*", summary]
 
 
@@ -99,10 +92,7 @@ def _history(client, owner, channel, scope, admin):
         for item in state.get("changes", []):
             if item["owner"] == owner or owner in config.ADMIN_USER_IDS:
                 yield item
-    if memory.enabled():
-        store, team = _access(client, owner, channel, scope)
-        yield from store.nightly_history(team, owner, channel, scope)
-        yield from store.review_history(team, owner, channel, scope)
+    yield from memory_review.history(client, owner, channel, scope)
 
 
 def _undo(client, owner, channel, scope, profile, record):
@@ -111,7 +101,7 @@ def _undo(client, owner, channel, scope, profile, record):
         memory_review.undo(client, owner, channel, scope, record["id"])
         return
     if kind == "shared":
-        store, team = _access(client, owner, channel, scope)
+        store, team = memory.access_for_scope(client, owner, channel, scope)
         store.undo_nightly(team, owner, channel, scope, {"id": record["id"]})
         return
     key = _key() if kind == "instruction" else "_research_review:" + channel

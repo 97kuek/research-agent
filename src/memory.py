@@ -102,6 +102,14 @@ def access(client, owner, channel, *others, require=None):
     return _store, _team, controls.scope(profile)
 
 
+def access_for_scope(client, owner, channel, scope):
+    """棚卸しの対象と現在の研究が一致するときだけ、履歴の参照や変更を許可する。"""
+    store, team, current = access(client, owner, channel)
+    if current != scope:
+        raise ValueError("メモリーの適用範囲が変わりました。")
+    return store, team
+
+
 @lru_cache(maxsize=128)
 def _hidden(store, team, channel):
     return store.excluded(team, channel)

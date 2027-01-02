@@ -17,22 +17,18 @@ def _key(team, owner, scope):
     return "_memory_review:" + fingerprint([team, owner, scope])
 
 
-def _access(client, owner, channel, scope):
-    store, team, current = memory.access(client, owner, channel)
-    if scope != current:
-        raise ValueError("メモリーの適用範囲が変わりました。")
-    return store, team
-
-
 def history(client, owner, channel, scope):
+    """共有事項と本人の整理履歴を同じ権限で取得する。個人分は件数のみ。"""
     if not memory.enabled():
         return []
-    store, team = _access(client, owner, channel, scope)
-    return store.review_history(team, owner, channel, scope)
+    store, team = memory.access_for_scope(client, owner, channel, scope)
+    changes = store.nightly_history(team, owner, channel, scope)
+    changes.extend(store.review_history(team, owner, channel, scope))
+    return changes
 
 
 def undo(client, owner, channel, scope, change_id):
-    store, team = _access(client, owner, channel, scope)
+    store, team = memory.access_for_scope(client, owner, channel, scope)
     targets, versions = store.undo_review(team, owner, channel, scope, change_id)
     # 本人が戻した内容を、次の晩にそのまま整理し直すのを防ぐ。
     threadstate.update(_key(team, owner, targets), fingerprint=fingerprint(versions))

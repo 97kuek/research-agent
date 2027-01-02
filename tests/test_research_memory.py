@@ -18,11 +18,12 @@ class AutoLessonsTest(unittest.TestCase):
         return memory.apply_auto_lesson(self.work, digest, action, before, after)
 
     def test_only_automatic_lessons_can_change_and_be_reverted(self):
-        original = "## 合意した教訓\r\n\r\n- 本人が決めた基準\r\n\r\n## 夜間の棚卸し\r\n"
+        agreed = "## 合意した教訓\r\n\r\n- 本人が決めた基準\r\n\r\n"
+        original = agreed + "## 夜間の棚卸し\r\n"
         self.file.write_bytes(original.encode())
         self.apply("add", "", "比較相手を明記")
         docs = self.apply("add", "", "標本数も表示")
-        self.assertEqual(memory.lessons(docs), {"L1": "本人が決めた基準"})
+        self.assertTrue(docs[memory.FILE].startswith(agreed))
         self.assertEqual(set(memory.auto_lessons(docs).values()), {"比較相手を明記", "標本数も表示"})
         self.assertIn("未評価", docs[memory.FILE])
         self.assertNotIn("\n", docs[memory.FILE].replace("\r\n", ""))

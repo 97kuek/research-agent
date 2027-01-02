@@ -237,15 +237,6 @@ def _section(lines):
     return heading, entries, end
 
 
-def lessons(docs):
-    try:
-        _, entries, _ = _section(docs.get(FILE, "").splitlines(keepends=True))
-    except ValueError:
-        return {}
-    unique = (text for text, i in entries.items() if i is not None)
-    return {f"L{i}": text for i, text in enumerate(unique, 1)}
-
-
 def _validate_lesson(action, before, lesson):
     if (action not in ("add", "edit", "delete") or not isinstance(before, str)
             or not isinstance(lesson, str) or (action == "add") != (before == "")
