@@ -3,6 +3,7 @@
 import errno
 import hashlib
 import json
+import mmap
 import sqlite3
 import tempfile
 import unittest
@@ -53,6 +54,21 @@ class ExperimentRecordsTest(unittest.TestCase):
 
     def test_pages_and_figures_recheck_saved_measurements_and_completion(self):
         args = self.recorded()
+        checked = {}
+        # 同じページへの再書き込みではファイルの時刻が変わらないことがある。
+        for path in (self.log, self.db):
+            with self.subTest(path=path.name), path.open("r+b") as file, mmap.mmap(file.fileno(), 0) as mapped:
+                index = mapped.find(b"91.20")
+                self.assertGreaterEqual(index, 0)
+                mapped[index] = ord("9")
+                metric_page(*args, checked=checked)
+                mapped[index] = ord("8")
+                with self.assertRaises(ValueError):
+                    metric_page(*args, checked=checked)
+                mapped[index] = ord("9")
+        with patch("src.experiment_records._MAX_SNAPSHOT_BYTES", 0):
+            self.assertEqual(metric_page(*args, checked=checked), metric_page(*args))
+        metric_page(*args, checked=checked)
         _, _, run, _ = args
         for read in (figure_data, metric_page):
             self.assertTrue(read(*args))
@@ -65,7 +81,7 @@ class ExperimentRecordsTest(unittest.TestCase):
                 db.execute("UPDATE metrics SET value=999, raw_line=?", (raw,))
             for verified in (None, digest):
                 with self.subTest(raw=raw, verified=verified), self.assertRaises(ValueError):
-                    metric_page(*args, verified_digest=verified)
+                    metric_page(*args, verified_digest=verified, checked=checked)
 
         # 測定値だけを元に戻し、終了状態の不一致を独立に確認する。
         with closing(sqlite3.connect(self.db)) as db, db:

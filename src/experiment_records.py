@@ -35,6 +35,8 @@ _SCHEMA = (
 _INVALID = "作業場の EXPERIMENTS.sqlite3 を実験ノートとして確認できません。"
 _MISMATCH = "実験ノートと実験の出力ログを照合できません。"
 MAX_FIGURE_POINTS = 100_000
+# SQLite の読み取り中に一時的に複製するノートの上限。照合後はハッシュだけを残す。
+_MAX_SNAPSHOT_BYTES = 16 * 1024**2
 
 
 class NotebookBusy(ValueError):
@@ -136,19 +138,28 @@ def _output_log(folder, run):
     return folder / "output.log"
 
 
-def _measurements(log, collect):
+@contextmanager
+def _open_log(log):
     try:
         fd = os.open(log, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except FileNotFoundError:
-        return None, None, None
-    digest = hashlib.sha256()
-    # 解析にも実験ノートと同じバイト列を渡す。ファイル名をたどり直さない。
-    tail = deque(maxlen=12_000)
-    invalid = number = 0
+        yield None
+        return
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError("実験ログのファイルを確認できません。")
+        yield source
+
+
+def _measurements(log, collect):
+    digest = hashlib.sha256()
+    # 解析にも実験ノートと同じバイト列を渡す。ファイル名をたどり直さない。
+    tail = deque(maxlen=12_000)
+    invalid = number = 0
+    with _open_log(log) as source:
+        if source is None:
+            return None, None, None
         while line := source.readline(4097):
             number += 1
             digest.update(line)
@@ -250,8 +261,9 @@ def record(work_dir: Path, key: str, run: dict, folder: Path, *,
 
 
 def metric_page(work_dir: Path, key: str, run: dict, folder: Path, *,
-                metric=None, unit=None, after_line=0, limit=100, verified_digest=None, groups=None, nightly=False):
-    """終了分析には作図と同じ測定値を渡す。ノートから値を取り直す場合はログと全行照合する。"""
+                metric=None, unit=None, after_line=0, limit=100, verified_digest=None, groups=None, nightly=False,
+                checked=None):
+    """終了分析には作図と同じ測定値を渡す。過去の測定値は依頼内で初回と変更時に全行照合する。"""
     nightly = nightly or verified_digest is not None
 
     def matches(name, label):
@@ -277,8 +289,10 @@ def metric_page(work_dir: Path, key: str, run: dict, folder: Path, *,
         def collect(point):
             if len(rows) <= limit and point[0] > after_line and matches(point[1], point[3]):
                 rows.append(point)
+            return len(rows) > limit
 
-        _, invalid, digest = _verify(work_dir, key, run, folder, collect, report=not nightly, diagnostics=True)
+        _, invalid, digest = _verify(work_dir, key, run, folder, collect, report=not nightly, diagnostics=True,
+                                     checked=checked, after_line=after_line)
         if nightly and (invalid or verified_digest is not None and digest != verified_digest):
             raise ValueError(_MISMATCH)
     result = {"invalid_metrics": invalid, "rows": [
@@ -297,8 +311,17 @@ def read_metrics(work_dir: Path, key: str, run: dict, folder: Path, **args) -> s
     return json.dumps(metric_page(work_dir, key, run, folder, **args), ensure_ascii=False, allow_nan=False)
 
 
-def _verify(work_dir, key, run, folder, collect, *, report, diagnostics=False):
-    """ログと実験ノートの全行を照合する。呼び出し元は照合が終わってから集計を使う。"""
+def _notebook_digest(db):
+    """同じ読み取りトランザクションの内容を照合する。大きなノートは対象の実験だけ全行照合する。"""
+    pages = db.execute("PRAGMA page_count").fetchone()[0]
+    size = db.execute("PRAGMA page_size").fetchone()[0]
+    if pages * size > _MAX_SNAPSHOT_BYTES or not hasattr(db, "serialize"):
+        return None
+    return hashlib.sha256(db.serialize()).digest()
+
+
+def _verify(work_dir, key, run, folder, collect, *, report, diagnostics=False, checked=None, after_line=0):
+    """終了状態は毎回検査し、同じ依頼の同じ版を再読する場合だけ全行照合を省く。"""
     try:
         log = _output_log(folder, run)
         with _database(work_dir, readonly=True) as db:
@@ -306,20 +329,38 @@ def _verify(work_dir, key, run, folder, collect, *, report, diagnostics=False):
             code = experiment["exit_code"]
             if not report and code != 0:
                 raise ValueError(_MISMATCH)
-            rows = db.execute("""
-                SELECT line_no, name, value, unit, raw_line FROM metrics WHERE thread_key=? ORDER BY line_no
-            """, (key,))
+            version = _notebook_digest(db) if checked is not None else None
+            if version and checked.get(key) == version:
+                # メモリマップ経由の書き換えなど、更新時刻に表れない変更も検出する。
+                with _open_log(log) as source:
+                    digest = hashlib.file_digest(source, "sha256").hexdigest() if source else None
+                    if digest != experiment["output_sha256"]:
+                        raise ValueError(_MISMATCH)
+                # 照合済みの原文から読むと 1.0 等も SQLite の数値変換前の型で返せる。
+                rows = db.execute("""
+                    SELECT line_no, raw_line FROM metrics WHERE thread_key=? AND line_no>? ORDER BY line_no
+                """, (key, after_line))
+                for number, raw in rows:
+                    if collect((number, *_metric(raw.encode())[:3])):
+                        break
+                tail, invalid = None, experiment["invalid_metrics"]
+            else:
+                rows = db.execute("""
+                    SELECT line_no, name, value, unit, raw_line FROM metrics WHERE thread_key=? ORDER BY line_no
+                """, (key,))
 
-            def verify(row):
-                if next(rows, None) != row:
+                def verify(row):
+                    if next(rows, None) != row:
+                        raise ValueError(_MISMATCH)
+                    if code == 0 or diagnostics:
+                        collect(row[:4])
+
+                digest, invalid, tail = _measurements(log, verify)
+                if ((digest, invalid) != (experiment["output_sha256"], experiment["invalid_metrics"])
+                        or next(rows, None) is not None):
                     raise ValueError(_MISMATCH)
-                if code == 0 or diagnostics:
-                    collect(row[:4])
-
-            digest, invalid, tail = _measurements(log, verify)
-            if ((digest, invalid) != (experiment["output_sha256"], experiment["invalid_metrics"])
-                    or next(rows, None) is not None):
-                raise ValueError(_MISMATCH)
+            if version:
+                checked[key] = version
             return tail, invalid, digest
     except (OSError, sqlite3.Error, RuntimeError) as exc:
         raise ValueError(_MISMATCH) from exc

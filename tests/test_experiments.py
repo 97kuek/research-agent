@@ -558,7 +558,8 @@ class ExperimentTest(unittest.TestCase):
                    gpu_index=-1, uuid=None, phase="sent", started=91, ended=95, code=0)
         key = "C1:90.1"
         folder = self.root / "experiments" / run["id"]
-        self.write_exit(folder, 'METRIC {"name":"accuracy","value":83,"unit":"%"}\n')
+        self.write_exit(folder, 'METRIC {"name":"accuracy","value":83,"unit":"%"}\n'
+                                'METRIC {"name":"accuracy","value":84.0,"unit":"%"}\n')
         experiment_records.record(self.work, key, run, folder, code=0, finished=True)
         threadstate.update(key, experiment=run)
         hidden = {"C1:91.1": dict(ended=96), "C1:92.1": dict(phase="recording"),
@@ -572,13 +573,27 @@ class ExperimentTest(unittest.TestCase):
                 history.metrics(thread_key=other)
         self.assertEqual([r["thread_key"] for r in history.search()["matches"]], [key])
         self.assertTrue(history.used)
-        page = history.metrics(thread_key=key, metric="ACCU")
-        self.assertEqual([r["value"] for r in page["rows"]], [83])
-        self.assertFalse({"command", "permalink", "output_sha256"} & page.keys())
-        self.assertTrue(history.valid())
+        with mock.patch.object(experiment_records, "_measurements", wraps=experiment_records._measurements) as scan:
+            page = history.metrics(thread_key=key, metric="ACCU", limit=1)
+            self.assertEqual([r["value"] for r in page["rows"]], [83])
+            self.assertFalse({"command", "permalink", "output_sha256"} & page.keys())
+            second = history.metrics(thread_key=key, after_line=page["next_after_line"], unit="%")
+            self.assertEqual([r["value"] for r in second["rows"]], [84.0])
+            self.assertIsInstance(second["rows"][0]["value"], float)
+            self.assertEqual(scan.call_count, 1)
+            self.assertTrue(history.valid())  # 保存前に全行照合する。
+            self.assertEqual(scan.call_count, 2)
         with mock.patch.object(config, "ALLOWED_USER_IDS", {"U1"}):
+            with self.assertRaises(ValueError):
+                history.metrics(thread_key=key)
             self.assertFalse(history.valid())
-        (folder / "output.log").write_text("変更済み")
+        log = folder / "output.log"
+        replacement = folder / "replacement"
+        replacement.write_bytes(log.read_bytes().replace(b"83", b"93"))
+        shutil.copystat(log, replacement)
+        replacement.replace(log)
+        with self.assertRaises(ValueError):
+            history.metrics(thread_key=key)
         self.assertFalse(history.valid())
 
     def test_report_can_page_through_measurements_with_shared_memory(self):

@@ -32,6 +32,7 @@ class History:
         self.used = False
         self._sources = {}
         self._digests = {}
+        self._checked = {}
 
     def _eligible(self, key, run):
         if (not key.startswith(self.channel + ":")
@@ -96,7 +97,7 @@ class History:
     def metrics(self, thread_key, **args):
         past = self._get(thread_key)
         page = experiment_records.metric_page(self.work_dir, thread_key, past, _folder(past),
-                                              nightly=self.until is not None, **args)
+                                              nightly=self.until is not None, checked=self._checked, **args)
         if self.until is not None:
             digest = page.pop("output_sha256")
             if self._digests.setdefault(thread_key, digest) != digest:
