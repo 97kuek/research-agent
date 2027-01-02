@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from slack_sdk.errors import SlackApiError
 
-from bot_case import config, discover_notion
+from bot_case import config, discover_notion, require_local_socket
 from src import controls, notion, profiles, prompts, request_tools, scheduler, sessions
 from src import threadstate, weekly_report, workspace
 from src.turn import serve_tools
@@ -82,15 +82,19 @@ class SchedulerTest(SchedulerCase):
         self.assertEqual(cli.call_args.args[2], fixed)
         self.assertEqual(json.loads((self.root / "usage.jsonl").read_text())["model"], fixed)
 
-    def test_weekly_totals_go_only_to_admin_and_details_stay_in_the_original_research(self):
+    def weekly_channels(self, *channels):
         self.store.change(self.job["id"], 1, "U1", "C1", "100.1", "delete", self.start)
-        scope = self.params["scope"]
         self.enterContext(mock.patch.multiple(config, ADMIN_CHANNEL_ID="C9", ADMIN_USER_IDS={"U1"}))
+        self.lookup.side_effect = lambda info: profiles.load("default") if info["id"] == "C9" else self.profile
+        for channel in channels:
+            self.store.remember_inviter(channel, "U1", self.params["scope"])
+
+    def test_weekly_totals_go_only_to_admin_and_details_stay_in_the_original_research(self):
+        require_local_socket(self.root)
+        self.weekly_channels("C1", "C2", "C3")
+        scope = self.params["scope"]
         self.client.conversations_info.side_effect = lambda channel: {
             "channel": dict(self.info, id=channel, is_ext_shared=channel == "C3" or self.info["is_ext_shared"])}
-        self.lookup.side_effect = lambda info: (profiles.load("default") if info["id"] == "C9" else self.profile)
-        for channel in ("C1", "C2", "C3"):
-            self.store.remember_inviter(channel, "U1", scope)
         with mock.patch.object(weekly_report.time, "time", return_value=self.start):
             weekly_report.sync(self.client, self.store)
             weekly_report.sync(self.client, self.store)
@@ -169,9 +173,7 @@ class SchedulerTest(SchedulerCase):
         self.assertEqual(self.store.list("U1", "C9")[0]["last_status"], "sent")
 
     def test_weekly_rechecks_admin_and_retries_only_transient_source_errors(self):
-        self.store.change(self.job["id"], 1, "U1", "C1", "100.1", "delete", self.start)
-        self.enterContext(mock.patch.multiple(config, ADMIN_CHANNEL_ID="C9", ADMIN_USER_IDS={"U1"}))
-        self.lookup.side_effect = lambda info: profiles.load("default") if info["id"] == "C9" else self.profile
+        self.weekly_channels("C1", "C2")
         problem = TimeoutError()
 
         def info(channel):
@@ -180,8 +182,6 @@ class SchedulerTest(SchedulerCase):
             return {"channel": dict(self.info, id=channel)}
 
         self.client.conversations_info.side_effect = info
-        for channel in ("C1", "C2"):
-            self.store.remember_inviter(channel, "U1", self.params["scope"])
         with mock.patch.object(weekly_report.time, "time", return_value=self.start):
             weekly_report.sync(self.client, self.store)
         old, = self.store.list("U1", "C9")
@@ -216,7 +216,7 @@ class SchedulerTest(SchedulerCase):
         self.assertIn("weekly_report.sync failed (OperationalError)", logs.output[0])
         self.assertNotIn("internal", logs.output[0])
 
-    def test_each_run_uses_a_fresh_session_and_outbox(self):
+    def test_fresh_sessions_and_outboxes_never_follow_a_workspace_change(self):
         key = sessions.thread_key("C1", "100.1")
         sessions.save(key, "manual-session", "codex")
         threadstate.update(key, model="astra", effort="medium", brief="対話の内容")
@@ -248,6 +248,10 @@ class SchedulerTest(SchedulerCase):
         self.assertEqual(sessions.get(key)["codex"]["id"], "manual-session")
         self.prepare(offset=86400)
         self.assertNotEqual(self.turn.call_args.args[1].edit_dir, outbox)
+        self.lookup.return_value = replace(self.profile, work_dir=self.root / "other")
+        self.deliver(self.store.take_ready(self.due + 86400))
+        self.post.assert_called_once()
+        self.upload.assert_called_once()
 
     def test_scheduled_paper_history_defaults_to_delivery_thread_and_rechecks_channel_access(self):
         run = self.store.claim(self.start)
@@ -308,11 +312,6 @@ class SchedulerTest(SchedulerCase):
         self.client.conversations_info.assert_not_called()
         self.assertFalse(self.store.current(run["run_id"]))
         self.assertIsNone(self.store.take_ready(self.due))
-
-    def test_workspace_changed_after_preparation(self):
-        ready = self.prepare_delivery()
-        self.lookup.return_value = replace(self.profile, work_dir=self.root / "other")
-        self.assert_delivery_blocked(ready)
 
     def test_internal_result_is_withheld_when_channel_becomes_shared(self):
         ready = self.prepare_delivery()
@@ -621,11 +620,15 @@ class ScheduledNotionTest(SchedulerCase):
         self.api.schema.assert_called_with(self.papers.source_id)
         self.turn.assert_called_once()
 
-    def test_access_changed_during_notion_verification_blocks_delivery(self):
+    def test_access_changed_before_or_during_notion_verification_blocks_delivery(self):
         self.schedule("read:" + self.papers.key)
+        ready = self.prepare_delivery()
+        self.info["is_ext_shared"] = True
+        self.assert_delivery_blocked(ready)
+        self.api.schema.assert_not_called()
         changes = {"Slack": lambda _: self.info.update(is_ext_shared=True),
                    "Notion": lambda _: config.NOTION_TOKENS.clear()}
-        for day, (name, change) in enumerate(changes.items()):
+        for day, (name, change) in enumerate(changes.items(), 1):
             with self.subTest(revoked=name):
                 self.info["is_ext_shared"] = False
                 self.api.schema.reset_mock()
@@ -634,9 +637,3 @@ class ScheduledNotionTest(SchedulerCase):
                 self.prepare(offset)
                 self.assert_delivery_blocked(self.store.take_ready(self.due + offset))
                 self.api.schema.assert_called_once_with(self.papers.source_id)
-
-    def test_external_sharing_enabled_after_preparation_blocks_delivery(self):
-        self.schedule("read:" + self.papers.key)
-        ready = self.prepare_delivery()
-        self.info["is_ext_shared"] = True
-        self.assert_delivery_blocked(ready)

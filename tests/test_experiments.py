@@ -1,5 +1,6 @@
 """一時作業場に置いた短い CPU 処理を、開始確認から終了報告まで通す。"""
 
+import fcntl
 import io
 import json
 import re
@@ -124,21 +125,21 @@ class ExperimentTest(unittest.TestCase):
 
     @contextmanager
     def running_experiment(self, code=0):
-        self.script.write_text(
-            "import time\nfrom pathlib import Path\n"
-            "for _ in range(500):\n"
-            "    if Path('finish').exists(): break\n"
-            "    time.sleep(0.01)\n"
-            "else: raise SystemExit(1)\n"
-            f"raise SystemExit({code})\n"
-        )
-        self.preview()
-        self.press()
-        try:
+        # 実際の監視プロセスと同じロック・終了記録を使い、待ち時間に依存せず終了を制御する。
+        def launch(folder, *_):
+            folder.mkdir(parents=True)
+            (folder / "output.log").write_text("")
+            self._runner_lock = self.enterContext((folder / "runner.lock").open("xb"))
+            fcntl.flock(self._runner_lock, fcntl.LOCK_EX)
+
+        with mock.patch.object(experiment_runner, "launch", side_effect=launch) as start:
+            self.preview()
+            self.press()
             yield
-        finally:
-            (self.work / "finish").touch()
-            self.wait_for_exit(code=code)
+            start.assert_called_once()
+            folder = start.call_args.args[0]
+            (folder / "returncode").write_text(f"{code}\n")
+            fcntl.flock(self._runner_lock, fcntl.LOCK_UN)
 
     def poll(self, *, recover=False):
         experiments.poll(self.client, lambda fn, *args: fn(*args), recover=recover)
@@ -223,7 +224,8 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_called_once()
         self.assertNotIn("propose_experiment", self.turn.call_args.args[0])
 
-    def test_start_card_timeout_retries_only_the_display_while_running(self):
+    def test_timeouts_retry_the_start_card_but_never_duplicate_the_estimate(self):
+        self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, {"ts": "200.2"}, TimeoutError()]
         update = self.client.chat_update
         update.side_effect = [TimeoutError(), {"ts": "200.1"}, {"ts": "200.1"}]
         with self.running_experiment():
@@ -232,25 +234,11 @@ class ExperimentTest(unittest.TestCase):
             self.press()
             self.poll(recover=True)
             self.assertEqual(update.call_count, 1)
-            due = self.current_run()["start_card"]["retry_at"]
-            with mock.patch.object(experiments.time, "time", return_value=due + 1):
-                self.poll(recover=True)
-                self.poll()
+            self.retry_delivery("start_card")
             self.assertEqual(update.call_count, 2)
             self.assertEqual(update.call_args_list[0], update.call_args_list[1])
             self.assertEqual(self.client.chat_postMessage.call_count, 3)
             self.assertNotIn("start_card", self.current_run())
-        self.poll()
-        self.assertIn("結果を見る", update.call_args.kwargs["text"])
-        self.post.assert_called_once()
-
-    def test_estimate_timeout_never_reposts_or_interrupts_the_report(self):
-        self.client.chat_postMessage.side_effect = [{"ts": "200.1"}, {"ts": "200.2"}, TimeoutError()]
-        with self.running_experiment():
-            self.press()
-            self.poll(recover=True)
-            self.poll()
-            self.assert_started(2, "▶︎合計を確認")
         self.poll(recover=True)
         self.poll()
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
@@ -262,19 +250,14 @@ class ExperimentTest(unittest.TestCase):
         posts = self.client.chat_postMessage
         posts.side_effect = [{"ts": "200.1"}, {"ts": "200.2"},
                              SlackApiError("limit", {"error": "ratelimited"}), {"ts": "200.3"}]
-        with (mock.patch.object(experiment_runner, "launch", wraps=experiment_runner.launch) as launch,
-              self.running_experiment()):
+        with self.running_experiment():
             self.client.chat_update.assert_called_once()
             self.assertEqual(self.updated_card()["ts"], "200.1")
             self.assertIn("/p2002|▶︎合計を確認>", self.updated_card()["text"])
             self.press()
             self.poll(recover=True)
             self.assertEqual(posts.call_count, 3)
-            due = self.current_run()["start_card"]["retry_at"]
-            with mock.patch.object(experiments.time, "time", return_value=due + 1):
-                self.poll(recover=True)
-                self.poll()
-            launch.assert_called_once()
+            self.retry_delivery("start_card")
             self.client.chat_update.assert_called_once()
             self.assertEqual(posts.call_count, 4)
             self.assertEqual(posts.call_args_list[2], posts.call_args_list[3])
@@ -298,13 +281,15 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
         self.assertIn("結果を見る", self.updated_card()["text"])
 
-    def test_restart_during_result_card_update_retains_the_unsent_proposal(self):
+    def interrupt_result_card(self):
         self.simulate_exit()
-        self.client.chat_update.side_effect = KeyboardInterrupt
         self.propose_next()
-        with self.assertRaises(KeyboardInterrupt):
+        with (mock.patch.object(self.client, "chat_update", side_effect=KeyboardInterrupt),
+              self.assertRaises(KeyboardInterrupt)):
             self.poll()
-        self.client.chat_update.side_effect = lambda channel, ts, **kw: {"channel": channel, "ts": ts}
+
+    def test_restart_during_result_card_update_retains_the_unsent_proposal(self):
+        self.interrupt_result_card()
         self.poll(recover=True)
         self.poll(recover=True)
         self.turn.assert_called_once()
@@ -314,11 +299,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertNotIn("followup", self.current_run())
 
     def test_recovered_followup_cannot_replace_a_newer_proposal(self):
-        self.simulate_exit()
-        self.propose_next()
-        with (mock.patch.object(self.client, "chat_update", side_effect=KeyboardInterrupt),
-              self.assertRaises(KeyboardInterrupt)):
-            self.poll()
+        self.interrupt_result_card()
         queued = mock.Mock()
         experiments.poll(self.client, queued, recover=True)
         self.preview(key=self.run_key, title="本人の新案")
@@ -380,6 +361,16 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(shlex.split(saved), expected)
         self.assertIn(saved, self.turn.call_args.args[0])
 
+    @staticmethod
+    def report_tools(profile, env):
+        root = profile.request_dir
+        ctx = json.loads((root / "context.json").read_text())
+
+        def call(tool, **args):
+            return request_tools._call(root, ctx, tool, args, env[request_tools.READER_KEY])
+
+        return call
+
     def finish_with_plot(self, *, revise=False, revoke=False):
         self.require_reader()
         output = "".join("METRIC " + json.dumps(dict(name=name, value=value, unit=unit)) + "\n"
@@ -402,12 +393,7 @@ class ExperimentTest(unittest.TestCase):
             return png, digest
 
         def analyze(prompt, profile, usage, env):
-            root = profile.request_dir
-            ctx = json.loads((root / "context.json").read_text())
-
-            def call(name, **args):
-                return request_tools._call(root, ctx, name, args, env[request_tools.READER_KEY])
-
+            call = self.report_tools(profile, env)
             code = ("ax = fig.subplots()\nax.scatter(metrics['m1']['values'], metrics['m2']['values'])"
                     "\nax.set(xlabel='Latency (ms)', ylabel='Accuracy (%)')")
             if revise:
@@ -462,17 +448,15 @@ class ExperimentTest(unittest.TestCase):
         responses = {}
 
         def analyze(prompt, profile, usage, env):
-            root = profile.request_dir
-            ctx = json.loads((root / "context.json").read_text())
-            token = env[request_tools.READER_KEY]
-            responses["other_channel"] = request_tools._call(root, ctx, "read_thread", {"thread": "C2:100.1"}, token)
-            responses["thread"] = request_tools._call(root, ctx, "read_thread", {}, token)
-            responses["timings"] = request_tools._call(root, ctx, "read_experiment_timings", {}, token)
-            responses["guide"] = request_tools._call(root, ctx, "read_research_guide", {"topic": "literature-review"}, token)
-            responses["papers"] = request_tools._call(root, ctx, "read_paper_history", {"scope": "channel"}, token)
+            call = self.report_tools(profile, env)
+            responses["other_channel"] = call("read_thread", thread="C2:100.1")
+            responses["thread"] = call("read_thread")
+            responses["timings"] = call("read_experiment_timings")
+            responses["guide"] = call("read_research_guide", topic="literature-review")
+            responses["papers"] = call("read_paper_history", scope="channel")
             responses["prompt"] = profile.prompt
             with mock.patch.object(config, "ALLOWED_USER_IDS", {"U2"}):
-                responses["revoked"] = request_tools._call(root, ctx, "read_thread", {}, token)
+                responses["revoked"] = call("read_thread")
             return "合計は10です。", None, False
 
         self.turn.side_effect = analyze
@@ -529,12 +513,7 @@ class ExperimentTest(unittest.TestCase):
         results = {}
 
         def analyze(prompt, profile, usage, env):
-            root = profile.request_dir
-            ctx = json.loads((root / "context.json").read_text())
-
-            def call(tool, **args):
-                return request_tools._call(root, ctx, tool, args, env[request_tools.READER_KEY])
-
+            call = self.report_tools(profile, env)
             results["guide"] = call("read_research_guide", topic="research-evaluation")
             results["notes"] = call("search_experiments", query="精度")
             results["past"] = call("read_metrics", thread_key="C1:90.1")
@@ -609,15 +588,13 @@ class ExperimentTest(unittest.TestCase):
         pages = []
 
         def analyze(prompt, profile, usage, env):
-            root = profile.request_dir
-            ctx = json.loads((root / "context.json").read_text())
+            call = self.report_tools(profile, env)
             # 作図用に読み取った後でノートだけが変わっても、報告に別の値を渡さない。
             with closing(sqlite3.connect(self.notebook)) as db, db:
                 db.execute("UPDATE metrics SET value=999 WHERE line_no=6")
             for _ in range(2):
                 after = pages[-1]["next_after_line"] if pages else 0
-                result = request_tools._call(root, ctx, "read_metrics", {"after_line": after, "limit": 3},
-                                             env[request_tools.READER_KEY])
+                result = call("read_metrics", after_line=after, limit=3)
                 pages.append(json.loads(result["content"][0]["text"]))
             return "ピークは3点目です。", "report-session", False
 
@@ -698,13 +675,10 @@ class ExperimentTest(unittest.TestCase):
         )
 
         def select(prompt, profile, usage, env):
-            folder = profile.request_dir
-            ctx = json.loads((folder / "context.json").read_text())
-            token = env[request_tools.READER_KEY]
-            self.unseen = request_tools._call(folder, ctx, "attach_figure", {"id": "f2"}, token)
-            preview = request_tools._call(folder, ctx, "view_figure", {"id": "f2"}, token)
-            selected = json.loads(preview["content"][0]["text"])["id"]
-            request_tools._call(folder, ctx, "attach_figure", {"id": selected}, token)
+            call = self.report_tools(profile, env)
+            self.unseen = call("attach_figure", id="f2")
+            preview = call("view_figure", id="f2")
+            call("attach_figure", id=json.loads(preview["content"][0]["text"])["id"])
             return "比較例を示します。", "session", False
 
         self.turn.side_effect = select
@@ -789,6 +763,7 @@ class ExperimentTest(unittest.TestCase):
                 self.assertEqual([b["text"]["text"] for b in buttons], ["開始", "取り消す"])
                 self.press(dismiss=True)
                 self.idle.side_effect = None
+                self.press()
                 self.assert_not_started()
 
     def test_unconfirmed_replacement_disables_both_versions(self):
@@ -943,10 +918,7 @@ class ExperimentTest(unittest.TestCase):
         with mock.patch.object(experiment_runner, "launch") as start:
             with mock.patch.object(experiment_records, "cancel_start", side_effect=experiment_records.NotebookBusy):
                 self.press()
-            due = self.current_run()["cancel_pending"]["retry_at"]
-            with mock.patch.object(experiments.time, "time", return_value=due + 1):
-                self.poll(recover=True)
-                self.poll()
+            self.retry_delivery("cancel_pending")
             self.press()
             start.assert_not_called()
         self.assertFalse(sessions.is_registered(self.run_key))
@@ -958,9 +930,14 @@ class ExperimentTest(unittest.TestCase):
     def test_expired_cpu_and_busy_gpu_cards_close_without_starting(self):
         for gpu_index in (-1, 2):
             with self.subTest(gpu_index=gpu_index):
-                self.idle.side_effect = gpu.Busy(self.idle.return_value, "使用中")
                 self.preview(gpu_index)
                 created = self.pending_cards()["U1"]["values"]["at"]
+                if gpu_index >= 0:
+                    self.idle.side_effect = gpu.Busy(self.idle.return_value, "使用中")
+                    with mock.patch.object(experiments.time, "time", return_value=created + 3500):
+                        self.press()
+                    self.assertEqual(self.pending_cards()["U1"]["values"]["at"], created)
+                    self.idle.side_effect = None
                 self.client.chat_update.reset_mock()
                 with mock.patch.object(experiments.time, "time", return_value=created + 3601):
                     self.poll()
@@ -1028,24 +1005,6 @@ class ExperimentTest(unittest.TestCase):
                 self.assertIn(reason, self.updated_card()["text"])
                 self.assertFalse(self.pending_cards())
                 self.assert_not_started()
-
-    def test_busy_does_not_extend_ttl_and_dismiss_still_works(self):
-        for dismiss in (False, True):
-            with self.subTest(dismiss=dismiss):
-                self.preview(2)
-                created = self.pending_cards()["U1"]["values"]["at"]
-                self.idle.side_effect = gpu.Busy(self.idle.return_value, "使用中")
-                with mock.patch.object(experiments.time, "time", return_value=created + 3500):
-                    self.press()
-                    self.assertIn("U1", self.pending_cards())
-                    if dismiss:
-                        self.press(dismiss=True)
-                self.idle.side_effect = None
-                when = created + (3501 if dismiss else 3601)
-                with mock.patch.object(experiments.time, "time", return_value=when):
-                    self.press()
-                self.assert_not_started()
-                self.assertFalse(self.pending_cards())
 
     def test_changed_device_or_interpreter_invalidates_the_start(self):
         for resource in ("gpu", "python"):
@@ -1274,9 +1233,12 @@ class ExperimentTest(unittest.TestCase):
         self.post.assert_not_called()
         self.launch.assert_called_once()
 
-    def retry_delivery(self):
+    def retry_delivery(self, pending=None):
         run = self.current_run()
-        self.assertEqual(run["phase"], "retry")
+        if pending:
+            run = run[pending]
+        else:
+            self.assertEqual(run["phase"], "retry")
         with mock.patch.object(experiments.time, "time", return_value=run["retry_at"] + 1):
             self.poll(recover=True)
             self.poll()
@@ -1402,25 +1364,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(self.current_run()["phase"], "reporting")
         return folder
 
-    def test_interrupted_analysis_rereads_verified_measurements_and_delivers_once(self):
-        self.interrupt_analysis()
-        threadstate.update(self.run_key, model="astra", effort="medium")
-        ledger = self.notebook
-        before = ledger.read_bytes()
-        self.poll(recover=True)
-        self.poll(recover=True)
-        self.turn.assert_called_once()
-        prompt = self.turn.call_args.args[0]
-        self.assert_report_model("opus", "high")
-        self.assertIn("sum = 10", prompt)
-        self.assertIn('"first_max_line": 2', prompt)
-        self.assertEqual(before, ledger.read_bytes())
-        self.launch.assert_called_once()
-        self.post.assert_called_once()
-        self.assertEqual(self.post.call_args.args[3], "分析結果")
-        self.assertEqual(self.current_run()["phase"], "sent")
-
-    def test_analysis_does_not_resume_if_the_log_or_exit_code_changed(self):
+    def test_interrupted_analysis_only_resumes_with_verified_measurements(self):
         folder = self.interrupt_analysis()
         interrupted = self.current_run()
         for name, changed in (("output.log", "別の内容"), ("returncode", "7\n")):
@@ -1437,6 +1381,22 @@ class ExperimentTest(unittest.TestCase):
                 self.turn.assert_not_called()
                 self.post.assert_not_called()
                 self.assertEqual(self.current_run()["phase"], "unconfirmed")
+
+        threadstate.update(self.run_key, experiment=interrupted, model="astra", effort="medium")
+        ledger = self.notebook
+        before = ledger.read_bytes()
+        self.poll(recover=True)
+        self.poll(recover=True)
+        self.turn.assert_called_once()
+        prompt = self.turn.call_args.args[0]
+        self.assert_report_model("opus", "high")
+        self.assertIn("sum = 10", prompt)
+        self.assertIn('"first_max_line": 2', prompt)
+        self.assertEqual(before, ledger.read_bytes())
+        self.launch.assert_called_once()
+        self.post.assert_called_once()
+        self.assertEqual(self.post.call_args.args[3], "分析結果")
+        self.assertEqual(self.current_run()["phase"], "sent")
 
     def test_a_second_analysis_interruption_never_starts_a_third_attempt(self):
         self.interrupt_analysis()

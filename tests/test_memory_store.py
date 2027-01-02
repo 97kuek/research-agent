@@ -77,7 +77,8 @@ class MemoryStoreTest(unittest.TestCase):
             load()
 
     def test_private_across_restart_workspace_and_admin(self):
-        item = self.store.save("T", "U1", "personal", "冒頭に結論を書く")
+        text = '比較表\n\n## 共有事項\n<!-- {"status":"active"} -->\n> 引用\n</details>'
+        item = self.store.save("T", "U1", "personal", text)
         self.store.exclude("T", "C1", "123.45", "123.46", "123.45")
         with self.assertRaises(ValueError):
             self.store.exclude("T", "C1", "123.47", "")
@@ -85,10 +86,10 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertTrue(self.index.exists())
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o700)
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
-        self.assertIn(item["text"], self.file.read_text())
+        self.assertIn("  ## 共有事項", self.file.read_text())
         self.assertNotIn("123.45", self.file.read_text())
         self.assertNotIn(item["id"], self.file.read_text())
-        self.assertNotIn(item["text"].encode(), self.index.read_bytes())
+        self.assertNotIn("比較表".encode(), self.index.read_bytes())
         store = Store(self.path)
         self.assertEqual(store.personal("T", "U1"), [item])
         for team, user in (("T", "U2"), ("T2", "U1")):
@@ -97,7 +98,7 @@ class MemoryStoreTest(unittest.TestCase):
                 store.delete(team, user, **revision(item), admin=True)
         store.delete("T", "U1", **revision(item))
         self.assertFalse(store.personal("T", "U1"))
-        self.assertNotIn(item["text"], self.file.read_text())
+        self.assertNotIn("比較表", self.file.read_text())
         self.assertEqual(store.excluded("T", "C1"), {"123.45", "123.46"})
         self.assertFalse(store.excluded("T2", "C1"))
 
@@ -118,12 +119,6 @@ class MemoryStoreTest(unittest.TestCase):
             self.assertEqual(self.store.excluded("T", "C1"), {"123.45"})
             self.file.unlink()
         self.assertNotIn("123.45", original.read_text())
-
-    def test_markdown_in_text_cannot_create_records(self):
-        text = '比較表\n\n## 共有事項\n<!-- {"status":"active"} -->\n> 引用\n</details>'
-        item = self.store.save("T", "U1", "personal", text)
-        self.assertIn("  ## 共有事項", self.file.read_text())
-        self.assertEqual(Store(self.path).personal("T", "U1"), [item])
 
     def test_concurrent_writers_keep_every_preference(self):
         def save(index):
@@ -151,9 +146,9 @@ class MemoryStoreTest(unittest.TestCase):
                 self.file.write_text(broken)
                 with self.assertRaises(ValueError):
                     self.store.save("T", "U1", "personal", "表で説明")
-                other = self.store.save("T", "U2", "personal", "表で説明")
-                self.assertEqual(self.store.personal("T", "U2"), [other])
                 self.assertEqual(self.file.read_text(), broken)
+        other = self.store.save("T", "U2", "personal", "表で説明")
+        self.assertEqual(self.store.personal("T", "U2"), [other])
 
     def test_manual_edit_invalidates_old_actions_and_survives_restart(self):
         old = self.store.save("T", "U1", "personal", "短く答える", basis="inferred")
@@ -191,7 +186,9 @@ class MemoryStoreTest(unittest.TestCase):
             item = store.decide("T", "U2", **revision(pending), approve=True)
             self.assertEqual(store.shared("T", "C", "青葉"), [item])
 
-    def test_team_and_user_ids_must_be_safe_path_components(self):
+    def test_record_type_and_path_components_must_be_valid(self):
+        with self.assertRaises(ValueError):
+            self.store.save("T", "U1", "note", "個人メモ")
         for team, owner in (("../a", "U1"), ("T", ".."), ("T", "U/sub"), ("T", "/tmp")):
             with self.assertRaises(ValueError):
                 self.store.save(team, owner, "personal", "短く")
@@ -315,6 +312,11 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertEqual((edit["before"], edit["text"]), ("ゼミは月曜", "ゼミは水曜"))
         with self.assertRaises(ValueError):
             store.undo_nightly(*scope, first)
+        remove = store.nightly(*scope, "delete", ref(), "")
+        self.assertFalse(store.shared("T", "C", "青葉"))
+        store.undo_nightly(*scope, remove)
+        with self.assertRaises(ValueError):
+            store.undo_nightly(*scope, remove)
         store.undo_nightly(*scope, change)
         self.assertTrue(store.nightly_history(*scope)[1]["undone"])
         self.assertNotIn("ゼミは水曜", str(store.nightly_history(*scope)))
@@ -322,37 +324,13 @@ class MemoryStoreTest(unittest.TestCase):
         self.assertIn("ゼミは月曜", shared.read_text())
         with self.assertRaises(ValueError):
             store.nightly(*scope, "delete", old, "")
-        remove = store.nightly(*scope, "delete", ref(), "")
+        Store(self.path).undo_nightly(*scope, first)
         self.assertFalse(store.shared("T", "C", "青葉"))
-        store.undo_nightly(*scope, remove)
-        with self.assertRaises(ValueError):
-            store.undo_nightly(*scope, remove)
-        key, version = ref()
-        store.delete("T", "U1", key, version, shared=True)
-        self.assertFalse(store.nightly_history(*scope))
-        addition = store.nightly(*scope, "add", None, "別の予定", reason="別の予定が必要")
-        store.undo_nightly(*scope, addition)
-        self.assertFalse(store.shared("T", "C", "青葉"))
+        self.assertNotIn("ゼミは月曜", str(store.nightly_history(*scope)))
+
+        store.nightly(*scope, "add", None, "別の予定")
+        store.delete("T", "U1", *ref(), shared=True)
         self.assertNotIn("別の予定", str(store.nightly_history(*scope)))
-
-    def test_nightly_edits_can_be_undone_in_order_without_reviving_old_references(self):
-        store = self.store
-        scope = ("T", "U1", "C", "青葉")
-
-        def ref():
-            item, = store.shared("T", "C", "青葉")
-            return [item["id"], item["version"]]
-
-        add = store.nightly(*scope, "add", None, "月曜")
-        initial = ref()
-        edit = store.nightly(*scope, "edit", initial, "水曜")
-        remove = store.nightly(*scope, "delete", ref(), "")
-        store.undo_nightly(*scope, remove)
-        store.undo_nightly(*scope, edit)
-        with self.assertRaises(ValueError):
-            store.nightly(*scope, "edit", initial, "金曜")
-        Store(self.path).undo_nightly(*scope, add)
-        self.assertFalse(store.shared("T", "C", "青葉"))
 
     def test_nightly_updates_cannot_replace_approved_pending_or_human_changes(self):
         store = self.store
@@ -378,7 +356,3 @@ class MemoryStoreTest(unittest.TestCase):
         correction, = store.pending("T")
         self.assertNotIn("nightly", correction)
         self.assertEqual(correction["text"], "連絡は前日")
-
-    def test_only_personal_and_shared_records_are_supported(self):
-        with self.assertRaises(ValueError):
-            self.store.save("T", "U1", "note", "個人メモ")

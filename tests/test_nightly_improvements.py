@@ -58,6 +58,13 @@ class NightlyImprovementsTest(NightlyCase):
             return status
 
     def test_conversation_updates_common_guidance_without_a_post_and_admin_can_undo(self):
+        def review(payload, profile, usage, env):
+            context = json.loads((profile.request_dir / "context.json").read_text())
+            self.assertEqual({t["name"] for t in request_tools._tools(context)},
+                             {"search_experiments", "read_metrics"})
+            return self.turn.return_value
+
+        self.turn.side_effect = review
         self.track()
         self.assertEqual(self.night(), "reviewed")
         self.assertEqual(self.night(1), "skipped")
@@ -68,6 +75,7 @@ class NightlyImprovementsTest(NightlyCase):
         self.assertEqual(env["AGENT_THREAD"], usage.key)
         self.assertFalse(profile.work_dir.exists())
         self.assertEqual(profile.request_dir, profile.work_dir)
+        self.assert_isolated_commands(profile)
         self.assertIn("架空の結果", body)
         self.assertIn("非公開の回答C1", body)
         self.assertIn("単位をそろえてほしい", body)
@@ -86,10 +94,11 @@ class NightlyImprovementsTest(NightlyCase):
         row, = json.loads(nightly_changes.tool(*args, seen))["changes"]
         self.assertEqual(row["text"], IDEA["instruction"])
         self.assertNotIn("U1", str(row))
-        for word in ("架空の結果", "非公開の回答", "単位をそろえてほしい"):
-            for path in self.root.rglob("*"):
-                if path.is_file():
-                    self.assertNotIn(word.encode(), path.read_bytes())
+        for path in self.root.rglob("*"):
+            if path.is_file():
+                saved = path.read_bytes()
+                for word in ("架空の結果", "非公開の回答", "単位をそろえてほしい"):
+                    self.assertNotIn(word.encode(), saved)
         with self.assertRaises(ValueError):
             nightly_changes.tool(*args, set(), undo=row["id"])
         with self.assertRaises(ValueError):
@@ -294,17 +303,7 @@ class NightlyImprovementsTest(NightlyCase):
         self.assertEqual(self.night(4), "skipped")
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
 
-    def test_both_clis_get_only_the_nightly_reader_and_no_persistent_session(self):
-        def review(payload, profile, usage, env):
-            context = json.loads((profile.request_dir / "context.json").read_text())
-            self.assertEqual({t["name"] for t in request_tools._tools(context)},
-                             {"search_experiments", "read_metrics"})
-            return self.turn.return_value
-
-        self.turn.side_effect = review
-        self.track()
-        self.assertEqual(self.night(), "reviewed")
-        profile = self.turn.call_args.args[1]
+    def assert_isolated_commands(self, profile):
         with patch.object(codex, "CODEX_BIN", "/bin/true"):
             cmd = codex.command("test", profile, None)
         for flag in ("--ephemeral", "shell_tool", "unified_exec", 'web_search="disabled"'):

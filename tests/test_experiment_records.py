@@ -34,37 +34,29 @@ class ExperimentRecordsTest(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             return db.execute(sql).fetchall()
 
-    def test_failed_experiment_has_diagnostics_but_no_figure_or_nightly_citation(self):
-        self.log.write_text(METRIC)
-        run = dict(self.run, ended=20, code=7)
-        record(self.work, KEY, run, self.folder, code=7, finished=True)
+    def recorded(self, output=METRIC, code=0):
+        self.log.write_text(output)
+        args = self.work, KEY, dict(self.run, ended=20, code=code), self.folder
+        record(*args, code=code, finished=True)
+        return args
+
+    def test_failed_experiment_has_diagnostics_but_no_verified_metrics_or_figure(self):
+        args = self.recorded(code=7)
         self.assertEqual(self.rows("SELECT status, exit_code FROM experiments"), [("failed", 7)])
-        args = self.work, KEY, run, self.folder
         self.assertEqual(metric_page(*args)["rows"][0]["value"], 91.2)
         with self.assertRaises(ValueError):
             metric_page(*args, verified_digest=hashlib.sha256(METRIC.encode()).hexdigest())
         with self.assertRaises(ValueError):
             figure_data(*args)
 
-    def test_pages_and_figures_require_the_same_finish_time_exit_code_and_status(self):
-        self.log.write_text(METRIC)
-        run = dict(self.run, ended=20, code=0)
-        record(self.work, KEY, run, self.folder, code=0, finished=True)
+    def test_pages_and_figures_recheck_saved_measurements_and_completion(self):
+        args = self.recorded()
+        _, _, run, _ = args
         for read in (figure_data, metric_page):
-            self.assertTrue(read(self.work, KEY, run, self.folder))
+            self.assertTrue(read(*args))
             for change in ({"ended": 21}, {"code": 1}):
                 with self.subTest(read=read.__name__, change=change), self.assertRaises(ValueError):
                     read(self.work, KEY, run | change, self.folder)
-        with closing(sqlite3.connect(self.db)) as db, db:
-            db.execute("UPDATE experiments SET status='running'")
-        for read in (figure_data, metric_page):
-            with self.subTest(read=read.__name__), self.assertRaises(ValueError):
-                read(self.work, KEY, run, self.folder)
-
-    def test_pages_compare_saved_values_and_raw_rows_with_the_log(self):
-        self.log.write_text(METRIC)
-        args = self.work, KEY, dict(self.run, ended=20, code=0), self.folder
-        record(*args, code=0, finished=True)
         digest = hashlib.sha256(METRIC.encode()).hexdigest()
         for raw in (METRIC, METRIC.replace("91.20", "999")):
             with closing(sqlite3.connect(self.db)) as db, db:
@@ -73,19 +65,24 @@ class ExperimentRecordsTest(unittest.TestCase):
                 with self.subTest(raw=raw, verified=verified), self.assertRaises(ValueError):
                     metric_page(*args, verified_digest=verified)
 
+        # 測定値だけを元に戻し、終了状態の不一致を独立に確認する。
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE metrics SET value=91.2, raw_line=?", (METRIC,))
+            db.execute("UPDATE experiments SET status='running'")
+        for read in (figure_data, metric_page):
+            with self.subTest(read=read.__name__), self.assertRaises(ValueError):
+                read(*args)
+
     def test_report_pages_merge_the_checked_figure_series_in_log_order(self):
         from src.figures import series
 
         latency = 'METRIC {"name":"latency","value":7,"unit":"ms"}'
-        self.log.write_text("\n".join([METRIC, latency, METRIC]))
-        run = dict(self.run, ended=20, code=0)
-        args = self.work, KEY, run, self.folder
-        record(*args, code=0, finished=True)
+        args = self.recorded("\n".join([METRIC, latency, METRIC]))
         groups = series(figure_data(*args))
         for query in ({"limit": 2}, {"after_line": 1}, {"metric": "accuracy"}, {"unit": "ms"}):
             self.assertEqual(metric_page(*args, groups=groups, **query), metric_page(*args, **query))
         with self.assertRaises(ValueError):
-            metric_page(self.work, KEY, dict(run, ended=21), self.folder, groups=groups)
+            metric_page(self.work, KEY, dict(self.run, ended=21, code=0), self.folder, groups=groups)
 
     def test_start_finish_and_duplicate_delivery(self):
         self.assertIsNone(record(self.work, KEY, self.run, self.folder))

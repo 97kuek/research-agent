@@ -261,21 +261,30 @@ class SlackReaderTest(unittest.TestCase):
         parent = message("101.1", "PMID:1", bot_id="BBOT", reply_count=2)
         page = {"messages": [parent], "has_more": True}
         history = self.client.conversations_history
-        history.side_effect = [page, page, {"messages": [message("90.1", "PMID:4", bot_id="BBOT")]}]
+        # 親だけで50件に達し、次のページは最後の親の返信から始まる。
+        parents = [message(f"{i}.1", f"PMID:{i}", bot_id="BBOT") for i in range(150, 101, -1)]
+        history.side_effect = [
+            {"messages": [*parents, parent], "has_more": True}, page, page,
+            {"messages": [message("90.1", "PMID:4", bot_id="BBOT")]},
+        ]
         replies = self.client.conversations_replies
+        reply_page = {"messages": [parent, message("102.1", "PMID:2", thread_ts="101.1", bot_id="BBOT")],
+                      "response_metadata": {"next_cursor": "next"}}
         replies.side_effect = [
-            {"messages": [parent, message("102.1", "PMID:2", thread_ts="101.1", bot_id="BBOT")],
-             "response_metadata": {"next_cursor": "next"}},
+            reply_page, reply_page,
             {"messages": [parent, message("103.1", "PMID:3", thread_ts="101.1", bot_id="BBOT")]},
         ]
         first = self.channel_papers()
-        second = self.channel_papers(first["next_after"])
-        third = self.channel_papers(second["next_after"])
-        self.assertEqual(first["next_after"], "101.1:102.1")
-        self.assertEqual(second["next_after"], "101.1")
-        self.assertNotIn("next_after", third)
-        self.assertEqual([post["ids"] for data in (first, second, third) for post in data["posts"]],
-                         [["PMID:1"], ["PMID:2"], ["PMID:3"], ["PMID:4"]])
+        self.assertEqual(len(first["posts"]), 50)
+        posts = list(first["posts"])
+        page_data = first
+        for cursor in ("101.1:101.1", "101.1:102.1", "101.1"):
+            self.assertEqual(page_data["next_after"], cursor)
+            page_data = self.channel_papers(cursor)
+            posts.extend(page_data["posts"])
+        self.assertNotIn("next_after", page_data)
+        expected = [*range(150, 101, -1), 1, 2, 3, 4]
+        self.assertEqual([post["ids"] for post in posts], [[f"PMID:{i}"] for i in expected])
         self.assertTrue(history.call_args_list[1].kwargs["inclusive"])
         self.assertEqual(replies.call_args.kwargs["oldest"], "102.1")
         history.assert_called_with(channel="C1", latest="101.1", limit=100)
@@ -297,20 +306,6 @@ class SlackReaderTest(unittest.TestCase):
         replies.side_effect = lambda ts, **kw: {"messages": [message("9.1", "返信", thread_ts=ts)]}
         self.assertEqual(self.channel_papers(), {"posts": [], "next_after": "2.1"})
         self.assertEqual(replies.call_count, 5)
-
-    def test_channel_papers_can_stop_after_the_parent_before_the_first_reply(self):
-        self.client.conversations_info.return_value["channel"]["is_ext_shared"] = False
-        parents = [message(f"{i}.1", f"PMID:{i}", bot_id="BBOT") for i in range(50, 0, -1)]
-        parents[-1]["reply_count"] = 1
-        self.client.conversations_history.side_effect = [{"messages": parents}, {"messages": parents[-1:]}]
-        self.client.conversations_replies.return_value = {
-            "messages": [message("51.1", "PMID:51", thread_ts="1.1", bot_id="BBOT")]}
-        first = self.channel_papers()
-        self.assertEqual(len(first["posts"]), 50)
-        self.assertEqual(first["next_after"], "1.1:1.1")
-        second = self.channel_papers(first["next_after"])
-        self.assertEqual([p["ids"] for p in second["posts"]], [["PMID:51"]])
-        self.assertNotIn("next_after", second)
 
     def test_channel_papers_report_failures_and_do_not_repeat_stalled_cursors(self):
         self.client.conversations_info.return_value["channel"]["is_ext_shared"] = False

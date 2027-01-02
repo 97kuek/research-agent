@@ -10,7 +10,7 @@ from dataclasses import replace
 from unittest import mock
 
 from bot_case import BotTestCase, discover_notion
-from src import config, controls, feedback, jobs, notion, profiles, request_tools, threadstate, weekly_report
+from src import config, controls, feedback, jobs, notion, pending_actions, profiles, request_tools, threadstate, weekly_report
 from src.turn import serve_tools
 
 
@@ -74,7 +74,7 @@ class ControlsTest(BotTestCase):
         job, = self.tasks()
         return job
 
-    def pending(self, ts, *, revise=None, offset=0, lookup=None):
+    def pending(self, ts, *, revise=None, offset=0):
         results = []
 
         def run(prompt, session, model, profile, on_event, env):
@@ -93,7 +93,7 @@ class ControlsTest(BotTestCase):
             return {"channel": channel,
                     "permalink": f"https://example.slack.com/archives/{channel}/p{message_ts.replace('.', '')}"}
 
-        self.client.chat_getPermalink.side_effect = lookup or link
+        self.client.chat_getPermalink.side_effect = link
         with (mock.patch.object(self.bot, "run_codex", run),
               mock.patch.object(self.bot, "thread_brief", return_value="")):
             self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts, "thread_ts": "100.1",
@@ -144,7 +144,7 @@ class ControlsTest(BotTestCase):
         self.assertEqual(len({x["url"] for x in first["items"] + second["items"]}), 13)
 
     def test_pending_commands_are_filtered_in_one_read_without_granting_or_withdrawing(self):
-        from src import approvals, pending_actions, state_file
+        from src import approvals, state_file
 
         states, recorded = {}, {}
         for i, (owner, scope) in enumerate([("U1", "lab"), ("U2", "lab"), ("U1", "old")]):
@@ -194,13 +194,19 @@ class ControlsTest(BotTestCase):
         next_card = threadstate.get(self.KEY)["experiment_cards"][self.owner]
         self.assertNotEqual(previous["token"], next_card["token"])
         self.assertEqual(len(self.pending("100.3")["items"]), 1)
+
+        # リンク先だけを変え、同じ承認待ちカードで照合する。
+        def read(lookup):
+            self.client.chat_getPermalink.side_effect = lookup
+            profile = profiles.current.return_value
+            return json.loads(pending_actions.read(self.client, "C1", self.owner, controls.scope(profile),
+                                                   profile, scope_for=lambda _: controls.scope(profile)))
+
         deleted = self.bot.SlackApiError("削除済み", {"error": "message_not_found"})
-        self.assertEqual(self.pending("100.4", lookup=deleted), {"items": [], "incomplete": False})
-        for n, url in enumerate(("https://example.invalid/archives/C1/p2001",
-                                 "https://example.slack.com/archives/C2/p2001",
-                                 "https://example.slack.com/archives/C1/p9999"), 5):
-            view = self.pending(f"100.{n}", lookup=lambda **kw: {"permalink": url})
-            self.assertEqual(view, {"items": [], "incomplete": True})
+        self.assertEqual(read(deleted), {"items": [], "incomplete": False})
+        for url in ("https://example.invalid/archives/C1/p2002", "https://example.slack.com/archives/C2/p2002",
+                    "https://example.slack.com/archives/C1/p9999"):
+            self.assertEqual(read(lambda **kw: {"permalink": url}), {"items": [], "incomplete": True})
 
     def test_pending_admin_sees_one_item_per_model_card_and_only_unanswered_improvements(self):
         from src import model_updates
@@ -408,7 +414,7 @@ class ControlsTest(BotTestCase):
             current.return_value = replace(research, experiments=False)
             self.assertTrue(request_tools._call(directory, context, "read_experiment_timings", {}, key)["isError"])
 
-    def test_only_owner_can_confirm_the_exact_card_once(self):
+    def test_only_owner_can_confirm_once_and_retry_only_the_display(self):
         task = "新しい論文を3本紹介する。\n・既出の論文は除く。\n・題名と出典を添える。"
         self.request("schedule_task", {**self.schedule, "task": task})
         self.client.chat_postMessage.assert_called_once()
@@ -419,13 +425,27 @@ class ControlsTest(BotTestCase):
         for kwargs in [{"owner": "U2"}, {"owner": "U9"}, {"thread": "101.1"}, {"channel": "C2"}, {"token": "wrong"}]:
             self.press(**kwargs)
         self.assertFalse(self.tasks())
-        self.press()
-        self.press()
+        card = self.posted_card()
+        update = self.client.chat_update
+        update.side_effect = [SystemExit(), TimeoutError(), {"ok": True, "channel": "C1", "ts": card["ts"]}]
+        with self.assertRaises(SystemExit):
+            self.press(card)
+        self.press(card)
         job, = self.tasks()
-        self.assertEqual(job["task"], task)
-        self.assertIn(task, self.client.chat_update.call_args.kwargs["text"])
-        self.assertEqual((job["model"], job["timezone"], job["lead_minutes"]), ("astra", "Asia/Tokyo", 10))
-        self.client.chat_update.assert_called_once()
+        self.assertEqual((job["task"], job["model"], job["timezone"], job["lead_minutes"]),
+                         (task, "astra", "Asia/Tokyo", 10))
+        shown = update.call_args
+        self.assertIn("登録しました", shown.kwargs["text"])
+        self.assertIn(task, shown.kwargs["text"])
+        self.client.chat_postEphemeral.assert_not_called()
+        self.assertIn("同じボタン", self.posted_card()["text"])
+        self.press(card, owner="U2")
+        self.press(card, token="wrong")
+        self.assertEqual(update.call_count, 2)
+        self.press(card)
+        self.press(card)
+        self.assertEqual(update.call_args_list, [shown, shown, shown])
+        self.assertEqual(self.tasks(), [job])
 
     def test_new_schedules_follow_the_channel_except_for_explicit_fields(self):
         profile = profiles.load("research", {"work_dir": str(self.folder), "model": "sol"})
@@ -515,9 +535,8 @@ class ControlsTest(BotTestCase):
         self.press(thread="101.1", owner="U2")
         self.assertEqual(self.tasks()[0]["cron"], self.schedule["cron"])
         self.press(thread="101.1")
-        self.assertEqual(self.tasks()[0]["model"], "astra")
-        self.assertEqual(self.tasks()[0]["thread"], "100.1")
-        self.assertEqual(self.tasks()[0]["cron"], "0 10 * * 1")
+        edited, = self.tasks()
+        self.assertEqual((edited["model"], edited["thread"], edited["cron"]), ("astra", "100.1", "0 10 * * 1"))
         self.assertIn("次回予定\n", self.client.chat_update.call_args.kwargs["text"])
         store = controls.store()
         for i, action in enumerate(("pause", "resume", "delete"), 3):
@@ -536,26 +555,6 @@ class ControlsTest(BotTestCase):
             self.assertEqual([r["active"] for r in self.tasks()], [] if action == "delete" else [int(action == "resume")])
             if action != "resume":
                 self.assertIsNone(store.take_ready(run["due_at"]))
-
-    def test_schedule_confirmation_retries_only_the_display(self):
-        self.request("schedule_task", self.schedule)
-        card = self.posted_card()
-        update = self.client.chat_update
-        update.side_effect = [SystemExit(), TimeoutError(), {"ok": True, "channel": "C1", "ts": card["ts"]}]
-        with self.assertRaises(SystemExit):
-            self.press(card)
-        self.press(card)
-        saved, = self.tasks()
-        shown = update.call_args
-        self.assertIn("登録しました", shown.kwargs["text"])
-        self.client.chat_postEphemeral.assert_not_called()
-        self.assertIn("同じボタン", self.posted_card()["text"])
-        self.press(card, owner="U2")
-        self.press(card, token="wrong")
-        self.press(card)
-        self.press(card)
-        self.assertEqual(update.call_args_list, [shown, shown, shown])
-        self.assertEqual(self.tasks(), [saved])
 
     def test_unchanged_schedule_skips_confirmation_without_cancelling_a_report(self):
         job = self.register_schedule()
@@ -644,8 +643,7 @@ class ControlsTest(BotTestCase):
         self.assertEqual((job["model"], job["effort"]), (None, None))
         self.request("schedule_task", {"job_id": weekly, "cron": "0 19 * * 5"}, "100.3")
         body = self.posted_card()["blocks"][0]["text"]["text"]
-        listing = request_tools._call(self.folder, self.runs[-1][2], "list_tasks", {})
-        listed, = json.loads(listing["content"][0]["text"])
+        listed, = self.listed_tasks()
         self.assertEqual(listed["task"], jobs.WEEKLY_TASK)
         self.assertNotIn("model", listed)
         self.assertIn(jobs.WEEKLY_TASK, body)
@@ -866,7 +864,7 @@ class ControlsTest(BotTestCase):
         self.assertEqual(current["values"]["title"], "別の実験")
         self.client.chat_update.assert_called_once()
 
-    def test_experiment_alone_delivers_only_the_card_and_remembers_its_title(self):
+    def test_both_providers_post_a_single_experiment_card_and_can_revise_with_an_answer(self):
         args = {**self.experiment_args(), "title": "Hit@1を比較"}
         for index, model in enumerate(("astra", "opus"), 1):
             with self.subTest(model=model), mock.patch.object(self.bot.reply_records, "register") as register:
@@ -893,16 +891,13 @@ class ControlsTest(BotTestCase):
         self.assertEqual(self.client.chat_update.call_args.kwargs["ts"], "200.1")
         self.assertEqual(len((self.folder / "usage.jsonl").read_text().splitlines()), 2)
 
-    def test_revised_experiment_follows_the_answer_in_the_same_thread(self):
-        args = self.experiment_args()
-        self.request("propose_experiment", args)
-        self.request("propose_experiment", {**args, "title": "別の条件で比較", "include_answer": True}, "100.2")
-        first, answer, last = (c.kwargs for c in self.client.chat_postMessage.call_args_list)
-        self.assertEqual([p["thread_ts"] for p in (first, answer, last)], ["100.1"] * 3)
+        self.request("propose_experiment", {**args, "title": "別の条件で比較", "include_answer": True}, "100.3")
+        answer, revised = (call.kwargs for call in self.client.chat_postMessage.call_args_list[2:])
+        self.assertEqual([answer["thread_ts"], revised["thread_ts"]], ["100.1", "100.1"])
         self.assertEqual(answer["text"], "応答")
-        self.assertIn("別の条件で比較", last["text"])
-        self.assertEqual(last["blocks"][-1]["elements"][0]["action_id"], "experiment_start")
-        self.assertEqual(threadstate.get(self.KEY)["experiment_cards"][self.owner]["ts"], "200.3")
+        self.assertIn("別の条件で比較", revised["text"])
+        self.assertEqual(revised["blocks"][-1]["elements"][0]["action_id"], "experiment_start")
+        self.assertEqual(threadstate.get(self.KEY)["experiment_cards"][self.owner]["ts"], "200.4")
         self.assertIn("差し替え済み", self.client.chat_update.call_args.kwargs["text"])
 
     def test_changed_experiment_invalidates_start_even_if_another_receipt_fails_first(self):
@@ -946,15 +941,23 @@ class ControlsTest(BotTestCase):
     def test_paper_figure_alone_is_delivered_on_both_clis(self):
         from src import claude, codex
 
-        profile = self.research_profile()
+        profile = profiles.load("research", {"work_dir": str(self.folder), "experiments": False})
+        profiles.current.return_value = profile
+        target = controls.scope(profile)
+        threadstate.update(self.KEY, experiment=dict(
+            channel="C1", owner=self.owner, title="比較", scope=target, phase="sent", code=0,
+            command="python train.py", figure={"code": "fig.subplots()", "source": "hash", "width_mm": 100}))
+        self.client.conversations_replies.return_value = {"messages": []}
         self.enterContext(mock.patch.object(codex, "CODEX_BIN", "/bin/true"))
         self.enterContext(mock.patch.object(self.bot.Turn, "reader", return_value=nullcontext()))
-        self.enterContext(mock.patch.object(self.bot.experiments, "can_publish", return_value=True))
-        size = {"width_mm": 85}
 
         def stream(cmd, prompt, cwd, env, receive, **options):
             root = runner.call_args.args[3].request_dir
             context = json.loads((root / "context.json").read_text())
+            tools = {t["name"] for t in request_tools._tools(context)}
+            self.assertNotIn("propose_experiment", tools)
+            self.assertIn("prepare_paper_figure", tools)
+            self.assertIn("100 mm", prompt)
             request_tools._call(root, context, "prepare_paper_figure", size)
             if broken:
                 (root / "figure.json").write_text("{")
@@ -965,20 +968,26 @@ class ControlsTest(BotTestCase):
             (claude, claude.run_claude, "opus", {"type": "result", "subtype": "success", "result": ""}),
             (codex, codex.run_codex, "astra", {"type": "turn.completed"}),
         ), 1):
+            size = {} if name == "opus" else {"width_mm": 85}
+            prompt = "論文用に出して" if not size else "幅85mmで出して"
             for code, broken in ((0, False), (1, False), (0, True)):
                 with (mock.patch.object(cli, "stream", stream),
                       mock.patch.object(self.bot, run.__name__, wraps=run) as runner,
                       mock.patch.object(self.bot.experiments, "publish_figure") as publish):
                     self.client.chat_postMessage.reset_mock()
                     self.bot.on_mention({"user": self.owner, "channel": "C1", "thread_ts": "100.1",
-                                         "ts": f"11{i}.{2 if broken else code}", "text": f"<@BOT> {name} 幅85mmで出して"}, self.client)
+                                         "ts": f"11{i}.{2 if broken else code}", "text": f"<@BOT> {name} {prompt}"}, self.client)
                     if code or broken:
                         publish.assert_not_called()
                         if broken:
                             self.assertIn("作図の指定", self.client.chat_postMessage.call_args.kwargs["text"])
                     else:
-                        publish.assert_called_once_with(self.client, self.KEY, self.owner, controls.scope(profile), size)
+                        publish.assert_called_once_with(self.client, self.KEY, self.owner, target, size)
                         self.client.chat_postMessage.assert_not_called()
+        self.owner = "U2"
+        self.request(None, {}, "100.3")
+        self.assertFalse(self.runs[-1][2]["paper"])
+        self.assertNotIn("prepare_paper_figure", {t["name"] for t in request_tools._tools(self.runs[-1][2])})
 
     def test_invalid_experiment_does_not_hide_answer_before_valid_schedule(self):
         experiment = {**self.experiment_args(), "command": "python -c pass"}
@@ -1082,29 +1091,3 @@ class ControlsTest(BotTestCase):
         for key, members, target in (("C2:100.1", allowed, "lab"), (self.KEY, set(), "lab"),
                                      (self.KEY, allowed, "other")):
             self.assertEqual(context(key, run, self.owner, members, target), "")
-
-    def test_both_providers_can_finish_the_same_figure_in_its_original_thread(self):
-        research = profiles.load("research", {"work_dir": str(self.folder), "experiments": False})
-        target = controls.scope(research)
-        experiment = dict(channel="C1", owner=self.owner, title="比較", scope=target, phase="sent", code=0,
-                          command="python train.py", figure={"code": "fig.subplots()", "source": "hash", "width_mm": 100})
-        threadstate.update(self.KEY, experiment=experiment)
-        self.client.conversations_replies.return_value = {"messages": []}
-        with (mock.patch.object(profiles, "current", return_value=research),
-              mock.patch.object(self.bot.experiments, "publish_figure") as publish):
-            for ts, model, paper in [("100.1", "opus", {}), ("100.2", "astra", {"width_mm": 85})]:
-                self.request("prepare_paper_figure", paper, ts, model)
-                prompt, profile, context = self.runs[-1]
-                self.assertTrue(context["paper"])
-                self.assertFalse(context["experiments"])
-                tools = {t["name"] for t in request_tools._tools(context)}
-                self.assertNotIn("propose_experiment", tools)
-                self.assertIn("prepare_paper_figure", tools)
-                self.assertIn("100 mm", prompt)
-                publish.assert_called_with(self.client, self.KEY, self.owner, target, paper)
-            self.assertEqual(publish.call_count, 2)
-            self.assertEqual(self.client.chat_postMessage.call_count, 2)
-            self.owner = "U2"
-            self.request(None, {}, "100.3")
-            self.assertFalse(self.runs[-1][2]["paper"])
-            self.assertNotIn("prepare_paper_figure", {t["name"] for t in request_tools._tools(self.runs[-1][2])})

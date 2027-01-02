@@ -62,7 +62,8 @@ class ModelSelectionTest(BotTestCase):
             (claude, "opus", self.claude, {"type": "result", "subtype": "success", "result": ""}),
             (claude, "opus", self.claude, {"type": "result", "subtype": "error_max_turns", "is_error": False}),
         ), 1):
-            for j, code in enumerate((0, 1, None)):
+            # 終了コードとタイムアウトは各 CLI で検証。エラー結果は正常終了時も失敗する。
+            for j, code in enumerate((0,) if event.get("subtype") == "error_max_turns" else (0, 1, None)):
                 thread = f"20{i}.{j}"
                 expected = code == 0 and event.get("subtype", "success") == "success"
                 with self.subTest(event=event, code=code), mock.patch.object(cli, "stream", stream):
@@ -212,55 +213,46 @@ class ModelSelectionTest(BotTestCase):
                 self.bot._seen_events.clear()
                 self.assertFalse(self.bot.accept(event))
 
-    def test_seven_models_and_effort(self):
-        for index, (name, runner, model) in enumerate([
-            ("Astra", self.codex, "gpt-6.3-astra"), ("SOL", self.codex, "gpt-6.2-sol"),
-            ("Luna", self.codex, "gpt-6-luna"), ("Terra", self.codex, "gpt-6.1-terra"),
-            ("Opus", self.claude, "opus"), ("Haiku", self.claude, "haiku"), ("Sonnet", self.claude, "sonnet"),
-        ]):
-            with self.subTest(name=name):
-                self.mention(f"200.{index}", f"{name} --high\nOpus と Sol を比較して")
-                prompt, _, actual, profile, _, _ = runner.call_args.args
-                self.assertEqual((prompt.splitlines()[0], actual, profile.effort), ("Opus と Sol を比較して", model, "high"))
-                self.assertNotIn("TaskCreate", profile.prompt)
-                self.assertNotIn("CLAUDE_CODE_ENABLE_TODO_TOOLS", runner.call_args.args[5])
+    def test_mention_prefix_distinguishes_model_requests_from_questions(self):
+        # 表記の違いだけなら履歴・承認・ファイル配信まで繰り返す必要はない。
+        for text, body in [
+            ("Opusでもう一度", "もう一度"), ("Opusでもっと見やすくして", "もっと見やすくして"),
+            ("Opusできるだけ短く答えて", "できるだけ短く答えて"), ("Opusではじめからお願い", "はじめからお願い"),
+            ("Opusで、前のをやり直して", "前のをやり直して"), ("Opus これどう思う？", "これどう思う？"),
+            ("Opusですぐ調べて", "すぐ調べて"),
+        ]:
+            self.assertEqual(self.bot._pick_prefix(text, config.MODELS), ("opus", body), text)
+        for text in ("Opusではどう？", "Opusでないと難しい？", "Opusで試した方がいい？",
+                     "Opusで試した方がいい？\n理由も教えて", "Opusで試した方が\nいい？",
+                     "Opusでの結果と比較", "OpusではなくSolで", "Opusです。", "OpusでなくSolで", "「Opusで」の意味は？"):
+            self.assertEqual(self.bot._pick_prefix(text, config.MODELS), (None, text), text)
 
-    def test_mention_selects_one_model_for_the_whole_request_even_with_old_skill_settings(self):
+    def test_mention_uses_one_model_for_the_whole_request_even_with_old_skill_settings(self):
         self.lookup.return_value = profiles.load("research", dict(work_dir=str(self.folder), model="astra"))
         self.client.conversations_replies.return_value = {"messages": []}
         threadstate.update("_skill_models:T1:U1", settings={
             "scientific-figures": {"model": "opus", "effort": "high"},
             "literature-review": {"model": "sol", "effort": "high"},
         })
+        self.enterContext(mock.patch("src.memory.workspace_id", return_value="T1"))
         for index, (text, runner, model, effort, question) in enumerate([
             ("Opusで図にして", self.claude, "opus", "medium", "図にして"),
-            ("Opusでもう一度", self.claude, "opus", "medium", "もう一度"),
-            ("Opusでもっと見やすくして", self.claude, "opus", "medium", "もっと見やすくして"),
-            ("Opusできるだけ短く答えて", self.claude, "opus", "medium", "できるだけ短く答えて"),
-            ("Opusではじめからお願い", self.claude, "opus", "medium", "はじめからお願い"),
-            ("Opusで、前のをやり直して", self.claude, "opus", "medium", "前のをやり直して"),
-            ("Opus これどう思う？", self.claude, "opus", "medium", "これどう思う？"),
-            ("Opusですぐ調べて", self.claude, "opus", "medium", "すぐ調べて"),
             ("Opus highできれいに作図して", self.claude, "opus", "high", "きれいに作図して"),
-            ("Ｓｏｌで 調べて", self.codex, "sol", "medium", "調べて"),
+            ("Ｓｏｌで 調べて", self.codex, "gpt-6.2-sol", "medium", "調べて"),
             ("opus high 調べて", self.claude, "opus", "high", "調べて"),
-            ("sol high 図にして", self.codex, "sol", "high", "図にして"),
-            ("Opusではどう？", self.codex, "astra", "medium", "Opusではどう？"),
-            ("Opusでないと難しい？", self.codex, "astra", "medium", "Opusでないと難しい？"),
-            ("Opusで試した方がいい？", self.codex, "astra", "medium", "Opusで試した方がいい？"),
-            ("Opusで試した方がいい？\n理由も教えて", self.codex, "astra", "medium", "Opusで試した方がいい？"),
-            ("Opusで試した方が\nいい？", self.codex, "astra", "medium", "Opusで試した方が"),
-            ("Opusでの結果と比較", self.codex, "astra", "medium", "Opusでの結果と比較"),
-            ("OpusではなくSolで", self.codex, "astra", "medium", "OpusではなくSolで"),
-            ("Opusです。", self.codex, "astra", "medium", "Opusです。"),
-            ("OpusでなくSolで", self.codex, "astra", "medium", "OpusでなくSolで"),
-            ("「Opusで」の意味は？", self.codex, "astra", "medium", "「Opusで」の意味は？"),
+            ("SOL high 図にして", self.codex, "gpt-6.2-sol", "high", "図にして"),
+            ("Opusではどう？", self.codex, "gpt-6.3-astra", "medium", "Opusではどう？"),
+            ("Luna --high\nOpus と Sol を比較して", self.codex, "gpt-6-luna", "high", "Opus と Sol を比較して"),
+            ("Terra --high 質問", self.codex, "gpt-6.1-terra", "high", "質問"),
+            ("Haiku --high 質問", self.claude, "haiku", "high", "質問"),
+            ("Sonnet --high 質問", self.claude, "sonnet", "high", "質問"),
         ], 1):
-            with self.subTest(text=text), mock.patch("src.memory.workspace_id", return_value="T1"):
+            with self.subTest(text=text):
                 self.mention(f"201.{index}", text, thread=None)
-                prompt, _, actual, profile, *_ = runner.call_args.args
-                self.assertEqual((actual, profile.effort), (config.MODELS[model]["id"], effort))
-                self.assertEqual(prompt.splitlines()[0], question)
+                prompt, _, actual, profile, _, env = runner.call_args.args
+                self.assertEqual((prompt.splitlines()[0], actual, profile.effort), (question, model, effort))
+                self.assertNotIn("TaskCreate", profile.prompt)
+                self.assertNotIn("CLAUDE_CODE_ENABLE_TODO_TOOLS", env)
                 self.assertIn("scientific-figures", profile.prompt)
                 self.assertIn("literature-review", profile.prompt)
                 self.assertNotIn("run_skill", profile.prompt)
@@ -297,7 +289,6 @@ class ModelSelectionTest(BotTestCase):
             self.reply("99.2", "続きをお願い", thread="99.1")
             self.assertEqual(self.codex.call_args.args[2], config.MODELS["astra"]["id"])
             self.assertEqual(self.codex.call_args.args[3].effort, "high")
-        with mock.patch.object(self.bot.model_updates, "defaults_for", return_value=("astra", "high")) as defaults:
             self.mention("100.1", "sol low 既定と今のモデルは？", thread=None)
             current = self.codex.call_args.args[3].turn_input("")
             self.assertIn("チャンネルの既定　gpt-6.3-astra（high）", current)
@@ -491,6 +482,10 @@ class ModelSelectionTest(BotTestCase):
 
     def check_pending_questions(self, ts, name, runner, old):
         env = runner.call_args.args[-1]
+        self.mention(f"2{ts}", "作業について質問", thread=ts, user="U2")
+        self.assertEqual(runner.call_args.args[0], "作業について質問")
+        self.assertEqual(runner.call_args.args[-1]["AGENT_OWNER"], "U2")
+        self.assertEqual([item["id"] for item in approvals.pending(f"C1:{ts}")], [old])
         self.mention(f"3{ts}", f"{name} high どのブランチ？", thread=ts)
         prompt = runner.call_args.args[0]
         for text in ("どのブランチ？", old, "git push origin topic", "agent-approval --withdraw"):
@@ -507,7 +502,8 @@ class ModelSelectionTest(BotTestCase):
         self.client.chat_postMessage.assert_called_once()
         self.assertEqual([item["id"] for item in approvals.pending(f"C1:{ts}")], [old])
 
-    def test_questions_keep_approval_but_changed_destination_or_content_replaces_it(self):
+    def test_owner_and_peer_questions_keep_approval_but_changed_destination_or_content_replaces_it(self):
+        config.ALLOWED_USER_IDS.add("U2")
         cases = (
             ("opus", self.claude, "review", "review に変えて"),
             ("astra", self.codex, "review", "review に変えて"),
@@ -556,23 +552,6 @@ class ModelSelectionTest(BotTestCase):
                 self.assertIn(command, runner.call_args.args[0])
                 if branch != "topic":
                     self.assertNotIn("git push origin topic", runner.call_args.args[0])
-
-    def test_both_engines_allow_peers_to_chat_without_handling_others_pending_operations(self):
-        config.ALLOWED_USER_IDS.add("U2")
-        self.client.chat_postMessage.return_value = {"ts": "200.1"}
-        for i, (name, runner) in enumerate([("opus", self.claude), ("astra", self.codex)], start=1):
-            with self.subTest(name=name):
-                ts = f"100.{i}"
-                key = f"C1:{ts}"
-                rid = self.pending_push(ts, name, runner)
-                self.mention(f"300.{i}", "作業について質問", thread=ts, user="U2")
-                self.assertEqual(runner.call_args.args[0], "作業について質問")
-                self.assertEqual(runner.call_args.args[-1]["AGENT_OWNER"], "U2")
-                self.assertEqual([item["id"] for item in approvals.pending(key)], [rid])
-                self.mention(f"400.{i}", "宛先は？", thread=ts)
-                self.assertIn(rid, runner.call_args.args[0])
-                self.assertIn("git push origin topic", runner.call_args.args[0])
-                self.client.chat_delete.assert_not_called()
 
     def test_experiment_parent_is_reused_only_while_the_record_is_readable(self):
         profile = profiles.load("research", {"work_dir": str(self.folder)})

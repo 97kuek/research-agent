@@ -23,8 +23,11 @@ def rule_name(command):
     return rule and rule["name"]
 
 
-class HeredocTest(unittest.TestCase):
-    """メモの本文と、実行される可能性のある本文を区別する。"""
+class CommandRuleTest(unittest.TestCase):
+    def check(self, rule, commands):
+        for command in commands:
+            with self.subTest(command=command, rule=rule):
+                self.assertEqual(rule_name(command), rule)
 
     def test_note_body_is_data_but_destination_and_other_commands_are_checked(self):
         note = "cat >> notes.md <<'EOF'\n記録 $(rm -r x)\nEOF"
@@ -42,29 +45,25 @@ class HeredocTest(unittest.TestCase):
             for marker in ("EOF", "'EOF'"):
                 with self.subTest(consumer=consumer, marker=marker):
                     self.assertEqual(rule_name(f"{consumer} <<{marker}\nrm -r x\nEOF"), DELETE)
-        for command in (
+        self.check(DELETE, (
             "cat <<EOF | bash\nrm -r x\nEOF", "cat <<'EOF' | ssh server bash\nrm -r x\nEOF",
             "tee log <<'EOF' | bash\nrm -r x\nEOF", "cat <<'EOF' |& bash\nrm -r x\nEOF",
             "cat > run.sh <<'EOF'\nrm -r x\nEOF\nbash run.sh",
             "cat > ~/ws/run.sh <<'EOF'\nrm -r x\nEOF\ncd ~/ws && sh ./run.sh",
             "tee run.sh <<'EOF'\nrm -r x\nEOF\nchmod +x run.sh",
             "cat > notes.md <<EOF\n$(rm -r build)\nEOF", "cat > notes.md <<EOF\nid=`rm -r build`\nEOF",
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(rule_name(command), DELETE)
+        ))
 
     def test_unreadable_commands_are_checked_whole(self):
-        for command in (
+        self.check(DELETE, (
             "cat > f <<'EOF'\nrm -r x",  # 終端なし
             "cat > f <<EOF\nx \\\nEOF\ncat > g <<X\nEOF\nrm -r x\nX",  # 行継続で終端が変わる
             "cat > f <<E\"O\"F\nrm -r x\nEOF", "cat > f <<'EOF'\nrm -r x\nEOF\necho 'oops",
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(rule_name(command), DELETE)
+        ))
 
-
-class GpuRuleTest(unittest.TestCase):
     def test_gpu_requires_experiment_even_inside_an_approvable_command(self):
+        consume = self.enterContext(mock.patch.object(approvals, "consume"))
+        request = self.enterContext(mock.patch.object(approvals, "request"))
         for command in (
             "CUDA_VISIBLE_DEVICES=0 python train.py",
             "export CUDA_VISIBLE_DEVICES='0,1'",
@@ -88,16 +87,15 @@ class GpuRuleTest(unittest.TestCase):
             "rg 'torchrun' && torchrun train.py",
             'grep "$(torchrun train.py)" log',
         ):
-            with self.subTest(command=command), mock.patch.object(approvals, "consume") as consume, \
-                    mock.patch.object(approvals, "request") as request:
+            with self.subTest(command=command):
                 verdict, rule, reason = guard.decide(command, RULES, "C1:1")
                 self.assertEqual((verdict, rule["name"]), ("deny", "gpu"))
                 self.assertIn("propose_experiment", reason)
-                consume.assert_not_called()
-                request.assert_not_called()
+        consume.assert_not_called()
+        request.assert_not_called()
 
-    def test_read_only_commands_do_not_ask_for_permission(self):
-        for command in (
+    def test_foreground_checks_and_background_jobs(self):
+        self.check(None, (
             "nvidia-smi",
             "nvidia-smi --query-gpu=index,uuid,utilization.gpu --format=csv",
             "nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv | head",
@@ -112,17 +110,8 @@ class GpuRuleTest(unittest.TestCase):
             "gh api -X GET repos/a/b",
             "gh api repos/a/b --method=GET",
             "ls 2>&1 && echo 'a & b'",
-        ):
-            with self.subTest(command=command):
-                self.assertIsNone(rule_name(command))
-
-    def test_background_and_search_followed_by_a_write_still_wait(self):
-        for command in ("python train.py &", "python run.py >output 2>&1 & echo done", "nohup run", "setsid run"):
-            with self.subTest(command=command):
-                self.assertEqual(rule_name(command), "background")
-        self.assertEqual(rule_name("rg 'x' && git push"), "push")
-        self.assertEqual(rule_name("grep 'x' notes; rm -rf outputs"), DELETE)
-        self.assertEqual(rule_name("rg 'x' config/.env"), "secrets")
+        ))
+        self.check("background", ("python train.py &", "python run.py >output 2>&1 & echo done", "nohup run", "setsid run"))
 
     def test_automatic_runs_never_request_or_use_individual_grants(self):
         for key in ("scheduled:job", "experiment:run"):
@@ -131,15 +120,6 @@ class GpuRuleTest(unittest.TestCase):
                 self.assertEqual(guard.decide("git push", RULES, key)[0], "deny")
                 consume.assert_not_called()
                 request.assert_not_called()
-
-
-class CommandRuleTest(unittest.TestCase):
-    """操作ごとに、同じ単語を含む文章・通常の操作・承認や拒否の境界を比べる。"""
-
-    def check(self, rule, commands):
-        for command in commands:
-            with self.subTest(command=command, rule=rule):
-                self.assertEqual(rule_name(command), rule)
 
     def test_kill(self):
         self.check(None, (
@@ -165,7 +145,7 @@ class CommandRuleTest(unittest.TestCase):
         self.check(DELETE, (
             'rm -rf build', 'rm -Rf build', 'rm -v -rf build', 'rm -r build', 'rm -R build',
             'rm -fr build', 'rm -r -f build', 'cd x && rm -rf build', "ssh server 'rm -rf build'",
-            'rsync -a --delete a/ b/',
+            'rsync -a --delete a/ b/', "grep 'x' notes; rm -rf outputs",
         ))
         self.check(None, (
             'rm notes.tmp', 'rm -f notes.tmp',
@@ -174,7 +154,7 @@ class CommandRuleTest(unittest.TestCase):
     def test_secrets(self):
         self.check('secrets', (
             'cat config/.env', 'cat ~/research-agent-for-slack/config/.env | head',
-            'cat ~/.ssh/id_ed25519',
+            'cat ~/.ssh/id_ed25519', "rg 'x' config/.env",
         ))
         self.check(None, (
             'cat config/.env.example',
@@ -232,7 +212,7 @@ class CommandRuleTest(unittest.TestCase):
 
     def test_push(self):
         self.check('push', (
-            'git push', 'git push -u origin feature/x', 'git -C ~/x push origin main',
+            "rg 'x' && git push", 'git push', 'git push -u origin feature/x', 'git -C ~/x push origin main',
             'git push origin HEAD:main 2>&1 | tail -2', 'git push https://github.com/a/b.git feature/x',
             'git push git@github.com:a/b.git feature/x', 'cd x && git push origin a && git push origin b',
             'git push origin --delete feature/x', 'git push origin :feature/x', 'git push origin +feature/x',

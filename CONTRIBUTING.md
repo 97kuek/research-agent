@@ -51,6 +51,7 @@ uv run python -c 'import json, yaml, urllib.parse as u; print(u.quote(json.dumps
 | --- | --- |
 | 招待と研究フォルダの確認 | `uv run python -m unittest discover -s tests -k test_onboarding -k test_registry` |
 | 定期実行の確認 | `uv run python -m unittest discover -s tests -k test_jobs -k test_scheduler` |
+| スキルの読み込み・スライドの出力・作図の確認 | `uv run python -m unittest discover -s tests -k guide -k skill -k slide -k figure` |
 | 反映前の全件確認 | `uv run python -m unittest discover -s tests --durations 5` |
 
 Slack、Notion、モデル、GPU はテスト用の応答を使う。実際の権限や表示、図の読みやすさは人が評価する。ローカルソケットが使えない環境では一部のテストがスキップされる。
@@ -58,7 +59,7 @@ Slack、Notion、モデル、GPU はテスト用の応答を使う。実際の�
 ### 機能ごとのテスト
 
 - **テストを選ぶ**　[機能ごとの確認範囲](docs/validation.md#機能ごとの確認範囲)から、変更で起こりうる失敗を選ぶ。CLI 更新時は再開、権限、利用量を確認する。
-- **統合する**　入力だけが違うケースは `subTest` にまとめる。権限の取り違え、二重実行、記録消失は発生時点ごとに確認する。
+- **統合する**　同じ会話やカードの続きは一度の実行で確かめる。表記の違いは入力の処理だけを `subTest` で比べる。権限の取り違え、二重実行、記録消失は発生時点ごとに確認する。
 - **反映する**　[再起動と移行の手順](docs/operations.md#更新時の注意)を確認する。中断時は[実行と配信の記録](docs/operations.md#終了報告が届かないとき)を照合する。
 
 ## 設計を見直すとき

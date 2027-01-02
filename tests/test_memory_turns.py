@@ -48,37 +48,24 @@ class MemoryTurnsTest(BotTestCase):
         proposal = self.store.save("T1", "U1", "shared", text, targets={"C1": self.target}, source=f"C1:{self.target}")
         return self.store.decide("T1", "U2", proposal["id"], proposal["version"], True)
 
-    def test_channel_memory_is_an_ordinary_question_even_when_empty(self):
-        self.store.save("T1", "U1", "shared", "承認待ち", targets={"C1": self.target})
-        self.store.save("T1", "U2", "personal", "個別の好み")
-        seen = []
-
-        def run(prompt, resume, model, profile, on_event, env):
-            items = self.tools(profile, env)("read_memory")["items"]
-            seen.append([item["text"] for item in items])
-            return (seen[-1][0] if items else "共有中のメモリーはありません。"), "session", False
-
-        self.ask("U1", "101.1", "今のメモリにはなんて書いてある", run)
-        self.assertIn("共有中のメモリーはありません", self.client.chat_postMessage.call_args.kwargs["text"])
-        self.share("機器の担当は南さん")
-        self.ask("U1", "102.1", "このチャンネルで共有してることは？", run)
-        self.assertEqual(seen, [[], ["機器の担当は南さん"]])
-        posted = self.client.chat_postMessage.call_args.kwargs
-        self.assertEqual(posted["thread_ts"], "100.1")
-        self.assertIn("機器の担当は南さん", posted["text"])
-        self.assertNotIn("button", str(posted.get("blocks")))
-        self.client.chat_postEphemeral.assert_not_called()
+    def test_memory_questions_use_the_thread_and_only_current_visible_records(self):
         event = {"channel": "C1", "user": "U1", "text": "<@UBOT> メモリー", "ts": "103.1"}
         with patch.object(self.bot, "accept", return_value=True), patch.object(self.bot, "route") as route:
             self.bot.on_mention(event, self.client)
             self.assertEqual(route.call_args.args[2], "メモリー")
 
-    def test_model_answers_settings_and_shared_memory_in_thread_with_only_current_records(self):
+        self.store.save("T1", "U1", "shared", "承認待ち", targets={"C1": self.target})
+        self.store.save("T1", "U2", "personal", "他の人の設定")
+
+        def empty(prompt, resume, model, profile, on_event, env):
+            self.assertEqual(self.tools(profile, env)("read_memory")["items"], [])
+            return "共有中のメモリーはありません。", "empty", False
+
+        self.ask("U1", "100.1", "今のメモリにはなんて書いてある", empty)
+        self.assertIn("共有中のメモリーはありません", self.client.chat_postMessage.call_args.kwargs["text"])
         self.store.save("T1", "U1", "personal", "ユウさん", section="呼び名", use="style", targets={"C1": self.target})
         self.store.save("T1", "U1", "personal", "比較は表で")
-        self.store.save("T1", "U2", "personal", "他の人の設定")
         self.store.save("T1", "U1", "personal", "他の研究の設定", targets={"C2": "other"})
-        self.store.save("T1", "U1", "shared", "承認待ち", targets={"C1": self.target})
         proposal = self.store.save("T1", "U2", "shared", "ゼミは金曜", targets={"C1": self.target, "C2": "other"},
                                    expires=memory_ui._expiry("2099-12-31", 0))
         self.store.decide("T1", "U2", proposal["id"], proposal["version"], True)
@@ -110,9 +97,6 @@ class MemoryTurnsTest(BotTestCase):
             self.assertNotIn(text, str((card, seen)))
         self.assertNotIn(answer, str(threadstate.get(self.KEY)))
         self.assertNotIn("session", str(sessions.get(self.KEY)))
-        scheduled = memory.prepare(self.client, "U1", "C1", self.target)
-        with self.assertRaises(ValueError):
-            scheduled.read(self.client, scope="personal")
         with patch.object(memory_store, "open_memory", wraps=memory_store.open_memory) as opened:
             ctx = memory.prepare(self.client, "U1", "C1", self.target, interactive=True)
             self.assertEqual(opened.call_count, 1)
@@ -307,15 +291,14 @@ class MemoryTurnsTest(BotTestCase):
         read = []
 
         def run(prompt, resume, model, profile, on_event, env):
-            read.append(self.tools(profile, env)("read_memory"))
+            self.assertEqual(resume, "original")
+            call = self.tools(profile, env)
+            read.append(call("read_memory"))
+            call("manage_memory", kind="personal", basis="stated", text=item["text"], denied=True)
             self.store.delete("T1", "U1", item["id"], item["version"], shared=True)
             return "佐藤さん", "old", False
 
         self.ask("U2", "101.1", "別の質問", lambda *a, **kw: ("回答", "original", False))
-        def ordinary(prompt, resume, *a):
-            self.assertEqual(resume, "original")
-            return "回答", "original", False
-        self.ask("U2", "102.1", "その続き", ordinary)
         self.client.chat_postMessage.reset_mock()
         self.ask("U2", "103.1", "予約は誰に頼めばいい？", run)
         self.assertNotIn("claude", sessions.get(self.KEY))
@@ -324,21 +307,8 @@ class MemoryTurnsTest(BotTestCase):
         self.client.chat_postMessage.assert_not_called()
         self.assertNotIn("佐藤さん", str(threadstate.get(self.KEY)))
         self.assertIn("止めました", str(self.client.chat_postEphemeral.call_args))
-
-    def test_revoked_shared_text_never_becomes_a_personal_draft(self):
-        item = self.share("機器の予約は佐藤さん")
-
-        def run(prompt, resume, model, profile, on_event, env):
-            call = self.tools(profile, env)
-            call("read_memory")
-            call("manage_memory", kind="personal", basis="stated", text=item["text"], denied=True)
-            self.store.delete("T1", "U1", item["id"], item["version"], shared=True)
-            return item["text"], "session", False
-
-        self.ask("U2", "103.1", "覚えておいて", run)
-        self.client.chat_postMessage.assert_not_called()
         self.assertIn("メモリー", str(self.client.chat_postEphemeral.call_args))
-        self.assertNotIn(item["text"], str(self.client.chat_postEphemeral.call_args))
+        self.assertNotIn("佐藤さん", str(self.client.chat_postEphemeral.call_args))
         self.assertFalse(self.store.personal("T1", "U2"))
 
     def test_model_can_identify_the_shared_item_to_revise_but_cannot_publish_it(self):

@@ -45,12 +45,24 @@ class MemoryReviewTest(BotTestCase):
         self.pair("U1", "別ワークスペース", team="T2")
         self.notes.save("T1", "U1", "shared", "承認待ち", targets={"C1": "lab"})
         self.turn.return_value = ("[[1, 2]]", None, False)
-        with patch.object(memory, "access", return_value=(self.notes, "T1", "lab")):
-            self.assertEqual(self.night(), "reviewed")
-            self.assertEqual(self.night(), "skipped")
+        self.pair("U1", "以前の研究", targets={"C4": "old"})
+        self.pair("U1", "退出した研究", targets={"C2": "left"})
+        self.pair("U1", "削除された研究", targets={"C3": "deleted"})
+
+        def access(client, owner, channel):
+            if channel == "C2":
+                raise ValueError
+            if channel == "C3":
+                raise SlackApiError("deleted", {"error": "channel_not_found"})
+            return self.notes, "T1", "lab"
+
+        self.enterContext(patch.object(memory, "access", access))
+        self.assertEqual(self.night(), "reviewed")
+        self.assertEqual(self.night(), "skipped")
         self.assertEqual(self.turn.call_count, 3)
         self.assertEqual(self.notes.get("T1", "U1", keep["id"]), keep)
         self.assertEqual(len(self.notes.personal("T1", "U2")), 1)
+        self.assertEqual(len(self.notes.personal("T1", "U1")), 8)
         for call in self.turn.call_args_list:
             payload, isolated, usage, env = call.args
             self.assertEqual((usage.model, isolated.name), ("opus", "nightly-review"))
@@ -60,7 +72,7 @@ class MemoryReviewTest(BotTestCase):
             self.assertFalse(isolated.work_dir.exists())
             self.assertEqual(len(json.loads(payload)), 2)
             self.assertEqual(sum(s in payload for s in ("研究室限定", "本文より図を先に読む", "休日は返信を控える")), 1)
-            for hidden in ("U1", "C1:123.45", "承認待ち", "許可外", "別ワークスペース"):
+            for hidden in ("U1", "C1:123.45", "承認待ち", "許可外", "別ワークスペース", "退出した研究", "以前の研究", "削除された研究"):
                 self.assertNotIn(hidden, payload)
         self.assertFalse(self.client.mock_calls)
         for path in self.folder.glob("*"):
@@ -71,28 +83,6 @@ class MemoryReviewTest(BotTestCase):
         self.assertEqual(self.night(), "reviewed")
         self.assertEqual(self.night(), "skipped")
         self.assertEqual(self.turn.call_count, 4)
-
-    def test_inaccessible_research_does_not_block_other_settings(self):
-        self.pair("U1", "共通の好み")
-        self.pair("U1", "以前の研究", targets={"C1": "old"})
-        self.pair("U1", "退出した研究", targets={"C2": "left"})
-        self.pair("U1", "削除された研究", targets={"C3": "deleted"})
-        self.turn.return_value = ("[[1, 2]]", None, False)
-
-        def access(client, owner, channel):
-            if channel == "C2":
-                raise ValueError
-            if channel == "C3":
-                raise SlackApiError("deleted", {"error": "channel_not_found"})
-            return self.notes, "T1", "new"
-
-        with patch.object(memory, "access", access):
-            self.assertEqual(self.night(), "reviewed")
-            self.assertEqual(self.night(), "skipped")
-        self.turn.assert_called_once()
-        self.assertIn("共通の好み", self.turn.call_args.args[0])
-        self.assertNotIn("研究", self.turn.call_args.args[0])
-        self.assertEqual(len(self.notes.personal("T1", "U1")), 7)
 
     def test_owner_can_restore_one_scope_once_without_publishing_or_repeating_the_cleanup(self):
         self.pair("U1", "全体で表を使う")

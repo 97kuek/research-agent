@@ -114,29 +114,23 @@ class UsageTest(unittest.TestCase):
         self.assertNotIn("9876543210.123456", self.path.read_text())
         self.assertNotIn("private", self.path.read_text())
 
-    def test_only_this_codex_turn_counts_and_feedback_has_its_own_baseline(self):
+    def test_only_manual_weekly_shares_the_conversation_baseline_with_followups(self):
+        # 一つの会話に改善作業・手動週報・自動配信を挟んでも、累計との差分は用途ごとに引く。
         self.codex(10_000, 6_000, 300)
         self.codex(900, 150, 21, session="b", task="feedback")
         self.codex(15_000, 9_000, 400, resume="session-a")
         self.codex(1000, 200, 31, session="b", resume="b", task="feedback")
+        self.codex(15_020, 9_005, 402, resume="session-a", task="weekly")
+        self.codex(40, 10, 6, session="scheduled", task="scheduled")
+        self.codex(15_030, 9_010, 403, resume="session-a")
         records = self.records()
         self.assertNotIn("session-a", str(records))
         self.assertNotIn("thread", str(records))
-        self.assertEqual([r["total_tokens"] for r in records], [10_300, 921, 5_100, 110])
-        self.assertEqual([(r["input_tokens"], r["output_tokens"], r["cache_tokens"]) for r in records[-2:]],
+        self.assertEqual([r["total_tokens"] for r in records], [10_300, 921, 5_100, 110, 22, 46, 11])
+        self.assertEqual([(r["input_tokens"], r["output_tokens"], r["cache_tokens"]) for r in records[2:4]],
                          [(2_000, 100, 3_000), (50, 10, 50)])
-
-    def test_only_a_manual_weekly_report_advances_the_conversation_baseline(self):
-        self.codex(100, 50, 5)
-        self.codex(120, 55, 7, resume="session-a", task="weekly")
-        self.codex(40, 10, 6, session="scheduled", task="scheduled")
-        self.codex(130, 60, 8, resume="session-a")
-        _, manual, scheduled, answer = self.records()
-        self.assertEqual([r["total_tokens"] for r in (manual, scheduled, answer)], [22, 46, 11])
-        self.assertTrue(manual["weekly"])
-        self.assertFalse(scheduled["weekly"])
-        self.assertFalse(manual["scheduled"])
-        self.assertTrue(scheduled["scheduled"])
+        self.assertEqual([(r["weekly"], r["scheduled"]) for r in records[4:]],
+                         [(True, False), (False, True), (False, False)])
 
     def test_historical_skill_usage_stays_readable_in_threads_and_reports(self):
         key = "C1:100.1"

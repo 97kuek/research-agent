@@ -75,14 +75,14 @@ class NotionTest(unittest.TestCase):
                 self.api.search(OTHER, query)
         self.assertEqual(self.call.call_count, 2)
 
-    def test_list_dates_without_opening_pages_and_keep_text_search(self):
-        period = {"start": "2026-12-28", "end": "2027-01-04"}
-        fields = {**PAGE["properties"], "開催期間": {"type": "date", "date": period},
+    def test_list_and_read_dates_and_search_page_text(self):
+        period = {"start": "2028-02-29T09:00:00+09:00", "end": "2028-03-02T15:00:00+09:00"}
+        fields = {**PAGE["properties"], "開催期間": {"type": "date", "date": {**period, "time_zone": None}},
                   "締切": {"type": "date", "date": {"start": "2026-12-31", "end": None}},
                   "別の列": {"type": "rich_text", "rich_text": [{"plain_text": "本文以外"}]}}
         page = {**PAGE, "properties": fields}
         data = {**EMPTY, "results": [page], "next_cursor": "next"}
-        self.call.side_effect = [data, data, MARKDOWN, PARENT, {**EMPTY, "results": [BLOCK]}]
+        self.call.side_effect = [data, page, MARKDOWN, data, MARKDOWN, PARENT, {**EMPTY, "results": [BLOCK]}]
         result = self.api.search(SOURCE, cursor="start")
         self.call.assert_called_once()
         self.assertEqual(self.call.call_args.args[2]["start_cursor"], "start")
@@ -90,6 +90,9 @@ class NotionTest(unittest.TestCase):
                                             "dates": {"開催期間": period, "締切": "2026-12-31"}}])
         self.assertEqual(result["next_cursor"], "next")
         self.assertTrue(result["truncated"])
+        properties = self.api.read(SOURCE, ID)["properties"]
+        self.assertEqual(properties["開催期間"], period)
+        self.assertEqual(properties["締切"], "2026-12-31")
         self.assertIn("精度", self.api.search(SOURCE, "検索時間")["items"][0]["snippet"])
         self.assertEqual(self.api.search_children(SOURCE)["items"], [{"title": "研究会", "id": ID, "url": URL}])
 
@@ -134,13 +137,6 @@ class NotionTest(unittest.TestCase):
         result = self.api.update(SOURCE, ID, {"確認済み": True})
         self.assertEqual(result, {"id": ID, "url": URL})
         self.assertEqual(self.call.call_args.args, ("PATCH", f"pages/{ID}", {"properties": {"確認済み": {"checkbox": True}}}))
-
-    def test_read_preserves_existing_date_ranges_including_times(self):
-        period = {"start": "2028-02-29T09:00:00+09:00", "end": "2028-03-02T15:00:00+09:00"}
-        fields = {"締切": {"type": "date", "date": {"start": "2028-01-31", "end": None}},
-                  "会期": {"type": "date", "date": {**period, "time_zone": None}}}
-        self.call.side_effect = [{**PAGE, "properties": fields}, MARKDOWN]
-        self.assertEqual(self.api.read(SOURCE, ID)["properties"], {"締切": "2028-01-31", "会期": period})
 
     def test_invalid_or_reversed_dates_stop_before_write(self):
         self.call.return_value = SCHEMA

@@ -2,11 +2,9 @@
 
 import json
 import os
-import subprocess
-import sys
 from unittest.mock import MagicMock, patch
 
-from bot_case import BotTestCase, discover_notion
+from bot_case import BotTestCase, discover_notion, require_local_socket
 from src import approvals, config, notion, profiles, request_tools, threadstate
 
 
@@ -32,21 +30,10 @@ class NotionTurnsTest(BotTestCase):
         self.api = self.enterContext(patch.object(notion, "Notion", autospec=True)).return_value
         self.sequence = 0
 
-    def call_tool(self, directory, env, tool):
-        req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-               "params": {"name": tool[0], "arguments": tool[1]}}
-        process = subprocess.run(
-            [sys.executable, "-I", "-m", "src.request_tools", str(directory)],
-            input=json.dumps(req) + "\n", cwd=self.folder, env={request_tools.READER_KEY: env[request_tools.READER_KEY]},
-            text=True, capture_output=True, timeout=15)
-        self.assertNotIn(TOKEN, str(process))
-        self.assertEqual(process.returncode, 0, process.stderr)
-        result = json.loads(process.stdout)["result"]
-        self.assertFalse(result["isError"], result)
-        return json.loads(result["content"][0]["text"])
-
     def turn(self, model, owner="U1", *, thread="100.1", request="実験資料について", reply="応答", tool=None,
              followup=None, during=None):
+        if tool:
+            require_local_socket(self.folder)
         self.sequence += 1
         event = {"user": owner, "channel": "C1", "thread_ts": thread, "ts": f"{100 + self.sequence}.1"}
         seen = {}
@@ -58,13 +45,16 @@ class NotionTurnsTest(BotTestCase):
             current = session or f"session-{self.sequence}"
             on_event({"type": "system", "session_id": current})
             if tool:
-                if not (directory / "reader.sock").is_socket():
-                    seen["unavailable"] = True
-                    return "", None, True
+                def call(name, args):
+                    result = request_tools._call(directory, context, name, args, env[request_tools.READER_KEY])
+                    self.assertNotIn(TOKEN, str(result))
+                    self.assertFalse(result["isError"], result)
+                    return json.loads(result["content"][0]["text"])
+
                 try:
-                    seen["result"] = self.call_tool(directory, env, tool)
+                    seen["result"] = call(*tool)
                     if followup:
-                        seen["followup"] = self.call_tool(directory, env, followup(seen["result"]))
+                        seen["followup"] = call(*followup(seen["result"]))
                 except Exception as exc:
                     # handle_request は CLI の例外を捕捉するため、テスト側で原因を確認する。
                     seen["error"] = exc
@@ -79,8 +69,6 @@ class NotionTurnsTest(BotTestCase):
             self.bot.handle_request(self.client, event, request, model)
         self.assertEqual((codex.call_count, claude.call_count), (1, 0) if model == "astra" else (0, 1))
         self.assertNotIn(TOKEN, str(seen))
-        if seen.get("unavailable"):
-            self.skipTest("ローカルソケットを作成できない環境")
         if "error" in seen:
             raise seen["error"]
         return seen
@@ -121,7 +109,7 @@ class NotionTurnsTest(BotTestCase):
                 self.api.search.assert_called_once_with(source)
                 self.assertEqual(listing["result"], self.api.search.return_value)
 
-    def test_same_title_targets_have_distinct_keys_private_to_the_requester(self):
+    def test_same_title_targets_and_cli_handoff_stay_with_requester(self):
         name = "架空の合同ゼミ"
         sources = [PAGE, "44444444-4444-4444-8444-444444444444"]
         self.api.targets.return_value = {"items": [{"id": uid, "title": name} for uid in sources]}
@@ -131,11 +119,18 @@ class NotionTurnsTest(BotTestCase):
         self.assertEqual(len(set(keys)), 2)
         self.assertCountEqual([notion.grant("U1", "C1", "read:" + key)[0].source_id for key in keys], sources)
         self.api.create.assert_not_called()
+
+        owner = self.turn("opus", reply="例の補足")
+        self.assertIn("架空の合同ゼミ", owner["prompt"])
+        with patch.dict(os.environ, owner["env"]):
+            rid = approvals.request(self.KEY, "git push", "送信")
+        self.client.chat_postMessage.return_value = {"ts": "103.9"}
         peer = self.turn("opus", owner="U2")
         self.assertIsNone(peer["resume"])
         self.assertFalse(peer["context"]["notion_search"])
-        for value in (*keys, name):
+        for value in (*keys, name, "例の補足", rid):
             self.assertNotIn(value, str(peer))
+        self.assertIn(rid, self.turn("opus")["prompt"])
 
     def test_external_sharing_drops_private_history_but_still_answers(self):
         self.turn("astra", reply="架空の非公開資料")
@@ -146,19 +141,6 @@ class NotionTurnsTest(BotTestCase):
         self.assertFalse(set(request_tools.NOTION_TOOLS) & {t["name"] for t in request_tools._tools(seen["context"])})
         self.assertNotIn("架空の非公開資料", seen["prompt"])
         self.assertEqual(self.post.call_args.args[3], "応答")
-
-    def test_switching_cli_preserves_handoff_only_with_the_same_grant(self):
-        self.turn("astra", reply="例の比較結果")
-        owner = self.turn("opus", reply="例の補足")
-        self.assertIn("例の比較結果", owner["prompt"])
-        with patch.dict(os.environ, owner["env"]):
-            rid = approvals.request(self.KEY, "git push", "送信")
-        self.client.chat_postMessage.return_value = {"ts": "103.9"}
-        peer = self.turn("opus", "U2")
-        self.assertNotIn("例の補足", peer["prompt"])
-        self.assertIsNone(peer["resume"])
-        self.assertNotIn(rid, peer["prompt"])
-        self.assertIn(rid, self.turn("opus")["prompt"])
 
     def test_access_changed_after_read_withholds_reply_and_ends_turn(self):
         parent = discover_notion(notion.account(), "実験資料", kind="page")

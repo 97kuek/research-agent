@@ -261,9 +261,15 @@ class FeedbackTest(unittest.TestCase):
                     feedback.proposal()
                 self.assertNotIn(text, str(blocked.exception))
                 path.unlink()
-        (self.work / "docs/link.md").symlink_to(self.root / "README.md")
+        link = self.work / "docs/link.md"
+        link.symlink_to(self.root / "README.md")
         with self.assertRaises(RuntimeError):
             feedback.proposal()
+        link.unlink()
+        self.write(".git", f"gitdir: {self.root / '.git'}\n")
+        with self.assertRaises(RuntimeError):
+            feedback.proposal()
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.base)
 
     def test_slide_files_must_be_tracked_edits_and_reviewed_as_a_diff(self):
         assets = Path(".agents/skills/slides/assets")
@@ -315,13 +321,6 @@ class FeedbackTest(unittest.TestCase):
                     feedback.proposal()
                 self.assertNotIn("review", feedback.pending())
 
-    def test_changed_worktree_pointer_is_rejected(self):
-        self.start()
-        self.write(".git", f"gitdir: {self.root / '.git'}\n")
-        with self.assertRaises(RuntimeError):
-            feedback.proposal()
-        self.assertEqual(git(self.root, "rev-parse", "HEAD"), self.base)
-
     def test_never_pushes_to_public_wrong_or_changed_destination(self):
         self.start(remote=True)
         self.write()
@@ -338,42 +337,40 @@ class FeedbackTest(unittest.TestCase):
             feedback.approve()
         self.assertFalse(self.pushes)
 
-    def test_retry_verifies_existing_pr_after_response_was_lost(self):
-        for status in ("open", "closed", "merged"):
-            with self.subTest(status=status):
-                self.api.reset_mock()
-                self.pushes.clear()
-                self.retry_existing_pr(status)
-
-    def retry_existing_pr(self, status):
+    def lost_pr_response(self):
         self.start(remote=True)
         self.write()
         self.show()
         self.api.assert_not_called()
         self.api.side_effect = [self.private, [], {"sha": self.base}, TimeoutError()]
         with self.assertRaises(TimeoutError):
-            feedback.approve()
-        sha = feedback.pending()["commit"]
+            feedback.approve(owner="U9")
+        saved = feedback.pending()
+        sha = saved["commit"]
         self.assertEqual(self.api.call_args.args[:2], ("POST", "/pulls"))
         self.assertNotIn("example.org", str(self.api.call_args))
         self.assertNotIn("秘密", str(self.api.call_args))
-        self.assertEqual(self.pushes[0][-1], f"{sha}:refs/heads/{feedback.pending()['branch']}")
-        pr = {"number": 7, "html_url": "pr", "head": {"sha": sha}, "base": {"ref": "main"},
-              "state": "open" if status == "open" else "closed",
-              "merged_at": "2026-01-01T00:00:00Z" if status == "merged" else None}
-        self.api.side_effect = [self.private, [pr]]
-        result = feedback.approve()
-        self.assertEqual((result["commit"], result["status"]), (sha, status))
+        self.assertEqual(self.pushes[0][-1], f"{sha}:refs/heads/{saved['branch']}")
+        return saved
+
+    def test_retry_verifies_existing_pr_after_response_was_lost(self):
+        saved = self.lost_pr_response()
+        sha = saved["commit"]
+        pr = {"number": 7, "html_url": "pr", "head": {"sha": sha}, "base": {"ref": "main"}}
+        # 同じ応答喪失後の状態から、再試行時の GitHub の応答だけを変える。
+        for status in ("open", "closed", "merged"):
+            with self.subTest(status=status), patch.object(feedback, "_remove"):
+                feedback.state_file.write(feedback.STATE_FILE, {"pending": saved})
+                pr.update(state="open" if status == "open" else "closed",
+                          merged_at="2026-01-01T00:00:00Z" if status == "merged" else None)
+                self.api.side_effect = [self.private, [pr]]
+                result = feedback.approve(owner="U9")
+                self.assertEqual((result["commit"], result["status"]), (sha, status))
         self.assertEqual(len(self.pushes), 1)
 
     def test_owner_can_close_an_unconfirmed_pr_after_main_moves_and_keep_the_branch(self):
-        self.start(remote=True)
-        self.write()
-        self.show()
-        self.api.side_effect = [self.private, [], {"sha": self.base}, TimeoutError(), self.private, [], {"sha": "new"}]
-        with self.assertRaises(TimeoutError):
-            feedback.approve(owner="U9")
-        saved = feedback.pending()
+        saved = self.lost_pr_response()
+        self.api.side_effect = [self.private, [], {"sha": "new"}]
         with self.assertRaisesRegex(RuntimeError, "基点"):
             feedback.approve(owner="U9")
         self.api.reset_mock()

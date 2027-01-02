@@ -29,6 +29,7 @@ class OnboardingTest(unittest.TestCase):
             ADMIN_USER_IDS={"U1"}, ALLOWED_USER_IDS={"U1", "U2"},
         ))
         self.enterContext(patch.object(threadstate, "THREADS_FILE", config.THREADS_FILE))
+        self.enterContext(threadstate.running())
         self.enterContext(patch.multiple(profiles, CHANNELS_FILE=config.CHANNELS_FILE, WORK_DIR=config.WORK_DIR))
         self.enterContext(patch.object(onboarding.isolated, "run_once", side_effect=lambda prompt, *_:
                                      (f'ここが{json.loads(prompt)["用途"]}チャンネルです。', None, False)))
@@ -58,22 +59,18 @@ class OnboardingTest(unittest.TestCase):
         onboarding.joined(self.client, event, "UBOT")
 
     def test_first_admin_invite_survives_restart_but_explicit_setting_wins(self):
-        self.join("C1", inviter="U2")
-        self.assertEqual(config.ADMIN_CHANNEL_ID, "")
-        self.assertEqual(self.client.chat_postMessage.call_args.kwargs["text"], onboarding.WAIT_FOR_ADMIN)
-        self.client.chat_postMessage.reset_mock()
         self.join("C1")
         self.join("C1", subtype="channel_join")
         self.assertEqual(config.ADMIN_CHANNEL_ID, "C1")
         self.assertIsNone(registry.lookup("C1"))
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
         welcome = self.client.chat_postMessage.call_args.kwargs
-        self.assertEqual(self.client.chat_postMessage.call_args_list[0].kwargs["text"], "▶︎オンボーディング")
+        root = self.client.chat_postMessage.call_args_list[0].kwargs
+        self.assertEqual(root["text"], "▶︎オンボーディング")
         self.assertIn("管理チャンネル", welcome["text"])
         self.assertEqual(welcome["thread_ts"], "100.1")
         self.assertTrue(sessions.is_registered("C1:100.1"))
         self.assertTrue(threadstate.get("C1:100.1")["admin_intro"])
-        root = self.client.chat_postMessage.call_args_list[0].kwargs
         self.assertNotIn("actions", [b["type"] for b in root["blocks"]])
         self.assertIn("毎晩0時", str(root["blocks"]))
         self.assertIn("全研究の合計", str(root["blocks"]))
@@ -119,6 +116,7 @@ class OnboardingTest(unittest.TestCase):
     def test_research_inviter_keeps_manual_report_when_a_peer_completes_setup(self):
         self.join("C2", inviter="U2")
         self.join("C2", inviter="U2", subtype="channel_join")
+        self.assertEqual(config.ADMIN_CHANNEL_ID, "")
         hint = self.client.chat_postMessage
         hint.assert_called_once()
         self.assertEqual(hint.call_args.kwargs["text"], onboarding.WAIT_FOR_ADMIN)
@@ -202,8 +200,12 @@ class OnboardingTest(unittest.TestCase):
         self.client.chat_postMessage.assert_not_called()
         self.client.chat_postEphemeral.assert_not_called()
 
-    def test_concurrent_invitation_events_share_one_welcome(self):
+    def test_only_allowed_invites_get_one_welcome_even_with_concurrent_events(self):
         config.ADMIN_CHANNEL_ID = "C1"
+        onboarding.offer_setup(self.client, "C2", "U3", thread="10.1")
+        with patch.dict(self.channels["C2"], is_ext_shared=True):
+            onboarding.offer_setup(self.client, "C2", "U2", thread="10.1")
+        self.client.chat_postMessage.assert_not_called()
         with patch.object(config, "SCHEDULE_TIMEZONE", "Europe/London"), ThreadPoolExecutor(max_workers=2) as workers:
             invites = [workers.submit(self.join, "C2", subtype=subtype) for subtype in (None, "channel_join")]
             for invite in invites:
@@ -216,14 +218,6 @@ class OnboardingTest(unittest.TestCase):
         self.assertNotIn("週報", str(root["blocks"]))
         self.assertTrue(sessions.is_registered(sessions.thread_key("C2", "100.1")))
         self.assert_research_inviter("U1")
-
-    def test_setup_is_only_offered_to_an_allowed_member_in_an_unconfigured_internal_channel(self):
-        config.ADMIN_CHANNEL_ID = "C1"
-        onboarding.offer_setup(self.client, "C2", "U3", thread="10.1")
-        with patch.dict(self.channels["C2"], is_ext_shared=True):
-            onboarding.offer_setup(self.client, "C2", "U2", thread="10.1")
-        self.client.chat_postMessage.assert_not_called()
-        self.join("C2")
         with patch.dict(self.channels["C2"], name="renamed"):
             onboarding.offer_setup(self.client, "C2", "U2", thread="10.1")
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
@@ -263,7 +257,7 @@ class OnboardingTest(unittest.TestCase):
         self.assert_research_inviter("U1")
         self.assertEqual(threadstate.review_targets()["C2"]["owner"], "U2")
 
-    def test_unregistered_existing_folder_cannot_fall_back_to_shared_workspace(self):
+    def test_unregistered_folder_remains_untouched_and_explicit_configuration_preserves_existing_notes(self):
         config.ADMIN_CHANNEL_ID = "C1"
         folder = self.research / "paper-comparison"
         folder.mkdir(parents=True)
@@ -274,27 +268,20 @@ class OnboardingTest(unittest.TestCase):
         self.assertNotIn(str(folder), str(self.client.chat_postMessage.call_args))
         self.assertIsNone(profiles.from_info(self.channels["C2"]))
         self.assertFalse(list(folder.iterdir()))
+        existing = self.root / "existing"
+        existing.mkdir()
+        notes = existing / "AGENTS.md"
+        notes.write_text("既存の研究方針")
         profiles.CHANNELS_FILE.with_suffix(".local.toml").write_text(
-            f'[paper-comparison]\nprofile = "research"\nwork_dir = "{folder}"\n'
+            f'[paper-comparison]\nprofile = "research"\nwork_dir = "{existing}"\n'
         )
         onboarding.offer_setup(self.client, "C2", "U1", thread="10.2")
         self.join("C2", inviter="U1")
         self.assertEqual(self.client.chat_postMessage.call_count, 3)
         self.assertEqual(threadstate.review_targets()["C2"]["owner"], "U2")
         self.assert_research_inviter("U2")
-
-    def test_explicit_channel_configuration_keeps_the_existing_research_folder(self):
-        config.ADMIN_CHANNEL_ID = "C1"
-        folder = self.root / "existing"
-        folder.mkdir()
-        notes = folder / "AGENTS.md"
-        notes.write_text("既存の研究方針")
-        profiles.CHANNELS_FILE.with_suffix(".local.toml").write_text(
-            f'[paper-comparison]\nprofile = "research"\nwork_dir = "{folder}"\n'
-        )
-        self.join("C2")
-        self.assertEqual(profiles.from_info(self.channels["C2"]).work_dir, folder)
-        self.assertFalse((self.research / "paper-comparison").exists())
+        self.assertEqual(profiles.from_info(self.channels["C2"]).work_dir, existing)
+        self.assertFalse(list(folder.iterdir()))
         self.assertEqual(notes.read_text(), "既存の研究方針")
 
     def test_missing_invite_event_can_be_recovered_without_applying_a_stale_role(self):

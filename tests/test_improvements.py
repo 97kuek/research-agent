@@ -82,8 +82,17 @@ class ImprovementTest(unittest.TestCase):
         self.manager = Improvements(self.path, "C9", self.admins)
         self.assertEqual(self.manager.instructions("C3"), "")
         self.click("source", user="U2")
-        self.assertEqual(self.manager.instructions("C3"), RULE)
+        update = self.client.chat_update.call_args.kwargs
+        self.assertEqual((update["channel"], update["ts"]), ("C9", "1"))
+        self.assertEqual(update["blocks"][-1]["elements"][0]["action_id"], "improvement_undo")
+        self.manager = Improvements(self.path, "C9", self.admins)
+        self.click("all", user="U2")
+        self.click("reject", user="U2")
         self.assertEqual(self.manager.instructions("C4"), "")
+        self.assertEqual(self.manager.instructions("C3"), RULE)
+        self.click("undo", user="U2")
+        self.click("source", user="U2")
+        self.assertEqual(self.manager.instructions("C3"), "")
 
     def test_timeout_binds_only_to_the_unique_matching_card_posted_by_this_bot(self):
         self.client.chat_postMessage.side_effect = TimeoutError
@@ -127,21 +136,6 @@ class ImprovementTest(unittest.TestCase):
         self.assertFalse(self.manager.active("C4"))
         self.assertEqual(self.client.chat_postEphemeral.call_args.kwargs["user"], "U1")
         self.assertEqual(self.client.chat_postMessage.call_count, 2)
-
-    def test_durable_review_undo_and_replay(self):
-        self.propose()
-        self.click("source")
-        update = self.client.chat_update.call_args.kwargs
-        self.assertEqual((update["channel"], update["ts"]), ("C9", "1"))
-        self.assertEqual(update["blocks"][-1]["elements"][0]["action_id"], "improvement_undo")
-        self.manager = Improvements(self.path, "C9", self.admins)
-        self.click("all", user="U2")
-        self.click("reject", user="U2")
-        self.assertEqual(self.manager.instructions("C4"), "")
-        self.assertEqual(self.manager.instructions("C3"), RULE)
-        self.click("undo", user="U2")
-        self.click("source")
-        self.assertEqual(self.manager.instructions("C3"), "")
 
     def test_racing_duplicates_and_overlapping_scopes(self):
         with ThreadPoolExecutor(max_workers=4) as pool:

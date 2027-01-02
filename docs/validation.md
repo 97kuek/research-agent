@@ -196,7 +196,7 @@ Astra 6.3（high）に架空の相談と測定前の失敗を入力した。Slac
 
 ## Codex の応答を待つ間のツール接続
 
-Codex CLI 0.177.4 の応答を遅らせると、約10秒で起動用スレッドが終了し、17秒後の `run_command` と `propose_experiment` が `Transport closed` を返した。[修正後](../tests/test_codex.py)は17秒後・90秒後ともにコマンド実行と提案の保存に成功。親プロセスの終了時にツールと隔離用プロセスも終了した。
+Codex CLI 0.177.4 の応答を遅らせると、約10秒で起動用スレッドが終了し、17秒後の `run_command` と `propose_experiment` が `Transport closed` を返した。[修正後](../tests/test_cli.py)は17秒後・90秒後ともにコマンド実行と提案の保存に成功。親プロセスの終了時にツールと隔離用プロセスも終了した。
 
 ## 配信と添付
 

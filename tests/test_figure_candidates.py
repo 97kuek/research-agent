@@ -56,17 +56,24 @@ for style in (None, "nature", "ieee"):
         subprocess.run([sys.executable, "-I", "-c", script, figures.SKILL / "assets"],
                        cwd=self.root, check=True, env={**os.environ, "MPLCONFIGDIR": str(self.root)})
 
-    def test_only_pixels_survive_metadata_stripping(self):
+    def test_only_bounded_images_are_read_and_metadata_is_stripped(self):
         info = PngImagePlugin.PngInfo()
         info.add_text("Author", "private-name")
         path = self.figures / "学習率 0.01.png"
         self.image.save(path, pnginfo=info, dpi=(300, 300), icc_profile=b"private-profile")
+        Image.new("L", (8193, 1)).save(self.figures / "ultrawide.png")
         result = candidates.collect(self.run)
+        self.assertEqual(list(result), [path.name])
         data = result[path.name]
         self.assertNotIn(b"private", data)
         with Image.open(io.BytesIO(data)) as image:
             self.assertEqual(image.tobytes(), self.image.tobytes())
         self.assertIn(b"private-name", path.read_bytes())
+        with patch.object(candidates, "MAX_PIXELS", 5):
+            self.assertFalse(candidates.collect(self.run))
+        with patch.object(candidates, "MAX_BYTES", 10), patch.object(Image, "open") as opened:
+            self.assertFalse(candidates.collect(self.run))
+            opened.assert_not_called()
 
     def test_unsafe_names_and_nested_or_linked_files_are_not_read(self):
         for name in (".hidden", "<@U1>"):
@@ -112,13 +119,3 @@ for style in (None, "nature", "ieee"):
             figures.reviewed_png(self.run, spec)
         with self.assertRaises(ValueError):
             figures.reviewed_png(self.run, dict(spec, name="../d", filename="../d.PNG"))
-
-    def test_file_bytes_pixels_and_long_edge_are_bounded(self):
-        self.image.save(self.figures / "ordinary.png")
-        Image.new("L", (8193, 1)).save(self.figures / "ultrawide.png")
-        self.assertEqual(list(candidates.collect(self.run)), ["ordinary.png"])
-        with patch.object(candidates, "MAX_PIXELS", 5):
-            self.assertFalse(candidates.collect(self.run))
-        with patch.object(candidates, "MAX_BYTES", 10), patch.object(Image, "open") as opened:
-            self.assertFalse(candidates.collect(self.run))
-            opened.assert_not_called()

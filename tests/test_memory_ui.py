@@ -29,8 +29,8 @@ class MemoryUITest(unittest.TestCase):
         self.enterContext(patch.dict(ui._buttons, clear=True))
         self.enterContext(patch.object(config, "SCHEDULE_TIMEZONE", "Asia/Tokyo"))
 
-    def personal(self, kind, *, target="folder-C1", refs=None, **options):
-        return ui.personal(self.client, "U1", "C1", kind=kind, target=target,
+    def personal(self, *, target="folder-C1", refs=None, basis="stated", **options):
+        return ui.personal(self.client, "U1", "C1", kind="personal", target=target, basis=basis,
                            refs=self.refs if refs is None else refs, **options)
 
     def show(self, kind, user="U1", channel="C1", **options):
@@ -53,28 +53,28 @@ class MemoryUITest(unittest.TestCase):
         return json.loads(context.read(self.client, scope="personal", offset=offset))
 
     def test_personal_notes_follow_owner_and_preserve_channel_exceptions(self):
-        note = self.personal("personal", text="短く話して", section="話し方", use="style", basis="stated")
+        note = self.personal(text="短く話して", section="話し方", use="style")
         self.assertEqual((note["audience"], note["use"]), ("all", "style"))
-        self.personal("personal", text="この研究では丁寧に", audience="here", use="style",
-                      section="話し方", basis="stated", expires="2100-03-31")
-        self.personal("personal", previous="短く話して", text="一文で答えて", basis="stated")
+        self.personal(text="この研究では丁寧に", audience="here", use="style",
+                      section="話し方", expires="2100-03-31")
+        self.personal(previous="短く話して", text="一文で答えて")
         items = self.settings()["items"]
         self.assertEqual([(i["text"], i["audience"]) for i in items],
                          [("一文で答えて", "all"), ("この研究では丁寧に", "here")])
         self.assertEqual(self.settings(channel="C2")["items"], [items[0]])
         self.assertFalse(self.settings(user="U9")["items"])
         self.assertEqual(items[1]["expires_on"], "2100-03-31")
-        self.personal("personal", previous="この研究では丁寧に", expires="none")
+        self.personal(previous="この研究では丁寧に", expires="none")
         self.assertFalse(self.settings()["items"][1]["expires_on"])
-        self.personal("personal", previous="一文で答えて", action="forget", basis="stated")
+        self.personal(previous="一文で答えて", action="forget")
         self.assertFalse(self.settings(channel="C2")["items"])
         ui.memory.check(self.client, "U1", "C1", "folder-C1", self.refs)
         self.assertNotIn("一文で答えて", str(self.refs))
         self.assertFalse(self.client.method_calls)
 
     def test_ambiguous_or_stale_requests_leave_settings_unchanged(self):
-        self.personal("personal", text="表で比較", basis="stated")
-        self.personal("personal", text="表で比較", audience="here", basis="stated")
+        self.personal(text="表で比較")
+        self.personal(text="表で比較", audience="here")
         original = self.store.personal("T1", "U1")
         self.assertEqual(len(original), 2)
         for options in [dict(previous="表で比較", action="forget"),
@@ -84,62 +84,58 @@ class MemoryUITest(unittest.TestCase):
                         dict(text="ユウ", expires="2000-01-01"),
                         dict(text="文章で", refs={"team": "T1", "shared": [["id", 1]]})]:
             with self.subTest(options=options), self.assertRaises(ValueError):
-                self.personal("personal", basis="stated", **options)
-        self.assertEqual(self.store.personal("T1", "U1"), original)
-        self.personal("personal", previous="表で比較", action="forget", audience="here", basis="stated")
+                self.personal(**options)
         with self.assertRaises(ValueError):
-            self.personal("personal", previous="表で比較", action="forget", audience="here", basis="stated")
-        remaining, = self.store.personal("T1", "U1")
-        self.assertEqual(remaining["targets"], {})
-        self.personal("personal", text="表で比較", section="返信", use="style", basis="stated")
-        edit = dict(previous="表で比較", text="比較は表で", basis="stated", audience="all")
-        with self.assertRaises(ValueError):
-            self.personal("personal", **edit)
-        self.personal("personal", **edit, section="返信", use="style")
-        self.assertEqual({row["use"]: row["text"] for row in self.store.personal("T1", "U1")},
-                         {"style": "比較は表で", "context": "表で比較"})
-        self.personal("personal", previous="比較は表で", text="表で比較", basis="stated")
-        forget = dict(previous="表で比較", action="forget", audience="all", basis="stated")
-        with self.assertRaises(ValueError):
-            self.personal("personal", **forget)
-        self.personal("personal", **forget, use="style")
-        with self.assertRaises(ValueError):
-            self.personal("personal", **forget, use="style")
-        self.assertEqual(self.store.personal("T1", "U1"), [remaining])
-
-    def test_stated_correction_wins_over_inference_and_stale_updates(self):
-        self.personal("personal", text="比較は表を好む", section="説明の好み", use="style", basis="inferred")
-        context = ui.memory.Context("C1", "U1", "folder-C1", interactive=True, refs=self.refs)
-        context.read(self.client, scope="personal")
-        stale = deepcopy(self.refs)
-        self.personal("personal", previous="比較は表を好む", text="表は実験の比較だけ", basis="stated")
-        with self.assertRaises(ValueError):
-            self.personal("personal", previous="表は実験の比較だけ", text="いつでも表", basis="inferred")
-        with self.assertRaises(ValueError):
-            self.personal("personal", previous="表は実験の比較だけ", action="forget", basis="stated", refs=stale)
-        self.personal("personal", text="結論を先に", basis="inferred", refs=stale)
-        with self.assertRaises(PermissionError):
-            ui.memory.check(self.client, "U1", "C1", "folder-C1", stale)
-        ui.memory.check(self.client, "U1", "C1", "folder-C1", self.refs)
-
-    def test_confirming_an_inference_keeps_one_current_version(self):
-        for basis in ("inferred", "stated", "inferred"):
-            self.personal("personal", section="説明", use="style", basis=basis, text="先に結論を書く")
-        item, = self.settings()["items"]
-        self.assertEqual(item["basis"], "stated")
-        with self.assertRaises(ValueError):
-            self.personal("personal", previous=item["text"], action="forget", basis="inferred")
-        with self.assertRaises(ValueError):
-            self.personal("personal", basis="inferred", text="password: dummy")
+            self.personal(basis="inferred", text="password: dummy")
         self.assertIn("認証情報", self.show("share", text="password: dummy")["text"])
         self.assertFalse(self.store.pending("T1"))
         self.client.chat_postEphemeral.assert_not_called()
+        self.assertEqual(self.store.personal("T1", "U1"), original)
+        self.personal(previous="表で比較", action="forget", audience="here")
+        with self.assertRaises(ValueError):
+            self.personal(previous="表で比較", action="forget", audience="here")
+        remaining, = self.store.personal("T1", "U1")
+        self.assertEqual(remaining["targets"], {})
+        self.personal(text="表で比較", section="返信", use="style")
+        edit = dict(previous="表で比較", text="比較は表で", audience="all")
+        with self.assertRaises(ValueError):
+            self.personal(**edit)
+        self.personal(**edit, section="返信", use="style")
+        self.assertEqual({row["use"]: row["text"] for row in self.store.personal("T1", "U1")},
+                         {"style": "比較は表で", "context": "表で比較"})
+        self.personal(previous="比較は表で", text="表で比較")
+        forget = dict(previous="表で比較", action="forget", audience="all")
+        with self.assertRaises(ValueError):
+            self.personal(**forget)
+        self.personal(**forget, use="style")
+        with self.assertRaises(ValueError):
+            self.personal(**forget, use="style")
+        self.assertEqual(self.store.personal("T1", "U1"), [remaining])
+
+    def test_stated_correction_wins_over_inference_and_stale_updates(self):
+        for basis in ("inferred", "stated", "inferred"):
+            self.personal(text="比較は表を好む", section="説明の好み", use="style", basis=basis)
+        item, = self.settings()["items"]
+        self.assertEqual(item["basis"], "stated")
+        with self.assertRaises(ValueError):
+            self.personal(previous=item["text"], action="forget", basis="inferred")
+        context = ui.memory.Context("C1", "U1", "folder-C1", interactive=True, refs=self.refs)
+        context.read(self.client, scope="personal")
+        stale = deepcopy(self.refs)
+        self.personal(previous="比較は表を好む", text="表は実験の比較だけ")
+        with self.assertRaises(ValueError):
+            self.personal(previous="表は実験の比較だけ", text="いつでも表", basis="inferred")
+        with self.assertRaises(ValueError):
+            self.personal(previous="表は実験の比較だけ", action="forget", refs=stale)
+        self.personal(text="結論を先に", basis="inferred", refs=stale)
+        with self.assertRaises(PermissionError):
+            ui.memory.check(self.client, "U1", "C1", "folder-C1", stale)
         ui.memory.check(self.client, "U1", "C1", "folder-C1", self.refs)
 
     def test_read_settings_keeps_text_intact_across_pages_and_only_returns_public_fields(self):
         entries = [f"{i}. <@U9> " + "例" * 980 for i in range(13)]
         for text in entries:
-            self.personal("personal", text=text, basis="stated")
+            self.personal(text=text)
         first = self.settings()
         last = self.settings(offset=first["next_offset"])
         self.assertNotIn("next_offset", last)
@@ -198,7 +194,7 @@ class MemoryUITest(unittest.TestCase):
         self.assertFalse(self.store.pending("T1"))
         self.assertEqual(self.store.shared("T1", "C1", "folder-C1"), [item])
         self.client.chat_postEphemeral.assert_not_called()
-        self.personal("personal", text="結論を先に", basis="stated")
+        self.personal(text="結論を先に")
         self.client.reset_mock()
         for refs, options in [
                 (self.refs, dict(text="結論を先に")),

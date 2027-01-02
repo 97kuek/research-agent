@@ -23,6 +23,7 @@ class ModelUpdateTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(threadstate, "THREADS_FILE", self.root / "threads.sqlite3"))
+        self.enterContext(threadstate.running())
         self.enterContext(patch.dict(config.MODELS))
         self.enterContext(patch.multiple(config, ADMIN_USER_IDS={"U9"}, ADMIN_CHANNEL_ID="C9", CLI_ENV={}))
         self.profile = profiles.Profile("research", "private", "{}", self.root / "work",
@@ -228,7 +229,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.assertEqual(updates.defaults_for("C1", self.profile), (SOL["id"], "high"))
         self.client.chat_update.assert_called_once()
 
-    def test_model_offer_cannot_downgrade_a_retargeted_alias(self):
+    def test_approval_requires_a_known_and_unchanged_source_model(self):
         updates.request(self.client, "C1", "sol")
         before = threadstate.get(updates.KEY)["cards"]["C1"]["details"]
         self.assertEqual(before["old_id"], config.MODELS["sol"]["id"])
@@ -239,8 +240,6 @@ class ModelUpdateTest(unittest.TestCase):
             self.notice.assert_called_once()
             self.assertEqual(self.notice.call_args.args[:3], (self.client, "C9", "200.1"))
 
-    def test_legacy_offer_needs_a_new_confirmation_of_the_full_source_id(self):
-        updates.request(self.client, "C1", "sol")
         with threadstate.edit(updates.KEY) as data:
             del data["cards"]["C1"]["details"]["old_id"]
         self.press()
@@ -422,7 +421,7 @@ class ModelUpdateTest(unittest.TestCase):
         self.press(number=2)
         self.assertEqual((self.default(), self.default("C2")), (config.MODELS["astra"]["id"], SOL["id"]))
 
-    def test_an_explicit_request_survives_a_newer_automatic_scan_even_for_the_same_candidate(self):
+    def test_explicit_request_survives_a_newer_scan_and_failed_replacements(self):
         self.default()
         updates.scan(self.client)
         self.assertIn("提案済み", updates.request(self.client, "C1", "sol"))
@@ -433,10 +432,8 @@ class ModelUpdateTest(unittest.TestCase):
         self.client.chat_update.assert_not_called()
         self.client.chat_postMessage.assert_called_once()
         self.assertEqual(self.default(), "sol")
-
-    def test_failed_replacement_preserves_the_previous_proposal(self):
-        self.default()
-        updates.scan(self.client)
+        # 別モデルの確認やカードの差し替えが失敗しても、元の明示的な提案を承認できる。
+        self.discover.return_value = {"sol": SOL}
         with patch.object(updates, "_available", return_value=False):
             self.assertIn("確認できません", updates.request(self.client, "C1", "astra"))
         self.client.chat_update.assert_not_called()
