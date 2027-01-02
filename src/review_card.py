@@ -9,7 +9,7 @@ from .slack_blocks import actions, labeled, plain, posted_ts, proposal_blocks
 log = logging.getLogger(__name__)
 
 
-def _current(client, channel, profile, item):
+def is_current(client, channel, profile, item):
     if (not profile or not profile.research
             or controls.scope(profile) != item["scope"] or item["owner"] not in config.ALLOWED_USER_IDS):
         return False
@@ -93,7 +93,7 @@ def show(client, channel, thread, owner, target):
     if not item or item.get("shown") or item["owner"] != owner or item["scope"] != target:
         return
     try:
-        if not _current(client, channel, profiles.current(client, channel), item):
+        if not is_current(client, channel, profiles.current(client, channel), item):
             return
         can_share = (item.get("lesson") and _shareable(item) and config.ADMIN_USER_IDS
                      and config.ADMIN_CHANNEL_ID and config.ADMIN_CHANNEL_ID == item["admin"]
@@ -156,7 +156,7 @@ def respond(client, body, reply=None):
 
     try:
         profile = profiles.current(client, channel)
-        current = _current(client, channel, profile, item)
+        current = is_current(client, channel, profile, item)
     except Exception as exc:
         log.warning("教訓の反映先を確認できませんでした (%s)", type(exc).__name__)
         announce("研究フォルダを確認できませんでした。もう一度ボタンを押してください。")
@@ -178,7 +178,7 @@ def respond(client, body, reply=None):
     elif choice == "share":
         def check(info):
             if (config.ADMIN_CHANNEL_ID != item["admin"] or not config.ADMIN_USER_IDS
-                    or not _current(client, channel, profiles.from_info(info), item)):
+                    or not is_current(client, channel, profiles.from_info(info), item)):
                 return "access_changed"
 
         status, message = controls.improvements().submit(

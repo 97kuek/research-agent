@@ -39,6 +39,7 @@ class SlackReaderTest(unittest.TestCase):
         url = "https://example.slack.com/archives/C1/p1700000000000001"
         for result in (dict(channel="C2", permalink=url), dict(ok=False, permalink=url),
                        dict(permalink=url.replace("C1", "C2")), dict(permalink=url.replace("https:", "http:")),
+                       dict(permalink=url[:-1] + "2"), dict(permalink=url + "3"),
                        dict(permalink=url + "|別のリンク>"), dict(permalink="https:///"), {}):
             with self.subTest(result=result), self.assertRaises(ValueError):
                 self.client.chat_getPermalink.return_value = result
@@ -164,6 +165,8 @@ class SlackReaderTest(unittest.TestCase):
 
     def test_thread_reads_only_local_timestamps_keys_and_slack_links(self):
         for thread in (f"C2:{PARENT}", "C1:invalid", "", f"C1:{PARENT}:extra",
+                       "https://workspace.slack.com.invalid/archives/C1/p1700000000000001",
+                       "https://workspace.slack-gov.com/archives/C1/p123?thread_ts=" + PARENT,
                        "https://workspace.slack.com/archives/C2/p1700000000000001"):
             with self.subTest(thread=thread), self.assertRaises(ValueError):
                 slack_reader.read_thread(self.client, "C1", self.allowed, thread)
@@ -176,6 +179,7 @@ class SlackReaderTest(unittest.TestCase):
             message("1700000001.000001", "精度92%以上で最速の設定を選ぶ", user="U2", thread_ts=PARENT),
         ]}
         for thread in (PARENT, f"C1:{PARENT}", "https://workspace.slack.com/archives/C1/p1700000000000001",
+                       "https://workspace.slack-gov.com/archives/C1/p1700000000000001",
                        f"https://workspace.slack.com/archives/C1/p1700000001000001?thread_ts={PARENT}&cid=C1"):
             with self.subTest(thread=thread):
                 replies.reset_mock()
@@ -271,11 +275,12 @@ class SlackReaderTest(unittest.TestCase):
         reply_page = {"messages": [parent, message("102.1", "PMID:2", thread_ts="101.1", bot_id="BBOT")],
                       "response_metadata": {"next_cursor": "next"}}
         replies.side_effect = [
-            reply_page, reply_page,
+            reply_page,
             {"messages": [parent, message("103.1", "PMID:3", thread_ts="101.1", bot_id="BBOT")]},
         ]
         first = self.channel_papers()
         self.assertEqual(len(first["posts"]), 50)
+        replies.assert_not_called()
         posts = list(first["posts"])
         page_data = first
         for cursor in ("101.1:101.1", "101.1:102.1", "101.1"):

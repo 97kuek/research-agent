@@ -2,7 +2,6 @@
 
 import json
 import logging
-import re
 import time
 from datetime import datetime
 from itertools import islice
@@ -74,17 +73,6 @@ def _admin_cards(states, owner, channel):
             yield card["ts"], "Bot の修正内容の確認"
 
 
-def _link(client, channel, ts):
-    url = slack_reader.permalink(client, channel, ts)
-    # 指定した投稿のリンクと、返信先を開くための情報だけを渡す。
-    post = re.escape(ts.replace(".", ""))
-    base, _, query = url.partition("?")
-    if len(url) > 2048 or not re.fullmatch(
-            rf"https://[a-zA-Z0-9-]+\.slack(?:-gov)?\.com/archives/{re.escape(channel)}/p{post}/?", base):
-        raise ValueError("判断待ちの元の投稿を確認できません。")
-    return url if re.fullmatch(rf"thread_ts=[0-9]+\.[0-9]+(?:&cid={re.escape(channel)})?", query) else base
-
-
 def read(client, channel, owner, target, profile, *, scope_for, replacing=(), offset=0):
     """閲覧と承認を分け、依頼文や承認用トークンを含めずに現在の状況だけを返す。"""
     states = threadstate.channel_threads(channel, "experiment_cards", "notion_cards", "schedule_cards",
@@ -93,7 +81,7 @@ def read(client, channel, owner, target, profile, *, scope_for, replacing=(), of
                         replacing=replacing))
     review = threadstate.get("_research_review:" + channel).get("pending") or {}
     if (review.get("owner") == owner and review.get("scope") == target and review.get("shown")
-            and review_card._current(profile, review)):
+            and review_card.is_current(client, channel, profile, review)):
         cards[review.get("card_ts") or review["shown"]] = "研究の決まりの見直し（元のスレッドで確認）"
 
     result = {"items": [], "incomplete": bool(replacing)}
@@ -112,7 +100,7 @@ def read(client, channel, owner, target, profile, *, scope_for, replacing=(), of
         try:
             if ts in improvements and slack_reader.card_exists(client, channel, ts) is False:
                 continue
-            url = _link(client, channel, ts)
+            url = slack_reader.permalink(client, channel, ts, pending=True)
         except Exception as exc:
             if isinstance(exc, SlackApiError) and exc.response.get("error") in ("message_not_found", "thread_not_found"):
                 continue

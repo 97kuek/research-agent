@@ -18,7 +18,15 @@ def _timestamp(value):
     return value
 
 
-def permalink(client, channel, ts):
+def _archive_post(url, channel, *, require_slack=True):
+    """Slack の投稿パスは、時刻から小数点を除いた番号を持つ。"""
+    path = re.fullmatch(rf"/archives/{re.escape(channel)}/p([0-9]+)/?", url.path)
+    if not path or (require_slack and not re.fullmatch(r"[a-zA-Z0-9-]+\.slack(?:-gov)?\.com", url.netloc)):
+        raise ValueError("このチャンネルの Slack リンクを指定してください。")
+    return path[1]
+
+
+def permalink(client, channel, ts, *, pending=False):
     """指定したチャンネルの投稿だけを Slack のリンクとして使う。通信エラーの扱いは呼び出し側で決める。"""
     result = client.chat_getPermalink(channel=channel, message_ts=ts)
     url = result.get("permalink")
@@ -26,9 +34,20 @@ def permalink(client, channel, ts):
             or not isinstance(url, str) or not re.fullmatch(r"https://[^\s<>|]+", url)):
         raise ValueError("Slack の投稿リンクを確認できません。")
     parsed = urlsplit(url)
-    archive = re.match(r"/archives/([^/]+)", parsed.path)
-    if not parsed.hostname or (archive and archive[1] != channel):
+    if not parsed.hostname:
         raise ValueError("Slack の投稿先を確認できません。")
+    if pending or parsed.path.startswith("/archives/"):
+        post = _archive_post(parsed, channel, require_slack=pending)
+        seconds, fraction = _timestamp(ts).split(".")
+        if post != seconds + fraction and (pending or post != seconds + fraction.ljust(6, "0")):
+            raise ValueError("Slack の投稿時刻が一致しません。")
+    if pending:
+        # 判断待ちには投稿のリンクと、返信先を開くための情報だけを渡す。
+        base, _, query = url.partition("?")
+        if len(url) > 2048 or "#" in base:
+            raise ValueError("判断待ちの元の投稿を確認できません。")
+        if not re.fullmatch(rf"thread_ts=[0-9]+\.[0-9]+(?:&cid={re.escape(channel)})?", query):
+            return base
     return url
 
 
@@ -36,11 +55,10 @@ def _parent(channel, thread):
     """リンクは ID の抽出だけに使い、リンク先への通信はしない。"""
     if thread.startswith("https://"):
         url = urlsplit(thread)
-        path = re.fullmatch(rf"/archives/{re.escape(channel)}/p([0-9]+)([0-9]{{6}})/?", url.path)
-        if not path or not (url.hostname or "").endswith(".slack.com"):
-            raise ValueError("このチャンネルの Slack リンクを指定してください。")
+        post = _archive_post(url, channel)
+        ts = _timestamp(f"{post[:-6]}.{post[-6:]}")
         query = parse_qs(url.query)
-        thread = query.get("thread_ts", [f"{path[1]}.{path[2]}"])[0]
+        thread = query.get("thread_ts", [ts])[0]
     return _timestamp(thread.removeprefix(channel + ":"))
 
 
@@ -526,6 +544,9 @@ def _channel_papers(client, channel, after):
         last = ts
         if not parent.get("reply_count") and not resume:
             continue
+        if len(posts) >= 50 or budget <= 0:
+            # 最後の親だけで上限に達したら、返信は続きの要求で初めて読む。
+            return {**result, "next_after": f"{ts}:{ts}"}
         threads += 1
         options = {"oldest": resume} if resume else {}
         start = previous = resume or ts

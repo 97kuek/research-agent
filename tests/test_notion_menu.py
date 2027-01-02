@@ -126,6 +126,8 @@ class NotionMenuTest(unittest.TestCase):
         self.api.targets.return_value = {"items": []}
         empty = notion.tool(self.client, "U1", "C1", "find_notion_targets", {"kind": "database", "query": "会議"})
         self.assertIn("query", json.loads(empty)["hint"])
+        page = notion.tool(self.client, "U1", "C1", "find_notion_targets", {"kind": "page", "query": "会議"})
+        self.assertEqual(json.loads(page), {"items": []})
         self.api.targets.return_value = {"items": [MINUTES]}
         item = self.target()
         self.api.read.return_value = {"title": "議事録"}

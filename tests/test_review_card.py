@@ -1,12 +1,13 @@
 """確認案の表示、研究者本人の選択と管理者の承認を分けて検証する。"""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from bot_case import config
-from src import controls, memory, memory_store, profiles, research_memory, review_card, threadstate
+from src import controls, memory, memory_store, pending_actions, profiles, research_memory, review_card, threadstate
 
 
 class ReviewCardTest(unittest.TestCase):
@@ -145,7 +146,8 @@ class ReviewCardTest(unittest.TestCase):
             self.assertEqual(research_memory.documents(self.work), docs)
             self.press("keep", token=action)
             current = research_memory.documents(self.work)
-            self.assertEqual(research_memory.lessons(current), {"L1": after} if after else {})
+            agreed = current["AGENTS.md"].split("## その他")[0].strip().splitlines()
+            self.assertEqual([line for line in agreed if line], ["## 合意した教訓"] + (["- " + after] if after else []))
             self.assertNotIn(proposal["question"], current["AGENTS.md"])
             self.assertTrue(current["AGENTS.md"].endswith("\r\n## その他\r\n- 手書き"))
             self.assertNotIn("\n", current["AGENTS.md"].replace("\r\n", ""))
@@ -159,7 +161,6 @@ class ReviewCardTest(unittest.TestCase):
                     f"## 夜間の棚卸し\n{research_memory.START}\n## 合意した教訓\n- 未評価\n{research_memory.END}")
         self.agents.write_text(original)
         docs = research_memory.documents(self.work)
-        self.assertEqual(research_memory.lessons(docs), {"L1": "変更前", "L2": "維持"})
         expected = research_memory.fingerprint(docs)
         for before in ("例", "例の続き", "コード例", "補足あり", "親", "子", "重複", "下書き", "別の節", "対象外", "未評価", "変更"):
             with self.assertRaises(ValueError):
@@ -223,7 +224,19 @@ class ReviewCardTest(unittest.TestCase):
         self.press("share")
         self.client.chat_postMessage.assert_called_once()
 
+        def pending(owner):
+            profile = profiles.from_info(self.info["C1"])
+            return json.loads(pending_actions.read(self.client, "C1", owner, self.scope, profile,
+                                                   scope_for=lambda _: self.scope))["items"]
+
+        link = "https://lab.slack.com/archives/C1/p21"
+        self.client.chat_getPermalink.return_value = {"permalink": link}
+        self.assertEqual(pending("U2"), [])
+        card, = pending("U1")
+        self.assertEqual(card["url"], link)
         store.delete("T1", "U1", item["id"], item["version"], shared=True)
+        self.assertEqual(pending("U1"), [])
+        self.client.chat_getPermalink.assert_called_once_with(channel="C1", message_ts="2.1")
         reply = Mock()
         self.press("keep", reply=reply)
         self.assertIn("反映していません", reply.call_args.kwargs["text"])

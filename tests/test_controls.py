@@ -204,8 +204,12 @@ class ControlsTest(BotTestCase):
 
         deleted = self.bot.SlackApiError("削除済み", {"error": "message_not_found"})
         self.assertEqual(read(deleted), {"items": [], "incomplete": False})
+        base = "https://example.slack-gov.com/archives/C1/p2002"
+        for query in ("?thread_ts=100.1&cid=C1", "?thread_ts=100.1&secret=hidden"):
+            item, = read(lambda **kw: {"permalink": base + query})["items"]
+            self.assertEqual(item["url"], base if "secret" in query else base + query)
         for url in ("https://example.invalid/archives/C1/p2002", "https://example.slack.com/archives/C2/p2002",
-                    "https://example.slack.com/archives/C1/p9999"):
+                    "https://example.slack.com/archives/C1/p9999", base + "00000", base + "?" + "x" * 2048):
             self.assertEqual(read(lambda **kw: {"permalink": url}), {"items": [], "incomplete": True})
 
     def test_pending_admin_sees_one_item_per_model_card_and_only_unanswered_improvements(self):
@@ -818,15 +822,14 @@ class ControlsTest(BotTestCase):
     def test_codex_can_finish_with_just_a_proposal_but_a_failed_turn_never_sends_it(self):
         args = dict(kind="instruction", reason="数値を比較したい。", instruction="単位をそろえる。")
 
-        def stream(cmd, prompt, cwd, env, receive, **options):
-            directory = self.bot.run_codex.call_args.args[3].request_dir
+        def stream(cmd, prompt, profile, env, receive):
+            directory = profile.request_dir
             context = json.loads((directory / "context.json").read_text())
             self.assertFalse(request_tools._call(directory, context, "propose_improvement", args)["isError"])
             receive({"type": event})
             return 0
 
-        with (mock.patch("src.codex.stream", stream), mock.patch("src.codex.CODEX_BIN", "/bin/true"),
-              mock.patch.object(self.bot, "run_codex", wraps=self.bot.run_codex)):
+        with mock.patch("src.codex.stream", stream), mock.patch("src.codex.CODEX_BIN", "/bin/true"):
             for event, ts in (("turn.failed", "100.1"), ("turn.completed", "100.2")):
                 self.bot.on_mention({"user": self.owner, "channel": "C1", "ts": ts,
                                      "text": "<@BOT> sol 今後は単位をそろえてほしい"}, self.client)
@@ -912,9 +915,9 @@ class ControlsTest(BotTestCase):
             self.request(None, {}, ts="100.2")
         self.assertIsNone(controls.matching_card(self.KEY, self.owner, "experiment", old["ts"], old["token"]))
 
-    def test_invalid_command_does_not_send_a_premature_answer_or_create_a_card(self):
-        args = self.experiment_args()
-        self.request("propose_experiment", {**args, "command": "python -c pass", "include_answer": True})
+    def test_missing_script_does_not_send_a_premature_answer_or_create_a_card(self):
+        args = {**self.experiment_args(), "command": "python missing.py"}
+        self.request("propose_experiment", {**args, "include_answer": True})
         self.client.chat_postMessage.assert_called_once()
         notice = self.client.chat_postMessage.call_args.kwargs["text"]
         self.assertIn("開始カードを作れませんでした", notice)
@@ -922,7 +925,7 @@ class ControlsTest(BotTestCase):
         self.assertNotIn("応答", threadstate.get(self.KEY)["context"]["exchanges"][-1]["text"])
         self.assertNotIn("experiment_cards", threadstate.get(self.KEY))
 
-        proposals = [dict(name="propose_experiment", arguments={**args, "command": "python -c pass"}),
+        proposals = [dict(name="propose_experiment", arguments=args),
                      dict(name="set_thread_watch", arguments={"enabled": False})]
         with mock.patch.object(request_tools, "read_requests", return_value=proposals):
             self.request(None, {}, ts="100.2")
@@ -931,7 +934,7 @@ class ControlsTest(BotTestCase):
         self.assertIn("@Research Agent", notice)
         self.assertIn("メンションされたときだけ", notice)
         self.assertNotIn("応答", notice)
-        self.request("propose_experiment", {**args, "command": "python -c pass"}, ts="100.3")
+        self.request("propose_experiment", args, ts="100.3")
         self.assertNotIn("メンションされたときだけ", self.client.chat_postMessage.call_args.kwargs["text"])
         proposals[-1]["arguments"]["enabled"] = True
         with mock.patch.object(request_tools, "read_requests", return_value=proposals):
@@ -951,8 +954,8 @@ class ControlsTest(BotTestCase):
         self.enterContext(mock.patch.object(codex, "CODEX_BIN", "/bin/true"))
         self.enterContext(mock.patch.object(self.bot.Turn, "reader", return_value=nullcontext()))
 
-        def stream(cmd, prompt, cwd, env, receive, **options):
-            root = runner.call_args.args[3].request_dir
+        def stream(cmd, prompt, profile, env, receive):
+            root = profile.request_dir
             context = json.loads((root / "context.json").read_text())
             tools = {t["name"] for t in request_tools._tools(context)}
             self.assertNotIn("propose_experiment", tools)
@@ -964,15 +967,14 @@ class ControlsTest(BotTestCase):
             receive(event)
             return code
 
-        for i, (cli, run, name, event) in enumerate((
-            (claude, claude.run_claude, "opus", {"type": "result", "subtype": "success", "result": ""}),
-            (codex, codex.run_codex, "astra", {"type": "turn.completed"}),
+        for i, (cli, name, event) in enumerate((
+            (claude, "opus", {"type": "result", "subtype": "success", "result": ""}),
+            (codex, "astra", {"type": "turn.completed"}),
         ), 1):
             size = {} if name == "opus" else {"width_mm": 85}
             prompt = "論文用に出して" if not size else "幅85mmで出して"
             for code, broken in ((0, False), (1, False), (0, True)):
                 with (mock.patch.object(cli, "stream", stream),
-                      mock.patch.object(self.bot, run.__name__, wraps=run) as runner,
                       mock.patch.object(self.bot.experiments, "publish_figure") as publish):
                     self.client.chat_postMessage.reset_mock()
                     self.bot.on_mention({"user": self.owner, "channel": "C1", "thread_ts": "100.1",

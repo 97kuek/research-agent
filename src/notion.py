@@ -113,8 +113,8 @@ def _find(owner, channel, kind, query=None, cursor=None):
         raise NotionError("親ページの検索にはタイトルの一部を指定してください。")
     version, token = account().credentials(owner)
     listing = Notion(token).targets(kind, cursor, query=query)
-    if query and not cursor and not listing["items"] and not listing.get("truncated"):
-        listing["hint"] = "保存先の名前が違う場合は kind=database で query を省き、共有済み DB の一覧から探せます。"
+    if kind == "database" and query and not cursor and not listing["items"] and not listing.get("truncated"):
+        listing = {**listing, "hint": "query を省くと共有済み DB の一覧を取得できます。"}
     # 検索中のキー交換を反映し、古い接続の結果は保存先にも応答にも使わない。
     items = account().discover(owner, channel, listing["items"], kind=kind, version=version)
     return json.dumps({**listing, "items": items}, ensure_ascii=False)
