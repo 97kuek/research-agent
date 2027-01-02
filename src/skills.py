@@ -9,7 +9,7 @@ from functools import lru_cache
 
 import yaml
 
-from . import AGENTS_DIR, PACKAGED
+from . import AGENTS_DIR, PACKAGED, prompts
 
 log = logging.getLogger(__name__)
 ROOT = AGENTS_DIR / "skills"
@@ -92,7 +92,7 @@ def instructions(context):
     entries = [f"- {name}　{description}" for name, description, _ in catalog(context)]
     if not entries:
         return ""
-    return "\n\n## スキル\n必要な手順を read_research_guide で読む。\n" + "\n".join(entries)
+    return "\n\n" + prompts.render("skill_catalog", entries="\n".join(entries))
 
 
 def guides(context, skill=None):
@@ -150,6 +150,7 @@ def read(files, topic, section=None, *, reads=None):
         extra = [key for key in files if key.startswith(topic + "/") and key.removeprefix(topic + "/") not in text]
         if extra:
             text += "\n\n参考資料　" + "、".join(extra)
+        text += "\n\n" + prompts.render("skill_reply")
     if section and path.parent.name == "references":
         text = _section(text, section)
     if path.parent.name == "assets":
